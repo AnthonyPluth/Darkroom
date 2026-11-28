@@ -454,6 +454,20 @@ def seed_part_import(opened: Session, now: float) -> None:
     opened.add(ExportPart(export_id=export.id, number=len(PART_IMPORT) + 1, bytes=2_000_000, bytes_done=1_240_000, downloads_used=1, attempts=1, status="downloading"))
 
 
+def seed_finishing(opened: Session, now: float) -> None:
+    owner = opened.execute(select(Person).where(Person.slug == "avery")).scalar_one()
+    account = opened.execute(select(GoogleAccount).where(GoogleAccount.default_person_id == owner.id)).scalar_one()
+    export = Export(account_id=account.id, kind="incremental", google_id="demo-export-7", created_at=now - 12 * DAY, ready_at=now - 11 * DAY,
+                    expires_at=now - 4 * DAY, part_count=2, status="importing", stage="unpacked", ingest_route="per_part", owner_person_id=owner.id)
+    opened.add(export)
+    opened.add(Export(account_id=account.id, kind="incremental", google_id="demo-export-8", created_at=now - 13 * DAY, status="announced", owner_person_id=owner.id))
+    opened.flush()
+    for number in (1, 2):
+        opened.add(ExportPart(export_id=export.id, number=number, filename=f"takeout-demo-7-00{number}.zip", bytes=2_000_000, bytes_done=2_000_000, downloads_used=1,
+                              attempts=1, status="done", ingest_state="ingested", ingest_queued_at=now - 11 * DAY, entries=2000, entries_done=2000))
+    opened.add(ImportRun(export_id=export.id, started=now - 20 * 60, stage="unpacked", status="running", phase="send_to_immich", phase_done=1200, phase_total=4000))
+
+
 def seed_failed_items(opened: Session, now: float) -> None:
     owner = opened.execute(select(Person).where(Person.slug == "avery")).scalar_one()
     account = opened.execute(select(GoogleAccount).where(GoogleAccount.default_person_id == owner.id)).scalar_one()
@@ -532,6 +546,7 @@ def seed(opened: Session, photos: Photos, settings: Settings, today: date) -> Su
     seed_failed_download(opened, now)
     seed_failed_download(opened, now, "casey", 4)
     seed_part_import(opened, now)
+    seed_finishing(opened, now)
     seed_failed_items(opened, now)
     seed_kept_in_immich(opened, people, now)
     events.record(opened, now - 3 * HOUR, transport.RECOVERED, transport.SUBJECT)

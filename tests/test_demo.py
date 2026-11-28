@@ -161,9 +161,10 @@ class SeededDemo(unittest.TestCase):
     def test_one_imported_export_shows_a_run_and_one_pending_review_pair_with_its_held_copy(self):
         exports = self.rows(Export)
         self.assertEqual([(e.status, e.kind) for e in exports], [("imported", "incremental"), ("downloading", "incremental"), ("failed", "incremental"), ("failed", "incremental"),
-                                                                ("downloading", "incremental"), ("imported", "incremental"), ("imported", "incremental")])
+                                                                ("downloading", "incremental"), ("importing", "incremental"), ("announced", "incremental"), ("imported", "incremental"),
+                                                                              ("imported", "incremental")])
         runs = self.rows(ImportRun)
-        self.assertEqual([(r.status, r.added, r.review, r.missing_gps) for r in runs], [("done", 2, 1, 3), ("done", 1797, 0, 0)])
+        self.assertEqual([(r.status, r.added, r.review, r.missing_gps) for r in runs], [("done", 2, 1, 3), ("running", 0, 0, 0), ("done", 1797, 0, 0)])
         reviews = self.rows(ReviewItem)
         self.assertEqual([r.status for r in reviews], ["pending", "kept_both"])
         hold = Photos(self.root / "photos").root / reviews[0].hold_path
@@ -266,7 +267,7 @@ class SeededDemo(unittest.TestCase):
     def test_every_seeded_export_is_pinned_to_its_owner_whatever_the_accounts_default_person_becomes(self):
         with db.session(self.engine) as opened:
             seeded = list(opened.query(Export).order_by(Export.id))
-            self.assertEqual(len(seeded), 7)
+            self.assertEqual(len(seeded), 9)
             for export in seeded:
                 account = opened.get(GoogleAccount, export.account_id)
                 self.assertIsNotNone(export.owner_person_id)

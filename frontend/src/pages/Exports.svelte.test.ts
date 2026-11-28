@@ -238,6 +238,15 @@ describe("the Exports page", () => {
     }
   });
 
+  it("shows the finishing phase of an earlier export while a newer one downloads", async () => {
+    const finishing = { ...importedExport, id: 39, status: "importing", finishing: { phase: "send_to_immich", done: 1200, total: 4000 } };
+    show({ "GET /api/accounts": { accounts: [joAccount] }, "GET /api/browser/jobs": { jobs: [] }, "GET /api/exports": { exports: [downloadingExport, finishing], schedules: [] } });
+    const earlier = await screen.findByRole("region", { name: "Earlier exports for jo.photos@example.com" });
+    expect(within(earlier).getByRole("progressbar")).toHaveAttribute("aria-valuenow", "30");
+    expect(within(earlier).getByText("Finishing: Sending to Immich")).toBeInTheDocument();
+    expect(within(earlier).getByText("1,200 of 4,000")).toBeInTheDocument();
+  });
+
   describe("an export imported part by part", () => {
     const OLD_WAY = "Google allows each part to be downloaded 5 times. Darkroom downloads each part once and keeps the file until it is imported.";
     const PER_PART = "Google allows each part to be downloaded 5 times. Darkroom downloads each part once and imports it as soon as it arrives. Once everything in a part is safely in the library, Darkroom deletes the part's file to free space. A part with an item that failed is kept.";
@@ -290,6 +299,26 @@ describe("the Exports page", () => {
     it("says a part is being read before its listing is known", async () => {
       const section = await current({ ...perPartExport, part_count: 1, parts_ingested: 0, held_waiting_sidecar: 0, held_waiting_export: 0, parts: [{ ...perPartExport.parts[2], entries: 0, entries_done: 0 }] });
       expect(states(section)).toEqual(["Importing Reading the file"]);
+    });
+
+    it("shows the part being imported and the parts done in one bar", async () => {
+      const section = await current(perPartExport);
+      const bar = within(section).getByRole("progressbar", { name: /^Import progress/ });
+      expect(bar).toHaveAttribute("aria-valuenow", "42");
+      expect(within(section).getByText("Importing part 3")).toBeInTheDocument();
+      expect(within(section).getByText("812 of 1,488 items, 2 of 6 parts")).toBeInTheDocument();
+    });
+
+    it("shows the finishing phase with its count once every part is in, and no import bar when nothing is importing", async () => {
+      const section = await current({ ...perPartExport, finishing: { phase: "decide", done: 25, total: 200 } });
+      expect(within(section).getByRole("progressbar", { name: /^Import progress/ })).toHaveAttribute("aria-valuenow", "12");
+      expect(within(section).getByText("Finishing: Deciding held items")).toBeInTheDocument();
+      expect(within(section).getByText("25 of 200")).toBeInTheDocument();
+    });
+
+    it("has no import bar for an export that is only downloading", async () => {
+      const section = await current(downloadingExport);
+      expect(within(section).queryByRole("progressbar", { name: /^Import progress/ })).not.toBeInTheDocument();
     });
 
     it("shows the parts Darkroom kept, with one fixed sentence each under the table in part order", async () => {

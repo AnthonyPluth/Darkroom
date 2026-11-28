@@ -753,6 +753,9 @@ class ImportRun(Base):
     changed_people: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String, nullable=False, default="running", server_default="running")
     error: Mapped[str | None] = mapped_column(Text)
+    phase: Mapped[str | None] = mapped_column(String)
+    phase_done: Mapped[int | None] = mapped_column(Integer)
+    phase_total: Mapped[int | None] = mapped_column(Integer)
 
 
 class BrowserJob(Base):

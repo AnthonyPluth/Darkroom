@@ -3,7 +3,7 @@ import { render, screen, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { router } from "$lib/nav.svelte";
-import { devVersion, emptyStatus, reply, runningCard, seededStatus, serve, someEvents, syncthingStatus, transport } from "../test/server";
+import { perPartExport, devVersion, emptyStatus, reply, runningCard, seededStatus, serve, someEvents, syncthingStatus, transport } from "../test/server";
 import Status from "./Status.svelte";
 
 beforeEach(() => {
@@ -32,6 +32,7 @@ describe("the Status page with no data", () => {
     expect(screen.getByText(/Nothing needs you right now\. The browser worker has not reported yet\./)).toBeInTheDocument();
     expect(screen.getByText("Nothing has happened yet.")).toBeInTheDocument();
     expect(screen.queryByLabelText("Open alerts")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Imports in progress" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("link", { name: "Add the first person" }));
     expect(router.path).toBe("/people");
   });
@@ -269,5 +270,23 @@ describe("the Status page with Darkroom's Syncthing", () => {
     for (const [, label] of kinds) expect(within(alerts).getByText(label)).toBeInTheDocument();
     expect(within(alerts).queryAllByRole("link")).toHaveLength(0);
     expect(within(alerts).queryAllByRole("button")).toHaveLength(0);
+  });
+});
+
+describe("the Status page's imports in progress", () => {
+  it("lists each import with its current step and a link to Exports, and nothing when none is running", async () => {
+    show({ "GET /api/status": { ...seededStatus, importing: [{ ...perPartExport, finishing: { phase: "send_to_immich", done: 1200, total: 4000 } }] }, "GET /api/events": { events: [] } });
+    const section = await screen.findByRole("region", { name: "Imports in progress" });
+    expect(within(section).getByRole("heading", { name: "Importing now" })).toBeInTheDocument();
+    expect(within(section).getByText("Finishing: Sending to Immich")).toBeInTheDocument();
+    expect(within(section).getByText("1,200 of 4,000")).toBeInTheDocument();
+    expect(within(section).getByRole("progressbar")).toHaveAttribute("aria-valuenow", "30");
+    await userEvent.click(within(section).getByRole("link", { name: "Open Exports" }));
+    expect(router.path).toBe("/exports");
+  });
+
+  it("shows the part being imported while the parts are still going in", async () => {
+    show({ "GET /api/status": { ...seededStatus, importing: [perPartExport] }, "GET /api/events": { events: [] } });
+    expect(await screen.findByText("Importing part 3")).toBeInTheDocument();
   });
 });

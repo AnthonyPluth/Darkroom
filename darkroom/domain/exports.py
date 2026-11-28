@@ -474,6 +474,13 @@ def retry_refusal(export: Export, parts: Sequence[ExportPart], now: float, job_o
     return None if spent is None else spent_words(spent)
 
 
+def finishing(opened: Session, export_id: int) -> dict[str, object] | None:
+    row = opened.execute(select(ImportRun).where(ImportRun.export_id == export_id).order_by(ImportRun.id.desc()).limit(1)).scalar_one_or_none()
+    if row is None or row.status != "running" or row.phase is None:
+        return None
+    return {"phase": row.phase, "done": row.phase_done, "total": row.phase_total}
+
+
 def as_dict(opened: Session, export: Export, now: float) -> dict[str, object]:
     parts = parts_of(opened, export.id)
     refusal = retry_refusal(export, parts, now, download_open(opened, export)) if export.status == "failed" else None
@@ -481,7 +488,7 @@ def as_dict(opened: Session, export: Export, now: float) -> dict[str, object]:
     return {
         "id": export.id, "account_id": export.account_id, "kind": export.kind, "created_at": dates.instant_or_none(export.created_at),
         "ready_at": dates.instant_or_none(export.ready_at), "expires_at": dates.instant_or_none(export.expires_at), "part_count": export.part_count, "status": export.status, "stage": export.stage,
-        "parts": [part_dict(part, held.get(part.number, (0, 0))) for part in parts],
+        "parts": [part_dict(part, held.get(part.number, (0, 0))) for part in parts], "finishing": finishing(opened, export.id),
         "parts_ingested": sum(1 for part in parts if part.ingest_state == INGESTED),
         "held_waiting_sidecar": sum(sidecar for sidecar, _ in held.values()), "held_waiting_export": sum(export for _, export in held.values()),
         "bytes_freed": sum(part.bytes_freed or 0 for part in parts if part.free_state == FREED), "retry_allowed": export.status == "failed" and refusal is None, "retry_refusal": refusal,

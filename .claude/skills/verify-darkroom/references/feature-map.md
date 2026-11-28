@@ -141,6 +141,15 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **What usually breaks:**
   - With the import (make verify, `start --with-import`) the demo has two runs; a plain `start` has only the earlier one, a recorded row. The newer one is a real import of a made-up export (`tools/demo_import.py`) with 4 added, 7 skipped as duplicates, 2 sent to review and 3 missing GPS. The list of photos with no location is the three videos of the originals, whichever run it is under; filters and the paging change what the list shows, not the demo data.
 
+### Flows on Imports
+
+#### `import-progress`
+
+- **Starts at:** `imports`; goes to: `/exports`, `/`.
+- **Widths:** phone, desktop.
+- **Expects to see:** `Finishing: Sending to Immich`, `1,200 of 4,000`, `Importing part 3`, `812 of 1,488 items, 3 of 8 parts`.
+- **Drive it:** `tools/control flow import-progress`; or `poetry run python tools/verify.py run --flow import-progress`.
+
 ## Review (`review`)
 
 - **Reach it:** the navigation's Review, at `/review`; control `tools/control goto review`.

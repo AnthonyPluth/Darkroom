@@ -40,13 +40,14 @@ export const devVersion: Version = { version: "dev", commit: null };
 
 export const idleCard: SyncthingCard = { state: "running", reason: null, since: null, pixels: [] };
 
-export const emptyStatus: Status = { worker_last_seen: null, people: [], alerts: [], syncthing: idleCard };
+export const emptyStatus: Status = { worker_last_seen: null, people: [], importing: [], alerts: [], syncthing: idleCard };
 
 export const signInAlert = { id: 1, kind: "sign_in_needed", subject: "family.photos@example.com", message: "family.photos@example.com needs someone to sign in to Google again.", link: null, opened: 900 };
 export const unmatchedAlert = { id: 2, kind: "originals_unmatched", subject: "sam-example", message: "14 of Sam's originals have no match in Google yet.", link: null, opened: 800 };
 
 export const seededStatus: Status = {
   worker_last_seen: 940,
+  importing: [],
   syncthing: idleCard,
   alerts: [signInAlert, unmatchedAlert],
   people: [
@@ -80,12 +81,12 @@ export const noExports: Exports = { exports: [], schedules: [] };
 const part = (number: number, status: string, downloads: number): ExportPartDetail => ({ number, filename: status === "pending" ? null : `takeout-20261102-00${number}.zip`, bytes: 1000 * number, progress: status === "done" ? 100 : 0, downloads_used: downloads, attempts: downloads, status, ingest_state: "not_queued", entries: 0, entries_done: 0, held: 0, held_waiting_sidecar: 0, held_waiting_export: 0, failed_items: 0, kept_reason: null, import_failure: null, freed: false, bytes_freed: 0 });
 
 export const downloadingExport: ExportView = {
-  id: 40, account_id: 10, kind: "initial", created_at: 900_000, ready_at: 905_000, expires_at: 1_500_000, part_count: 3, status: "downloading", stage: null, parts_ingested: 0, held_waiting_sidecar: 0, held_waiting_export: 0, bytes_freed: 0, retry_allowed: false, retry_refusal: null, import_retry_allowed: false, failed_items: 0, item_retry_allowed: false,
+  id: 40, account_id: 10, kind: "initial", created_at: 900_000, ready_at: 905_000, expires_at: 1_500_000, part_count: 3, status: "downloading", stage: null, finishing: null, parts_ingested: 0, held_waiting_sidecar: 0, held_waiting_export: 0, bytes_freed: 0, retry_allowed: false, retry_refusal: null, import_retry_allowed: false, failed_items: 0, item_retry_allowed: false,
   parts: [part(1, "done", 1), part(2, "downloading", 1), part(3, "pending", 0)],
 };
-export const preparingExport: ExportView = { id: 41, account_id: 10, kind: "incremental", created_at: 990_000, ready_at: null, expires_at: null, part_count: null, status: "announced", stage: null, parts: [], parts_ingested: 0, held_waiting_sidecar: 0, held_waiting_export: 0, bytes_freed: 0, retry_allowed: false, retry_refusal: null, import_retry_allowed: false, failed_items: 0, item_retry_allowed: false };
+export const preparingExport: ExportView = { id: 41, account_id: 10, kind: "incremental", created_at: 990_000, ready_at: null, expires_at: null, part_count: null, status: "announced", stage: null, parts: [], finishing: null, parts_ingested: 0, held_waiting_sidecar: 0, held_waiting_export: 0, bytes_freed: 0, retry_allowed: false, retry_refusal: null, import_retry_allowed: false, failed_items: 0, item_retry_allowed: false };
 export const importedExport: ExportView = {
-  id: 38, account_id: 10, kind: "incremental", created_at: 300_000, ready_at: 301_000, expires_at: 900_000, part_count: 2, status: "imported", stage: "done", parts_ingested: 0, held_waiting_sidecar: 0, held_waiting_export: 0, bytes_freed: 0, retry_allowed: false, retry_refusal: null, import_retry_allowed: false, failed_items: 0, item_retry_allowed: false,
+  id: 38, account_id: 10, kind: "incremental", created_at: 300_000, ready_at: 301_000, expires_at: 900_000, part_count: 2, status: "imported", stage: "done", finishing: null, parts_ingested: 0, held_waiting_sidecar: 0, held_waiting_export: 0, bytes_freed: 0, retry_allowed: false, retry_refusal: null, import_retry_allowed: false, failed_items: 0, item_retry_allowed: false,
   parts: [part(1, "done", 1), part(2, "done", 1)],
 };
 export const failedExport: ExportView = { ...importedExport, id: 37, created_at: 200_000, status: "failed", import_retry_allowed: true, failed_items: 0, item_retry_allowed: false, parts: [part(1, "done", 1), part(2, "failed", 3)], retry_refusal: "This export was downloaded and its import failed; Retry import on this page tries the import again." };
@@ -96,7 +97,7 @@ export const failedDownload: ExportView = {
 export const olderFailedDownload: ExportView = { ...failedDownload, id: 44, created_at: 200_000 };
 export const SPENT = "Part 2 has used all 5 of Google's downloads, so Takeout won't let Darkroom download it again. Ask Takeout for a new export of Google Photos instead.";
 export const spentDownload: ExportView = { ...failedDownload, id: 43, created_at: 250_000, retry_allowed: false, retry_refusal: SPENT };
-export const expiredExport: ExportView = { id: 36, account_id: 10, kind: "incremental", created_at: 100_000, ready_at: null, expires_at: 150_000, part_count: 4, status: "expired", stage: null, parts: [], parts_ingested: 0, held_waiting_sidecar: 0, held_waiting_export: 0, bytes_freed: 0, retry_allowed: false, retry_refusal: null, import_retry_allowed: false, failed_items: 0, item_retry_allowed: false };
+export const expiredExport: ExportView = { id: 36, account_id: 10, kind: "incremental", created_at: 100_000, ready_at: null, expires_at: 150_000, part_count: 4, status: "expired", stage: null, parts: [], finishing: null, parts_ingested: 0, held_waiting_sidecar: 0, held_waiting_export: 0, bytes_freed: 0, retry_allowed: false, retry_refusal: null, import_retry_allowed: false, failed_items: 0, item_retry_allowed: false };
 
 const ingested = (number: number, ingest: Partial<ExportPartDetail>): ExportPartDetail => ({ ...part(number, "done", 1), ...ingest });
 export const failedItemsExport: ExportView = {

@@ -782,7 +782,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0062")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0066")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0067")
             for table, _, point, _ in columns:
                 self.assertIsNone(connection.exec_driver_sql(f"SELECT {point} FROM {table}").scalar_one())
             config.attributes["connection"] = connection
@@ -830,10 +830,32 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0063")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0066")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0067")
             config.attributes["connection"] = connection
             command.downgrade(config, "0063")
             self.assertEqual(connection.exec_driver_sql("SELECT status, hold_path FROM review_items").one(), ("pending", "_inbox/jo/review/export-1/a.jpg"))
+        db.migrate(self.engine)
+
+    def test_0067_import_runs_gain_progress_columns_keep_every_row_and_can_be_undone(self):
+        config = db.alembic_config(self.engine)
+        with self.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.upgrade(config, "0066")
+            seed_pixel_source_parents(connection)
+            connection.exec_driver_sql("INSERT INTO exports (id, account_id, kind) VALUES (1, 1, 'manual')")
+            connection.exec_driver_sql("INSERT INTO import_runs (id, export_id, started, status) VALUES (1, 1, 1.0, 'running')")
+            before = snapshot(connection, ("import_runs",), " ORDER BY id")
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(connection.exec_driver_sql("SELECT phase, phase_done, phase_total FROM import_runs").one(), (None, None, None))
+            connection.exec_driver_sql("UPDATE import_runs SET phase = 'decide', phase_done = 3, phase_total = 9")
+            self.assertEqual(connection.exec_driver_sql("SELECT phase, phase_done, phase_total FROM import_runs").one(), ("decide", 3, 9))
+            connection.exec_driver_sql("UPDATE import_runs SET phase = NULL, phase_done = NULL, phase_total = NULL")
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0066")
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+            self.assertNotIn("phase", [column["name"] for column in inspect(connection).get_columns("import_runs")])
         db.migrate(self.engine)
 
     def test_0066_immich_assets_may_be_cataloged_keep_every_row_and_refuse_an_undo_while_one_is_cataloged(self):

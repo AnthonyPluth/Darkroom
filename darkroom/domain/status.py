@@ -5,9 +5,12 @@ from collections.abc import Mapping
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
-from darkroom.domain import accounts, browser_jobs, index, transport_status
-from darkroom.domain.ingest import run
+from darkroom.domain import accounts, browser_jobs, exports, index, transport_status
+from darkroom.domain.ingest import part_ingest, run
 from darkroom.storage.models import Alert, Export, GoogleAccount, ImportRun, MediaItem, Person, Pixel, PixelPerson, known_contents, on_unraid
+
+
+IMPORTING_STATUSES = ("downloading", "downloaded", "importing")
 
 
 def open_alerts(opened: Session) -> list[Alert]:
@@ -64,6 +67,14 @@ def person_status(opened: Session, person: Person, counts: tuple[int, int, int],
     }
 
 
+def importing(opened: Session, now: float) -> list[dict[str, object]]:
+    found = []
+    for export in opened.execute(select(Export).where(Export.status.in_(IMPORTING_STATUSES)).order_by(Export.id)).scalars():
+        if exports.finishing(opened, export.id) is not None or any(part.ingest_state == part_ingest.INGESTING for part in exports.parts_of(opened, export.id)):
+            found.append(exports.as_dict(opened, export, now))
+    return found
+
+
 def overview(opened: Session, now: float = 0.0) -> dict[str, object]:
     counts = photo_counts(opened)
     alerts_open = open_alerts(opened)
@@ -73,5 +84,5 @@ def overview(opened: Session, now: float = 0.0) -> dict[str, object]:
     per_pixel = transport_status.pixel_dicts(opened, seen)
     people = [person_status(opened, person, counts.get(person.id, (0, 0, 0)), alerts_open, unmatched, skipped.get(person.id, 0), per_pixel)
               for person in opened.execute(select(Person).order_by(Person.id)).scalars()]
-    return {"worker_last_seen": browser_jobs.worker_last_seen(opened), "people": people, "alerts": [alert_dict(alert) for alert in alerts_open],
+    return {"worker_last_seen": browser_jobs.worker_last_seen(opened), "people": people, "importing": importing(opened, now), "alerts": [alert_dict(alert) for alert in alerts_open],
             "syncthing": transport_status.card_dict(opened, seen)}

@@ -225,6 +225,7 @@ export interface ExportView {
   status: string;
   stage: string | null;
   parts: ExportPartDetail[];
+  finishing: FinishingView | null;
   parts_ingested: number;
   held_waiting_sidecar: number;
   held_waiting_export: number;
@@ -245,6 +246,12 @@ export interface FailedBody {
   message: string;
   failure_dir?: string;
   files?: string[];
+}
+
+export interface FinishingView {
+  phase: string;
+  done: number | null;
+  total: number | null;
 }
 
 export interface Health {
@@ -360,6 +367,9 @@ export interface ImportView {
   orphan_sidecars: number | null;
   unpaired_media: number | null;
   error: string | null;
+  phase: string | null;
+  phase_done: number | null;
+  phase_total: number | null;
 }
 
 export interface Imports {
@@ -684,6 +694,7 @@ export interface SetupTestStart {
 export interface Status {
   worker_last_seen: number | null;
   people: PersonStatus[];
+  importing: ExportView[];
   alerts: AlertView[];
   syncthing: SyncthingCard;
 }

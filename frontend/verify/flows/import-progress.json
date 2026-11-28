@@ -1,0 +1,20 @@
+{
+  "name": "import-progress",
+  "page": "imports",
+  "steps": [
+    { "expect_text": { "selector": "main", "text": "Finishing: Sending to Immich" } },
+    { "expect_text": { "selector": "main", "text": "1,200 of 4,000" } },
+    { "wait_for": "[role=progressbar][aria-valuenow='30'] >> visible=true" },
+    { "screenshot": "imports" },
+    { "goto": "/exports" },
+    { "expect_text": { "selector": "section[aria-label='Current export parts for avery.photos@example.com']", "text": "Importing part 3" } },
+    { "expect_text": { "selector": "section[aria-label='Current export parts for avery.photos@example.com']", "text": "812 of 1,488 items, 3 of 8 parts" } },
+    { "expect_text": { "selector": "section[aria-label='Earlier exports for avery.photos@example.com']", "text": "Finishing: Sending to Immich" } },
+    { "scroll_to": "section[aria-label='Current export parts for avery.photos@example.com']" },
+    { "screenshot": "exports" },
+    { "goto": "/" },
+    { "expect_text": { "selector": "section[aria-label='Imports in progress']", "text": "Importing part 3" } },
+    { "expect_text": { "selector": "section[aria-label='Imports in progress']", "text": "1,200 of 4,000" } },
+    { "screenshot": "status" }
+  ]
+}
