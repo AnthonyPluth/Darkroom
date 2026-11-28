@@ -26,7 +26,7 @@ const done: ImportView = {
   parts: [1, 2, 3, 4, 5].map((number) => ({ number, status: number <= 3 ? "done" : "pending" })),
   started: NOW - 3600, finished: NOW - 3500, stage: "done", status: "done", added: 1204, skipped_t1: 300, skipped_t2: 10, skipped_t3: 1, review: 4,
   missing_gps: 37, failed: 0, unmatched_by_person: { "jo-example": 2, "sam-example": 0 }, not_imported: {}, orphan_sidecars: 0, unpaired_media: 0, sidecars_unreadable: 0, sidecars_repaired: 0,
-  error: null,
+  error: null, phase: null, phase_done: null, phase_total: null,
 };
 const failed: ImportView = {
   ...done, id: 2, export_id: 1, export_created_at: null, part_count: null, parts: [], stage: "placed", status: "failed", review: 0,
@@ -74,6 +74,20 @@ describe("import runs", () => {
     expect(row).toHaveTextContent("Failed");
     expect(row).toHaveTextContent("the export could not be unpacked");
     expect(within(row).getAllByText("Not counted yet")).toHaveLength(5);
+  });
+
+  it("shows a running run's phase and count in a bar, and none on a finished or failed run", async () => {
+    const running: ImportView = { ...done, id: 4, export_id: 3, status: "running", stage: "deduped", finished: null, phase: "send_to_immich", phase_done: 1200, phase_total: 4000 };
+    const stale: ImportView = { ...failed, phase: "decide", phase_done: 3, phase_total: 9 };
+    show({ "GET /api/imports": { imports: [running, done, stale] } });
+    const table = await screen.findByRole("table", { name: "Import runs" });
+    const bars = within(table).getAllByRole("progressbar");
+    expect(bars).toHaveLength(1);
+    expect(bars[0]).toHaveAttribute("aria-valuenow", "30");
+    expect(bars[0]).toHaveAccessibleName(/progress$/);
+    expect(within(table).getByText("Finishing: Sending to Immich")).toBeInTheDocument();
+    expect(within(table).getByText("1,200 of 4,000")).toBeInTheDocument();
+    expect(screen.getAllByRole("progressbar", { hidden: true })).toHaveLength(2);
   });
 
   it("shows phone cards with a link to the review queue", async () => {

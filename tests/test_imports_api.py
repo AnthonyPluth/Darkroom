@@ -58,6 +58,20 @@ class ImportsApiTests(unittest.TestCase):
         self.assertEqual((listed["not_imported"], listed["orphan_sidecars"], listed["unpaired_media"]), ({}, 0, 0))
         self.assertEqual(self.call("GET", f"/api/imports/{listed['id']}"), (200, {"run": listed}))
 
+    def test_a_run_reports_its_phase_and_count_and_a_finished_run_has_none(self):
+        self.call("POST", f"/api/exports/{self.export_id}/import")
+        opened = self.world.reopen()
+        row = ImportRun(export_id=self.export_id, started=NOW, phase="decide", phase_done=3, phase_total=9)
+        opened.add(row)
+        opened.commit()
+        listed = self.call("GET", f"/api/imports/{row.id}")[1]["run"]
+        self.assertEqual((listed["status"], listed["phase"], listed["phase_done"], listed["phase_total"]), ("running", "decide", 3, 9))
+        row.phase = row.phase_done = row.phase_total = None
+        row.status = "done"
+        opened.commit()
+        listed = self.call("GET", f"/api/imports/{row.id}")[1]["run"]
+        self.assertEqual((listed["phase"], listed["phase_done"], listed["phase_total"]), (None, None, None))
+
     def test_an_imported_export_cannot_be_requested_again(self):
         self.call("POST", f"/api/exports/{self.export_id}/import")
         self.import_now()

@@ -12,7 +12,7 @@ from darkroom.dates import utc_now
 from darkroom.domain import browser_jobs, downloads, exports
 from darkroom.domain.ingest import part_reader
 from darkroom.storage import db
-from darkroom.storage.models import BrowserJob, Event, Export, ExportPart, GoogleAccount, TakeoutEntry
+from darkroom.storage.models import BrowserJob, Event, Export, ExportPart, GoogleAccount, ImportRun, TakeoutEntry
 from tests.api_world import ApiCase
 from tests.privacy import no_leaks
 from tests.shared import worker_fetch
@@ -333,7 +333,8 @@ class ExportsApiIngestFieldTests(ApiCase):
     extra_env = {"browser_token": TOKEN}
     PART_DEFAULTS = {"ingest_state": "not_queued", "entries": 0, "entries_done": 0, "held": 0, "held_waiting_sidecar": 0, "held_waiting_export": 0,
                      "failed_items": 0, "kept_reason": None, "import_failure": None, "freed": False, "bytes_freed": 0}
-    EXPORT_DEFAULTS = {"parts_ingested": 0, "held_waiting_sidecar": 0, "held_waiting_export": 0, "bytes_freed": 0, "import_retry_allowed": False, "failed_items": 0, "item_retry_allowed": False}
+    EXPORT_DEFAULTS = {"parts_ingested": 0, "held_waiting_sidecar": 0, "held_waiting_export": 0, "bytes_freed": 0, "import_retry_allowed": False, "failed_items": 0, "item_retry_allowed": False,
+                       "finishing": None}
 
     def setUp(self):
         super().setUp()
@@ -375,6 +376,27 @@ class ExportsApiIngestFieldTests(ApiCase):
         self.assertEqual([(part["number"], part["filename"], part["bytes"], part["progress"], part["status"]) for part in export["parts"]],
                          [(1, "part-1.zip", 100, 100, "done"), (2, "part-2.zip", 100, 100, "done")])
 
+    def test_a_part_reads_back_the_entries_it_has_done_of_its_entries_while_it_is_ingested(self):
+        export_id = self.add_export("g-ing", [{"ingest_state": "ingested", "entries": 5, "entries_done": 5}, {"ingest_state": "ingesting", "entries": 6, "entries_done": 2}])
+        part = self.listed(export_id)["parts"][1]
+        self.assertEqual((part["ingest_state"], part["entries_done"], part["entries"]), ("ingesting", 2, 6))
+        with db.session(self.engine, writing=True) as opened:
+            opened.execute(update(ExportPart).where(ExportPart.export_id == export_id, ExportPart.number == 2).values(entries_done=4))
+        self.assertEqual(self.listed(export_id)["parts"][1]["entries_done"], 4)
+
+    def test_a_finishing_export_reports_its_phase_and_count_only_while_its_run_is_running(self):
+        export_id = self.add_export("g-fin", [{"ingest_state": "ingested", "entries": 5, "entries_done": 5}])
+        self.assertIsNone(self.listed(export_id)["finishing"])
+        with db.session(self.engine) as opened:
+            opened.add(ImportRun(export_id=export_id, started=self.now, phase="decide", phase_done=3, phase_total=9))
+        self.assertEqual(self.listed(export_id)["finishing"], {"phase": "decide", "done": 3, "total": 9})
+        with db.session(self.engine, writing=True) as opened:
+            opened.execute(update(ImportRun).where(ImportRun.export_id == export_id).values(phase="count", phase_done=None, phase_total=None))
+        self.assertEqual(self.listed(export_id)["finishing"], {"phase": "count", "done": None, "total": None})
+        with db.session(self.engine, writing=True) as opened:
+            opened.execute(update(ImportRun).where(ImportRun.export_id == export_id).values(status="failed"))
+        self.assertIsNone(self.listed(export_id)["finishing"])
+
     def test_a_part_by_part_export_reports_each_part_and_the_held_split_from_the_ledger(self):
         export_id = self.add_export("g-new", [
             {"ingest_state": "ingested", "entries": 5, "entries_done": 5, "held": 3},
@@ -388,7 +410,7 @@ class ExportsApiIngestFieldTests(ApiCase):
         self.entries(other, 1, waiting_sidecar=7)
         export = self.listed(export_id)
         self.assertEqual({key: export[key] for key in self.EXPORT_DEFAULTS}, {"parts_ingested": 2, "held_waiting_sidecar": 2, "held_waiting_export": 2, "bytes_freed": 0,
-                                                                                 "import_retry_allowed": False, "failed_items": 2, "item_retry_allowed": False})
+                                                                                 "import_retry_allowed": False, "failed_items": 2, "item_retry_allowed": False, "finishing": None})
         self.assertEqual([(part["ingest_state"], part["entries"], part["entries_done"], part["held"], part["held_waiting_sidecar"], part["held_waiting_export"],
                            part["failed_items"], part["kept_reason"]) for part in export["parts"]], [
             ("ingested", 5, 5, 3, 2, 1, 0, None),

@@ -5,9 +5,11 @@
   import { ago, buildName, count, nowSeconds, onDay, when } from "$lib/format";
   import { Loader } from "$lib/loader.svelte";
   import { followLink } from "$lib/nav.svelte";
+  import { exportProgress } from "$lib/progress";
   import { alertChip, NOT_CHECKED, needsAttention, needsSentence, pixelSyncthing, sessionChip, syncthingCard } from "$lib/view";
   import Chip from "../components/Chip.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
+  import ProgressBar from "../components/ProgressBar.svelte";
 
   const loader = new Loader(async () => {
     const [status, events] = await Promise.all([
@@ -18,9 +20,13 @@
   });
   const version = new Loader(() => apiCall<"GET /api/version">("/api/version", { failed: "Couldn't load the version" }));
 
+  const REFRESH_MS = 10_000;
+
   onMount(() => {
     void loader.load();
     void version.load();
+    const timer = setInterval(() => void loader.poll(), REFRESH_MS);
+    return () => clearInterval(timer);
   });
 </script>
 
@@ -60,6 +66,20 @@
               <a class="btn btn-primary" href="/browser" onclick={(e) => followLink(e, "/browser")}>Open remote browser</a>
             {/if}
           </div>
+        {/each}
+      </section>
+    {/if}
+
+    {#if data.status.importing.length > 0}
+      <section class="flex flex-col gap-2.5" aria-label="Imports in progress">
+        <h2 class="label">Importing now</h2>
+        {#each data.status.importing as item (item.id)}
+          {@const progress = exportProgress(item)}
+          <article class="card" aria-label="Export of {onDay(item.created_at ?? 0)}">
+            <h3 class="text-md font-semibold">Export of {onDay(item.created_at ?? 0)}</h3>
+            {#if progress}<ProgressBar {progress} name="Import progress of the export of {onDay(item.created_at ?? 0)}" />{/if}
+            <a class="font-semibold underline" href="/exports" onclick={(e) => followLink(e, "/exports")}>Open Exports</a>
+          </article>
         {/each}
       </section>
     {/if}

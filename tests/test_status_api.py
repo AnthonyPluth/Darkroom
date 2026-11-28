@@ -11,7 +11,7 @@ from darkroom.domain import alerts, browser_jobs, demo, events, pixel_check, sha
 from darkroom.providers import syncthing
 from darkroom.server import auth
 from darkroom.storage import db
-from darkroom.storage.models import Export, ImportRun, IndexSkip, MediaItem, Pixel, PixelTransport
+from darkroom.storage.models import Export, ExportPart, ImportRun, IndexSkip, MediaItem, Pixel, PixelTransport
 from tests.privacy import no_leaks
 from darkroom.storage.paths import Photos
 from tests.api_world import ApiCase
@@ -24,7 +24,7 @@ def made_up_device(index: int) -> str:
 
 class StatusApiTests(ApiCase):
     def test_with_no_data_it_is_empty_and_the_worker_has_not_been_seen(self):
-        self.assertEqual(self.call("GET", "/api/status"), (200, {"worker_last_seen": None, "people": [], "alerts": [], "syncthing": {"state": "starting", "reason": None, "since": None, "pixels": []}}))
+        self.assertEqual(self.call("GET", "/api/status"), (200, {"worker_last_seen": None, "people": [], "importing": [], "alerts": [], "syncthing": {"state": "starting", "reason": None, "since": None, "pixels": []}}))
         self.assertEqual(self.call("GET", "/api/events"), (200, {"events": []}))
 
     def test_a_person_with_nothing_yet_has_zeros_and_nulls(self):
@@ -93,6 +93,24 @@ class StatusApiTests(ApiCase):
                 opened.add(ImportRun(export_id=export.id, started=1.0, finished=finished))
         people = {p["slug"]: p["last_import"] for p in self.call("GET", "/api/status")[1]["people"]}
         self.assertEqual(people, {"jo": 300.0, "sam": 900.0})
+
+    def test_an_export_being_ingested_or_finished_is_listed_with_its_progress_and_one_that_is_not_is_not(self):
+        account = self.account(self.person("Jo")["id"])
+        with db.session(self.engine) as opened:
+            made = {}
+            for key, status, state in (("ingesting", "downloading", "ingesting"), ("finishing", "importing", "ingested"), ("idle", "downloading", "queued"), ("done", "imported", "ingested")):
+                export = Export(account_id=account["id"], kind="manual", status=status, part_count=1, created_at=1.0)
+                opened.add(export)
+                opened.flush()
+                opened.add(ExportPart(export_id=export.id, number=1, filename="part-1.zip", bytes=1, status="done", ingest_state=state, entries=10, entries_done=4))
+                made[key] = export.id
+            opened.add(ImportRun(export_id=made["finishing"], started=1.0, phase="send_to_immich", phase_done=2, phase_total=8))
+            opened.add(ImportRun(export_id=made["done"], started=1.0, status="done", phase=None))
+        listed = self.call("GET", "/api/status")[1]["importing"]
+        self.assertEqual([item["id"] for item in listed], [made["ingesting"], made["finishing"]])
+        self.assertIsNone(listed[0]["finishing"])
+        self.assertEqual((listed[0]["parts"][0]["entries_done"], listed[0]["parts"][0]["entries"]), (4, 10))
+        self.assertEqual(listed[1]["finishing"], {"phase": "send_to_immich", "done": 2, "total": 8})
 
     def test_the_worker_last_seen_is_reported(self):
         with db.session(self.engine) as opened:

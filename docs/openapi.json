@@ -1135,6 +1135,16 @@
           "failed_items": {
             "type": "integer"
           },
+          "finishing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FinishingView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "held_waiting_export": {
             "type": "integer"
           },
@@ -1215,6 +1225,7 @@
           "created_at",
           "expires_at",
           "failed_items",
+          "finishing",
           "held_waiting_export",
           "held_waiting_sidecar",
           "id",
@@ -1272,6 +1283,40 @@
         },
         "required": [
           "message"
+        ],
+        "type": "object"
+      },
+      "FinishingView": {
+        "additionalProperties": false,
+        "properties": {
+          "done": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "phase": {
+            "type": "string"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "done",
+          "phase",
+          "total"
         ],
         "type": "object"
       },
@@ -1868,6 +1913,36 @@
             },
             "type": "array"
           },
+          "phase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "phase_done": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "phase_total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "review": {
             "type": "integer"
           },
@@ -1948,6 +2023,9 @@
           "orphan_sidecars",
           "part_count",
           "parts",
+          "phase",
+          "phase_done",
+          "phase_total",
           "review",
           "sidecars_repaired",
           "sidecars_unreadable",
@@ -3573,6 +3651,12 @@
             },
             "type": "array"
           },
+          "importing": {
+            "items": {
+              "$ref": "#/components/schemas/ExportView"
+            },
+            "type": "array"
+          },
           "people": {
             "items": {
               "$ref": "#/components/schemas/PersonStatus"
@@ -3595,6 +3679,7 @@
         },
         "required": [
           "alerts",
+          "importing",
           "people",
           "syncthing",
           "worker_last_seen"

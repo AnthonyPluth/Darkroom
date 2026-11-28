@@ -7,8 +7,10 @@
   import { Loader } from "$lib/loader.svelte";
   import { followLink } from "$lib/nav.svelte";
   import { accountExports, checkNowSentence, currentExport, earlierExports, exportChip, failedCaptures, failedDownloadSentence, freedTotal, heldTotal, importedPerPart, importedTotal, keptSentence, partImportState, retryDownloadSentence, retryImportNote, retryImportSentence, retryItemsNote, JOB_NAMES, jobSentence, lastExportSentence, latestJob, maybeCreated, maybeRenewed, openJob, renewNow, scheduleLive, partChip, partsLabel, reviewCount, sessionChip } from "$lib/view";
+  import { exportProgress } from "$lib/progress";
   import Chip from "../components/Chip.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
+  import ProgressBar from "../components/ProgressBar.svelte";
   import Table from "../components/Table.svelte";
 
   const REFRESH_MS = 10_000;
@@ -229,11 +231,15 @@
         {@const freed = freedTotal(current)}
         {@const kept = perPart ? current.parts.map(keptSentence).filter((sentence) => sentence !== null) : []}
         {@const importNote = retryImportNote(current)}
+        {@const progress = exportProgress(current)}
         <section class="card" aria-label="Current export parts for {account.email}">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <h2 class="text-md font-semibold">Export started {onDay(current.created_at ?? 0)}{current.part_count === null ? "" : `, ${partsLabel(current.part_count)}`}</h2>
             <Chip tone={chip.tone} label={chip.label} />
           </div>
+          {#if progress}
+            <ProgressBar {progress} name="Import progress of the export started {onDay(current.created_at ?? 0)}" />
+          {/if}
           {#if current.parts.length === 0}
             <p class="text-ink-muted">Google is still preparing this export. Darkroom checks again daily and starts downloading when it is ready.</p>
           {:else}
@@ -317,6 +323,7 @@
               {@const retryNote = failedDownloadSentence(item)}
               {@const importNote = retryImportNote(item)}
               {@const itemsNote = retryItemsNote(item)}
+              {@const progress = exportProgress(item)}
               <tr>
                 <td data-label="Exported">{onDay(item.created_at ?? 0)}</td>
                 <td data-label="Parts">{item.part_count ?? "None"}</td>
@@ -340,6 +347,9 @@
                       <span>{review} sent to review</span>
                     {/if}
                   </span>
+                  {#if progress}
+                    <div class="mt-2 w-full md:max-w-sm"><ProgressBar {progress} name="Import progress of the export started {onDay(item.created_at ?? 0)}" /></div>
+                  {/if}
                 </td>
               </tr>
             {/snippet}

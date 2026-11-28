@@ -7,9 +7,11 @@
   import { actGet } from "$lib/act";
   import { followLink } from "$lib/nav.svelte";
   import { camera, counted, partsSentence, personName, RANGES, rangeStart, type RangeKey, runChip, skipped, unmatchedNames, unmatchedTotal, wallClock } from "$lib/review";
+  import { runProgress } from "$lib/progress";
   import { NOT_CHECKED } from "$lib/view";
   import Chip from "../components/Chip.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
+  import ProgressBar from "../components/ProgressBar.svelte";
 
   const NOT_COUNTED = "Not counted yet";
 
@@ -112,12 +114,14 @@
               {@const ready = counted(run)}
               {@const chip = runChip(run)}
               {@const unmatched = unmatchedNames(run, data.people)}
+              {@const progress = runProgress(run)}
               <tr>
                 <td class="border-t border-raised py-3 pr-3 align-middle">
                   <b>{title(run)}</b>
                   {#if chip}<Chip tone={chip.tone} label={chip.label} />{/if}<br />
                   <span class="text-ink-muted">{subtitle(run, data.now)}</span>
                   {#if run.error}<br /><span class="text-danger">{run.error}</span>{/if}
+                  {#if progress}<div class="mt-2 max-w-sm"><ProgressBar {progress} name="{title(run)} progress" /></div>{/if}
                 </td>
                 <td class="border-t border-raised py-3 pr-3 text-right tabular-nums">{@render number(run.added, ready, "")}</td>
                 <td class="border-t border-raised py-3 pr-3 text-right tabular-nums">{@render number(skipped(run), ready, "")}</td>
@@ -140,6 +144,7 @@
             {@const ready = counted(run)}
             {@const chip = runChip(run)}
             {@const unmatched = unmatchedNames(run, data.people)}
+            {@const progress = runProgress(run)}
             <article class="card gap-3" aria-label={title(run)}>
               <div class="flex items-center justify-between gap-2">
                 <b>{title(run)}</b>
@@ -147,6 +152,7 @@
               </div>
               {#if partsSentence(run)}<span class="text-ink-muted">{partsSentence(run)}</span>{/if}
               {#if run.error}<span class="text-danger">{run.error}</span>{/if}
+              {#if progress}<ProgressBar {progress} name="{title(run)} progress" />{/if}
               <div class="grid grid-cols-2 gap-2.5">
                 {#each [["Added", run.added, ""], ["Skipped as duplicates", skipped(run), ""], ["Sent to review", run.review, ""], ["Missing GPS", run.missing_gps, ""], ["Unmatched by person", unmatchedTotal(run), NOT_CHECKED]] as const as [label, value, empty] (label)}
                   <div class="flex flex-col rounded-md bg-canvas px-2.5 py-2">

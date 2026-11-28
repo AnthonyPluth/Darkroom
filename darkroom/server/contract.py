@@ -83,6 +83,7 @@ class PersonStatus(TypedDict):
 class Status(TypedDict):
     worker_last_seen: float | None
     people: list[PersonStatus]
+    importing: list[ExportView]
     alerts: list[AlertView]
     syncthing: SyncthingCard
 
@@ -393,6 +394,12 @@ class ExportPartView(TypedDict):
     status: str
 
 
+class FinishingView(TypedDict):
+    phase: str
+    done: int | None
+    total: int | None
+
+
 class ExportView(TypedDict):
     id: int
     account_id: int
@@ -404,6 +411,7 @@ class ExportView(TypedDict):
     status: str
     stage: str | None
     parts: list[ExportPartDetail]
+    finishing: FinishingView | None
     parts_ingested: int
     held_waiting_sidecar: int
     held_waiting_export: int
@@ -466,6 +474,9 @@ class ImportView(TypedDict):
     orphan_sidecars: int | None
     unpaired_media: int | None
     error: str | None
+    phase: str | None
+    phase_done: int | None
+    phase_total: int | None
 
 
 class Imports(TypedDict):

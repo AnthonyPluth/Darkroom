@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
 from darkroom.domain import alerts, dedupe, events, exports, holds, managed_compound, managed_ingest, same_shot
-from darkroom.domain.ingest import hold_apply, pairing, part_ingest, part_pairing, run, same_shot_apply
+from darkroom.domain.ingest import finish_progress, hold_apply, pairing, part_ingest, part_pairing, run, same_shot_apply
 from darkroom.providers import immich
 from darkroom.storage import db, paths
 from darkroom.storage.models import Alert, DedupeDecision, Export, ExportPart, ImportRun, ManagedImportReceipt, Person, TakeoutEntry, TakeoutSidecar
@@ -198,6 +198,7 @@ class Finish(part_ingest.Ingest):
         self.before = {int(each) for each in json.loads(row.changed_people or "[]")}
         self.texts = self.stored = StoredTexts(opened)
         self.canon: Canon | None = None
+        self.phases = finish_progress.FinishProgress(opened, row, export.id, self.lock)
         stack.callback(self.release_scratch)
 
     def commit(self) -> None:
@@ -244,6 +245,7 @@ class Finish(part_ingest.Ingest):
                     for row in rows:
                         row.outcome, row.done_at, row.metadata_pending = kept[row.id]
                 self.commit()
+                self.phases.step(len(chunk))
         finally:
             self.close_archive()
             self.release_scratch()
@@ -253,6 +255,7 @@ class Finish(part_ingest.Ingest):
         decided = self.entry_ids(TakeoutEntry.decision_id.is_not(None), TakeoutEntry.sha1.is_not(None), TakeoutEntry.captured_utc.is_(None))
         stale = [unit for unit in canon.units if unit.root_id not in waiting and unit.root_id in decided and unit.sidecar_id is not None]
         if stale:
+            self.phases.begin("measure", len(stale))
             self.measure_in_batches(stale, restore=True)
 
     def candidate(self, unit: Unit) -> dedupe.TakeoutCandidate:
@@ -308,10 +311,13 @@ class Finish(part_ingest.Ingest):
         if not held:
             return
         self.canon = None
+        self.phases.begin("measure", len(held))
         self.remeasure(held)
         self.refresh_peers(canon, held)
         self.lock()
+        self.phases.begin("judge")
         judged = self.judge(canon, held)
+        self.phases.begin("decide", len(held))
         for chunk in self.weighed_batches(held):
             rows = {row.id: row for row in self.loaded(chunk)}
             self.stored.load(unit.sidecar_id for unit in chunk if unit.sidecar_id is not None)
@@ -319,15 +325,18 @@ class Finish(part_ingest.Ingest):
                 for unit in chunk:
                     if unit.path in judged and needs_decision(rows[unit.root_id]):
                         self.settle(unit, judged[unit.path])
+                    self.phases.step()
             finally:
                 self.close_archive()
                 self.release_scratch()
 
     def fill_pending(self, canon: Canon) -> None:
         pending = self.entry_ids(TakeoutEntry.metadata_pending.is_(True))
+        self.phases.begin("fill_pending", sum(1 for unit in canon.units if unit.root_id in pending))
         for unit in canon.units:
             if unit.root_id not in pending:
                 continue
+            self.phases.step()
             self.lock()
             root = unit.root
             if not root.metadata_pending:
@@ -347,6 +356,7 @@ class Finish(part_ingest.Ingest):
         held = {source_path: decision_id for decision_id, source_path in self.opened.execute(
             select(DedupeDecision.id, DedupeDecision.source_path).where(DedupeDecision.export_id == self.export.id))}
         renamed = differ = 0
+        self.phases.begin("canonicalise", len(canon.units))
         for chunk in batched(canon.units, ROWS_AT_A_TIME, strict=False):
             rows = {row.id: row for row in self.loaded(chunk)}
             for unit in chunk:
@@ -361,6 +371,7 @@ class Finish(part_ingest.Ingest):
                     renamed += row.source_path != root.name
                 if root.sidecar_entry_id != unit.sidecar_id and not same_json(self.text_of(root.sidecar_entry_id), self.text_of(unit.sidecar_id)):
                     differ += 1
+            self.phases.step(len(chunk))
         self.row.paths_renamed, self.row.sidecars_differ = renamed, differ
         if differ:
             events.record(self.opened, self.now, "export_sidecar_choices_differ", f"export {self.export.id}", f"{differ} items")
@@ -380,17 +391,20 @@ class Finish(part_ingest.Ingest):
                 select(TakeoutEntry.id, TakeoutEntry.part_number).where(TakeoutEntry.id.in_(known)))})
         wanted.sort(key=lambda entry_id: (numbers[entry_id], entry_id))
         states: Counter[str] = Counter()
+        self.phases.begin("sidecars", len(wanted))
         try:
             for ids in batched(wanted, ROWS_AT_A_TIME, strict=False):
                 entries = {entry.id: entry for entry in self.entries_by_id(ids)}
                 for entry_id in ids:
                     states[self.sidecar_state(entries[entry_id])] += 1
+                self.phases.step(len(ids))
         finally:
             self.close_archive()
         return states["unreadable"], states["repaired"]
 
     def leave_out(self, canon: Canon) -> None:
         self.lock()
+        self.phases.begin("leave_out")
         for chunk in batched([unit.root_id for unit in canon.trashed], FETCH_ROWS, strict=False):
             self.opened.execute(update(TakeoutEntry).where(TakeoutEntry.id.in_(chunk), TakeoutEntry.outcome.in_(sorted(UNDECIDED)))
                                 .values(outcome=part_ingest.SKIPPED, done_at=self.now).execution_options(synchronize_session=False))
@@ -432,6 +446,7 @@ class Finish(part_ingest.Ingest):
             managed_ingest.alert(self.opened, self.settings, self.export, 0, max(len(due), 1), self.now, self.tools.notifier)
             raise UploadsPending(str(error)) from None
         by_root = {item.root.id: item for group in due for item in group}
+        self.phases.begin("send_to_immich", len(by_root))
         for chunk in self.in_grouped_batches([[item.root for item in group] for group in due]):
             try:
                 self.release_scratch()
@@ -449,6 +464,7 @@ class Finish(part_ingest.Ingest):
             finally:
                 self.close_archive()
                 self.release_scratch()
+            self.phases.step(sum(len(group) for group in chunk))
         managed_ingest.alert(self.opened, self.settings, self.export, uploads.held, uploads.pending, self.now, self.tools.notifier)
         same_shot.alert(self.opened, self.settings, self.export, self.person, self.now, self.tools.notifier)
         monitoring.log("managed uploads", export=self.export.id, committed=uploads.committed, held=uploads.held, same_shot=uploads.same, pending=uploads.pending)
@@ -541,11 +557,15 @@ def stages(opened: Session, settings: config.Settings, export: Export, now: floa
             if finishing.managed and run.before(export, "counted"):
                 finishing.send_to_immich()
             if run.before(export, "counted"):
+                finishing.phases.begin("count")
                 run.stage_count(opened, settings, export, row, now, tools)
             if run.before(export, "rescanned"):
+                finishing.phases.begin("rescan")
                 run.stage_rescan(opened, settings, export, row, now, tools)
             if run.before(export, "reported"):
+                finishing.phases.begin("report")
                 run.stage_report(opened, settings, export, row, now, tools)
+            finishing.phases.clear()
     except run.ReportPending:
         monitoring.log("finish left to resume", export=export_id, stage="reported")
         found = opened.get(ImportRun, run_id)

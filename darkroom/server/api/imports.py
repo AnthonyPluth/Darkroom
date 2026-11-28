@@ -48,6 +48,7 @@ def view(opened: Session, row: ImportRun) -> dict[str, object]:
         "unmatched_by_person": counts(row.unmatched_by_person), "not_imported": None if row.not_imported is None else run.not_imported_of(row), "orphan_sidecars": row.orphan_sidecars,
         "unpaired_media": row.unpaired_media,
         "sidecars_unreadable": row.sidecars_unreadable, "sidecars_repaired": row.sidecars_repaired, "error": row.error,
+        "phase": row.phase, "phase_done": row.phase_done, "phase_total": row.phase_total,
     }
 
 
