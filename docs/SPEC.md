@@ -352,7 +352,7 @@ Same stack and repo conventions as Waypoint and Runway (AnthonyPluth/Waypoint, A
 
 - Chromium starts only for a job and exits afterwards, so the browser container sits idle almost all the time.
 - Internal-only Traefik route, reached remotely over Tailscale. The noVNC view sits behind the same sign-in.
-- Immich keys: an admin key for library rescans, and a per-person key for reads, including the reconcile job's reads of originals, which can be several GB for a video.
+- Immich keys: an admin key for library rescans, and a per-person key for reads (a non-admin user's key with the approved grants, or an administrator user's own key with any grants: #620), including the reconcile job's reads of originals, which can be several GB for a video.
 - The iPhones talk to Immich, not to Darkroom, so Darkroom's own route carries no upload traffic.
 
 ## Risks and mitigations

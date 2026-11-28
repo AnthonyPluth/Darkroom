@@ -250,9 +250,6 @@ class ManagedAccessTests(unittest.TestCase):
                 reader.upload(upload_body(), lambda: None)
             with self.subTest(permissions=permissions), self.assertRaisesRegex(immich.ImmichFailed, "only a managed import"):
                 reader.bulk_check(SHA1)
-        self.fake.state.permissions, self.fake.state.admins = tuple(IMPORT_GRANTS), ("jo",)
-        with self.assertRaisesRegex(immich.ImmichFailed, "administrator"):
-            reader.get_asset(ASSET)
         self.assertEqual({method for method, _ in self.fake.requests()}, {"GET"})
 
     def check_grants(self, reader, accepted, refused, message):
@@ -267,19 +264,52 @@ class ManagedAccessTests(unittest.TestCase):
                 list(reader.original_chunks(ASSET, SHA1))
             self.assertNotIn(("GET", f"/api/assets/{ASSET}"), self.fake.requests())
 
-    def test_an_admin_user_is_refused_on_both_paths_even_with_exact_grants(self):
-        self.fake.state.version = "v3.4.1"
+    def test_an_admin_user_is_accepted_on_both_paths_with_any_grants(self):
+        self.fake.state.admins = ("jo",)
+        every_grant = tuple(READ_GRANTS | IMPORT_GRANTS | set(EXTRA_GRANTS) | {"all"})
         for access in ("read", "import"):
             reader = self.importer() if access == "import" else self.reader
-            if access == "read":
-                self.fake.state.permissions = tuple(READ_GRANTS)
-            self.fake.state.admins = ("jo",)
+            for permissions in (tuple(READ_GRANTS), tuple(IMPORT_GRANTS), ("asset.read",), (), every_grant, ("all",)):
+                self.fake.state.permissions = permissions
+                self.fake.state.requests.clear()
+                with self.subTest(access=access, permissions=permissions):
+                    self.assertEqual(reader.get_asset(ASSET).id, ASSET)
+                    self.assertNotIn(("GET", "/api/api-keys/me"), self.fake.requests())
+                    self.assertEqual({method for method, _ in self.fake.requests()}, {"GET"})
+
+    def test_an_admin_user_is_accepted_for_read_or_import_with_narrow_grants_and_all_and_still_refused_for_owner_and_version(self):
+        self.fake.state.admins = ("jo",)
+        reader = immich.ManagedReader(self.client, PERSON_KEY, OWNER, access="read_or_import")
+        for permissions in (tuple(READ_GRANTS), tuple(IMPORT_GRANTS), ("all",)):
+            self.fake.state.permissions = permissions
             self.fake.state.requests.clear()
-            with self.subTest(access=access), self.assertRaisesRegex(immich.ImmichFailed, "administrator"):
-                reader.get_asset(ASSET)
-            self.assertEqual(self.fake.requests(), [("GET", "/api/users/me")])
-            self.fake.state.admins = ()
-            self.assertEqual(reader.get_asset(ASSET).id, ASSET)
+            with self.subTest(permissions=permissions):
+                self.assertEqual(reader.get_asset(ASSET).id, ASSET)
+                self.assertNotIn(("GET", "/api/api-keys/me"), self.fake.requests())
+        stranger = immich.ManagedReader(self.client, PERSON_KEY, OTHER, access="read_or_import")
+        with self.assertRaisesRegex(immich.ImmichFailed, "expected person"):
+            stranger.get_asset(ASSET)
+        self.fake.state.version = "v3.3.7"
+        with self.assertRaisesRegex(immich.ImmichFailed, "not supported"):
+            reader.get_asset(ASSET)
+
+    def test_an_admin_key_of_another_user_or_an_unsupported_version_is_still_refused(self):
+        self.fake.state.admins = ("jo",)
+        self.fake.state.permissions = ("all",)
+        stranger = immich.ManagedReader(self.client, self.reader.key, OTHER, "read")
+        with self.assertRaisesRegex(immich.ImmichFailed, "expected person"):
+            stranger.get_asset(ASSET)
+        self.fake.state.version = "v3.3.7"
+        self.fake.state.requests.clear()
+        with self.assertRaisesRegex(immich.ImmichFailed, "not supported"):
+            self.reader.get_asset(ASSET)
+        self.assertNotIn(("GET", f"/api/assets/{ASSET}"), self.fake.requests())
+
+    def test_a_non_admin_key_with_wrong_grants_is_still_refused_when_the_flag_is_false(self):
+        self.fake.state.admins = ()
+        self.fake.state.permissions = ("all",)
+        with self.assertRaisesRegex(immich.ImmichFailed, "approved"):
+            self.reader.get_asset(ASSET)
 
     def test_a_missing_or_non_boolean_admin_flag_is_refused(self):
         real = self.client.call
@@ -287,7 +317,7 @@ class ManagedAccessTests(unittest.TestCase):
             reader = self.importer() if access == "import" else self.reader
             if access == "read":
                 self.fake.state.permissions = tuple(READ_GRANTS)
-            for flag in ("missing", None, 0, "false", True, 1):
+            for flag in ("missing", None, 0, "false", "true", 1):
                 answer = {"id": OWNER} if flag == "missing" else {"id": OWNER, "isAdmin": flag}
                 def replied(method, path, answer=answer, **kwargs):
                     return answer if path == "/api/users/me" else real(method, path, **kwargs)

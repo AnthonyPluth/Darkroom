@@ -22,7 +22,7 @@ Source inspection is pinned to Immich v3.3.6, and repeated for v3.4.1 with every
 - [`ServerService.getAboutInfo`](https://github.com/immich-app/immich/blob/v3.3.6/server/src/services/server.service.ts) returns a version prefixed with `v`; unsupported versions require explicit compatibility review.
 - [`AssetMediaController`](https://github.com/immich-app/immich/blob/v3.3.6/server/src/controllers/asset-media.controller.ts) declares the original-download permission and query; downloaded bytes must still pass the checksum check.
 
-Generated fake-server tests cover successful reads, per-operation revalidation, no administrative fallback or admin user, revoked/reassigned keys, the exact grant tables for both accesses, excessive or malformed grants, the accepted and refused version tables, invalid IDs, rejected operations before dispatch, invalid custody, original checksum failures and credential canaries. Existing Immich tests cover the legacy workflow.
+Generated fake-server tests cover successful reads, per-operation revalidation, no administrative fallback, an administrator user's key accepted with any grants (#620), revoked/reassigned keys, the exact grant tables for both accesses, excessive or malformed grants, the accepted and refused version tables, invalid IDs, rejected operations before dispatch, invalid custody, original checksum failures and credential canaries. Existing Immich tests cover the legacy workflow.
 
 No disposable Immich endpoint or credentials are configured here. These are source and fake-server results. [#266](https://github.com/AnthonyPluth/Darkroom/issues/266) remains the live validation gate.
 

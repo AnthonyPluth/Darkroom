@@ -67,7 +67,7 @@ class TakenNearTests(unittest.TestCase):
             with self.subTest(access=access):
                 self.assertEqual(len(self.reader(access).taken_near(INSTANT, 1.0).found), 1)
         refusals = (("read", IMPORT_GRANTS, {}), ("import", READ_GRANTS, {}), ("read", (*READ_GRANTS, "asset.delete"), {}),
-                    ("read_or_import", ("all",), {}), ("read", READ_GRANTS, {"version": "v3.4.2"}), ("read", READ_GRANTS, {"admins": ("jo",)}))
+                    ("read_or_import", ("all",), {}), ("read", READ_GRANTS, {"version": "v3.4.2"}))
         for access, grants, state in refusals:
             reader = immich.ManagedReader(self.client, PERSON_KEY, OWNER, access=access)
             self.fake.state.permissions, self.fake.state.version, self.fake.state.admins = grants, state.get("version", "v3.4.1"), state.get("admins", ())
@@ -75,7 +75,12 @@ class TakenNearTests(unittest.TestCase):
             with self.subTest(access=access, grants=grants, state=state), self.assertRaises(immich.ImmichFailed):
                 reader.taken_near(INSTANT, 1.0)
             self.assertNotIn(SEARCH, self.fake.requests())
-        self.fake.state.admins, self.fake.state.version = (), "v3.4.1"
+        self.fake.state.admins, self.fake.state.version = ("jo",), "v3.4.1"
+        self.fake.state.permissions = ("all",)
+        self.fake.state.requests.clear()
+        self.assertEqual(len(immich.ManagedReader(self.client, PERSON_KEY, OWNER).taken_near(INSTANT, 1.0).found), 1)
+        self.assertNotIn(("GET", "/api/api-keys/me"), self.fake.requests())
+        self.fake.state.admins, self.fake.state.permissions = (), READ_GRANTS
         self.fake.state.requests.clear()
         with self.assertRaisesRegex(immich.ImmichFailed, "expected person"):
             immich.ManagedReader(self.client, PERSON_KEY, OTHER).taken_near(INSTANT, 1.0)

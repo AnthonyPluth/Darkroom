@@ -97,6 +97,17 @@ class OnTests(CommandCase):
         self.assertIn("Immich-managed imports on", out)
         self.assertEqual(self.events(), [("managed_imports_set", "pausing"), ("managed_imports_on", "on")])
 
+    def test_on_is_accepted_for_an_administrators_key_with_any_grants(self):
+        self.keyed()
+        self.fake.state.admins = ("jo-managed",)
+        for permissions in (GRANTS, ("all",), (*GRANTS, "asset.delete")):
+            self.fake.state.permissions = permissions
+            with self.subTest(permissions=permissions):
+                code, out, err = self.call("on", "--person", "jo")
+                self.assertEqual((code, err, self.now()), (0, "", "on"))
+                self.assertIn("Immich-managed imports on", out)
+                self.call("off", "--person", "jo")
+
     def test_on_stays_pausing_and_says_why_while_an_old_way_export_runs(self):
         self.keyed()
         self.export("downloading")

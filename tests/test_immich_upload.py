@@ -261,11 +261,15 @@ class ManagedUploadTests(unittest.TestCase):
         for reader in (immich.ManagedReader(self.client, PERSON_KEY, OWNER), immich.ManagedReader(self.client, OTHER_KEY, OTHER, access="import")):
             self.assertEqual(self.upload(receipt, reader=reader).outcome, "pending")
         self.assertEqual(self.fake.requests(), [])
-        for change in ("admin", "grants"):
-            self.fake.state.admins, self.fake.state.permissions = (("jo",), GRANTS) if change == "admin" else ((), (*GRANTS, "asset.delete"))
-            with self.subTest(change):
-                self.assertEqual(self.upload(receipt).outcome, "pending")
+        self.fake.state.permissions = (*GRANTS, "asset.delete")
+        self.assertEqual(self.upload(receipt).outcome, "pending")
         self.assertEqual((self.row(receipt)[0], self.sent(), self.fake.state.assets), ("prepared", 0, []))
+
+    def test_an_administrators_key_uploads_whatever_its_grants(self):
+        receipt = self.receipt()
+        self.fake.state.admins, self.fake.state.permissions = ("jo",), ("asset.upload", "asset.read")
+        self.assertEqual(self.upload(receipt).outcome, "verified")
+        self.assertEqual(self.row(receipt)[0], "bytes_verified")
 
     def test_a_body_that_is_not_the_receipts_source_is_never_sent(self):
         receipt = self.receipt()

@@ -683,12 +683,15 @@ class ManagedReader:
         identity = self.client.call("GET", "/api/users/me", key=self.key)
         if not isinstance(identity, dict) or identity.get("id") != self.owner_id:
             raise ImmichFailed("the Immich key does not belong to the expected person")
-        if identity.get("isAdmin") is not False:
-            raise ImmichFailed("managed Immich access refuses an administrator's key")
+        is_admin = identity.get("isAdmin")
+        if not isinstance(is_admin, bool):
+            raise ImmichFailed("Immich did not say whether the key's user is an administrator")
         about = self.client.call("GET", "/api/server/about", key=self.key)
         version = about.get("version") if isinstance(about, dict) else None
         if not isinstance(version, str) or version not in MANAGED_VERSIONS:
             raise ImmichFailed("this Immich version is not supported for managed access")
+        if is_admin:
+            return
         found = self.client.call("GET", "/api/api-keys/me", key=self.key)
         permissions = found.get("permissions") if isinstance(found, dict) else None
         accepted, refusal = MANAGED_GRANTS[self.access]
