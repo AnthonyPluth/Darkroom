@@ -509,3 +509,30 @@ class CustodyAllTests(RecoveryWorld):
         self.stored(1)
         self.assertNotIn(asset_id(1), repr(self.reader().custody_all([asset_id(1), asset_id(2)])))
 
+
+class AdministratorKeyTests(RecoveryWorld):
+    def test_an_administrators_key_lists_only_what_immich_confirms_and_reads_no_grants(self):
+        self.fake.state.admins = ("jo", "sam")
+        self.fake.state.permissions = ("all",)
+        self.stored(1, trashed=True)
+        self.stored(2, offline=True)
+        self.stored(3, library_id=EXTERNAL_LIBRARY)
+        self.stored(4, owner=SAM)
+        self.stored(5)
+        self.stored(6)
+        for number in (1, 2, 3, 4, 5):
+            self.receipt(number)
+        self.receipt(6, sha1="b" * 40)
+        begun = self.begin()
+        self.assertEqual((begun.state, begun.listed, begun.confirmed), ("open", 6, 1))
+        self.assertEqual([asset for _, asset, *_ in self.manifest()], [asset_id(5)])
+        self.assertNotIn(("GET", "/api/api-keys/me"), self.fake.requests())
+
+    def test_an_administrators_key_of_another_user_or_an_unsupported_version_records_a_failed_point(self):
+        self.fake.state.admins = ("jo", "sam")
+        self.fake.state.permissions = ("all",)
+        self.stored(1)
+        self.receipt(1)
+        self.fake.state.version = "v9.9.9"
+        begun = self.begin()
+        self.assertEqual((begun.state, begun.confirmed, self.manifest(begun.point_id)), ("failed", 0, []))

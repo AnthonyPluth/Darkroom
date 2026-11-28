@@ -1,5 +1,7 @@
 # Managed Immich access boundary
 
+> **Relaxed on 2026-11-28 by [#620](https://github.com/AnthonyPluth/Darkroom/issues/620#issuecomment-7241478268).** The owner decided that an administrator's key is accepted with any grants. Where this page says the key's user must report `isAdmin: false`, or that `/api/api-keys/me` is checked on every operation, that now holds only for a non-admin user's key: for an administrator's key `isAdmin` must still be a boolean, the owner and the version are still checked, and the grants are not read, so a later permission change goes unseen. The text and the live-spike evidence below are the record of what was built and run before that decision and are left as they were.
+
 First implementation slice of [#259](https://github.com/AnthonyPluth/Darkroom/issues/259), tracked in [#265](https://github.com/AnthonyPluth/Darkroom/issues/265). This adds a read-only foundation to the Darkroom app. The browser worker is unchanged. No scheduler or import path uses `ManagedReader` yet; there is no managed upload, retention cleanup or migration switch.
 
 ## Enforced now
@@ -22,7 +24,7 @@ Source inspection is pinned to Immich v3.3.6, and repeated for v3.4.1 with every
 - [`ServerService.getAboutInfo`](https://github.com/immich-app/immich/blob/v3.3.6/server/src/services/server.service.ts) returns a version prefixed with `v`; unsupported versions require explicit compatibility review.
 - [`AssetMediaController`](https://github.com/immich-app/immich/blob/v3.3.6/server/src/controllers/asset-media.controller.ts) declares the original-download permission and query; downloaded bytes must still pass the checksum check.
 
-Generated fake-server tests cover successful reads, per-operation revalidation, no administrative fallback or admin user, revoked/reassigned keys, the exact grant tables for both accesses, excessive or malformed grants, the accepted and refused version tables, invalid IDs, rejected operations before dispatch, invalid custody, original checksum failures and credential canaries. Existing Immich tests cover the legacy workflow.
+Generated fake-server tests cover successful reads, per-operation revalidation, no administrative fallback, an administrator user's key accepted with any grants (#620), revoked/reassigned keys, the exact grant tables for both accesses, excessive or malformed grants, the accepted and refused version tables, invalid IDs, rejected operations before dispatch, invalid custody, original checksum failures and credential canaries. Existing Immich tests cover the legacy workflow.
 
 No disposable Immich endpoint or credentials are configured here. These are source and fake-server results. [#266](https://github.com/AnthonyPluth/Darkroom/issues/266) remains the live validation gate.
 

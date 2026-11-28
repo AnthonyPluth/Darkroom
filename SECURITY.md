@@ -4,6 +4,7 @@ Darkroom handles a household's private photos and the keys to the services aroun
 
 ## What must hold
 
+- An Immich key Darkroom holds for a person is checked on every managed-storage operation: its user must be the person's own Immich user and the server version a supported one. A non-admin user's key must have exactly the approved grants; an administrator's key is accepted with any grants (the owner's decision of 2026-11-28 on #620, "Screw that, remove the restriction"), so Immich limits nothing it does and Darkroom's request allowlist, which has no delete, trash, restore or key route, and the per-asset owner check are what limit Darkroom. The configured `IMMICH_ADMIN_KEY` is never accepted as a person's key. Keys stay sealed and never reach a log, reply or error.
 - Originals are never modified, moved or deleted by the service (AGENTS.md, "Darkroom's promises", 1 and 2).
 - Darkroom decides nothing about deleting a photo from an iPhone: promise 3 is retired (#199) and Immich's own app clears backed-up photos. The deletion path, the device sign-in, the push to iPhones and the tables behind them were removed (#201).
 - The browser worker never types a Google password or 2FA code (promise 4). Signing in is done by a person, in the embedded browser view.
