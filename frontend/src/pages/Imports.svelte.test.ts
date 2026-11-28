@@ -11,7 +11,7 @@ const NOW = 100_000_000;
 const YEAR_AGO = NOW - 365 * 86_400;
 
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
   vi.setSystemTime(new Date(NOW * 1000));
   history.replaceState(null, "", "/imports");
   router.sync();
@@ -47,8 +47,8 @@ function show(extra: Record<string, unknown> = {}) {
     ...extra,
   });
   vi.stubGlobal("fetch", server.mock);
-  render(Imports);
-  return server;
+  const view = render(Imports);
+  return Object.assign(server, { unmount: view.unmount });
 }
 
 describe("import runs", () => {
@@ -88,6 +88,26 @@ describe("import runs", () => {
     expect(within(table).getByText("Finishing: Sending to Immich")).toBeInTheDocument();
     expect(within(table).getByText("1,200 of 4,000")).toBeInTheDocument();
     expect(screen.getAllByRole("progressbar", { hidden: true })).toHaveLength(2);
+  });
+
+  it("reloads the runs on a timer, so a bar advances and a finished run loses it, and stops when the page is destroyed", async () => {
+    const running: ImportView = { ...done, id: 4, export_id: 3, status: "running", stage: "deduped", finished: null, phase: "decide", phase_done: 10, phase_total: 100 };
+    let runs = [running];
+    const server = show({ "GET /api/imports": () => ({ imports: runs }) });
+    const table = await screen.findByRole("table", { name: "Import runs" });
+    expect(within(table).getByText("10 of 100")).toBeInTheDocument();
+    runs = [{ ...running, phase_done: 60 }];
+    vi.advanceTimersByTime(10_000);
+    expect(await within(table).findByText("60 of 100")).toBeInTheDocument();
+    expect(screen.getAllByText("60 of 100")).toHaveLength(2);
+    runs = [{ ...running, status: "done", phase: null, phase_done: null, phase_total: null, finished: NOW }];
+    vi.advanceTimersByTime(10_000);
+    await waitFor(() => expect(screen.queryByRole("progressbar", { hidden: true })).not.toBeInTheDocument());
+    const sent = server.sent("GET /api/imports").length;
+    expect(sent).toBe(3);
+    server.unmount();
+    vi.advanceTimersByTime(30_000);
+    expect(server.sent("GET /api/imports")).toHaveLength(sent);
   });
 
   it("shows phone cards with a link to the review queue", async () => {

@@ -14,6 +14,7 @@
   import ProgressBar from "../components/ProgressBar.svelte";
 
   const NOT_COUNTED = "Not counted yet";
+  const REFRESH_MS = 10_000;
 
   let person = $state<number | null>(null);
   let range = $state<RangeKey>("year");
@@ -59,6 +60,8 @@
   onMount(() => {
     void loader.load();
     void loadMissing();
+    const timer = setInterval(() => void loader.poll(), REFRESH_MS);
+    return () => clearInterval(timer);
   });
 
   function choose(next: number | null): void {
