@@ -86,6 +86,16 @@ class TakenNearTests(unittest.TestCase):
             immich.ManagedReader(self.client, PERSON_KEY, OTHER).taken_near(INSTANT, 1.0)
         self.assertNotIn(SEARCH, self.fake.requests())
 
+    def test_an_administrators_key_still_gets_only_this_owners_assets_back(self):
+        self.add(1)
+        self.add(5, 0.0, owner_id=OTHER)
+        self.fake.state.shared.add(asset_id(5))
+        self.fake.state.search_shared = True
+        self.fake.state.admins, self.fake.state.permissions = ("jo",), ("all",)
+        reader = immich.ManagedReader(self.client, PERSON_KEY, OWNER, access="read_or_import")
+        self.assertEqual([n.asset.id for n in reader.taken_near(INSTANT, 1.0).found], [asset_id(1)])
+        self.assertEqual(reader.managed_with_checksum(hashlib.sha1(b"bytes 5", usedforsecurity=False).hexdigest()), [])
+
     def test_only_this_owners_assets_come_back_and_trashed_offline_external_and_hidden_ones_stay(self):
         self.add(1)
         self.add(2, 0.4, trashed=True)

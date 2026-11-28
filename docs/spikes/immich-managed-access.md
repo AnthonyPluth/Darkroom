@@ -1,5 +1,7 @@
 # Managed Immich access boundary
 
+> **Relaxed on 2026-11-28 by [#620](https://github.com/AnthonyPluth/Darkroom/issues/620#issuecomment-7241478268).** The owner decided that an administrator's key is accepted with any grants. Where this page says the key's user must report `isAdmin: false`, or that `/api/api-keys/me` is checked on every operation, that now holds only for a non-admin user's key: for an administrator's key `isAdmin` must still be a boolean, the owner and the version are still checked, and the grants are not read, so a later permission change goes unseen. The text and the live-spike evidence below are the record of what was built and run before that decision and are left as they were.
+
 First implementation slice of [#259](https://github.com/AnthonyPluth/Darkroom/issues/259), tracked in [#265](https://github.com/AnthonyPluth/Darkroom/issues/265). This adds a read-only foundation to the Darkroom app. The browser worker is unchanged. No scheduler or import path uses `ManagedReader` yet; there is no managed upload, retention cleanup or migration switch.
 
 ## Enforced now

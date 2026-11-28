@@ -679,6 +679,10 @@ class ManagedReader:
         if not valid:
             raise ImmichFailed("the managed Immich address is not valid")
 
+    def is_administrator(self) -> bool:
+        identity = self.client.call("GET", "/api/users/me", key=self.key)
+        return isinstance(identity, dict) and identity.get("id") == self.owner_id and identity.get("isAdmin") is True
+
     def check_access(self) -> None:
         identity = self.client.call("GET", "/api/users/me", key=self.key)
         if not isinstance(identity, dict) or identity.get("id") != self.owner_id:

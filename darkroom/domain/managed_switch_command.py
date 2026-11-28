@@ -17,6 +17,7 @@ CHANGED: Final = "this person's Immich user or key changed while it was being ch
 SIDE_EFFECT: Final = "New iPhone photos are not copied to originals/immich or queued for the Pixels until the switch is on."
 STOPPED_NOTE: Final = ("Stopped, not off: something already went to Immich, so new Takeout exports wait, old-folder writers stay refused and nothing is taken out of Immich. "
                        "Ask for on to resume.")
+ADMIN_KEY: Final = "This Immich key belongs to an administrator, so its permissions are not checked (the owner's decision on #620): if it lacks one Darkroom needs, uploads will fail later instead of being refused now."
 GIVEN_UP: Final = "Failed or expired exports started the old way will not be retried after the switch: {ids}"
 PAUSED: Final[dict[managed_switch.State, str]] = {
     "off": "No old-folder writer is paused.",
@@ -42,6 +43,15 @@ def live_check(settings: config.Settings, person: Person, client: immich.Client 
     except (immich_reconcile.NotReady, immich.ImmichFailed) as error:
         return LIVE_REFUSED.format(reason=error)
     return None
+
+
+def administrator_note(settings: config.Settings, person: Person, client: immich.Client | None = None) -> tuple[str, ...]:
+    try:
+        key = immich_reconcile.person_key(settings, person)
+        administrator = immich.ManagedReader(client or immich.Client.at(settings), key, person.immich_user_id or "", access="import").is_administrator()
+    except (immich_reconcile.NotReady, immich.ImmichFailed):
+        return ()
+    return (ADMIN_KEY,) if administrator else ()
 
 
 def duration(seconds: float) -> str:
@@ -110,7 +120,8 @@ def turn_on(opened: Session, settings: config.Settings, person: Person, now: flo
     if managed_switch.state_of(person) == "pausing":
         managed_switch.advance(opened, settings, person, now)
         opened.refresh(person)
-    return Result(True, tuple(status_lines(opened, settings, person, now)))
+    note = administrator_note(settings, probe, client) if validated is not None else ()
+    return Result(True, (*status_lines(opened, settings, person, now), *note))
 
 
 def turn_off(opened: Session, settings: config.Settings, person: Person, now: float) -> Result:
