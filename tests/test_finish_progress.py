@@ -84,7 +84,8 @@ class FinishProgressTests(unittest.TestCase):
             real(progress)
             written.append((progress.row.phase, progress.row.phase_done, progress.row.phase_total))
 
-        with mock.patch.object(finish_progress, "SECONDS_BETWEEN_WRITES", 0.0), mock.patch.object(finish_progress.FinishProgress, "write", spy):
+        names = ("IMG_1001.JPG", "IMG_2002.JPG", "IMG_2003.JPG", "IMG_1004.JPG", "IMG_5001_album.JPG")
+        with no_leaks(self, *names), mock.patch.object(finish_progress, "SECONDS_BETWEEN_WRITES", 0.0), mock.patch.object(finish_progress.FinishProgress, "write", spy):
             world.finish(export)
         order = [finish_progress.PHASES.index(phase) for phase, _, _ in written]
         self.assertEqual(order, sorted(order))
@@ -122,11 +123,6 @@ class FinishProgressTests(unittest.TestCase):
         row = world.opened.execute(select(ImportRun)).scalar_one()
         self.assertEqual((row.status, row.phase), ("failed", "canonicalise"))
         self.assertIsNone(exports.finishing(world.opened, export.id))
-
-    def test_the_progress_lines_name_no_file(self):
-        world, export = self.ready()
-        with no_leaks(self, "IMG_1001.JPG", "IMG_2002.JPG", "IMG_2003.JPG", "IMG_1004.JPG", "IMG_5001_album.JPG"):
-            world.finish(export)
 
 
 if __name__ == "__main__":
