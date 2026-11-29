@@ -181,6 +181,17 @@ The owner accepted the proposed defaults of `docs/design/recovery-point-gate.md`
 | The reconcile at `on` | A catalogue-only reconcile runs at `on` and `stopped`, and `request(on)` is refused while `DARKROOM_PIXEL_IMMICH_SOURCE` is off | #542, 2026-11-27 |
 | Failed and expired old-way exports; cleanup and freeing; a stopped person's new export | The switch does not wait for failed or expired exports; cleanup and part freeing stay kept until cutover; a stopped person's fresh export waits with one alert and is never imported the old way | #542, 2026-11-27 |
 
+## The Immich controls on the People page (#630, 2026-11-29)
+
+**Owner decision.** Recorded on [issue #630](https://github.com/AnthonyPluth/Darkroom/issues/630) from the session. Asked for it: "Could we also make managed imports configurable in the Ui and add a backfill button?" Where: "On each person's card on the People page (Recommended)". Controls, all four chosen: "Managed imports: turn on / turn off, with state and refusal reasons", "Backfill: start / stop", "Backfill: skip photos with missing GPS option", "Backfill progress and exceptions summary". Design: "Waive it, the agent chooses (Recommended)".
+
+| Item | Decision | Source |
+| --- | --- | --- |
+| Design sign-off | Promise 6's sign-off is waived for these controls only, as for the retry button (#529) and the progress bar (#621). The agent chose placement, words and states following the existing pages and listed them in the pull request for the owner to change | #630 |
+| What they do | The same domain functions as `run.py managed-imports` and `managed-backfill` (`darkroom/domain/managed_switch_command.py`, `managed_backfill_command.py`); nothing the CLI refuses is possible from the page, and a refusal shows the CLI's fixed text | #630 |
+| Who may use them | Any signed-in member, as for the other person settings (`PATCH /api/people/{id}`) | #630 |
+| Turning off | Where it would make the person `stopped`, the API refuses without `confirmed: true` and the page asks first | #630 |
+
 ## Retrying a per-part export's failed items from the Exports page (#529, 2026-11-27)
 
 | Question | Decision | Where recorded |

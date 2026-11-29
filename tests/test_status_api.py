@@ -11,7 +11,7 @@ from darkroom.domain import alerts, browser_jobs, demo, events, pixel_check, sha
 from darkroom.providers import syncthing
 from darkroom.server import auth
 from darkroom.storage import db
-from darkroom.storage.models import Export, ExportPart, ImportRun, IndexSkip, MediaItem, Pixel, PixelTransport
+from darkroom.storage.models import Export, ExportPart, ImportRun, IndexSkip, MediaItem, Person, Pixel, PixelTransport
 from tests.privacy import no_leaks
 from darkroom.storage.paths import Photos
 from tests.api_world import ApiCase
@@ -318,6 +318,14 @@ class DemoSyncthingRouteTests(ApiCase):
             self.assertEqual(events.recent(opened), [])
 
 
+class DemoImmichRouteTests(ApiCase):
+    def test_a_server_that_is_not_a_demo_answers_404_and_changes_nothing(self):
+        person = self.person("Jo")
+        self.assertEqual(self.call("POST", "/api/demo/immich", {"person": "jo", "state": "on"}), (404, {"error": "not found"}))
+        with db.session(self.engine) as opened:
+            self.assertIsNone(opened.get(Person, person["id"]).managed_imports)
+
+
 class DemoSyncthingSwitchTests(unittest.TestCase):
     def test_a_demo_server_switches_the_state_and_refuses_one_it_does_not_know(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -339,6 +347,28 @@ class DemoSyncthingSwitchTests(unittest.TestCase):
             reply = json.loads(fetch(base, "GET", "/api/status", headers)[2])
             self.assertEqual(reply["syncthing"]["state"], "down")
             self.assertIn("syncthing_down", [alert["kind"] for alert in reply["alerts"]])
+
+    def test_a_demo_server_puts_a_person_in_each_immich_state_and_refuses_what_it_does_not_know(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            engine = db.make_engine(f"sqlite:///{root / 'demo.db'}")
+            self.addCleanup(engine.dispose)
+            db.Base.metadata.create_all(engine)
+            (root / "photos").mkdir()
+            settings = settings_from(DARKROOM_DEMO="1", DARKROOM_PHOTOS_ROOT=str(root / "photos"))
+            with db.session(engine) as opened, mock.patch.object(tls, "urlopen", side_effect=AssertionError):
+                demo.seed(opened, Photos(root / "photos"), settings, date(2026, 6, 15))
+                token = demo.sign_in(opened, settings, utc_now().timestamp())
+            base, _ = start_server(self, settings, engine)
+            headers = {"Cookie": f"{auth.SESSION_COOKIE}={token}", "Content-Type": "application/json"}
+            for body in (b'{}', b'{"person": "blair"}', b'{"person": "blair", "state": "sideways"}'):
+                self.assertEqual(fetch(base, "POST", "/api/demo/immich", headers, body)[0], 400)
+            self.assertEqual(fetch(base, "POST", "/api/demo/immich", headers, b'{"person": "nobody", "state": "on"}')[0], 404)
+            for state in ("on", "stopped", "off", "pausing"):
+                self.assertEqual(fetch(base, "POST", "/api/demo/immich", headers, json.dumps({"person": "blair", "state": state}).encode())[0], 200)
+                with db.session(engine) as opened:
+                    stored = opened.query(Person).filter(Person.slug == "blair").one().managed_imports
+                self.assertEqual(stored, None if state == "off" else state)
 
 
 if __name__ == "__main__":

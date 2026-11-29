@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from darkroom.server import auth, viewer, wizard
-from darkroom.server.api import accounts, browser, browser_internal, demo, exports, holds, imports, people, pixels, review, status
+from darkroom.server.api import accounts, browser, browser_internal, demo, exports, holds, immich_controls, imports, people, pixels, review, status
 from darkroom.server.api import wizard as setup
 from darkroom.server.common import Request, Response
 
@@ -31,10 +31,14 @@ ROUTES: tuple[Route, ...] = (
     Route("GET", "/api/version", status.version, "session"),
     Route("GET", "/api/events", status.recent_events, "session"),
     Route("POST", "/api/demo/syncthing", demo.syncthing_state, "session"),
+    Route("POST", "/api/demo/immich", demo.immich_state, "session"),
     Route("GET", "/api/people", people.list_people, "session"),
     Route("POST", "/api/people", people.create_person, "session"),
     Route("PATCH", "/api/people/{id}", people.update_person, "session"),
     Route("DELETE", "/api/people/{id}", people.delete_person, "session"),
+    Route("GET", "/api/immich/people", immich_controls.list_controls, "session"),
+    Route("POST", "/api/people/{id}/managed-imports", immich_controls.set_managed_imports, "session"),
+    Route("POST", "/api/people/{id}/managed-backfill", immich_controls.set_managed_backfill, "session"),
     Route("GET", "/api/accounts", accounts.list_accounts, "session"),
     Route("POST", "/api/accounts", accounts.create_account, "session"),
     Route("PATCH", "/api/accounts/{id}", accounts.update_account, "session"),

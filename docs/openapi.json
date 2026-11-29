@@ -583,6 +583,27 @@
         ],
         "type": "object"
       },
+      "DemoImmichBody": {
+        "additionalProperties": false,
+        "properties": {
+          "person": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "off",
+              "pausing",
+              "on",
+              "stopped"
+            ]
+          }
+        },
+        "required": [
+          "person",
+          "state"
+        ],
+        "type": "object"
+      },
       "DemoSyncthingBody": {
         "additionalProperties": false,
         "properties": {
@@ -1728,6 +1749,245 @@
         ],
         "type": "object"
       },
+      "ImmichBackfillView": {
+        "additionalProperties": false,
+        "properties": {
+          "already_in_immich": {
+            "type": "integer"
+          },
+          "exceptions": {
+            "items": {
+              "$ref": "#/components/schemas/ImmichException"
+            },
+            "type": "array"
+          },
+          "held": {
+            "items": {
+              "$ref": "#/components/schemas/ImmichHeld"
+            },
+            "type": "array"
+          },
+          "last_run": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "left": {
+            "type": "integer"
+          },
+          "mapped": {
+            "type": "integer"
+          },
+          "on": {
+            "type": "boolean"
+          },
+          "skip_missing_gps": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "already_in_immich",
+          "exceptions",
+          "held",
+          "last_run",
+          "left",
+          "mapped",
+          "on",
+          "skip_missing_gps"
+        ],
+        "type": "object"
+      },
+      "ImmichChanged": {
+        "additionalProperties": false,
+        "properties": {
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "person": {
+            "$ref": "#/components/schemas/ImmichPersonView"
+          }
+        },
+        "required": [
+          "notes",
+          "person"
+        ],
+        "type": "object"
+      },
+      "ImmichControls": {
+        "additionalProperties": false,
+        "properties": {
+          "people": {
+            "items": {
+              "$ref": "#/components/schemas/ImmichPersonView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "people"
+        ],
+        "type": "object"
+      },
+      "ImmichException": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "count",
+          "reason",
+          "text"
+        ],
+        "type": "object"
+      },
+      "ImmichHeld": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "count",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "ImmichPersonView": {
+        "additionalProperties": false,
+        "properties": {
+          "backfill": {
+            "$ref": "#/components/schemas/ImmichBackfillView"
+          },
+          "person_id": {
+            "type": "integer"
+          },
+          "switch": {
+            "$ref": "#/components/schemas/ImmichSwitchView"
+          }
+        },
+        "required": [
+          "backfill",
+          "person_id",
+          "switch"
+        ],
+        "type": "object"
+      },
+      "ImmichSwitchView": {
+        "additionalProperties": false,
+        "properties": {
+          "given_up": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "key_saved": {
+            "type": "boolean"
+          },
+          "side_effect": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "enum": [
+              "off",
+              "pausing",
+              "on",
+              "stopped",
+              "unknown"
+            ]
+          },
+          "stops_when_off": {
+            "type": "boolean"
+          },
+          "waiting": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImmichWaiting"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "given_up",
+          "key_saved",
+          "side_effect",
+          "since",
+          "state",
+          "stops_when_off",
+          "waiting"
+        ],
+        "type": "object"
+      },
+      "ImmichWaiting": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "exports": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "exports",
+          "text"
+        ],
+        "type": "object"
+      },
       "ImportFailure": {
         "additionalProperties": false,
         "properties": {
@@ -2197,6 +2457,36 @@
           "person_id",
           "source",
           "width"
+        ],
+        "type": "object"
+      },
+      "ManagedBackfillBody": {
+        "additionalProperties": false,
+        "properties": {
+          "on": {
+            "type": "boolean"
+          },
+          "skip_missing_gps": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "on"
+        ],
+        "type": "object"
+      },
+      "ManagedImportsBody": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed": {
+            "type": "boolean"
+          },
+          "on": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "on"
         ],
         "type": "object"
       },
@@ -4189,6 +4479,37 @@
         "x-auth": "session"
       }
     },
+    "/api/demo/immich": {
+      "post": {
+        "operationId": "immich_state",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DemoImmichBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
     "/api/demo/syncthing": {
       "post": {
         "operationId": "syncthing_state",
@@ -4407,6 +4728,27 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HoldReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/immich/people": {
+      "get": {
+        "operationId": "list_controls",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImmichControls"
                 }
               }
             },
@@ -4664,6 +5006,68 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PersonReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/people/{id}/managed-backfill": {
+      "post": {
+        "operationId": "set_managed_backfill",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagedBackfillBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImmichChanged"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/people/{id}/managed-imports": {
+      "post": {
+        "operationId": "set_managed_imports",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagedImportsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImmichChanged"
                 }
               }
             },

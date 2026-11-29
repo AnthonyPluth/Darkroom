@@ -96,6 +96,11 @@ class DemoSyncthingBody(TypedDict):
     state: Literal["running", "down", "share_check_failed"]
 
 
+class DemoImmichBody(TypedDict):
+    person: str
+    state: Literal["off", "pausing", "on", "stopped"]
+
+
 class PersonView(TypedDict):
     id: int
     name: str
@@ -130,6 +135,69 @@ class PersonPatchBody(TypedDict):
     immich_user_id: NotRequired[str | None]
     immich_library_id: NotRequired[str | None]
     immich_api_key: NotRequired[str | None]
+
+
+class ImmichWaiting(TypedDict):
+    code: str | None
+    text: str
+    exports: list[int]
+
+
+class ImmichSwitchView(TypedDict):
+    state: Literal["off", "pausing", "on", "stopped", "unknown"]
+    since: float | None
+    key_saved: bool
+    waiting: ImmichWaiting | None
+    side_effect: str | None
+    given_up: list[int]
+    stops_when_off: bool
+
+
+class ImmichException(TypedDict):
+    reason: str
+    text: str
+    count: int
+
+
+class ImmichHeld(TypedDict):
+    kind: str
+    count: int
+
+
+class ImmichBackfillView(TypedDict):
+    on: bool
+    skip_missing_gps: bool
+    mapped: int
+    already_in_immich: int
+    left: int
+    exceptions: list[ImmichException]
+    held: list[ImmichHeld]
+    last_run: float | None
+
+
+class ImmichPersonView(TypedDict):
+    person_id: int
+    switch: ImmichSwitchView
+    backfill: ImmichBackfillView
+
+
+class ImmichControls(TypedDict):
+    people: list[ImmichPersonView]
+
+
+class ImmichChanged(TypedDict):
+    person: ImmichPersonView
+    notes: list[str]
+
+
+class ManagedImportsBody(TypedDict):
+    on: bool
+    confirmed: NotRequired[bool]
+
+
+class ManagedBackfillBody(TypedDict):
+    on: bool
+    skip_missing_gps: NotRequired[bool]
 
 
 class AccountView(TypedDict):
