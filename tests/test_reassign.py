@@ -28,7 +28,7 @@ class SharedAccountTests(ReviewCase):
         item = self.item_named(GOOGLE_ONLY_NAME)
         before = self.tree()
         opened = self.world.opened
-        for source, target in (("on", None), (None, "stopped")):
+        for source, target in (("on", None), (None, "on")):
             with self.subTest(source=source, target=target):
                 opened.get(Person, self.world.ids["jo"]).managed_imports = source
                 opened.get(Person, self.world.ids["sam"]).managed_imports = target

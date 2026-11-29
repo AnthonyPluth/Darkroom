@@ -46,8 +46,8 @@ class SwitchWorld(WayWorld):
         found.managed_imports, found.managed_imports_since = state, since
         self.opened.commit()
 
-    def request(self, want_on, at=NOW, slug="jo"):
-        return managed_switch.request(self.opened, self.person(slug), want_on, at, self.settings)
+    def request(self, at=NOW, slug="jo"):
+        return managed_switch.request(self.opened, self.settings, self.person(slug), at)
 
     def advance(self, at=NOW, slug="jo"):
         return managed_switch.advance(self.opened, self.settings, self.person(slug), at)
@@ -101,71 +101,36 @@ class RequestTests(unittest.TestCase):
     def setUp(self):
         self.world = SwitchWorld(self)
 
-    def test_every_state_and_request_gives_the_designs_result(self):
-        cases = [(None, True, "pausing"), ("pausing", True, "pausing"), ("on", True, "on"), ("stopped", True, "on"),
-                 (None, False, None), ("pausing", False, None), ("on", False, None), ("stopped", False, "stopped")]
-        for state, want_on, expected in cases:
-            with self.subTest(state=state, want_on=want_on):
+    def test_every_state_gives_the_designs_result(self):
+        for state, expected in ((None, "pausing"), ("pausing", "pausing"), ("on", "on")):
+            with self.subTest(state=state):
                 self.world.set_state(state, since=None)
-                self.assertIsNone(self.world.request(want_on))
+                self.assertIsNone(self.world.request())
                 self.assertEqual(self.world.state()[0], expected)
 
-    def test_off_after_something_went_to_immich_is_stopped_never_off(self):
-        self.world.import_intent()
-        for state in ("pausing", "on"):
-            with self.subTest(state=state):
-                self.world.set_state(state)
-                self.assertIsNone(self.world.request(False))
-                self.assertEqual(self.world.state()[0], "stopped")
-
-    def test_a_backfill_intent_does_not_stop_a_person_going_back_to_off(self):
-        self.world.import_intent("backfill")
-        self.world.set_state("on")
-        self.assertIsNone(self.world.request(False))
-        self.assertIsNone(self.world.state()[0])
-
-    def test_a_change_records_the_state_and_the_time_and_a_no_op_records_nothing(self):
-        self.world.request(True, at=NOW + 5)
+    def test_a_change_records_the_state_and_the_time_and_a_repeat_records_nothing(self):
+        self.world.request(at=NOW + 5)
         self.assertEqual(self.world.state(), ("pausing", NOW + 5, None))
         self.assertEqual(self.world.events("managed_imports_set"), [("managed_imports_set", "jo", "pausing")])
-        self.world.request(True, at=NOW + 9)
+        self.world.request(at=NOW + 9)
         self.assertEqual(self.world.state(), ("pausing", NOW + 5, None))
-        self.world.request(False, at=NOW + 11)
-        self.world.request(False, at=NOW + 12)
-        self.assertEqual(self.world.state(), (None, NOW + 11, None))
-        self.assertEqual([detail for _, _, detail in self.world.events("managed_imports_set")], ["pausing", "off"])
+        self.assertEqual(len(self.world.events("managed_imports_set")), 1)
 
-    def test_on_needs_a_canonical_immich_user_and_a_sealed_key_and_changes_nothing_without(self):
+    def test_a_request_needs_a_canonical_immich_user_and_a_sealed_key_and_changes_nothing_without(self):
         for user, key in ((False, True), (True, False), (False, False)):
             with self.subTest(user=user, key=key):
                 self.world.give_key("jo", user=user, key=key)
-                self.assertEqual(self.world.request(True), managed_switch.NO_KEY)
+                self.assertEqual(self.world.request(), managed_switch.NO_KEY)
                 self.assertEqual(self.world.state(), (None, None, None))
                 self.assertEqual(self.world.events("managed_imports_set"), [])
         self.world.person().immich_user_id = "u-jo"
         self.world.opened.commit()
-        self.assertEqual(self.world.request(True), managed_switch.NO_KEY)
+        self.assertEqual(self.world.request(), managed_switch.NO_KEY)
 
-    def test_off_and_stopped_to_on_never_need_a_key_to_stay_or_leave(self):
-        self.world.set_state("pausing")
-        self.world.give_key("jo", user=False, key=False)
-        self.assertIsNone(self.world.request(False))
-        self.assertIsNone(self.world.state()[0])
-
-    def test_stopped_goes_straight_to_on_without_taking_any_lock(self):
+    def test_a_person_with_a_state_this_version_does_not_know_is_left_as_it_is(self):
         self.world.set_state("stopped")
-        with mock.patch.object(writer_locks, "hold", side_effect=AssertionError("no lock")):
-            self.assertIsNone(self.world.request(True))
-        self.assertEqual(self.world.state()[0], "on")
-
-    def test_going_off_closes_the_pausing_alert_and_forgets_the_reason(self):
-        self.world.request(True, at=NOW)
-        with legacy.person_lock(self.world.settings, self.world.person()):
-            self.world.advance(at=NOW + DAY + 1)
-        self.assertEqual(self.world.alerts(), [(f"managed:pausing:{self.world.ids['jo']}", "managed_pausing", True)])
-        self.world.request(False, at=NOW + DAY + 2)
-        self.assertEqual(self.world.alerts(), [(f"managed:pausing:{self.world.ids['jo']}", "managed_pausing", False)])
-        self.assertEqual(self.world.state()[2], None)
+        self.assertEqual(self.world.request(), managed_switch.UNKNOWN_REQUEST)
+        self.assertEqual(self.world.state()[0], "stopped")
 
 
 class AdvanceTests(unittest.TestCase):
@@ -184,7 +149,7 @@ class AdvanceTests(unittest.TestCase):
         self.assertEqual(self.world.state()[2], reason)
 
     def test_a_person_who_is_not_pausing_is_left_alone(self):
-        for state in (None, "on", "stopped"):
+        for state in (None, "on"):
             with self.subTest(state=state):
                 self.world.set_state(state)
                 with mock.patch.object(writer_locks, "hold", side_effect=AssertionError("no lock")):
@@ -303,21 +268,18 @@ class AdvanceTests(unittest.TestCase):
         self.world.give_key("jo")
         self.flips()
 
-    def test_on_is_refused_while_pixel_copies_from_immich_are_off_and_nothing_changes(self):
+    def test_a_request_is_refused_while_pixel_copies_from_immich_are_off_and_nothing_changes(self):
         self.world.settings = dataclasses.replace(self.world.settings, pixel_immich_source=False)
-        for state in (None, "stopped"):
-            with self.subTest(state=state):
-                self.world.set_state(state, since=None)
-                self.assertEqual(self.world.request(True), managed_switch.PIXEL_SOURCE_OFF)
-                self.assertEqual(self.world.state(), (state, None, None))
-                self.assertEqual(self.world.events("managed_imports_set"), [])
-        self.assertIsNone(self.world.request(False))
+        self.world.set_state(None, since=None)
+        self.assertEqual(self.world.request(), managed_switch.PIXEL_SOURCE_OFF)
+        self.assertEqual(self.world.state(), (None, None, None))
+        self.assertEqual(self.world.events("managed_imports_set"), [])
 
-    def test_a_person_already_on_or_pausing_may_ask_again_while_the_pixel_source_is_off(self):
+    def test_a_person_already_on_or_pausing_may_be_asked_again_while_the_pixel_source_is_off(self):
         self.world.settings = dataclasses.replace(self.world.settings, pixel_immich_source=False)
         for state in ("pausing", "on"):
             self.world.set_state(state)
-            self.assertIsNone(self.world.request(True))
+            self.assertIsNone(self.world.request())
             self.assertEqual(self.world.state()[0], state)
 
     def test_the_flip_waits_while_the_pixel_source_is_off_and_goes_through_once_it_is_on(self):
@@ -328,7 +290,7 @@ class AdvanceTests(unittest.TestCase):
         self.world.settings = dataclasses.replace(self.world.settings, pixel_immich_source=True)
         self.flips()
 
-    def test_a_request_off_that_commits_before_the_write_lock_wins(self):
+    def test_a_person_put_back_to_not_ready_before_the_write_lock_is_never_flipped(self):
         real = writer_locks.hold
 
         def hold_then_turn_off(*args, **kwargs):
@@ -352,7 +314,7 @@ class AdvanceTests(unittest.TestCase):
 class AlertTests(unittest.TestCase):
     def setUp(self):
         self.world = SwitchWorld(self)
-        self.world.request(True, at=NOW)
+        self.world.request(at=NOW)
         self.key = f"managed:pausing:{self.world.ids['jo']}"
 
     def wait(self, at):
@@ -403,7 +365,7 @@ class AlertTests(unittest.TestCase):
 class PrivacyTests(unittest.TestCase):
     def test_no_file_name_or_path_reaches_an_event_an_alert_or_the_log(self):
         world = SwitchWorld(self)
-        world.request(True, at=NOW)
+        world.request(at=NOW)
         world.leftover("jo", paths.DROPPING, name=CANARY)
         with no_leaks(self, CANARY, str(world.root), database=world.engine):
             world.advance(at=NOW + 2 * DAY)
@@ -449,11 +411,11 @@ class TickTests(unittest.TestCase):
 
 class ReasonTests(unittest.TestCase):
     def test_every_reason_the_flip_can_give_has_a_fixed_sentence_without_a_name_or_a_path(self):
-        for reason in ("reconcile", "legacy", "account", "accounts_changed", "old_way_export", "recovery", "no_key", "pixel_source"):
+        for reason in ("reconcile", "legacy", "account", "accounts_changed", "old_way_export", "recovery", "no_key", "key_refused", "pixel_source"):
             sentence = managed_switch.Waiting(reason).sentence
             self.assertTrue(sentence)
             self.assertNotIn("/", sentence)
-        self.assertEqual(set(managed_switch.WAITING_REASONS), {"reconcile", "legacy", "account", "accounts_changed", "old_way_export", "recovery", "no_key", "pixel_source"})
+        self.assertEqual(set(managed_switch.WAITING_REASONS), {"reconcile", "legacy", "account", "accounts_changed", "old_way_export", "recovery", "no_key", "key_refused", "pixel_source"})
 
 
 if __name__ == "__main__":

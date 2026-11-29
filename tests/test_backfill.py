@@ -162,31 +162,30 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual(world.report()["same_shot"], ["IMG_6001.JPG"])
         self.assertEqual([asset for asset in world.fake.state.assets if sha1(asset.data) == shot.sha1], [])
 
-    def test_missing_gps_is_skipped_only_when_the_person_asked_and_picked_up_when_it_is_turned_off(self):
-        world = BackfillWorld.seeded_world(self)
-        without = world.google_only_item("IMG_5001.JPG")
-        world.opened.execute(update(MediaItem).where(MediaItem.id == without.id).values(lat=None, lon=None))
-        world.jo().managed_backfill_skip_gps = True
-        world.opened.commit()
-        world.backfill(at=NOW + 100)
-        skipped = world.report()["no_gps"]
-        self.assertIn("IMG_5001.JPG", skipped)
-        self.assertNotIn("IMG_5002.JPG", skipped + [name for names in world.report().values() for name in names])
-        self.assertEqual(world.opened.scalar(select(ManagedImportReceipt.id).where(ManagedImportReceipt.source_sha1 == without.sha1)), None)
-        self.assertIn("no_gps", backfill.REASONS)
-        world.jo().managed_backfill_skip_gps = None
-        world.opened.commit()
-        world.backfill(at=NOW + 200)
-        self.assertNotIn("no_gps", world.report())
-        self.assertEqual(world.opened.execute(select(ManagedBackfillItem.outcome).where(ManagedBackfillItem.item_id == without.id)).scalar_one(), "mapped")
-
-    def test_the_skip_option_off_uploads_a_photo_without_gps(self):
+    def test_a_photo_without_gps_is_uploaded_like_any_other(self):
         world = BackfillWorld.seeded_world(self)
         without = world.google_only_item("IMG_5001.JPG")
         world.opened.execute(update(MediaItem).where(MediaItem.id == without.id).values(lat=None, lon=None))
         world.opened.commit()
         world.backfill()
         self.assertNotIn("no_gps", world.report())
+        self.assertEqual(world.opened.execute(select(ManagedBackfillItem.outcome).where(ManagedBackfillItem.item_id == without.id)).scalar_one(), "mapped")
+        self.assertIsNotNone(world.opened.scalar(select(ManagedImportReceipt.id).where(ManagedImportReceipt.source_sha1 == without.sha1)))
+
+    def test_a_photo_recorded_as_no_gps_by_the_removed_option_is_revisited_and_uploaded_on_the_next_run(self):
+        world = BackfillWorld.seeded_world(self)
+        without = world.google_only_item("IMG_5001.JPG")
+        world.opened.execute(update(MediaItem).where(MediaItem.id == without.id).values(lat=None, lon=None))
+        backfill.note(world.opened, world.jo(), without.id, "no_gps", NOW + 50)
+        self.assertEqual(world.report()["no_gps"], ["IMG_5001.JPG"])
+        self.assertIn("no_gps", backfill.REASONS)
+        self.assertIn("no_gps", backfill.REVISIT)
+        self.assertEqual(world.opened.scalar(select(ManagedImportReceipt.id).where(ManagedImportReceipt.source_sha1 == without.sha1)), None)
+        world.backfill(at=NOW + 100)
+        self.assertNotIn("no_gps", world.report())
+        self.assertEqual(world.opened.execute(select(ManagedBackfillItem.outcome, ManagedBackfillItem.reason).where(ManagedBackfillItem.item_id == without.id)).one(), ("mapped", None))
+        receipt = world.opened.execute(select(ManagedImportReceipt).where(ManagedImportReceipt.source_sha1 == without.sha1)).scalar_one()
+        self.assertEqual((receipt.upload_outcome, receipt.state), ("created", "committed"))
 
     def test_earlier_imports_in_google_only_are_uploaded_or_mapped_with_a_receipt_each_and_no_file_changes(self):
         world, export = BackfillWorld.prepared(self, "seeded")
@@ -269,6 +268,18 @@ class BackfillTests(unittest.TestCase):
             self.assertEqual((sha1(asset.data), len(asset.data)), (item.sha1, item.bytes))
             self.assertTrue(backfill.copied(world.opened, item.id))
         self.assertEqual((world.backfill(at=NOW + 200).mapped, len(world.uploads())), (0, 2))
+
+    def test_a_live_photo_whose_halves_were_recorded_as_no_gps_by_the_removed_option_is_uploaded_on_the_next_run(self):
+        world = BackfillWorld.ran(self, live_only, 1)[0]
+        for name in ("IMG_3001.HEIC", "IMG_3001.MOV"):
+            item = world.google_only_item(name)
+            world.opened.execute(update(MediaItem).where(MediaItem.id == item.id).values(lat=None, lon=None))
+            backfill.note(world.opened, world.jo(), item.id, "no_gps", NOW + 50)
+        self.assertEqual(sorted(world.report()["no_gps"]), ["IMG_3001.HEIC", "IMG_3001.MOV"])
+        self.assertEqual(world.backfill(at=NOW + 100).mapped, 2)
+        self.assertEqual((world.report(), len(world.uploads())), ({}, 2))
+        still = next(asset for asset in world.fake.state.assets if asset.kind != "VIDEO")
+        self.assertIsNotNone(still.live_video_id)
 
     def test_live_photo_backfill_resumes_the_frozen_pair_after_a_failed_still_send(self):
         world = BackfillWorld.ran(self, live_only, 1)[0]

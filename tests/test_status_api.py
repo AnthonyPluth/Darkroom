@@ -364,11 +364,11 @@ class DemoSyncthingSwitchTests(unittest.TestCase):
             for body in (b'{}', b'{"person": "blair"}', b'{"person": "blair", "state": "sideways"}'):
                 self.assertEqual(fetch(base, "POST", "/api/demo/immich", headers, body)[0], 400)
             self.assertEqual(fetch(base, "POST", "/api/demo/immich", headers, b'{"person": "nobody", "state": "on"}')[0], 404)
-            for state in ("on", "stopped", "off", "pausing"):
+            for state in ("on", "not_ready", "pausing"):
                 self.assertEqual(fetch(base, "POST", "/api/demo/immich", headers, json.dumps({"person": "blair", "state": state}).encode())[0], 200)
                 with db.session(engine) as opened:
                     stored = opened.query(Person).filter(Person.slug == "blair").one().managed_imports
-                self.assertEqual(stored, None if state == "off" else state)
+                self.assertEqual(stored, None if state == "not_ready" else state)
 
 
 if __name__ == "__main__":

@@ -260,7 +260,7 @@ class DownloadApiTests(DownloadApiServer):
 
     def test_refusing_a_retry_keeps_existing_export_and_part_states(self):
         with db.session(self.engine, writing=True) as opened:
-            opened.query(Person).one().managed_imports = "stopped"
+            opened.query(Person).one().managed_imports = "on"
             export = opened.get(Export, self.export)
             export.status, export.stage, export.ingest_route = "failed", "unpacked", "per_part"
             part = opened.query(ExportPart).one()

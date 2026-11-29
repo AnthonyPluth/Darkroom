@@ -190,7 +190,7 @@ def switch_allows(opened: Session, photos: Photos, person: Person | None, writer
         report.kept += 1
         note_kept(opened, now, subject, str(paused))
         opened.commit()
-        monitoring.log("cleanup kept while the managed switch is not off", writer=writer, state=person.managed_imports or "off")
+        monitoring.log("cleanup kept while the managed switch is on or switching on", writer=writer, state=person.managed_imports or "not_ready")
         return False
     return True
 

@@ -54,8 +54,8 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 - **Starts at:** `people`.
 - **Widths:** phone, desktop.
-- **Touches:** `button[aria-label='Turn on managed imports for Casey Example']`, `button[aria-label='Start backfill for Blair Example']`, `section[aria-label='Immich, Avery Example'] [role=switch]`, `button[aria-label='Turn off managed imports for Blair Example']`, `button[aria-label='Turn off managed imports for Avery Example']`, `[role=dialog] button:has-text('Cancel')`.
-- **Expects to see:** `New Takeout exports are imported the old way`, `The photo has no location and this person asked the backfill to skip those`, `Switching on`, `Stopped for 3 days.`, `Immich did not accept this person's user and key`, `so the backfill cannot be turned on`, `New Takeout exports go to Immich.`, `makes it stopped, not off`.
+- **Touches:** `button[aria-label='Start backfill for Blair Example']`.
+- **Expects to see:** `New Takeout exports are imported the old way`, `One half of the Live Photo is missing`, `Switching on`, `On for 3 days.`, `so the backfill cannot be turned on`, `New Takeout exports go to Immich.`.
 - **Console errors it expects:** `409`.
 - **Drive it:** `tools/control flow people-immich`; or `poetry run python tools/verify.py run --flow people-immich`.
 

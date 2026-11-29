@@ -56,7 +56,7 @@ class ImportTakeoutTests(CliCase):
 
     def test_a_whole_import_is_refused_before_any_zip_is_registered(self):
         standard_export(Photos(self.photos).manual_inbox("jo"))
-        for state in ("pausing", "on", "stopped"):
+        for state in ("pausing", "on"):
             with self.subTest(state=state):
                 with db.session(self.engine, writing=True) as opened:
                     opened.query(Person).one().managed_imports = state

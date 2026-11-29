@@ -238,17 +238,6 @@
       ]
     },
     {
-      "route": "POST /api/people/{id}/managed-imports",
-      "auth": "session",
-      "handler": "darkroom.server.api.immich_controls.set_managed_imports",
-      "frontend": [
-        "frontend/src/people/PersonImmich.svelte"
-      ],
-      "tests": [
-        "tests/test_every_route.py"
-      ]
-    },
-    {
       "route": "POST /api/people/{id}/managed-backfill",
       "auth": "session",
       "handler": "darkroom.server.api.immich_controls.set_managed_backfill",

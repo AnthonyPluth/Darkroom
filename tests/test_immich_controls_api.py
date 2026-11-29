@@ -1,7 +1,5 @@
-import sqlite3
 import tempfile
 import unittest
-from unittest import mock
 
 from darkroom.domain import managed_backfill_command, managed_switch, managed_switch_command
 from darkroom.server.api import immich_controls
@@ -33,8 +31,11 @@ class ControlsCase(ApiCase):
     def keyed(self):
         return self.person("Jo", immich_user_id=OWNER, immich_api_key=KEY)
 
-    def switch(self, person, **body):
-        return self.call("POST", f"/api/people/{person['id']}/managed-imports", body)
+    def tick(self, at=5.0):
+        with db.session(self.engine) as opened:
+            managed_switch_command.enable_waiting(opened, self.settings, at)
+            for person in managed_switch.pausing(opened):
+                managed_switch.advance(opened, self.settings, person, at)
 
     def backfill(self, person, **body):
         return self.call("POST", f"/api/people/{person['id']}/managed-backfill", body)
@@ -59,6 +60,10 @@ class ControlsCase(ApiCase):
         with db.session(self.engine, writing=True) as opened:
             opened.add(ManagedImportIntent(person_id=person["id"], export_id=export_id, owner_id=OWNER, resource_manifest="{}", created_at=1.0, kind="import"))
 
+    def events(self):
+        with db.session(self.engine) as opened:
+            return [(row.type, row.detail) for row in opened.query(Event).filter(Event.type.in_(("managed_imports_set", "managed_imports_on"))).order_by(Event.id)]
+
     def record(self, person, reason, name=FILE):
         with db.session(self.engine, writing=True) as opened:
             item = MediaItem(person_id=person["id"], source="takeout", path=f"jo/google-only/{name}", sha1=SHA, bytes=5, indexed_at=1.0)
@@ -68,12 +73,13 @@ class ControlsCase(ApiCase):
 
 
 class StatusTests(ControlsCase):
-    def test_a_new_person_is_off_with_nothing_to_report(self):
+    def test_a_new_person_is_not_ready_with_nothing_to_report(self):
         person = self.keyed()
         found = self.shown(person)
-        self.assertEqual(found["switch"], {"state": "off", "since": None, "key_saved": True, "waiting": None,
-                                           "side_effect": None, "given_up": [], "stops_when_off": False})
-        self.assertEqual(found["backfill"], {"on": False, "skip_missing_gps": False, "mapped": 0, "already_in_immich": 0, "left": 0, "exceptions": [], "held": [],
+        self.assertEqual(found["switch"], {"state": "not_ready", "since": None, "key_saved": True,
+                                           "waiting": {"code": None, "text": managed_switch_command.NOTHING_RECORDED, "exports": []},
+                                           "side_effect": None, "given_up": []})
+        self.assertEqual(found["backfill"], {"on": False, "mapped": 0, "already_in_immich": 0, "left": 0, "exceptions": [], "held": [],
                                              "last_run": None})
 
     def test_pausing_says_what_it_waits_for_and_what_that_costs(self):
@@ -93,96 +99,47 @@ class StatusTests(ControlsCase):
         self.assertEqual([(row["reason"], row["count"]) for row in found["exceptions"]], [("missing", 1), ("no_gps", 1)])
         self.assertIn("not a plain file", found["exceptions"][0]["text"])
 
-    def test_a_person_with_import_intent_stops_rather_than_turns_off(self):
+    def test_a_person_without_a_key_is_not_ready_and_says_why_once_the_tick_has_looked(self):
+        person = self.person("Jo")
+        self.tick()
+        found = self.shown(person)["switch"]
+        self.assertEqual((found["state"], found["key_saved"], found["waiting"]),
+                         ("not_ready", False, {"code": "no_key", "text": managed_switch.WAITING_REASONS["no_key"], "exports": []}))
+        self.assertEqual(self.events(), [])
+
+    def test_a_key_immich_refuses_is_not_ready_and_says_so(self):
         person = self.keyed()
-        self.intent(person)
-        self.assertEqual(self.switch(person, on=True)[0], 200)
-        self.assertTrue(self.shown(person)["switch"]["stops_when_off"])
+        self.fake.mode("401")
+        self.tick()
+        found = self.shown(person)["switch"]
+        self.assertEqual((found["state"], found["waiting"]["code"]), ("not_ready", "key_refused"))
+        self.assertEqual(self.events(), [])
 
 
 class SwitchTests(ControlsCase):
-    def test_on_switches_at_once_when_nothing_runs_and_is_idempotent(self):
+    def test_the_tick_switches_a_person_with_a_valid_binding_on_and_the_page_shows_it(self):
         person = self.keyed()
-        status, reply = self.switch(person, on=True)
-        self.assertEqual((status, reply["person"]["switch"]["state"]), (200, "on"))
-        self.assertEqual(self.switch(person, on=True)[1]["person"]["switch"]["state"], "on")
+        self.tick()
+        self.assertEqual(self.shown(person)["switch"]["state"], "on")
         self.assertEqual(self.events(), [("managed_imports_set", "pausing"), ("managed_imports_on", "on")])
+        self.tick(at=9.0)
+        self.assertEqual(len(self.events()), 2)
 
-    def test_on_without_a_key_is_refused_with_the_fixed_text_and_changes_nothing(self):
-        person = self.person("Jo")
-        status, reply = self.switch(person, on=True)
-        self.assertEqual((status, reply["error"]), (409, managed_switch_command.LIVE_REFUSED.format(reason="this person has no Immich user and key")))
-        self.assertEqual((self.shown(person)["switch"]["state"], self.events()), ("off", []))
-
-    def test_on_with_a_key_immich_refuses_is_refused_and_changes_nothing(self):
+    def test_the_route_that_turned_managed_imports_on_or_off_is_gone(self):
         person = self.keyed()
-        self.fake.mode("401")
-        status, reply = self.switch(person, on=True)
-        self.assertEqual(status, 409)
-        self.assertTrue(reply["error"].startswith("Immich did not accept this person's user and key"))
-        self.assertEqual((self.shown(person)["switch"]["state"], self.events()), ("off", []))
-
-    def test_off_from_on_is_off_and_idempotent(self):
-        person = self.keyed()
-        self.switch(person, on=True)
-        status, reply = self.switch(person, on=False)
-        self.assertEqual((status, reply["person"]["switch"]["state"]), (200, "off"))
-        self.assertEqual(self.switch(person, on=False)[1]["person"]["switch"]["state"], "off")
-
-    def test_off_after_something_went_to_immich_asks_first_then_stops(self):
-        person = self.keyed()
-        self.intent(person)
-        self.switch(person, on=True)
-        status, reply = self.switch(person, on=False)
-        self.assertEqual((status, reply["error"], self.shown(person)["switch"]["state"]), (409, immich_controls.NEEDS_CONFIRMATION, "on"))
-        status, reply = self.switch(person, on=False, confirmed=True)
-        self.assertEqual((status, reply["person"]["switch"]["state"], reply["notes"]), (200, "stopped", [managed_switch_command.STOPPED_NOTE]))
-        self.assertEqual(self.switch(person, on=True)[1]["person"]["switch"]["state"], "on")
-
-    def test_the_confirmation_check_holds_the_write_lock_so_an_import_cannot_start_meanwhile(self):
-        person = self.keyed()
-        self.switch(person, on=True)
-        export_id = self.export(person)
-        real_facts = managed_switch_command.facts
-        raced = []
-
-        def facts_while_an_import_tries_to_start(*args):
-            if self.engine.dialect.name == "sqlite":
-                other = sqlite3.connect(self.engine.url.database, timeout=0.2)
-                try:
-                    other.execute("INSERT INTO managed_import_intents (person_id, export_id, owner_id, resource_manifest, created_at, kind) VALUES (?, ?, ?, '{}', 1.0, 'import')",
-                                  (person["id"], export_id, OWNER))
-                except sqlite3.OperationalError as error:
-                    raced.append(str(error))
-                finally:
-                    other.close()
-            return real_facts(*args)
-
-        with mock.patch.object(managed_switch_command, "facts", side_effect=facts_while_an_import_tries_to_start):
-            self.assertEqual(self.switch(person, on=False)[0], 200)
-        self.assertEqual(raced, ["database is locked"] if self.engine.dialect.name == "sqlite" else [])
-        self.assertEqual(self.shown(person)["switch"]["state"], "off")
-
-    def test_a_bad_body_or_an_unknown_person_changes_nothing(self):
-        person = self.keyed()
-        self.assertEqual(self.switch(person)[0], 400)
-        self.assertEqual(self.switch(person, on="yes")[0], 400)
-        self.assertEqual(self.call("POST", "/api/people/9999/managed-imports", {"on": True}), (404, {"error": immich_controls.NO_PERSON}))
-        self.assertEqual(self.call("POST", "/api/people/x/managed-imports", {"on": True}), (404, {"error": immich_controls.NO_PERSON}))
-        self.assertEqual(self.shown(person)["switch"]["state"], "off")
-
-    def events(self):
-        with db.session(self.engine) as opened:
-            return [(row.type, row.detail) for row in opened.query(Event).filter(Event.type.in_(("managed_imports_set", "managed_imports_on"))).order_by(Event.id)]
-
+        for body in ({"on": True}, {"on": False}, {"on": False, "confirmed": True}):
+            status, _ = self.call("POST", f"/api/people/{person['id']}/managed-imports", body)
+            self.assertEqual(status, 404)
+        self.assertEqual(self.shown(person)["switch"]["state"], "not_ready")
 
 class PixelSourceOffTests(ControlsCase):
     pixel_source = "0"
 
-    def test_on_is_refused_while_pixel_copies_from_immich_are_off(self):
+    def test_a_person_stays_not_ready_while_pixel_copies_from_immich_are_off(self):
         person = self.keyed()
-        status, reply = self.switch(person, on=True)
-        self.assertEqual((status, reply["error"], self.shown(person)["switch"]["state"]), (409, managed_switch.PIXEL_SOURCE_OFF, "off"))
+        self.tick()
+        found = self.shown(person)["switch"]
+        self.assertEqual((found["state"], found["waiting"]["code"], found["waiting"]["text"]), ("not_ready", "pixel_source", managed_switch.WAITING_REASONS["pixel_source"]))
 
 
 class BackfillTests(ControlsCase):
@@ -196,17 +153,14 @@ class BackfillTests(ControlsCase):
         self.assertEqual((status, reply["person"]["backfill"]["on"], managed_backfill_command.OFF_NOTE in reply["notes"]), (200, False, True))
         self.assertEqual(managed_backfill_command.ALREADY.format(state="off") in self.backfill(person, on=False)[1]["notes"], True)
 
-    def test_the_skip_option_goes_with_start_and_can_change_while_on(self):
+    def test_the_skip_option_is_gone_from_the_view_and_the_request(self):
         person = self.keyed()
-        reply = self.backfill(person, on=True, skip_missing_gps=True)[1]
-        self.assertEqual((reply["person"]["backfill"]["skip_missing_gps"], managed_backfill_command.SKIP_ON in reply["notes"]), (True, True))
-        reply = self.backfill(person, on=True, skip_missing_gps=False)[1]
-        self.assertEqual((reply["person"]["backfill"]["on"], reply["person"]["backfill"]["skip_missing_gps"], managed_backfill_command.SKIP_OFF in reply["notes"]), (True, False, True))
-
-    def test_the_skip_option_with_off_is_refused_and_changes_nothing(self):
-        person = self.keyed()
-        status, reply = self.backfill(person, on=False, skip_missing_gps=True)
-        self.assertEqual((status, reply["error"], self.shown(person)["backfill"]["skip_missing_gps"]), (400, immich_controls.OPTION_WITH_ON, False))
+        self.assertNotIn("skip_missing_gps", self.shown(person)["backfill"])
+        self.assertNotIn("skip_missing_gps", self.backfill(person, on=True)[1]["person"]["backfill"])
+        self.assertEqual(self.backfill(person, on=False, skip_missing_gps=True)[0], 200)
+        self.assertFalse(self.shown(person)["backfill"]["on"])
+        with db.session(self.engine) as opened:
+            self.assertIsNone(opened.get(Person, person["id"]).managed_backfill_skip_gps)
 
     def test_start_without_a_key_or_with_a_refused_key_is_refused(self):
         person = self.person("Jo")
@@ -223,13 +177,12 @@ class BackfillTests(ControlsCase):
         person = self.keyed()
         self.assertEqual(self.call("POST", "/api/people/9999/managed-backfill", {"on": True}), (404, {"error": immich_controls.NO_PERSON}))
         self.assertEqual(self.backfill(person)[0], 400)
-        self.assertEqual(self.backfill(person, on=True, skip_missing_gps="yes")[0], 400)
         self.assertFalse(self.shown(person)["backfill"]["on"])
 
     def test_the_backfill_does_not_depend_on_the_imports_switch(self):
         person = self.keyed()
         self.backfill(person, on=True)
-        self.assertEqual(self.shown(person)["switch"]["state"], "off")
+        self.assertEqual(self.shown(person)["switch"]["state"], "not_ready")
 
 
 class PrivacyTests(ControlsCase):
@@ -238,16 +191,15 @@ class PrivacyTests(ControlsCase):
         self.record(person, "missing")
         with no_leaks(self, KEY, self.fake.url, FILE, "jo/google-only", replies=self.replies):
             self.fake.mode("401")
-            self.switch(person, on=True)
+            self.tick()
             self.backfill(person, on=True)
             self.fake.mode("ok")
             self.shown(person)
-            self.switch(person, on=True)
-            self.backfill(person, on=True, skip_missing_gps=True)
+            self.tick(at=900.0)
+            self.backfill(person, on=True)
             self.shown(person)
-            self.switch(person, on=False)
             self.backfill(person, on=False)
-        self.assertGreater(len(self.replies), 8)
+        self.assertGreater(len(self.replies), 4)
 
 
 if __name__ == "__main__":

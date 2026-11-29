@@ -591,10 +591,9 @@
           },
           "state": {
             "enum": [
-              "off",
+              "not_ready",
               "pausing",
-              "on",
-              "stopped"
+              "on"
             ]
           }
         },
@@ -1785,9 +1784,6 @@
           },
           "on": {
             "type": "boolean"
-          },
-          "skip_missing_gps": {
-            "type": "boolean"
           }
         },
         "required": [
@@ -1797,8 +1793,7 @@
           "last_run",
           "left",
           "mapped",
-          "on",
-          "skip_missing_gps"
+          "on"
         ],
         "type": "object"
       },
@@ -1926,15 +1921,11 @@
           },
           "state": {
             "enum": [
-              "off",
+              "not_ready",
               "pausing",
               "on",
-              "stopped",
               "unknown"
             ]
-          },
-          "stops_when_off": {
-            "type": "boolean"
           },
           "waiting": {
             "anyOf": [
@@ -1953,7 +1944,6 @@
           "side_effect",
           "since",
           "state",
-          "stops_when_off",
           "waiting"
         ],
         "type": "object"
@@ -2463,24 +2453,6 @@
       "ManagedBackfillBody": {
         "additionalProperties": false,
         "properties": {
-          "on": {
-            "type": "boolean"
-          },
-          "skip_missing_gps": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "on"
-        ],
-        "type": "object"
-      },
-      "ManagedImportsBody": {
-        "additionalProperties": false,
-        "properties": {
-          "confirmed": {
-            "type": "boolean"
-          },
           "on": {
             "type": "boolean"
           }
@@ -5026,37 +4998,6 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ManagedBackfillBody"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "2XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ImmichChanged"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "x-auth": "session"
-      }
-    },
-    "/api/people/{id}/managed-imports": {
-      "post": {
-        "operationId": "set_managed_imports",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ManagedImportsBody"
               }
             }
           },

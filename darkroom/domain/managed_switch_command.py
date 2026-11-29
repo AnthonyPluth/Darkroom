@@ -5,7 +5,7 @@ from typing import Final
 
 from sqlalchemy.orm import Session
 
-from darkroom import config
+from darkroom import config, monitoring
 from darkroom.domain import immich_reconcile, managed_switch, writer_locks
 from darkroom.providers import immich
 from darkroom.storage import db
@@ -13,23 +13,14 @@ from darkroom.storage.models import Person
 from darkroom.storage.paths import Photos
 
 LIVE_REFUSED: Final = "Immich did not accept this person's user and key: {reason}; nothing was changed"
-CHANGED: Final = "this person's Immich user or key changed while it was being checked; nothing was changed, so ask again"
+CHANGED: Final = "this person's Immich user or key changed while it was being checked; nothing was changed, so it is checked again on the next import tick"
 SIDE_EFFECT: Final = "New iPhone photos are not copied to originals/immich or queued for the Pixels until the switch is on."
-STOPPED_NOTE: Final = ("Stopped, not off: something already went to Immich, so new Takeout exports wait, old-folder writers stay refused and nothing is taken out of Immich. "
-                       "Ask for on to resume.")
+ENABLED: Final = "Immich-managed imports are being switched on"
+RETRY_AFTER: Final = 300.0
 ADMIN_KEY: Final = "This Immich key belongs to an administrator, so its permissions are not checked (the owner's decision on #620): if it lacks one Darkroom needs, uploads will fail later instead of being refused now."
-GIVEN_UP: Final = "Failed or expired exports started the old way will not be retried after the switch: {ids}"
-NOTES: Final = frozenset({SIDE_EFFECT, STOPPED_NOTE, ADMIN_KEY})
-PAUSED: Final[dict[managed_switch.State, str]] = {
-    "off": "No old-folder writer is paused.",
-    "pausing": ("Paused: new Immich reconcile runs (only removals already begun finish), new legacy imports, new Takeout exports, cleanup and freeing for this person's old-way exports. "
-                "Old-way exports already started finish."),
-    "on": "Paused: legacy imports, old-folder writes of imports and reviews, cleanup and freeing for this person's old-way exports. New Takeout exports go to Immich. The Immich reconcile only catalogues new iPhone photos and queues their Pixel copies; it copies nothing to originals/immich.",
-    "stopped": ("Paused: as for on, and new Takeout exports wait until the imports are on again. Exports that already have an import intent finish."),
-}
 CHECK_TRIES: Final = 3
 UNKNOWN_WAITING: Final = "waiting for a reason this version of Darkroom does not know"
-NOTHING_RECORDED: Final = "nothing recorded yet; the next import tick tries the switch."
+NOTHING_RECORDED: Final = "nothing recorded yet; the next import tick checks."
 
 
 @dataclass(frozen=True)
@@ -65,10 +56,6 @@ def duration(seconds: float) -> str:
     return f"{hours} h {minutes} min" if hours else f"{minutes} min"
 
 
-def ids_of(found: tuple[int, ...]) -> str:
-    return ", ".join(str(export_id) for export_id in found)
-
-
 @dataclass(frozen=True)
 class Reason:
     code: str | None
@@ -81,49 +68,29 @@ class Facts:
     state: managed_switch.State | None
     since: float | None
     key_saved: bool
-    paused: str
     waiting: Reason | None
     side_effect: str | None
     given_up: tuple[int, ...]
-    stops_when_off: bool
+
+
+def reason_of(opened: Session, photos: Photos, person: Person, accounts: set[int]) -> Reason:
+    code = person.managed_switch_waiting
+    if code is None:
+        return Reason(None, NOTHING_RECORDED, ())
+    exports = managed_switch.old_way_exports(opened, photos, person, accounts) if code == "old_way_export" else ()
+    return Reason(code, managed_switch.WAITING_REASONS.get(code, UNKNOWN_WAITING), exports)
 
 
 def facts(opened: Session, settings: config.Settings, person: Person) -> Facts:
     state = managed_switch.state_of(person)
     key_saved = managed_switch.has_key(person)
     if state is None:
-        return Facts(None, None, key_saved, "", None, None, (), False)
+        return Facts(None, None, key_saved, None, None, ())
     photos, accounts = Photos(settings.photos_root), writer_locks.accounts_of(opened, person)
-    waiting: Reason | None = None
-    if state == "pausing":
-        if person.managed_switch_waiting is None:
-            waiting = Reason(None, NOTHING_RECORDED, ())
-        else:
-            code = person.managed_switch_waiting
-            exports = managed_switch.old_way_exports(opened, photos, person, accounts) if code == "old_way_export" else ()
-            waiting = Reason(code, managed_switch.WAITING_REASONS.get(code, UNKNOWN_WAITING), exports)
-    given_up = managed_switch.old_way_exports(opened, photos, person, accounts, given_up=True) if state in ("off", "pausing") else ()
-    stops = state in ("pausing", "on") and managed_switch.has_import_intent(opened, person)
-    return Facts(state, person.managed_imports_since, key_saved, PAUSED[state], waiting, SIDE_EFFECT if state == "pausing" else None, given_up, stops)
-
-
-def status_lines(opened: Session, settings: config.Settings, person: Person, now: float) -> list[str]:
-    found = facts(opened, settings, person)
-    if found.state is None:
-        return [f"{person.slug}: {managed_switch.UNKNOWN_REQUEST}"]
-    head = f"{person.slug}: Immich-managed imports {found.state}"
-    if found.since is not None:
-        head += f", for {duration(now - found.since)}"
-    lines = [head, f"Immich user and key: {'saved' if found.key_saved else 'missing'}", found.paused]
-    if found.waiting is not None:
-        lines.append(f"Waiting: {found.waiting.text}")
-        if found.waiting.code == "old_way_export":
-            lines.append(f"Exports waited for: {ids_of(found.waiting.exports)}")
-    if found.side_effect is not None:
-        lines.append(found.side_effect)
-    if found.given_up:
-        lines.append(GIVEN_UP.format(ids=ids_of(found.given_up)))
-    return lines
+    waiting = reason_of(opened, photos, person, accounts) if state != "on" else (None if key_saved else Reason("no_key", managed_switch.WAITING_REASONS["no_key"], ()))
+    given_up = managed_switch.old_way_exports(opened, photos, person, accounts, given_up=True) if state != "on" else ()
+    since = None if state == "not_ready" else person.managed_imports_since
+    return Facts(state, since, key_saved, waiting, SIDE_EFFECT if state == "pausing" else None, given_up)
 
 
 def locked_credentials(opened: Session, person: Person) -> tuple[managed_switch.State | None, tuple[str | None, str | None]]:
@@ -132,36 +99,56 @@ def locked_credentials(opened: Session, person: Person) -> tuple[managed_switch.
     return managed_switch.state_of(person), (person.immich_user_id, person.immich_api_key_sealed)
 
 
-def turn_on(opened: Session, settings: config.Settings, person: Person, now: float, client: immich.Client | None = None) -> Result:
+def recently_refused(person: Person, now: float) -> bool:
+    return person.managed_switch_waiting == "key_refused" and person.managed_imports_since is not None and now - person.managed_imports_since < RETRY_AFTER
+
+
+def enable(opened: Session, settings: config.Settings, person: Person, now: float, client: immich.Client | None = None) -> Result:
     validated: tuple[str | None, str | None] | None = None
     for _ in range(CHECK_TRIES):
         state, credentials = locked_credentials(opened, person)
-        if state not in ("off", "stopped") or validated == credentials:
+        if state != "not_ready":
+            opened.rollback()
+            return Result(True, ())
+        missing = managed_switch.prerequisite_missing(settings, person)
+        if missing is not None:
+            if person.managed_switch_waiting != missing:
+                managed_switch.note_not_ready(opened, person.id, missing, now)
+            else:
+                opened.rollback()
+            return Result(False, (f"{person.slug}: {managed_switch.WAITING_REASONS[missing]}",))
+        if recently_refused(person, now):
+            opened.rollback()
+            return Result(False, (f"{person.slug}: {managed_switch.WAITING_REASONS['key_refused']}",))
+        if validated == credentials:
             break
         opened.rollback()
         probe = Person(slug=person.slug, immich_user_id=credentials[0], immich_api_key_sealed=credentials[1])
         refused = live_check(settings, probe, client)
         if refused is not None:
+            managed_switch.note_not_ready(opened, person.id, "key_refused", now)
             return Result(False, (f"{person.slug}: {refused}",))
         validated = credentials
     else:
         opened.rollback()
         return Result(False, (f"{person.slug}: {CHANGED}",))
-    refused = managed_switch.request(opened, person, True, now, settings)
+    refused = managed_switch.request(opened, settings, person, now)
     if refused is not None:
         return Result(False, (f"{person.slug}: {refused}",))
     opened.refresh(person)
-    if managed_switch.state_of(person) == "pausing":
-        managed_switch.advance(opened, settings, person, now)
-        opened.refresh(person)
-    note = administrator_note(settings, probe, client) if validated is not None else ()
-    return Result(True, (*status_lines(opened, settings, person, now), *note))
+    return Result(True, (f"{person.slug}: {ENABLED}",))
 
 
-def turn_off(opened: Session, settings: config.Settings, person: Person, now: float) -> Result:
-    refused = managed_switch.request(opened, person, False, now, settings)
-    if refused is not None:
-        return Result(False, (f"{person.slug}: {refused}",))
-    opened.refresh(person)
-    lines = status_lines(opened, settings, person, now)
-    return Result(True, tuple([*lines, STOPPED_NOTE] if managed_switch.state_of(person) == "stopped" else lines))
+def enable_waiting(opened: Session, settings: config.Settings, now: float, client: immich.Client | None = None) -> int:
+    enabled = 0
+    for person in managed_switch.not_ready(opened):
+        slug = person.slug
+        try:
+            done = enable(opened, settings, person, now, client)
+        except Exception as error:
+            opened.rollback()
+            monitoring.log("managed imports not enabled this tick", person=slug, error=type(error).__name__)
+            continue
+        if done.ok and managed_switch.state_of(person) != "not_ready":
+            enabled += 1
+    return enabled

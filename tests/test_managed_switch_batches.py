@@ -15,7 +15,7 @@ from tests.privacy import no_leaks
 from tests.test_cleanup import TOO_SOON, Imported, PerPartImported
 from tests.test_part_free import TICK, FreeWorld
 
-PAUSED = ("pausing", "on", "stopped")
+PAUSED = ("pausing", "on")
 FIXED = {state: managed_switch.WAITS[state] for state in PAUSED}
 
 
@@ -36,7 +36,7 @@ def kept_events(world, kind="cleanup_kept"):
 
 
 class WholeExportCleanupTests(Imported):
-    def test_staging_and_zips_stay_while_the_person_is_pausing_on_or_stopped_and_go_once_off(self):
+    def test_staging_and_zips_stay_while_the_person_is_pausing_or_on_and_go_once_not_ready(self):
         for state in PAUSED:
             with self.subTest(state=state):
                 set_state(self.world, "jo", state)
@@ -118,10 +118,10 @@ class WholeExportCleanupTests(Imported):
         self.assertTrue(self.staging.is_dir())
 
     def test_each_return_to_a_state_gets_its_own_event(self):
-        for state in ("on", "stopped", "on"):
+        for state in ("on", "pausing", "on"):
             set_state(self.world, "jo", state)
             self.clean()
-        self.assertEqual(kept_events(self.world), [("export 1", FIXED[state]) for state in ("on", "stopped", "on")])
+        self.assertEqual(kept_events(self.world), [("export 1", FIXED[state]) for state in ("on", "pausing", "on")])
 
     def test_the_lock_is_taken_before_any_write_transaction_is_open(self):
         real = run.account_lock
@@ -143,7 +143,7 @@ class ReviewHoldCleanupTests(Imported):
         self.resolve(NOW)
         self.assertTrue(self.hold.is_file())
 
-    def test_a_resolved_hold_stays_while_the_person_is_pausing_on_or_stopped_and_goes_once_off(self):
+    def test_a_resolved_hold_stays_while_the_person_is_pausing_or_on_and_goes_once_not_ready(self):
         self.resolved_hold()
         for state in PAUSED:
             with self.subTest(state=state):
@@ -199,7 +199,7 @@ class SweepTests(Imported):
 
 
 class PerPartCleanupTests(PerPartImported):
-    def test_zips_stay_while_the_person_is_pausing_on_or_stopped_and_go_once_off(self):
+    def test_zips_stay_while_the_person_is_pausing_or_on_and_go_once_not_ready(self):
         for state in PAUSED:
             with self.subTest(state=state):
                 set_state(self.world, "jo", state)
@@ -274,8 +274,8 @@ class PartFreeingTests(unittest.TestCase):
             report = self.world.free(at=NOW + 2 * TICK)
         self.assertEqual((reached.call_count, report.kept, self.kept("export_held_kept")), (1, 2, []))
 
-    def test_on_and_stopped_keep_every_zip_and_held_copy_of_an_old_way_export(self):
-        for state in ("on", "stopped"):
+    def test_on_keeps_every_zip_and_held_copy_of_an_old_way_export(self):
+        for state in ("on",):
             with self.subTest(state=state):
                 set_state(self.world, "jo", state)
                 zips = self.world.zips()
@@ -288,11 +288,11 @@ class PartFreeingTests(unittest.TestCase):
         set_state(self.world, "jo", None)
         self.assertEqual(self.world.free(at=NOW + 2 * TICK).parts, 2)
 
-    def test_the_held_copies_stay_for_on_and_stopped_after_the_export_is_imported(self):
+    def test_the_held_copies_stay_for_on_after_the_export_is_imported(self):
         self.world.free()
         self.world.finish(self.export, at=NOW + 2 * TICK)
         held = self.world.held_store()
-        for state in ("on", "stopped"):
+        for state in ("on",):
             with self.subTest(state=state):
                 set_state(self.world, "jo", state)
                 report = self.world.free(at=NOW + 3 * TICK)
@@ -328,7 +328,7 @@ class PartFreeingTests(unittest.TestCase):
             found = real(*args, **kwargs)
             calls.append(1)
             if len(calls) == 1:
-                flip_elsewhere(self.world, "jo", "stopped")
+                flip_elsewhere(self.world, "jo", "on")
             return found
 
         with mock.patch.object(part_free, "prove_held", side_effect=switching_after_the_first_proof):

@@ -124,11 +124,6 @@ class CataloguingTests(CatalogueCase):
         self.assertEqual((again.cataloged, again.already_seen, again.queued), (0, 1, 0))
         self.assertEqual((tree(self.world.root), len(self.cataloged()), len(self.versions()), [(c.id, c.state, c.queued_at) for c in self.copies()], len(self.rows())), before)
 
-    def test_a_stopped_person_is_catalogued_the_same_way(self):
-        self.set_state("stopped")
-        self.asset()
-        self.assertEqual(self.run_it().cataloged, 1)
-
     def test_only_this_persons_phone_uploads_count(self):
         self.asset(metadata=())
         self.asset(library_id="lib-jo")
