@@ -248,6 +248,7 @@ The owner accepted the proposed defaults of `docs/design/recovery-point-gate.md`
 | Always reads back | The report always downloads each mapped original again, since #536's definition of parity includes read-back bytes and counts alone are not parity; there is no quick mode that could exit 0 | #652 |
 | Exit status | 0 only for a run from the start with no mismatch, no exception and every original read back; 1 for anything found; 2 when it could not run or Immich stopped answering; 3 for a run with `--after`, which covers part only | #652 |
 | Exceptions | The backfill's reasons with its own texts, pending same-shot holds, recorded and unapplied owner decisions, held and unfinished imports, items pending enrichment, held Live Photo compounds, and files in `google-only/` or phone originals with no mapping and no reason | #652 |
+| Pending review | A pending review pair, a managed export that is not imported, and a photo of one that failed or waits are exceptions: none is in Immich yet, so none can be parity. Skip is not a review action; the pair stays pending until Keep both | #652 |
 | Output | Counts, fixed texts and Darkroom's own row numbers (`r12`); never a key, URL, Immich ID, file name or path | #652 |
 | Same-shot backfill (#554) | In progress; the report reads the same tables, so mapped same-shot items are covered and held ones listed once it lands, with no change here | #652 |
 | Not a backup | Parity shows what Immich holds now, not that it can be restored (design section 9) | #652 |

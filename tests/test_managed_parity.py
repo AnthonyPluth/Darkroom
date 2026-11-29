@@ -12,10 +12,12 @@ from unittest import mock
 from sqlalchemy import MetaData, delete, select, update
 
 import run
-from darkroom.domain import backfill, managed_parity, managed_parity_command
+from darkroom.domain import backfill, managed_parity, managed_parity_command, review
+from darkroom.domain.ingest import finish_export
+from darkroom.providers import immich
 from darkroom.storage import db
-from darkroom.storage.models import (Event, ManagedAssetOrigin, ManagedAssetVersion, ManagedCompoundMember, ManagedHoldResolution, ManagedImportReceipt,
-                                     ManagedSameShotHold, MediaItem, Person)
+from darkroom.storage.models import (Event, ManagedAssetOrigin, ManagedAssetVersion, ManagedCompoundMember, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt,
+                                     ManagedSameShotHold, MediaItem, Person, ReviewItem, TakeoutEntry, Export)
 from tests.import_world import NOW, tree
 from tests.privacy import no_leaks
 from tests.test_backfill import BackfillWorld, live_only
@@ -304,6 +306,11 @@ class ImportWorld(ManagedWorld):
         self.opened.expire_all()
         return self.opened.execute(select(ManagedImportReceipt).order_by(ManagedImportReceipt.id)).scalars().all()
 
+    def review_only(self, builder):
+        near = {"offset": "+02:00", "make": "Apple", "model": "iPhone 11", "colour": (90, 90, 200)}
+        self.original("jo", "IMG_1005.JPG", self.scratch_jpeg("t4a.jpg", taken="2019:08:01 10:00:00", **near))
+        builder.photo("IMG_1005.JPG", data=self.scratch_jpeg("t4b.jpg", taken="2019:08:01 10:00:01", **near), gps=None, part=0)
+
     def reopen_receipt(self, row, hold):
         kept = {} if hold is not None else {"verified_sha1": None, "verified_bytes": None, "bytes_verified_at": None}
         self.opened.execute(update(ManagedImportReceipt).where(ManagedImportReceipt.id == row.id).values(
@@ -351,6 +358,105 @@ class ImportExceptionTests(unittest.TestCase):
         lines = world.parity().lines
         self.assertIn(f"  same-shot: same_shot: 1 ({managed_parity.EXCEPTIONS['same_shot']})", lines)
         self.assertFalse([line for line in lines if line.startswith("  held:")])
+
+
+class PendingReviewTests(unittest.TestCase):
+    def pending(self):
+        world = ImportWorld(self)
+        world.run_managed(world.review_only, parts=1)
+        world.opened.expire_all()
+        review_item = world.opened.execute(select(ReviewItem)).scalar_one()
+        self.assertEqual(review_item.status, "pending")
+        return world, review_item.id
+
+    def test_a_person_whose_only_unresolved_item_is_a_pending_review_pair_is_not_at_parity(self):
+        world, _ = self.pending()
+        done = world.parity()
+        self.assertEqual(done.code, managed_parity_command.NOT_COMPLETE)
+        self.assertEqual(done.lines[-1], "Parity: not complete")
+        self.assertIn("Exceptions (not mapped, or held for a decision): 1", done.lines)
+        self.assertIn(f"  review: review_pending: 1 ({managed_parity.EXCEPTIONS['review_pending']})", done.lines)
+        self.assertIn("Mismatches (Darkroom believes the asset is in Immich, Immich disagrees): 0", done.lines)
+
+    def test_keep_both_clears_the_exception_once_the_photo_is_in_immich(self):
+        world, held = self.pending()
+        review.resolve(world.opened, world.photos, held, "keep_both", NOW + 5, review.FileEffects())
+        world.opened.commit()
+        for at in (NOW + 10, NOW + 20):
+            finish_export.finish_ready(world.opened, world.settings, at, world.tools)
+        done = world.parity()
+        self.assertEqual((done.code, done.lines[-1]), (managed_parity_command.COMPLETE, "Parity: complete"))
+        self.assertIn("  Committed receipts (sent or mapped by an import or the backfill): 1 at parity of 1 checked", done.lines)
+
+    def test_a_skip_is_not_an_action_so_the_pair_stays_pending_and_listed(self):
+        world, held = self.pending()
+        with self.assertRaises(review.WrongState):
+            review.resolve(world.opened, world.photos, held, "skip", NOW + 5, review.FileEffects())
+        self.assertEqual(world.parity().code, managed_parity_command.NOT_COMPLETE)
+
+    def test_a_keep_both_that_has_not_reached_immich_yet_is_still_an_exception(self):
+        world, held = self.pending()
+        review.resolve(world.opened, world.photos, held, "keep_both", NOW + 5, review.FileEffects())
+        world.opened.commit()
+        done = world.parity()
+        self.assertEqual(done.code, managed_parity_command.NOT_COMPLETE)
+        self.assertIn(f"  in progress: in_progress: 1 ({managed_parity.EXCEPTIONS['in_progress']})", done.lines)
+
+    def test_an_export_that_is_not_imported_and_a_photo_that_failed_or_waits_are_exceptions(self):
+        world = ImportWorld.ran(self, three, 1)[0]
+        self.assertEqual(world.parity().code, managed_parity_command.COMPLETE)
+        world.opened.execute(update(Export).values(status="importing"))
+        world.opened.commit()
+        self.assertIn(f"  exports: export_unfinished: 1 ({managed_parity.EXCEPTIONS['export_unfinished']})", world.parity().lines)
+        world.opened.execute(update(Export).values(status="imported"))
+        entry = world.opened.execute(select(TakeoutEntry).where(TakeoutEntry.kind == "media")).scalars().first()
+        world.opened.execute(update(TakeoutEntry).where(TakeoutEntry.id == entry.id).values(outcome="failed"))
+        world.opened.commit()
+        done = world.parity()
+        self.assertEqual(done.code, managed_parity_command.NOT_COMPLETE)
+        self.assertIn(f"  exports: entry_unsettled: 1 ({managed_parity.EXCEPTIONS['entry_unsettled']})", done.lines)
+
+
+def failing_on(call):
+    real = immich.ManagedReader.custody_all
+    calls = []
+
+    def custody_all(reader, asset_ids, deadline=None):
+        calls.append(asset_ids)
+        if len(calls) >= call:
+            raise immich.ImmichFailed("Immich could not be reached (made up)")
+        return real(reader, asset_ids, deadline)
+    return mock.patch.object(immich.ManagedReader, "custody_all", custody_all)
+
+
+class BatchFailureTests(unittest.TestCase):
+    def test_a_batch_read_that_fails_stops_the_run_with_a_position_and_exit_two(self):
+        world = clean_world(self)
+        first = world.opened.execute(select(ManagedImportReceipt.id).order_by(ManagedImportReceipt.id)).scalars().first()
+        cases = ((1, "r0", 2), (2, f"r{first}", 2), (3, "v0", 2))
+        for call, token, _ in cases:
+            with self.subTest(call), mock.patch.object(managed_parity, "BATCH", 1), failing_on(call):
+                done = world.parity()
+                self.assertEqual(done.code, managed_parity_command.NOT_RUN)
+                self.assertIn(managed_parity_command.STOPPED.format(token=token), done.lines)
+                self.assertEqual(done.lines[-1], "Parity: not complete")
+
+    def test_the_run_continues_from_the_printed_position(self):
+        world = clean_world(self)
+        with mock.patch.object(managed_parity, "BATCH", 1), failing_on(3):
+            stopped = world.parity()
+        self.assertIn(managed_parity_command.STOPPED.format(token="v0"), stopped.lines)
+        resumed = world.parity(after="v0")
+        self.assertEqual(resumed.code, managed_parity_command.PARTIAL)
+        self.assertIn("  Other mapped versions (phone originals and owner decisions): 2 at parity of 2 checked", resumed.lines)
+
+    def test_an_outage_while_checking_a_compound_is_unreadable_not_a_broken_link(self):
+        world = ParityWorld.prepared(self, "mapped", with_live_photo, 1, False)[0]
+        video = next(asset for asset in world.fake.state.assets if asset.kind == "VIDEO")
+        world.fake.state.intercept = lambda method, path, slug: 503 if path.endswith(video.id) else None
+        found = world.mismatches()[1]
+        self.assertNotIn("link_broken", found)
+        self.assertGreaterEqual(found.get("unreadable", 0), 1)
 
 
 class ReadOnlyTests(unittest.TestCase):
@@ -462,6 +568,22 @@ class CliTests(CommandCase):
         self.assertEqual(self.call("--person", "jo", "--after", "nonsense")[0], 2)
         self.assertEqual(self.call("--person", "jo")[0], 0)
 
+    def test_a_cli_run_whose_batch_read_fails_exits_two_and_prints_the_report_not_a_traceback(self):
+        self.keyed()
+        with db.session(self.engine, writing=True) as opened:
+            person = opened.query(Person).one()
+            opened.add(MediaItem(person_id=person.id, source="takeout", path="jo/google-only/IMG_1.JPG", sha1="b" * 40, bytes=3, indexed_at=1.0))
+            intent = ManagedImportIntent(person_id=person.id, owner_id=person.immich_user_id, export_id=None, kind="backfill", resource_manifest="{}", created_at=1.0)
+            opened.add(intent)
+            opened.flush()
+            opened.add(ManagedImportReceipt(intent_id=intent.id, resource_key="x", compound_key="x", source_sha1="c" * 40, expected_bytes=3, expected_metadata="{}", state="committed",
+                                            asset_id=str(uuid.uuid4()), upload_outcome="created", verified_sha1="c" * 40, verified_bytes=3, bytes_verified_at=1.0,
+                                            metadata_evidence="{}", metadata_verified_at=1.0, committed_at=1.0, updated_at=1.0))
+        with failing_on(1):
+            code, out, err = self.call("--person", "jo")
+        self.assertEqual((code, err), (2, ""))
+        self.assertIn(managed_parity_command.STOPPED.format(token="r0"), out)
+
     def test_an_unmapped_file_makes_the_exit_non_zero(self):
         self.keyed()
         with db.session(self.engine, writing=True) as opened:
@@ -488,3 +610,14 @@ class FixedTextTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class Probe2(unittest.TestCase):
+    def test_probe(self):
+        world = ImportWorld(self)
+        world.run_managed()
+        print("\n".join(world.parity().lines))
