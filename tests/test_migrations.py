@@ -805,7 +805,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0062")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0068")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0069")
             for table, _, point, _ in columns:
                 self.assertIsNone(connection.exec_driver_sql(f"SELECT {point} FROM {table}").scalar_one())
             config.attributes["connection"] = connection
@@ -852,10 +852,39 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0063")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0068")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0069")
             config.attributes["connection"] = connection
             command.downgrade(config, "0063")
             self.assertEqual(connection.exec_driver_sql("SELECT status, hold_path FROM review_items").one(), ("pending", "_inbox/jo/review/export-1/a.jpg"))
+        db.migrate(self.engine)
+
+    def test_0069_entries_and_import_runs_gain_the_finish_resume_markers_keep_every_row_and_can_be_undone(self):
+        self.start_at("0068")
+        config = db.alembic_config(self.engine)
+        with self.engine.begin() as connection:
+            seed_pixel_source_parents(connection)
+            connection.exec_driver_sql("INSERT INTO exports (id, account_id, kind) VALUES (1, 1, 'manual')")
+            connection.exec_driver_sql("INSERT INTO export_parts (export_id, number, filename, bytes, status) VALUES (1, 1, 'part.zip', 1, 'done')")
+            connection.exec_driver_sql("INSERT INTO takeout_entries (id, export_id, part_number, name, kind, bytes, crc32, listed_at) "
+                                       "VALUES (1, 1, 1, 'a.jpg', 'media', 5, 7, 1.0)")
+            connection.exec_driver_sql("INSERT INTO import_runs (id, export_id, started, status) VALUES (1, 1, 1.0, 'running')")
+            before = snapshot(connection, ("takeout_entries", "import_runs"), " ORDER BY id")
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(connection.exec_driver_sql("SELECT measured_run_id FROM takeout_entries").scalar_one(), None)
+            self.assertEqual(connection.exec_driver_sql("SELECT sidecars_checked FROM import_runs").scalar_one(), None)
+            connection.exec_driver_sql("UPDATE takeout_entries SET measured_run_id = 1")
+            connection.exec_driver_sql("UPDATE import_runs SET sidecars_checked = 200")
+            self.assertEqual(connection.exec_driver_sql("SELECT measured_run_id FROM takeout_entries").scalar_one(), 1)
+            self.assertEqual(connection.exec_driver_sql("SELECT sidecars_checked FROM import_runs").scalar_one(), 200)
+            connection.exec_driver_sql("UPDATE takeout_entries SET measured_run_id = NULL")
+            connection.exec_driver_sql("UPDATE import_runs SET sidecars_checked = NULL")
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0068")
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+            self.assertNotIn("measured_run_id", [column["name"] for column in inspect(connection).get_columns("takeout_entries")])
+            self.assertNotIn("sidecars_checked", [column["name"] for column in inspect(connection).get_columns("import_runs")])
         db.migrate(self.engine)
 
     def test_0068_people_gain_the_backfill_skip_missing_gps_option_keep_every_row_and_can_be_undone(self):
