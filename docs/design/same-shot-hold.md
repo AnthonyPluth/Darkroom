@@ -139,7 +139,7 @@ The review screen is a **dependency, not part of this design**: a same-shot revi
 | What fails | What happens | What the owner sees |
 | --- | --- | --- |
 | Immich unreachable, 5xx, a refused or unknown answer, or an unreadable page | No hold is made and nothing is sent. The receipt stays `prepared` and pending, and the next tick checks again | Nothing at first. After a day, the existing "not committed" alert for the export, as for any receipt left pending |
-| Wrong grants on a non-admin key, a key of another user, or a version that is not in `MANAGED_VERSIONS` | Refused before any read (`check_access`), and the receipt stays pending | The existing key and version alert |
+| Wrong grants on a non-admin key, or a key of another user | Refused before any read (`check_access`), and the receipt stays pending | The existing key alert |
 | More than 1,000 assets in the window | A hold, flagged `crowded` with no candidates listed. Only **Upload** or **Leave** can resolve it | The hold in `list` |
 | Crash between the check and the hold's commit | The transaction is rolled back, so there is no hold and nothing was sent. The next tick checks again | Nothing |
 | Two workers check the same receipt | One move under the write lock wins. The other worker reads a held or claimed receipt and does nothing | Nothing |

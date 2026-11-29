@@ -221,24 +221,17 @@ class ReleaseTests(ReleaseFixture):
                 self.assertTrue(self.zip.is_file() and held.is_file())
         self.assertEqual(set(self.reasons()), {"part 1: immich_unconfirmed", "held copy: immich_unconfirmed"})
 
-    def test_an_administrators_key_of_another_user_or_an_unsupported_version_keeps_both_files(self):
+    def test_an_administrators_key_of_another_user_keeps_both_files(self):
         held = self.hold()
         self.authorize()
         self.admin()
         person = self.world.jo()
-        original = person.immich_user_id
         person.immich_user_id = "33333333-3333-4333-8333-333333333333"
         self.world.opened.commit()
-        for label in ("another user", "unsupported version"):
-            if label == "unsupported version":
-                person.immich_user_id = original
-                self.world.opened.commit()
-            version = "v3.4.1" if label == "another user" else "v3.3.7"
-            with self.subTest(label), mock.patch.object(self.world.fake.state, "version", version):
-                kept = self.tick()
-                self.assertEqual((kept.parts, kept.held), (0, 0))
-                self.assertEqual(self.journal(), (None, None, None, None))
-                self.assertTrue(self.zip.is_file() and held.is_file())
+        kept = self.tick()
+        self.assertEqual((kept.parts, kept.held), (0, 0))
+        self.assertEqual(self.journal(), (None, None, None, None))
+        self.assertTrue(self.zip.is_file() and held.is_file())
 
     def test_an_outage_or_a_key_refusal_stops_the_persons_releases_for_the_tick(self):
         held = self.hold()

@@ -30,7 +30,6 @@ CHECK_LIMIT = 4096
 USER_AGENT = "Darkroom"
 NOT_READABLE = "Not found or no asset.read access"
 AddressCheck = Literal["answered", "no_answer", "not_immich", "tls_failed"]
-MANAGED_VERSIONS = frozenset({"v3.3.6", "v3.4.1"})
 MANAGED_READ_PERMISSIONS = frozenset({"user.read", "server.about", "asset.read", "asset.download"})
 MANAGED_IMPORT_PERMISSIONS = MANAGED_READ_PERMISSIONS | {"asset.upload"}
 ManagedAccess = Literal["read", "import", "read_or_import"]
@@ -690,10 +689,6 @@ class ManagedReader:
         is_admin = identity.get("isAdmin")
         if not isinstance(is_admin, bool):
             raise ImmichFailed("Immich did not say whether the key's user is an administrator")
-        about = self.client.call("GET", "/api/server/about", key=self.key)
-        version = about.get("version") if isinstance(about, dict) else None
-        if not isinstance(version, str) or version not in MANAGED_VERSIONS:
-            raise ImmichFailed("this Immich version is not supported for managed access")
         if is_admin:
             return
         found = self.client.call("GET", "/api/api-keys/me", key=self.key)

@@ -211,10 +211,18 @@ class RefusalTests(RetentionWorld):
         self.environment["TZ"] = "Pacific/Kiritimati"
         self.assertEqual(self.retention(*rehearsal_with(rehearsed_on=local_today("Pacific/Kiritimati")))[0], 0)
 
-    def test_an_immich_version_outside_the_managed_versions_is_refused(self):
-        for version in ("v3.4.0", "3.4.1", "v3.4.1 ", "latest"):
+    def test_an_immich_version_that_is_not_a_release_tag_is_refused(self):
+        for version in ("3.4.1", "v3.4.1 ", "v3.4", "v3.4.1-rc.0", "latest", ""):
             with self.subTest(version=version):
                 self.assert_refused(self.retention(*rehearsal_with(immich_version=version)), "immich_version")
+
+    def test_any_well_formed_immich_release_tag_is_recorded_as_given(self):
+        for version in ("v3.4.2", "v3.3.7", "v3.4.0", "v9.9.9"):
+            with self.subTest(version=version):
+                self.assertEqual(retention_gate.checked_rehearsal(EVIDENCE, "2026-11-20", version, "v5.9.0", "sqlite", "2026-11-24").immich_version, version)
+        code, out, _err = self.retention(*rehearsal_with(immich_version="v3.4.2"))
+        self.assertEqual(code, 0)
+        self.assertIn("Immich v3.4.2", out)
 
     def test_a_darkroom_version_that_is_not_a_release_tag_is_refused(self):
         for version in ("5.9.0", "v5.9", "main", "v5.9.0-dirty", "dev"):
