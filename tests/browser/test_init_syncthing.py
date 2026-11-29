@@ -283,7 +283,7 @@ class RecoveryTests(Folders):
         (self.home / "config.xml").write_text(GENERATED)
         self.held = {"token": "t" * 43, "viewer": "v" * 43, "syncthing": NEW}
 
-    def supervise(self, syncthing_script, during):
+    def supervise(self, syncthing_script, during, rotation_seconds=10):
         out = self.data / "app-got"
         app = plan.Spec("app", (sys.executable, "-c", f"import os, time; open({str(out)!r}, 'w').write(os.read(int(os.environ['DARKROOM_SYNCTHING_KEY_FD']), 100).decode()); time.sleep(30)"),
                         {"PATH": "/usr/bin:/bin", plan.SYNCTHING_KEY_FD: plan.PIPE["syncthing"]}, secrets=("syncthing",))
@@ -295,7 +295,7 @@ class RecoveryTests(Folders):
             thread.start()
             try:
                 fake = during(running)
-                deadline = time.monotonic() + 10
+                deadline = time.monotonic() + rotation_seconds
                 while fake.key != NEW and time.monotonic() < deadline:
                     time.sleep(0.05)
             finally:
@@ -343,7 +343,7 @@ class RecoveryTests(Folders):
             time.sleep(0.3)
             return fake
 
-        fake, running = self.supervise("import time; time.sleep(30)", during)
+        fake, running = self.supervise("import time; time.sleep(30)", during, rotation_seconds=0.5)
         self.assertEqual(fake.key, "a-key-the-config-does-not-hold-0123")
         self.assertFalse(running.children[0].ready)
         self.assertNotIn(OLD, (self.data / "app-got").read_text())
