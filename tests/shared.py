@@ -179,11 +179,11 @@ def plenty_of_space(test: unittest.TestCase) -> None:
     test.addCleanup(patch.stop)
 
 
+SCHEMA_TEMPLATE = "schema"
+
+
 def own_database(test: unittest.TestCase) -> Engine:
-    engine = db.make_engine(own_database_url(test))
-    db.Base.metadata.create_all(engine)
-    test.addCleanup(engine.dispose)
-    return engine
+    return shared_database(test, SCHEMA_TEMPLATE, lambda engine: None)
 
 
 def own_migrated_database(test: unittest.TestCase) -> Engine:
