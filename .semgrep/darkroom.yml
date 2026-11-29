@@ -711,12 +711,12 @@ rules:
     paths:
       include: ["/darkroom/domain/transport.py", "/darkroom/providers/syncthing.py"]
 
-  - id: darkroom-recovery-point-one-writer
+  - id: darkroom-retired-recovery-tables-unwritten
     message: >-
-      The owner's retention records and the recovery points that say which backups cover which photos are written only
-      by darkroom/domain/retention_gate.py, which checks them before a managed cleanup relies on them
-      (docs/design/recovery-point-gate.md, section 8; #545). Call retention_gate instead of building or changing a
-      RetentionAttestation, RecoveryPoint or RecoveryPointAsset row here.
+      The retention attestation and recovery point tables are retired: since the owner's decision of 2026-11-29 a managed Takeout ZIP is released
+      when its import is finished and Immich confirms every photo (docs/DECISIONS.md), and nothing reads or writes these tables. They stay only
+      so that history and the journal columns that point at them remain valid. Don't build or change a RetentionAttestation, RecoveryPoint or
+      RecoveryPointAsset row.
     severity: ERROR
     languages: [python]
     pattern-either:
@@ -735,9 +735,15 @@ rules:
       - pattern: $S.get(RetentionAttestation, ...).$A = $V
       - pattern: $S.get(RecoveryPoint, ...).$A = $V
       - pattern: $S.get(RecoveryPointAsset, ...).$A = $V
+      - pattern: $X.release_point_id = $V
+      - pattern: $X.held_release_point_id = $V
+      - pattern: $X.hold_release_point_id = $V
+      - pattern: $X.release_point_id.$F(...)
+      - pattern: ExportPart(..., release_point_id=$V, ...)
+      - pattern: TakeoutEntry(..., held_release_point_id=$V, ...)
+      - pattern: ReviewItem(..., hold_release_point_id=$V, ...)
     paths:
       include: ["/darkroom/", "/darkroom_browser/", "/run.py"]
-      exclude: ["/darkroom/domain/retention_gate.py"]
 
   - id: darkroom-immich-upload-one-caller
     message: >-

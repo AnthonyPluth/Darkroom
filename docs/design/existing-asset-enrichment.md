@@ -333,6 +333,8 @@ The photo is marked safe only by the import tick's own read after that, through 
 
 ## 12. Effect on the recovery-point gate
 
+> Superseded on 2026-11-29: the recovery-point gate is replaced by "import finished and a fresh Immich read confirms every photo" (docs/DECISIONS.md). A matched photo with a missing field still pins its zip until the field is verified, and the fresh read under the lock still has to show it; everything below about a recovery point opened after the observation no longer applies.
+
 [recovery-point-gate.md](recovery-point-gate.md) G7 keeps a zip while a tier 1 to 3 keeper lacks a field Google's sidecar has, and its open question 5 asks what to do while enrichment does not exist. With this design G7 for an exact-byte keeper or a duplicate receipt reads, per field of the union of the snapshot's `sidecar` field names and its `fills`. The union matters: an offset-only fill (C2) has `offset` in `fills` and an empty `sidecar`, so iterating `sidecar` alone would skip it and let G7 pass with no enrichment and no acceptance, and an exact-byte keeper has no held receipt for G5 to catch. The same snapshot, with its `fills`, is written for a keeper with no receipt when its decision is made (slice 7), and a keeper with no snapshot is unproven and pins:
 
 - a field in `fills` (the `offset` fill included: Immich's `timeZone` at the instant gives the planned offset and the wall clock is the planned one) is satisfied when the fresh read under the lock (G12) shows it, which is true after a `verified` enrichment, after `nothing_to_fill` that found it present, or when Immich already had it;

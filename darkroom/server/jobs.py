@@ -380,19 +380,20 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
             stalls.review(opened, current, beat, at)
 
     def clean_inbox(at: float) -> None:
-        watch_recovery_points(at)
+        close_legacy_backup_alerts(at)
         with db.session(engine) as opened:
             report = cleanup.clean(opened, Photos(settings.photos_root), at, live())
         monitoring.log("inbox cleaned", staging=report.staging, parts=report.parts, holds=report.holds, kept=report.kept, refused=report.refused, failed=report.failed)
 
-    def watch_recovery_points(at: float) -> None:
+    def close_legacy_backup_alerts(at: float) -> None:
         try:
             with db.session(engine, writing=True) as opened:
-                watched = retention_gate.watch(opened, live(), at)
+                closed = retention_gate.close_legacy_alerts(opened, at)
         except Exception as error:
-            monitoring.log("recovery points not watched this tick", error=type(error).__name__)
+            monitoring.log("backup alerts not closed this tick", error=type(error).__name__)
             return
-        monitoring.log("recovery points watched", abandoned=watched.abandoned, backup_failed=watched.backup_failed, backup_stale=watched.backup_stale)
+        if closed:
+            monitoring.log("backup alerts closed", closed=closed)
 
     def share_stopped(opened: Session, at: float) -> bool:
         refused = share.refusal(opened, at)

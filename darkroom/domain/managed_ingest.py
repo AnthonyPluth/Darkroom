@@ -28,7 +28,6 @@ NOT_SETTLED: Final = "not_settled"
 UNUSABLE: Final = managed_upload.UNUSABLE
 TERMINAL: Final = (*managed_metadata.HELD_BEFORE_UPLOAD, "not_enriched", NOT_SETTLED, same_shot.HOLD, UNUSABLE)
 KEPT: Final = "review:"
-KEPT_ONLY: Final = "cleanup of an Immich-managed import stays off until the owner records the restore rehearsal (#266)"
 LIVE_PARTIAL: Final = "live_partial: the Live Photo's other half is not available to keep"
 LIVE_UNREADABLE: Final = "the Live Photo's copies no longer match the export or could not be read"
 
