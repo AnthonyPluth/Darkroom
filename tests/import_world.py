@@ -20,6 +20,7 @@ from darkroom.storage.models import (
     Alert, DedupeDecision, Export, ExportPart, GoogleAccount, ImportRun, MediaItem, Person, Pixel, PixelPerson, ReviewItem,
 )
 from darkroom.storage.paths import Photos
+from tests import exiftool_run
 from tests.fakes.immich import FakeImmich, FakePerson
 from tests.fixtures import media as fixtures
 from tests.shared import KEPT, DatabaseTemplate, Scaffold, add_person, database_template, own_database, own_database_from, settings_from
@@ -101,6 +102,7 @@ class World:
     def __init__(self, test: unittest.TestCase, people: tuple[str, ...] = ("jo", "sam"), pixel_people: tuple[str, ...] = ("jo", "sam"),
                  immich_configured: bool = True, base: Path | None = None, frozen: Frozen | None = None) -> None:
         self.test = test
+        exiftool_run.installed(test)
         self.people = people if frozen is None else frozen.people
         if frozen is not None:
             base = frozen.base

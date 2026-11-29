@@ -1,8 +1,14 @@
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from sqlalchemy import delete
 
+from darkroom.providers import exiftool
 from darkroom.storage.models import MediaItem
+from tests import exiftool_run
+from tests.fixtures import media as fixtures
 from tests.import_world import World, built
 
 KEY = "frozen-world-test"
@@ -46,3 +52,47 @@ class FrozenWorldTests(unittest.TestCase):
         self.assertEqual(settled(second), before)
         self.assertTrue(victim.exists())
         self.assertNotIn(("changed", "changed"), second.recorder.sent)
+
+
+class ExiftoolRunMemoTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.memo = exiftool_run.Memo()
+
+    def photo(self, name, **tags):
+        return fixtures.make_jpeg(self.folder / name, taken="2019:07:04 08:30:15", offset="+02:00", make="Apple", **tags)
+
+    def read(self, *paths, memo=True):
+        command = [exiftool.executable(), "-j", "-n", "-G1", "-api", "largefilesupport=1", "-fast2", *map(str, paths)]
+        run = self.memo.run if memo else exiftool_run.REAL
+        return json.loads(run(command).stdout)
+
+    def test_a_memoized_read_equals_the_real_one_for_every_tag_the_app_can_read_and_names_the_path_asked_for(self):
+        first, second = self.photo("a.jpg", colour=(1, 2, 3)), self.photo("b.jpg", colour=(1, 2, 3))
+        self.read(first)
+        asked = self.read(second, first)
+        real = self.read(second, first, memo=False)
+        ignored = {"System:FileModifyDate", "System:FileAccessDate", "System:FileInodeChangeDate"}
+        self.assertEqual([{name: value for name, value in entry.items() if name not in ignored} for entry in asked],
+                         [{name: value for name, value in entry.items() if name not in ignored} for entry in real])
+        self.assertEqual([entry["SourceFile"] for entry in asked], [str(second), str(first)])
+
+    def test_a_changed_file_is_read_again(self):
+        path = self.photo("a.jpg")
+        self.assertEqual(self.read(path)[0]["IFD0:Make"], "Apple")
+        fixtures.set_tags(path, {"Make": "Pixel"})
+        self.assertEqual(self.read(path)[0]["IFD0:Make"], "Pixel")
+
+    def test_a_memoized_sidecar_is_the_one_exiftool_writes(self):
+        fields = {"XMP-dc:Description": "A made-up canal"}
+        written = []
+        for name in ("one.xmp", "two.xmp", "three.xmp"):
+            target = self.folder / name
+            command = [exiftool.executable(), "-q", "-n", "-o", str(target), *(f"-{key}={value}" for key, value in fields.items())]
+            run = exiftool_run.REAL if name == "three.xmp" else self.memo.run
+            self.assertEqual(run(command).returncode, 0)
+            written.append(target.read_bytes())
+        self.assertEqual(written[0], written[1])
+        self.assertEqual(written[1], written[2])
