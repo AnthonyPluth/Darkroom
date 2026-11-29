@@ -74,7 +74,7 @@ class FakeSyncthing:
         self.server: socketserver.TCPServer | UnixServer = UnixServer(socket_path, Handler) if socket_path else ThreadingHTTPServer((HOST, 0), Handler)
         if isinstance(self.server, ThreadingHTTPServer):
             self.server.daemon_threads = True
-        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.005}, daemon=True).start()
         test.addCleanup(self.server.server_close)
         test.addCleanup(self.server.shutdown)
         self.url = "http://localhost" if socket_path else f"http://{HOST}:{self.server.server_address[1]}"
