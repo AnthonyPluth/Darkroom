@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta, timezone
+from dataclasses import dataclass
 from typing import Final
 
 from sqlalchemy import select
@@ -11,8 +12,8 @@ from darkroom import config
 from darkroom.domain import alerts, backfill, events, hold_resolutions, immich_reconcile, managed_metadata, same_shot
 from darkroom.providers import immich
 from darkroom.storage import db
-from darkroom.storage.models import (Export, ManagedAssetOrigin, ManagedBackfillItem, ManagedCompoundMember, ManagedImportIntent, ManagedImportReceipt, ManagedPixelSource,
-                                     ManagedSameShotHold, Person)
+from darkroom.storage.models import (DedupeDecision, Export, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem, ManagedCompoundMember, ManagedImportIntent,
+                                     ManagedImportReceipt, ManagedPixelSource, ManagedSameShotHold, MediaItem, Person)
 
 RESOLVED_EVENT: Final = "same_shot_resolved"
 ACTIONS: Final = ("upload", "represented", "undo")
@@ -29,6 +30,10 @@ GONE: Final = "that asset is missing, trashed, offline, external or not this per
 CHANGED: Final = "that asset holds other bytes than when the hold was made, so it can't stand for the photo; upload is still possible"
 DEPENDED: Final = "a Pixel copy or a backfill mapping already depends on this decision, so it can't be undone"
 UNAVAILABLE: Final = "Immich could not be asked, so nothing changed; try again"
+TIER2_ACTION: Final = "represented"
+TIER2_NEEDS_ACTION: Final = "--tier2 applies only with --action represented"
+TIER2_NO_HOLD: Final = "--tier2 resolves every eligible hold, so it takes no --hold or --asset"
+HOLD_OR_TIER2: Final = "give either --hold or --tier2"
 
 
 class Refused(ValueError):
@@ -259,3 +264,61 @@ def act(opened: Session, settings: config.Settings, client: immich.Client | None
     opened.commit()
     settle_alert(opened, settings, hold, now, notifier)
     return hold
+
+
+@dataclass(frozen=True)
+class Bulk:
+    resolved: int = 0
+    left: int = 0
+    unavailable: int = 0
+
+
+def tier2_asset(opened: Session, person: Person, hold: ManagedSameShotHold) -> str | None:
+    receipt = receipt_of(opened, hold)
+    intent = opened.get(ManagedImportIntent, receipt.intent_id)
+    item_id = None if intent is None or intent.kind != backfill.KIND else int(receipt.resource_key.removeprefix(backfill.KEY)) if (
+        receipt.resource_key.startswith(backfill.KEY) and receipt.resource_key.removeprefix(backfill.KEY).isdecimal()) else None
+    stored = candidates_of(hold)
+    if item_id is None or hold.status != "pending" or not unsent_held(receipt) or crowded(hold) or stored_of(hold).get("edited") is True or len(stored) != 1:
+        return None
+    (asset_id, candidate), = stored.items()
+    if candidate.get("library") != "managed" or candidate.get("more_pixels") is not False:
+        return None
+    item = opened.get(MediaItem, item_id, populate_existing=True)
+    if item is None or item.person_id != person.id or item.source != "takeout":
+        return None
+    decisions = opened.scalars(select(DedupeDecision).where(DedupeDecision.takeout_item_id == item.id, DedupeDecision.reversed_at.is_(None))).all()
+    if any(each.decided_by != "auto" for each in decisions):
+        return None
+    phones = [each.matched_item_id for each in decisions if each.tier == 2 and each.matched_item_id is not None]
+    for phone_id in phones:
+        phone = opened.get(MediaItem, phone_id, populate_existing=True)
+        mapped = opened.execute(select(ManagedBackfillItem).where(ManagedBackfillItem.item_id == phone_id, ManagedBackfillItem.person_id == person.id,
+                                                                 ManagedBackfillItem.outcome == "mapped")).scalar_one_or_none()
+        version = None if mapped is None or mapped.version_id is None else opened.get(ManagedAssetVersion, mapped.version_id, populate_existing=True)
+        if (phone is not None and phone.person_id == person.id and phone.source == "phone" and version is not None and version.asset_id == asset_id
+                and version.state == "bytes_verified" and version.owner_id == hold.owner_id and version.sha1 == phone.sha1):
+            return asset_id
+    return None
+
+
+def tier2(opened: Session, settings: config.Settings, client: immich.Client | None, person: Person, by: int | None, now: float,
+          notifier: alerts.Notifier | None = None) -> Bulk:
+    pending = opened.scalars(select(ManagedSameShotHold.id).where(ManagedSameShotHold.person_id == person.id, ManagedSameShotHold.status == "pending")
+                             .order_by(ManagedSameShotHold.id)).all()
+    resolved = left = unavailable = 0
+    for hold_id in pending:
+        asset_id = tier2_asset(opened, person, held_of(opened, person.id, hold_id))
+        if asset_id is None:
+            left += 1
+            continue
+        try:
+            act(opened, settings, client, person, hold_id, TIER2_ACTION, asset_id, by, now, notifier)
+            resolved += 1
+        except Unavailable:
+            opened.rollback()
+            unavailable += 1
+        except (Refused, Conflict):
+            opened.rollback()
+            left += 1
+    return Bulk(resolved, left, unavailable)

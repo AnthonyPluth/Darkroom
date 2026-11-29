@@ -235,3 +235,27 @@ The owner accepted the proposed defaults of `docs/design/recovery-point-gate.md`
 | Result | The decisions, files, items, run row and summary equal an uninterrupted finish's, checked by crashing after each kind of commit and resuming (`tests/test_finish_resume.py`, `tests/test_finish_export.py`'s `CrashTests`) | #647 |
 | Schema | Migration 0069 adds two nullable integer columns, no boolean | #647 |
 | Not taken | Crash-mid-item hardening, resuming part ingest or unpack differently, a durable state for the rescan | #647 |
+
+## A different-byte same shot is held, and the backfill uses the hold (#546, #554, 2026-11-29)
+
+**Owner answers**, recorded by the agent on [#546](https://github.com/AnthonyPluth/Darkroom/issues/546#issuecomment-7224481556) on 2026-11-27 (the comment is the agent's record, not the owner's own text). The design is [same-shot-hold.md](design/same-shot-hold.md).
+
+| Item | Decision | Source |
+| --- | --- | --- |
+| SSH-1 Window | A candidate matches within 1 second of the photo's instant | #546, 7224481556 |
+| SSH-2 Trashed, offline and external candidates | They hold the photo like any other candidate; only **Upload** or leaving the hold resolves them | #546, 7224481556 |
+| SSH-3 Interim command | `run.py same-shot list/resolve` is the way to resolve a hold until a screen is signed off | #546, 7224481556 |
+| SSH-4 Bulk action for the backfill | `same-shot resolve --person X --tier2 --action represented`, run by the owner only, never automatically | #546, 7224481556 |
+| SSH-5 Proof of Google backup | **Already in Immich** does not prove it and never lets a Pixel copy be pruned | #546, 7224481556 |
+| SSH-6 Review screen | Shows a thumbnail, which needs `asset.view` added to the approved grants; the screen's design has to say so and is not built | #546, 7224481556 |
+
+**What #554 built on them.**
+
+| Item | Behaviour | Source |
+| --- | --- | --- |
+| The check in the backfill | Every single Takeout item in `google-only/` goes through the same check before its first send, after the exact-duplicate check; no item is excepted by Darkroom's own tier match any more. An edited copy is held with the flag `edited` when Immich holds a candidate, and uploaded when it does not | #554 |
+| The exception row | `managed_backfill_items` keeps `reason = 'same_shot'` and now carries the receipt, which names the hold; a decided hold is revisited by the next run, a pending one is not | #554 |
+| Already in Immich | The next run maps the item to the candidate's version with no upload and no Pixel copy queued, and a Pixel copy whose bytes differ from the version's is never converted | #554 |
+| Bulk resolution | Only a pending, unedited, one-candidate hold of a backfill item with an automatic, unreversed tier 2 decision against a mapped phone original whose version is that candidate and whose Takeout copy has no more pixels; each hold is read back by the same code as a single resolution | #554, SSH-4 |
+| Live Photo pairs | A pair that looks like a phone original with other bytes is still listed as `same_shot` without a hold; the check for Live compounds waits for #547's design | #554 |
+| What the backfill still never does | Delete anything, call a remover or write a file (`BackfillDeletesNothing`) | #554 |
