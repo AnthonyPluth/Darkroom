@@ -8,7 +8,6 @@ import os
 import sys
 import threading
 from collections.abc import Callable
-from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import Engine, inspect
@@ -16,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring, oidc
 from darkroom.providers import exiftool, immich, resend
-from darkroom.dates import local_today, utc_now
+from darkroom.dates import utc_now
 from darkroom.domain import demo, immich_reconcile, index, legacy, managed_backfill_command, managed_parity_command, managed_switch, managed_switch_command, retention_gate, same_shot_resolution, share_bind, share_check, video_times
 from darkroom.domain.managed_switch_command import Result
 from darkroom.domain.ingest import run as ingest_run
@@ -24,7 +23,7 @@ from darkroom.domain.ingest import unpack
 from darkroom.server import auth, handler, jobs, wizard
 from darkroom.storage import browser_copy, db, secret_key, secretbox, share, stored_settings
 from darkroom.storage.settings_keys import SHARE_SENTINEL
-from darkroom.storage.models import Export, ManagedSameShotHold, Person, RecoveryPoint, RetentionAttestation
+from darkroom.storage.models import Export, ManagedSameShotHold, Person
 from darkroom.storage.paths import PIXELS, NotInTheInbox, Photos
 
 DEMO_SESSION_FILE = "demo-session.json"
@@ -547,141 +546,24 @@ def reopen_setup() -> int:
 
 
 RETENTION_KEPT = "Managed file release is off. Darkroom keeps the inbox copies of managed imports."
-RETENTION_ENABLED = "Managed file release is on for Takeout ZIPs and held copies that pass all recovery and file checks."
-RETENTION_NOT_MIGRATED = "retention: the database has no retention records table yet; run `python run.py migrate` (or start the service once), then run this again"
-BOUNDARY_NOT_STORED = "Nothing was recorded. Run this again with --accept to record that you accept this boundary."
-BOUNDARY_TEXT_CURRENT = "text digest: recorded, and it equals the digest of the text shown now"
-BOUNDARY_TEXT_CHANGED = "text digest: recorded, and it differs from the digest of the text shown now; the boundary was accepted under other text"
-KIND_NAMES: dict[str, str] = {retention_gate.REHEARSAL: "Restore rehearsal", retention_gate.BOUNDARY: "Remote-deletion boundary"}
+RETENTION_ENABLED = "Managed file release is on: a Takeout ZIP or held copy goes once its import is finished and Immich confirms every photo from it."
 
 
 def retention_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="run.py retention")
     actions = parser.add_subparsers(dest="action", required=True)
-    rehearsal = actions.add_parser("record-rehearsal")
-    for flag in ("--evidence", "--rehearsed-on", "--immich-version", "--darkroom-version", "--database"):
-        rehearsal.add_argument(flag, required=True)
-    boundary = actions.add_parser("accept-boundary")
-    boundary.add_argument("--evidence", required=True)
-    boundary.add_argument("--accept", action="store_true")
-    actions.add_parser("withdraw").add_argument("which")
     actions.add_parser("status")
     return parser
 
 
-def when(moment: float) -> str:
-    return datetime.fromtimestamp(moment, UTC).strftime("%Y-%m-%d %H:%M UTC")
-
-
-def describe_attestation(kind: str, found: retention_gate.Attestation | None) -> list[str]:
-    if found is None:
-        return [f"{KIND_NAMES[kind]}: not recorded"]
-    lines = [f"{KIND_NAMES[kind]}: recorded {when(found.recorded_at)} (record {found.id})", f"  evidence: {found.evidence_url}"]
-    if found.rehearsed_on is not None:
-        lines.append(f"  rehearsed on {found.rehearsed_on}: Immich {found.immich_version}, Darkroom {found.darkroom_version}, {found.database_kind} database")
-    if found.kind == retention_gate.BOUNDARY:
-        lines.append(f"  {BOUNDARY_TEXT_CURRENT if retention_gate.accepts_current_text(found) else BOUNDARY_TEXT_CHANGED}")
-        lines.append(f"  text sha-256: {found.boundary_text_sha256}")
-    return lines
-
-
-def retention_action(opened: Session, args: argparse.Namespace, today: str, *, release_enabled: bool = False) -> list[str]:
-    now = utc_now().timestamp()
-    release_status = RETENTION_ENABLED if release_enabled else RETENTION_KEPT
-    if args.action == "record-rehearsal":
-        rehearsal = retention_gate.checked_rehearsal(args.evidence, args.rehearsed_on, args.immich_version, args.darkroom_version, args.database, today)
-        return ["Recorded:", *describe_attestation(retention_gate.REHEARSAL, retention_gate.record_rehearsal(opened, now, rehearsal)), release_status]
-    if args.action == "accept-boundary":
-        retention_gate.checked_evidence(args.evidence)
-        if not args.accept:
-            return [retention_gate.BOUNDARY_TEXT, BOUNDARY_NOT_STORED]
-        return [retention_gate.BOUNDARY_TEXT, "Recorded:", *describe_attestation(retention_gate.BOUNDARY, retention_gate.accept_boundary(opened, now, args.evidence)),
-                release_status]
-    if args.action == "withdraw":
-        found = retention_gate.withdraw(opened, now, args.which)
-        return [f"Withdrawn: {KIND_NAMES[found.kind]} (record {found.id}). It no longer counts."]
-    current = retention_gate.status(opened)
-    return [*describe_attestation(retention_gate.REHEARSAL, current.rehearsal), *describe_attestation(retention_gate.BOUNDARY, current.boundary),
-            f"Withdrawn records: {current.withdrawn}", *retention_gate.recovery_status(opened, now, release_enabled=release_enabled), release_status]
-
-
-RECOVERY_NOT_MIGRATED = "recovery-point: the database has no recovery points table yet; run `python run.py migrate` (or start the service once), then run this again"
-RECOVERY_UNREACHABLE = ("recovery-point begin: Immich answered for no photo, so recovery point {id} was recorded as failed with an empty manifest; "
-                        "do not treat the backup that follows as covering anything, and run this again once Immich answers")
-
-
-def recovery_point_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="run.py recovery-point")
-    actions = parser.add_subparsers(dest="action", required=True)
-    actions.add_parser("begin")
-    finishing = actions.add_parser("finish")
-    finishing.add_argument("point")
-    finishing.add_argument("--status", required=True)
-    for flag in ("--taken-at", "--kept-for-days", "--scopes", "--tool", "--snapshot"):
-        finishing.add_argument(flag)
-    return parser
-
-
-def finish_recovery_point(engine: Engine, args: argparse.Namespace) -> int:
-    try:
-        point_id = retention_gate.point_number(args.point)
-        report = retention_gate.checked_report(args.status, args.taken_at, args.kept_for_days, args.scopes, args.tool, args.snapshot)
-        with db.session(engine) as opened:
-            finished = retention_gate.finish(opened, utc_now().timestamp(), point_id, report)
-    except retention_gate.Refused as refused:
-        monitoring.log("recovery point finish refused", reason=refused.reason)
-        print(f"recovery-point finish: {refused}; nothing was recorded", file=sys.stderr)
-        return 1
-    if finished.failure == retention_gate.SCOPES_MISSING:
-        print(f"recovery point {finished.point_id} was recorded as failed: the report did not name all of {', '.join(retention_gate.SCOPES)}, "
-              "so it covers nothing; fix the backup job and run it again", file=sys.stderr)
-        return 1
-    if finished.state == "failed":
-        print(f"recovery point {finished.point_id} recorded as failed, as the backup job reported; it covers nothing and cleanup stays paused until a later backup succeeds")
-        return 0
-    print(f"recovery point {finished.point_id} recorded as succeeded; it counts until {when(finished.kept_until or 0.0)}")
-    return 0
-
-
-def recovery_point(argv: list[str]) -> int:
-    args = recovery_point_parser().parse_args(argv)
-    settings = config.load()
-    engine = db.make_engine(db.database_url(settings))
-    try:
-        if not inspect(engine).has_table(RecoveryPoint.__tablename__):
-            print(RECOVERY_NOT_MIGRATED, file=sys.stderr)
-            return 1
-        if args.action == "finish":
-            return finish_recovery_point(engine, args)
-        begun = retention_gate.begin(engine, settings, utc_now().timestamp())
-    finally:
-        engine.dispose()
-    if begun.state == "failed":
-        print(RECOVERY_UNREACHABLE.format(id=begun.point_id), file=sys.stderr)
-        return 1
-    print(f"recovery point {begun.point_id} opened: {begun.listed} photos listed, {begun.confirmed} confirmed in Immich and in its manifest, {begun.refused} left out")
-    return 0
-
-
 def retention(argv: list[str]) -> int:
-    args = retention_parser().parse_args(argv)
+    retention_parser().parse_args(argv)
     settings = config.load()
     engine = db.make_engine(db.database_url(settings))
-    if not inspect(engine).has_table(RetentionAttestation.__tablename__):
-        engine.dispose()
-        print(RETENTION_NOT_MIGRATED, file=sys.stderr)
-        return 1
-    if args.action == "status" and not inspect(engine).has_table(RecoveryPoint.__tablename__):
-        engine.dispose()
-        print(RECOVERY_NOT_MIGRATED, file=sys.stderr)
-        return 1
     try:
         with db.session(engine) as opened:
-            lines = retention_action(opened, args, local_today(settings.timezone), release_enabled=settings.managed_release)
-    except retention_gate.Refused as refused:
-        monitoring.log("retention command refused", reason=refused.reason)
-        print(f"retention {args.action}: {refused}; nothing was recorded", file=sys.stderr)
-        return 1
+            lines = [*retention_gate.release_status(opened, release_enabled=settings.managed_release),
+                     RETENTION_ENABLED if settings.managed_release else RETENTION_KEPT]
     finally:
         engine.dispose()
     print("\n".join(lines))
@@ -893,7 +775,7 @@ def serve() -> int:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="run.py")
-    parser.add_argument("command", choices=["serve", "check-config", "migrate", "jobs", "index", "import-takeout", "import-legacy", "reconcile-immich", "reread-video-times", "legacy-report", "revoke-sessions", "demo", "seal-secret", "bind-share", "reopen-setup", "retention", "recovery-point", "same-shot",
+    parser.add_argument("command", choices=["serve", "check-config", "migrate", "jobs", "index", "import-takeout", "import-legacy", "reconcile-immich", "reread-video-times", "legacy-report", "revoke-sessions", "demo", "seal-secret", "bind-share", "reopen-setup", "retention", "same-shot",
                                             "copy-browser-state", "managed-imports", "managed-backfill", "managed-parity"])
     parser.add_argument("name", nargs="?")
     parser.add_argument("--person")
@@ -915,8 +797,6 @@ def main(argv: list[str]) -> int:
         return retention(argv[1:])
     if argv[:1] == ["same-shot"]:
         return same_shot(argv[1:])
-    if argv[:1] == ["recovery-point"]:
-        return recovery_point(argv[1:])
     args = parser.parse_args(argv)
     if args.command == "demo":
         return run_demo(args.data)

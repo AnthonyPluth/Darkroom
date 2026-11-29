@@ -52,7 +52,7 @@ def release_by_a_bare_name(photos, person, export, name, identity):
 
 
 def release_after_only_a_database_check(opened, photos, person, export, review, now, name, identity):
-    if retention_gate.refusal(opened, review, now, release_enabled=True) is None:
+    if retention_gate.refusal(opened, review, release_enabled=True) is None:
         # ruleid: darkroom-review-hold-one-caller
         paths.remove_review_hold(photos, person, export, name, identity)
 
