@@ -7,14 +7,12 @@ from sqlalchemy.exc import IntegrityError
 from darkroom.storage import db
 from darkroom.storage.models import GoogleAccount, ManagedAssetVersion, ManagedPixelSource, MediaItem, Pixel, PixelCopy
 from tests.managed_pixel_fixtures import BIG_BYTES, SHA1, SNAPSHOT, seed_pixel_source_parents
-from tests.shared import own_database_url
+from tests.shared import own_migrated_database
 
 
 class ManagedPixelSourceTests(unittest.TestCase):
     def setUp(self):
-        self.engine = db.make_engine(own_database_url(self))
-        self.addCleanup(self.engine.dispose)
-        db.migrate(self.engine)
+        self.engine = own_migrated_database(self)
         with self.engine.begin() as connection:
             self.head_revision = connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
             seed_pixel_source_parents(connection)

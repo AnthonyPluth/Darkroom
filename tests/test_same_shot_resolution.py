@@ -15,7 +15,7 @@ from darkroom.storage.models import (Alert, Event, ManagedAssetOrigin, ManagedAs
                                      MediaItem)
 from tests.import_world import DAY, NOW
 from tests.privacy import no_leaks
-from tests.shared import own_database_url
+from tests.shared import own_migrated_database
 from tests.test_managed_live_photo import LiveWorld, live
 from tests.test_managed_ingest import KEY, OWNER, SECRET, ManagedWorld, single
 from tests.test_same_shot import NAME, holds, with_neighbour
@@ -384,10 +384,7 @@ class ListingTests(Held, unittest.TestCase):
 
 class CommandTests(unittest.TestCase):
     def setUp(self):
-        self.url = own_database_url(self)
-        self.engine = db.make_engine(self.url)
-        self.addCleanup(self.engine.dispose)
-        db.migrate(self.engine)
+        self.engine = own_migrated_database(self)
         self.environment = {"DARKROOM_PHOTOS_ROOT": "/tmp", "DARKROOM_DATA_DIR": "/tmp", "DATABASE_URL": self.engine.url.render_as_string(hide_password=False)}
 
     def same_shot(self, *argv):
