@@ -462,7 +462,7 @@ class BuildTests(unittest.TestCase):
         self.assertFalse((world.root / "_inbox/jo/export-1").exists())
         self.assertEqual(world.reopen().get(Export, export_id).status, "imported")
 
-    def test_the_cleanup_job_watches_the_recovery_points_before_it_cleans(self):
+    def test_the_cleanup_job_closes_the_old_backup_alerts_before_it_cleans(self):
         from unittest import mock
 
         from tests.import_world import DAY, NOW, World
@@ -470,12 +470,12 @@ class BuildTests(unittest.TestCase):
         world = World(self, immich_configured=False)
         scheduler = jobs.build(world.settings, world.engine)
         order = []
-        with mock.patch.object(jobs.retention_gate, "watch", side_effect=lambda *args, **kwargs: order.append("watch") or jobs.retention_gate.Watched(0, False, False)), \
+        with mock.patch.object(jobs.retention_gate, "close_legacy_alerts", side_effect=lambda *args, **kwargs: order.append("close") or 0), \
                 mock.patch.object(jobs.cleanup, "clean", side_effect=lambda *args, **kwargs: order.append("clean") or jobs.cleanup.CleanupReport()):
             scheduler.run_one("cleanup", NOW + 15 * DAY)
-        self.assertEqual(order, ["watch", "clean"])
+        self.assertEqual(order, ["close", "clean"])
 
-    def test_a_watch_that_fails_is_logged_without_its_message_and_the_cleanup_still_runs(self):
+    def test_closing_the_old_backup_alerts_failing_is_logged_without_its_message_and_the_cleanup_still_runs(self):
         import io
         from unittest import mock
 
@@ -488,10 +488,10 @@ class BuildTests(unittest.TestCase):
         scheduler = jobs.build(world.settings, world.engine)
         canary = "private-watch-failure-canary"
         logged = io.StringIO()
-        with no_leaks(self, canary), mock.patch.object(jobs.retention_gate, "watch", side_effect=RuntimeError(canary)), \
+        with no_leaks(self, canary), mock.patch.object(jobs.retention_gate, "close_legacy_alerts", side_effect=RuntimeError(canary)), \
                 mock.patch.object(jobs.monitoring, "log", side_effect=lambda event, **fields: print(event, fields, file=logged)):
             scheduler.run_one("cleanup", NOW + 15 * DAY)
-        self.assertIn("recovery points not watched this tick", logged.getvalue())
+        self.assertIn("backup alerts not closed this tick", logged.getvalue())
         self.assertIn("RuntimeError", logged.getvalue())
         self.assertNotIn(canary, logged.getvalue())
         self.assertFalse((world.root / "_inbox/jo/export-1").exists())

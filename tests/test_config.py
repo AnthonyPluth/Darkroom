@@ -45,7 +45,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_managed_release_needs_an_explicit_opt_in(self):
         for value in ("", "0", "unexpected", "1"):
-            with self.subTest(value=value), mock.patch.dict(os.environ, {"DARKROOM_MANAGED_RELEASE": value}, clear=True):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {"DARKROOM_MANAGED_RELEASE_VERIFIED": value}, clear=True):
                 self.assertEqual(config.load().managed_release, value == "1")
 
     def test_the_browser_root_is_unset_unless_given_and_must_be_absolute(self):

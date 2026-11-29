@@ -513,8 +513,8 @@ def lock_release(opened: Session, person: Person, export: Export, unit: ExportPa
     opened.refresh(unit)
 
 
-def release_for(opened: Session, settings: config.Settings, person: Person, unit: ExportPart | TakeoutEntry | ReviewItem, now: float) -> retention_gate.Release:
-    checked = retention_gate.release_check(opened, unit, now, settings.managed_release, confirm_metadata_live=True)
+def release_for(opened: Session, settings: config.Settings, person: Person, unit: ExportPart | TakeoutEntry | ReviewItem) -> retention_gate.Release:
+    checked = retention_gate.release_check(opened, unit, settings.managed_release, confirm_metadata_live=True)
     if isinstance(checked, str):
         raise Refused(checked)
     if checked.person_id != person.id:
@@ -522,15 +522,14 @@ def release_for(opened: Session, settings: config.Settings, person: Person, unit
     return checked
 
 
-def recheck_release(opened: Session, settings: config.Settings, person: Person, unit: ExportPart | TakeoutEntry | ReviewItem, now: float,
+def recheck_release(opened: Session, settings: config.Settings, person: Person, unit: ExportPart | TakeoutEntry | ReviewItem,
                     first: retention_gate.Release) -> None:
-    if release_for(opened, settings, person, unit, now) != first:
+    if release_for(opened, settings, person, unit) != first:
         raise Refused("changed")
 
 
-def confirm_release(settings: config.Settings, person: Person, release: retention_gate.Release, photos: Photos, proof: Proof, now: float) -> None:
-    started = time.monotonic()
-    result = retention_gate.confirm_release(settings, person, release, now)
+def confirm_release(settings: config.Settings, person: Person, release: retention_gate.Release, photos: Photos, proof: Proof) -> None:
+    result = retention_gate.confirm_release(settings, person, release)
     if result.reason is not None:
         raise Refused(result.reason, stop=result.stop, slow_reads=result.slow_reads)
     for found in proof.files.values():
@@ -540,8 +539,6 @@ def confirm_release(settings: config.Settings, person: Person, release: retentio
             raise Refused("changed") from error
         if identity != found.identity:
             raise Refused("changed")
-    if now + (time.monotonic() - started) >= release.valid_until:
-        raise Refused(retention_gate.NO_RECOVERY_POINT)
 
 
 def release_availability(opened: Session, settings: config.Settings, person: Person, now: float, waiting: bool) -> None:
@@ -572,7 +569,6 @@ def note_release_refusal(opened: Session, settings: config.Settings, person: Per
 
 def free_part(opened: Session, photos: Photos, person: Person, export: Export, part: ExportPart, now: float, report: FreeReport,
               settings: config.Settings | None = None) -> bool:
-    started = time.monotonic()
     if settings is None and kept_unchanged(opened, photos, person, export, part, now, report):
         return False
     if settings is None and kept_by_switch(opened, photos, person, export, f"part {part.number}", KEPT, now, report):
@@ -584,7 +580,7 @@ def free_part(opened: Session, photos: Photos, person: Person, export: Export, p
         lock_release(opened, person, export, part)
     try:
         recover_claim(photos, zip_path(photos, person, export, part), export)
-        journalled = part.free_state == FREEING and (settings is None or part.release_point_id is not None)
+        journalled = part.free_state == FREEING
         gone = journalled and zip_gone(photos, person, export, part)
     except Refused as refused:
         opened.rollback()
@@ -596,7 +592,7 @@ def free_part(opened: Session, photos: Photos, person: Person, export: Export, p
         return False
     opened.commit()
     try:
-        release = None if settings is None else release_for(opened, settings, person, part, now)
+        release = None if settings is None else release_for(opened, settings, person, part)
         if release is None:
             first = prove_part(opened, photos, person, export, part, now, hashing=False, require_held=False)
         else:
@@ -609,7 +605,6 @@ def free_part(opened: Session, photos: Photos, person: Person, export: Export, p
             lock_release(opened, person, export, part)
             if part.free_state not in (None, FREEING):
                 raise Refused("changed")
-            part.release_point_id = release.point_id
         if part.free_state is None:
             part.free_state, part.free_started_at = FREEING, now
         opened.commit()
@@ -618,13 +613,13 @@ def free_part(opened: Session, photos: Photos, person: Person, export: Export, p
             second = prove_part(opened, photos, person, export, part, now, hashing=False, require_held=True)
         else:
             lock_release(opened, person, export, part)
-            if part.free_state != FREEING or part.release_point_id != release.point_id:
+            if part.free_state != FREEING:
                 raise Refused("changed")
-            recheck_release(opened, settings, person, part, now + (time.monotonic() - started), release)
+            recheck_release(opened, settings, person, part, release)
             second = prove_part(opened, photos, person, export, part, now, hashing=False, require_held=True, releasing_managed=True)
         checked = confirm(photos, first, second)
         if release is not None and settings is not None:
-            confirm_release(settings, person, release, photos, second, now + (time.monotonic() - started))
+            confirm_release(settings, person, release, photos, second)
         try:
             removed = paths.remove_part_zip(photos, person.slug, export_name(export), part.filename or "", checked)
         except paths.NotAPartZip as error:
@@ -639,9 +634,8 @@ def free_part(opened: Session, photos: Photos, person: Person, export: Export, p
             lock_release(opened, person, export, part)
         if part.free_state == FREEING:
             part.free_state, part.free_started_at = None, None
-            part.release_point_id = None
         part.free_kept_at, part.free_kept_key = now, refused.key
-        if refused.reason != retention_gate.RETENTION_CLOCK:
+        if refused.reason != retention_gate.IMPORT_NOT_FINISHED:
             kept(opened, export, f"part {part.number}", KEPT, refused.reason, now)
             report.kept += 1
         if settings is not None:
@@ -876,7 +870,6 @@ def proved_held(opened: Session, photos: Photos, export: Export, row: TakeoutEnt
 
 def release_held(opened: Session, photos: Photos, person: Person, export: Export, row: TakeoutEntry, settings: config.Settings,
                  now: float, report: FreeReport) -> bool:
-    started = time.monotonic()
     lock_release(opened, person, export, row)
     try:
         try:
@@ -886,25 +879,25 @@ def release_held(opened: Session, photos: Photos, person: Person, export: Export
         if row.held_path != path.relative_to(photos.root).as_posix():
             raise Refused("held_differs")
         recover_claim(photos, path, export)
-        recovering = row.held_state == FREEING and row.held_release_point_id is not None and held_gone(photos, export, row)
+        recovering = row.held_state == FREEING and held_gone(photos, export, row)
         if not recovering:
             opened.commit()
-            release = release_for(opened, settings, person, row, now)
+            release = release_for(opened, settings, person, row)
             first = proved_held(opened, photos, export, row, path, hashing=True)
             opened.commit()
             lock_release(opened, person, export, row)
             if row.held_state not in (None, FREEING):
                 raise Refused("changed")
-            row.held_state, row.held_release_point_id = FREEING, release.point_id
+            row.held_state = FREEING
             opened.commit()
             lock_release(opened, person, export, row)
-            if row.held_state != FREEING or row.held_release_point_id != release.point_id:
+            if row.held_state != FREEING:
                 raise Refused("changed")
-            recheck_release(opened, settings, person, row, now + (time.monotonic() - started), release)
+            recheck_release(opened, settings, person, row, release)
             second = proved_held(opened, photos, export, row, path, hashing=False)
             if not same_files(first, second):
                 raise Refused("changed")
-            confirm_release(settings, person, release, photos, second, now + (time.monotonic() - started))
+            confirm_release(settings, person, release, photos, second)
             remove_held(photos, export, row, first)
             if not held_gone(photos, export, row):
                 raise Refused("changed")
@@ -913,8 +906,8 @@ def release_held(opened: Session, photos: Photos, person: Person, export: Export
         opened.rollback()
         lock_release(opened, person, export, row)
         if row.held_state == FREEING:
-            row.held_state, row.held_release_point_id = None, None
-        if refused.reason != retention_gate.RETENTION_CLOCK:
+            row.held_state = None
+        if refused.reason != retention_gate.IMPORT_NOT_FINISHED:
             kept(opened, export, "held copy", HELD_KEPT, refused.reason, now)
             report.kept += 1
         note_release_refusal(opened, settings, person, export, refused, now)
@@ -999,30 +992,29 @@ def remove_hold(photos: Photos, person: Person, export: Export, path: Path, proo
 
 def release_review_hold(opened: Session, photos: Photos, person: Person, export: Export, review: ReviewItem, settings: config.Settings,
                         now: float, report: FreeReport) -> bool:
-    started = time.monotonic()
     lock_release(opened, person, export, review)
     try:
         path = hold_location(photos, person, export, review)
         recover_claim(photos, path, export)
-        recovering = review.hold_free_state == FREEING and review.hold_release_point_id is not None and paths.inbox_entry_absent(photos, path)
+        recovering = review.hold_free_state == FREEING and paths.inbox_entry_absent(photos, path)
         if not recovering:
             opened.commit()
-            release = release_for(opened, settings, person, review, now)
+            release = release_for(opened, settings, person, review)
             first = proved_hold(opened, photos, export, review, path, hashing=True)
             opened.commit()
             lock_release(opened, person, export, review)
             if review.hold_free_state not in (None, FREEING):
                 raise Refused("changed")
-            review.hold_free_state, review.hold_release_point_id = FREEING, release.point_id
+            review.hold_free_state = FREEING
             opened.commit()
             lock_release(opened, person, export, review)
-            if review.hold_free_state != FREEING or review.hold_release_point_id != release.point_id:
+            if review.hold_free_state != FREEING:
                 raise Refused("changed")
-            recheck_release(opened, settings, person, review, now + (time.monotonic() - started), release)
+            recheck_release(opened, settings, person, review, release)
             second = proved_hold(opened, photos, export, review, path, hashing=False)
             if not same_files(first, second):
                 raise Refused("changed")
-            confirm_release(settings, person, release, photos, second, now + (time.monotonic() - started))
+            confirm_release(settings, person, release, photos, second)
             remove_hold(photos, person, export, path, first)
             if not paths.inbox_entry_absent(photos, path):
                 raise Refused("changed")
@@ -1038,8 +1030,8 @@ def release_review_hold(opened: Session, photos: Photos, person: Person, export:
         opened.rollback()
         lock_release(opened, person, export, review)
         if review.hold_free_state == FREEING:
-            review.hold_free_state, review.hold_release_point_id = None, None
-        if refused.reason != retention_gate.RETENTION_CLOCK:
+            review.hold_free_state = None
+        if refused.reason != retention_gate.IMPORT_NOT_FINISHED:
             kept(opened, export, f"review {review.id}", HOLD_KEPT, refused.reason, now)
             report.kept += 1
         note_release_refusal(opened, settings, person, export, refused, now)

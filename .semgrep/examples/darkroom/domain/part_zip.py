@@ -58,7 +58,7 @@ def name_a_held_copy(photos, person, export, name):
 
 
 def free_a_managed_part_after_only_a_database_check(opened, photos, person, export, part, now, name, identity):
-    if retention_gate.refusal(opened, part, now, release_enabled=True) is None:
+    if retention_gate.refusal(opened, part, release_enabled=True) is None:
         # ruleid: darkroom-part-zip-one-caller
         paths.remove_part_zip(photos, person, export, name, identity)
 

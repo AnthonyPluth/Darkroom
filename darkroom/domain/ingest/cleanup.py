@@ -284,7 +284,7 @@ def clean_export(opened: Session, photos: Photos, export: Export, now: float, re
     person = exports.owner_of(opened, export)
     if place.managed_import(opened, export):
         report.kept += 1
-        detail = retention_gate.cleanup_detail(opened, export.id, now, release_enabled=release_enabled)
+        detail = retention_gate.cleanup_detail(opened, export.id, release_enabled=release_enabled)
         if detail is not None:
             db.write_lock(opened)
             note_kept(opened, now, f"export {export.id}", detail)
