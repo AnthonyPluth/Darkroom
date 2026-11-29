@@ -53,7 +53,7 @@ Slice 1 pins these request fields and the filter column against the v3.3.6 and v
 
 ### The instant
 
-The incoming photo's instant is `intended.taken_utc`, which is the instant step 4 (`managed_metadata.intend`) will write and verify. A photo with no known offset (`unknown_offset`) or no instant (`no_instant`) is already held before upload and never reaches this check. No offset is invented here either.
+The incoming photo's instant is `intended.taken_utc`, which is the instant step 4 (`managed_metadata.intend`) will write and verify. A photo with no known offset (`unknown_offset`) or no instant (`no_instant`) is already held before upload and never reaches this check. No offset is invented here either: it is the file's, Google's with the place or alone when there is no place (2026-11-29), or the owner's.
 
 A candidate's instant comes from its `exifInfo.dateTimeOriginal`. If that is absent, Darkroom uses the asset's `fileCreatedAt`, because Immich has not extracted the metadata yet or the file has no capture time. Both are instants. A wall clock (`localDateTime`) is never compared with an instant.
 

@@ -108,7 +108,11 @@ def taken_of(own: dict[str, object], fields: dict[str, str], place: tuple[float 
         return None, None, None, "unknown_offset"
     if utc is None and (derived := agreed_offset(local, google, corrects)) is not None and local is not None:
         agreed = media.utc_or_none(datetime.fromisoformat(local), derived)
-        if agreed is not None and media.wall_clock_at(agreed, *place)[1] == derived:
+        located = place[0] is not None and place[1] is not None
+        created = None if agreed is None or located else xmp.created_text(agreed, None, None, derived)
+        if agreed is not None and (created is not None or (located and media.wall_clock_at(agreed, *place)[1] == derived)):
+            if created is not None:
+                fields[xmp.CREATED] = created
             return agreed + media.seconds_fraction(own), derived, "sidecar_offset", None
     if utc is None and local is None:
         return None, None, None, "no_instant"

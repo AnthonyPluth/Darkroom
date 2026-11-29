@@ -1,0 +1,150 @@
+from __future__ import annotations
+
+from contextlib import ExitStack
+from typing import Final
+
+from sqlalchemy import exists, select, update
+from sqlalchemy.orm import Session
+
+from darkroom import config, monitoring
+from darkroom.domain import alerts, events, hold_resolutions, holds, managed_ingest, managed_metadata, xmp
+from darkroom.domain.ingest import hold_apply, run
+from darkroom.providers import immich
+from darkroom.storage import db
+from darkroom.storage.models import Export, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, Person
+from darkroom.storage.paths import Photos
+
+HOLD: Final = "unknown_offset"
+RELEASED_EVENT: Final = "managed_hold_released"
+RELEASED_TEXT: Final = "unknown_offset derived from Google's time"
+IMPORTED: Final = "imported"
+WAITING_DAY: Final = 24 * 3600.0
+
+
+def derivable(raw: str | None) -> bool:
+    facts = holds.facts_of(raw) or {}
+    wall, google = facts.get("wall_clock"), facts.get("google_utc")
+    if facts.get("place_known") is not False or not isinstance(wall, str) or isinstance(google, bool) or not isinstance(google, int | float):
+        return False
+    return managed_metadata.agreed_offset(wall, xmp.GoogleMetadata(None, None, float(google), None), True) is not None
+
+
+def held_due(opened: Session) -> list[int]:
+    receipt = ManagedImportReceipt
+    query = (select(receipt.id, receipt.hold_facts).where(receipt.metadata_hold == HOLD, receipt.state == "prepared", receipt.send_attempts == 0,
+                                                          receipt.send_lease_until.is_(None), receipt.resource_key == receipt.compound_key,
+                                                          ~exists().where(ManagedHoldResolution.receipt_id == receipt.id,
+                                                                          ManagedHoldResolution.state.in_(hold_resolutions.OPEN)))
+             .order_by(receipt.id))
+    return [receipt_id for receipt_id, facts in opened.execute(query).all() if derivable(facts)]
+
+
+def derived_unsent(raw: str) -> bool:
+    intended = managed_metadata.intended_of(raw)
+    return intended is not None and intended.role == "single" and intended.taken_from == "sidecar_offset" and intended.latitude is None
+
+
+def unsent_due(opened: Session) -> list[int]:
+    receipt, intent = ManagedImportReceipt, ManagedImportIntent
+    query = (select(receipt.id, receipt.expected_metadata).join(intent, intent.id == receipt.intent_id).join(Export, Export.id == intent.export_id)
+             .where(intent.kind == "import", Export.status == IMPORTED, receipt.resource_key.startswith("takeout-entry:"), receipt.resource_key == receipt.compound_key,
+                    receipt.state != "committed", receipt.metadata_hold.is_(None),
+                    ~exists().where(ManagedHoldResolution.receipt_id == receipt.id, ManagedHoldResolution.state.in_(hold_resolutions.OPEN)))
+             .order_by(receipt.id))
+    return [receipt_id for receipt_id, snapshot in opened.execute(query).all() if derived_unsent(snapshot)]
+
+
+def clear(opened: Session, receipt: ManagedImportReceipt, intent: ManagedImportIntent, person: Person, intended: managed_metadata.Intended,
+          tags: dict[str, object], google: xmp.GoogleMetadata, now: float) -> bool:
+    db.write_lock(opened)
+    table = ManagedImportReceipt
+    query = (update(table).where(table.id == receipt.id, table.state == "prepared", table.send_attempts == 0, table.send_lease_until.is_(None),
+                                 table.updated_at == receipt.updated_at, table.metadata_hold == HOLD, table.expected_metadata == receipt.expected_metadata,
+                                 table.hold_facts == receipt.hold_facts,
+                                 ~exists().where(ManagedHoldResolution.receipt_id == table.id, ManagedHoldResolution.state.in_(hold_resolutions.OPEN)),
+                                 hold_apply.owner_binding(receipt, intent, person))
+             .values(expected_metadata=managed_metadata.snapshot(intended), metadata_hold=None, hold_facts=managed_metadata.held_facts(tags, google, intended),
+                     updated_at=now))
+    if opened.connection().execute(query).rowcount != 1:
+        opened.rollback()
+        return False
+    events.record(opened, now, RELEASED_EVENT, f"receipt {receipt.id}", RELEASED_TEXT)
+    hold_apply.revisit(opened, receipt, intent, person, None, now)
+    opened.commit()
+    return True
+
+
+def context_of(opened: Session, receipt_id: int) -> tuple[ManagedImportReceipt, ManagedImportIntent, Person] | None:
+    receipt = opened.get(ManagedImportReceipt, receipt_id, populate_existing=True)
+    intent = None if receipt is None else opened.get(ManagedImportIntent, receipt.intent_id, populate_existing=True)
+    person = None if intent is None else opened.get(Person, intent.person_id, populate_existing=True)
+    if receipt is None or intent is None or person is None or person.immich_user_id != intent.owner_id:
+        opened.rollback()
+        return None
+    return receipt, intent, person
+
+
+def release_one(opened: Session, settings: config.Settings, photos: Photos, receipt_id: int, now: float, tools: run.Tools, import_source: hold_apply.ImportSource) -> None:
+    found = context_of(opened, receipt_id)
+    if found is None:
+        return
+    receipt, intent, person = found
+    before = managed_metadata.intended_of(receipt.expected_metadata)
+    if before is None or before.role != "single" or before.hold != HOLD or receipt.metadata_hold != HOLD:
+        opened.rollback()
+        return
+    with ExitStack() as stack:
+        source = hold_apply.source_of(opened, photos, stack, receipt, intent, person, import_source)
+        tags = hold_apply.tags_of(source, receipt, tools.read)
+        google = xmp.GoogleMetadata.of(source.sidecar)
+        intended = managed_metadata.intend(tags, google, before.kind)
+        if intended.hold is not None or intended.taken_utc is None or not clear(opened, receipt, intent, person, intended, tags, google, now):
+            opened.rollback()
+            return
+        reader = managed_ingest.reader_of(settings, person, intent, tools.immich)
+        hold_apply.send(opened, reader, source, receipt, intent, now, lambda: hold_apply.resolved(opened, receipt, intent, person, now))
+
+
+def waiting(opened: Session, settings: config.Settings, receipt: ManagedImportReceipt, intent: ManagedImportIntent, now: float, tools: run.Tools) -> None:
+    if now - receipt.updated_at < WAITING_DAY:
+        return
+    db.write_lock(opened)
+    managed_ingest.once(opened, settings, f"managed:release-pending:{receipt.id}", f"receipt {receipt.id}",
+                        "Darkroom could not finish uploading a photo whose time zone it worked out from Google's time. It keeps the copy and tries again.", now,
+                        tools.notifier, alerts.person(intent.person_id))
+    opened.commit()
+
+
+def resume_one(opened: Session, settings: config.Settings, photos: Photos, receipt_id: int, now: float, tools: run.Tools, import_source: hold_apply.ImportSource) -> None:
+    found = context_of(opened, receipt_id)
+    if found is None:
+        return
+    receipt, intent, person = found
+    with ExitStack() as stack:
+        source = hold_apply.source_of(opened, photos, stack, receipt, intent, person, import_source)
+        hold_apply.tags_of(source, receipt, tools.read)
+        reader = managed_ingest.reader_of(settings, person, intent, tools.immich)
+
+        def done() -> None:
+            alerts.close(opened, f"managed:release-pending:{receipt.id}", now)
+
+        if not hold_apply.send(opened, reader, source, receipt, intent, now, done):
+            waiting(opened, settings, receipt, intent, now, tools)
+
+
+def apply(opened: Session, settings: config.Settings, photos: Photos, now: float, tools: run.Tools, import_source: hold_apply.ImportSource) -> None:
+    for receipt_id in held_due(opened):
+        try:
+            release_one(opened, settings, photos, receipt_id, now, tools, import_source)
+        except (hold_apply.UnreadableSource, *hold_apply.SOURCE_ERRORS):
+            opened.rollback()
+            monitoring.log("photo copy for a derived offset could not be read", receipt=receipt_id)
+        except (immich.ImmichFailed, run.Busy) as error:
+            opened.rollback()
+            monitoring.log("derived offset not sent to Immich", receipt=receipt_id, error=type(error).__name__)
+    for receipt_id in unsent_due(opened):
+        try:
+            resume_one(opened, settings, photos, receipt_id, now, tools, import_source)
+        except (hold_apply.UnreadableSource, *hold_apply.SOURCE_ERRORS, immich.ImmichFailed, run.Busy) as error:
+            opened.rollback()
+            monitoring.log("derived offset not sent to Immich", receipt=receipt_id, error=type(error).__name__)
