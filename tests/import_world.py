@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import atexit
 import copy
 import dataclasses
 import hashlib
@@ -23,7 +24,7 @@ from darkroom.storage.paths import Photos
 from tests.exiftool_memo import MEMO
 from tests.fakes.immich import FakeImmich, FakePerson
 from tests.fixtures import media as fixtures
-from tests.shared import DatabaseTemplate, add_person, database_template, own_database, own_database_from, settings_from
+from tests.shared import KEPT, DatabaseTemplate, Scaffold, add_person, database_template, own_database, own_database_from, settings_from
 from tests.takeout_fixtures import TakeoutBuilder
 
 NOW = 1_800_000_000.0
@@ -76,6 +77,26 @@ def empty(folder: Path) -> None:
             shutil.rmtree(child)
         else:
             child.unlink()
+
+
+BUILT: dict[object, tuple[Frozen, object]] = {}
+
+
+def built(test: unittest.TestCase, key: object, make: Callable[..., World], build: Callable[[World], object] | None = None) -> tuple[World, Any]:
+    found = BUILT.get(key)
+    if found is None:
+        scaffold = Scaffold()
+        folder = Path(tempfile.mkdtemp())
+        KEPT.callback(shutil.rmtree, folder, True)
+        try:
+            (folder / "world").mkdir()
+            world = make(scaffold, base=folder / "world")
+            value = build(world) if build is not None else None
+            found = BUILT[key] = (world.freeze(folder / "files", KEPT.callback), value)
+        finally:
+            scaffold.doCleanups()
+    frozen, value = found
+    return make(test, base=frozen.base, frozen=frozen), value
 
 
 class World:
@@ -134,6 +155,7 @@ class World:
             self.recorder.sent = list(frozen.sent)
         self.tools = run.Tools(read=MEMO.read, write=MEMO.write, notifier=self.recorder)
         self.extra_items: Callable[[TakeoutBuilder], object] | None = None
+        self.built: object = None
 
     def freeze(self, files: Path, keep: Callable[[Callable[[], object]], object]) -> Frozen:
         self.opened.rollback()
@@ -259,3 +281,37 @@ class World:
 
     def count(self, model: type[object]) -> int:
         return int(self.opened.execute(select(func.count()).select_from(model)).scalar_one())
+
+
+BUILT: dict[tuple[object, ...], tuple[Frozen, object]] = {}
+
+
+def imported_world(test: unittest.TestCase, key: tuple[object, ...], build: Callable[[World], object] | None = None, **options: Any) -> World:
+    if key not in BUILT:
+        scaffold = Scaffold()
+        folder = tempfile.mkdtemp()
+        atexit.register(shutil.rmtree, folder, True)
+        (Path(folder) / "world").mkdir()
+        try:
+            world = World(scaffold, base=Path(folder) / "world", **options)
+            made = build(world) if build is not None else None
+            BUILT[key] = (world.freeze(Path(folder) / "files", atexit.register), made)
+        finally:
+            scaffold.doCleanups()
+    frozen, made = BUILT[key]
+    world = World(test, base=frozen.base, frozen=frozen)
+    world.built = made
+    return world
+
+
+def import_downloaded(world: World) -> int:
+    export = world.downloaded()
+    world.run_import(export)
+    return export.id
+
+
+def downloaded_world(test: unittest.TestCase, owner: str | None = None, **options: Any) -> tuple[World, Export]:
+    world = imported_world(test, ("downloaded", owner, *sorted(options.items())), lambda built: built.downloaded(owner).id, **options)
+    found = world.opened.get(Export, world.built)
+    assert found is not None
+    return world, found

@@ -114,6 +114,11 @@ export interface Decisions {
   page_size: number;
 }
 
+export interface DemoImmichBody {
+  person: string;
+  state: "off" | "pausing" | "on" | "stopped";
+}
+
 export interface DemoSyncthingBody {
   state: "running" | "down" | "share_check_failed";
 }
@@ -322,6 +327,59 @@ export interface Holds {
   total: number;
 }
 
+export interface ImmichBackfillView {
+  on: boolean;
+  skip_missing_gps: boolean;
+  mapped: number;
+  already_in_immich: number;
+  left: number;
+  exceptions: ImmichException[];
+  held: ImmichHeld[];
+  last_run: number | null;
+}
+
+export interface ImmichChanged {
+  person: ImmichPersonView;
+  notes: string[];
+}
+
+export interface ImmichControls {
+  people: ImmichPersonView[];
+}
+
+export interface ImmichException {
+  reason: string;
+  text: string;
+  count: number;
+}
+
+export interface ImmichHeld {
+  kind: string;
+  count: number;
+}
+
+export interface ImmichPersonView {
+  person_id: number;
+  switch: ImmichSwitchView;
+  backfill: ImmichBackfillView;
+}
+
+export interface ImmichSwitchView {
+  state: "off" | "pausing" | "on" | "stopped" | "unknown";
+  since: number | null;
+  key_saved: boolean;
+  waiting: ImmichWaiting | null;
+  side_effect: string | null;
+  given_up: number[];
+  stops_when_off: boolean;
+}
+
+export interface ImmichWaiting {
+  code: string | null;
+  text: string;
+  exports: number[];
+}
+
 export interface ImportFailure {
   code: "files" | "database" | "metadata" | "placing" | "memory" | "unexpected";
   error: string;
@@ -392,6 +450,16 @@ export interface LibrarySide {
   item_id: number;
   person_id: number;
   source: string;
+}
+
+export interface ManagedBackfillBody {
+  on: boolean;
+  skip_missing_gps?: boolean;
+}
+
+export interface ManagedImportsBody {
+  on: boolean;
+  confirmed?: boolean;
 }
 
 export interface Me {
@@ -742,10 +810,14 @@ export interface Endpoints {
   "GET /api/version": { body: never; reply: Version };
   "GET /api/events": { body: never; reply: Events };
   "POST /api/demo/syncthing": { body: DemoSyncthingBody; reply: Ok };
+  "POST /api/demo/immich": { body: DemoImmichBody; reply: Ok };
   "GET /api/people": { body: never; reply: People };
   "POST /api/people": { body: PersonCreateBody; reply: PersonReply };
   "PATCH /api/people/{id}": { body: PersonPatchBody; reply: PersonReply };
   "DELETE /api/people/{id}": { body: never; reply: Ok };
+  "GET /api/immich/people": { body: never; reply: ImmichControls };
+  "POST /api/people/{id}/managed-imports": { body: ManagedImportsBody; reply: ImmichChanged };
+  "POST /api/people/{id}/managed-backfill": { body: ManagedBackfillBody; reply: ImmichChanged };
   "GET /api/accounts": { body: never; reply: Accounts };
   "POST /api/accounts": { body: AccountCreateBody; reply: AccountReply };
   "PATCH /api/accounts/{id}": { body: AccountPatchBody; reply: AccountReply };

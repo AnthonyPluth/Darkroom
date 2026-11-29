@@ -237,13 +237,20 @@ def apart(mine, theirs):
 
 
 class ReducedDecodeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        shared = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(shared.cleanup)
+        cls.originals, cls.copies = [], []
+        for seed in range(12):
+            image = fixtures.photo(seed, fixtures.PHONE_SIZES[seed % len(fixtures.PHONE_SIZES)])
+            cls.originals.append(fixtures.save_jpeg(image, Path(shared.name) / f"photo-{seed}.jpg", quality=70 + seed % 26))
+            cls.copies.append(fixtures.save_jpeg(image, Path(shared.name) / f"copy-{seed}.jpg", quality=60))
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
-
-    def photos(self):
-        return [fixtures.photo_jpeg(seed, self.folder / f"photo-{seed}.jpg", fixtures.PHONE_SIZES[seed % len(fixtures.PHONE_SIZES)]) for seed in range(12)]
 
     def decoded_sizes(self, path):
         sizes = []
@@ -258,7 +265,7 @@ class ReducedDecodeTests(unittest.TestCase):
         return sizes
 
     def test_the_reduced_hashes_of_a_photo_stay_within_dedupes_tolerance_of_its_full_ones(self):
-        for path in self.photos():
+        for path in self.originals:
             with self.subTest(photo=path.name):
                 full, reduced = media.perceptual_hashes(path, draft=None), media.perceptual_hashes(path)
                 self.assertLessEqual(dedupe.phash_distance(full.phash, reduced.phash), dedupe.PHASH_MAX_DISTANCE)
@@ -266,10 +273,9 @@ class ReducedDecodeTests(unittest.TestCase):
                 self.assertLessEqual(apart(full.dhash, reduced.dhash), near_duplicates.DHASH_MAX_DISTANCE)
 
     def test_a_full_hash_stored_before_still_matches_a_copy_hashed_reduced_and_no_other_photo(self):
-        stored = [media.perceptual_hashes(path, draft=None).phash for path in self.photos()]
+        stored = [media.perceptual_hashes(path, draft=None).phash for path in self.originals]
         for seed, kept in enumerate(stored):
-            size = fixtures.PHONE_SIZES[seed % len(fixtures.PHONE_SIZES)]
-            copy = fixtures.save_jpeg(fixtures.photo(seed, size), self.folder / f"copy-{seed}.jpg", quality=60)
+            copy = self.copies[seed]
             before, after = media.perceptual_hashes(copy, draft=None).phash, media.perceptual_hashes(copy).phash
             with self.subTest(seed=seed):
                 self.assertLessEqual(dedupe.phash_distance(kept, before), dedupe.PHASH_MAX_DISTANCE)

@@ -8,7 +8,7 @@ from darkroom.domain import accounts, dedupe, exports, people
 from darkroom.domain.ingest import run
 from darkroom.storage import db
 from darkroom.storage.models import DedupeDecision, Export, GoogleAccount, MediaItem, Pixel
-from tests.import_world import NOW, World
+from tests.import_world import NOW, World, downloaded_world
 from tests.test_exports_reconcile import ReconcileCase, listed
 
 
@@ -44,8 +44,7 @@ class OwnerIsStoredTests(ReconcileCase):
 
 class ImportKeepsItsOwnerTests(unittest.TestCase):
     def setUp(self):
-        self.world = World(self)
-        self.export = self.world.downloaded(owner="jo")
+        self.world, self.export = downloaded_world(self, "jo")
 
     def staging(self, slug):
         return self.world.root / "_inbox" / slug / f"export-{self.export.id}" / "staging"
@@ -101,8 +100,7 @@ class ImportKeepsItsOwnerTests(unittest.TestCase):
 
 class OwnerNoLongerServedTests(unittest.TestCase):
     def setUp(self):
-        self.world = World(self, pixel_people=("sam",))
-        self.export = self.world.downloaded(owner="jo")
+        self.world, self.export = downloaded_world(self, "jo", pixel_people=("sam",))
 
     def test_the_owner_is_in_the_dedupe_scope_when_nothing_serves_them_any_more(self):
         change_default(self.world, "sam")
@@ -209,8 +207,7 @@ class OwnerNoLongerServedTests(unittest.TestCase):
 
 class OldExportsTests(unittest.TestCase):
     def setUp(self):
-        self.world = World(self)
-        self.export = self.world.downloaded()
+        self.world, self.export = downloaded_world(self)
 
     def test_an_export_without_an_owner_follows_the_default_person_like_before(self):
         self.assertIsNone(self.export.owner_person_id)

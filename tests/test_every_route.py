@@ -14,8 +14,9 @@ PEOPLE_AND_STATUS_ROUTES = {
     "GET /api/people", "POST /api/people", "PATCH /api/people/{id}", "DELETE /api/people/{id}",
     "GET /api/accounts", "POST /api/accounts", "PATCH /api/accounts/{id}", "DELETE /api/accounts/{id}",
     "POST /api/accounts/{id}/connect", "POST /api/accounts/{id}/schedule", "POST /api/accounts/{id}/schedule/checked", "POST /api/accounts/{id}/schedule/renew", "GET /api/browser/view",
-    "GET /api/pixels", "POST /api/pixels", "PATCH /api/pixels/{id}", "DELETE /api/pixels/{id}", "GET /api/status", "GET /api/version", "GET /api/events", "POST /api/demo/syncthing",
+    "GET /api/pixels", "POST /api/pixels", "PATCH /api/pixels/{id}", "DELETE /api/pixels/{id}", "GET /api/status", "GET /api/version", "GET /api/events", "POST /api/demo/syncthing", "POST /api/demo/immich",
     "POST /api/pixels/{id}/pair", "POST /api/pixels/{id}/release-folder", "GET /api/pairing/device", "GET /api/pairing/waiting",
+    "GET /api/immich/people", "POST /api/people/{id}/managed-imports", "POST /api/people/{id}/managed-backfill",
 }
 REVIEW_AND_IMPORT_ROUTES = {
     "GET /api/holds", "GET /api/imports", "GET /api/imports/{id}", "POST /api/exports/{id}/import", "POST /api/exports/{id}/retry-download", "GET /api/review", "GET /api/review/{id}",

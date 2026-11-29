@@ -283,6 +283,8 @@ The `immich.reconcile` job (every 15 minutes, or `python run.py reconcile-immich
 - `off` clears the flag. A run already in flight finishes its batch; the state is kept, so `on` resumes from the receipts.
 - `status` prints the state, the mapped count, how many of those Immich already held with the same bytes (mapped, not uploaded again), the exceptions by reason, the last `managed_backfill_run` time, how many local items are left, and the same-shot photos waiting for a decision. It never prints a file name or path.
 
+Both commands are also on each person's "Immich" card on the People page (`GET /api/immich/people`, `POST /api/people/<id>/managed-imports` with `{"on": true|false, "confirmed": true}` and `POST /api/people/<id>/managed-backfill` with `{"on": true|false, "skip_missing_gps": true|false}`), with the same results and refusal texts; the card asks for confirmation before a turn off that would make the person `stopped`.
+
 The backfill is independent of `managed-imports` (`docs/design/per-person-switch.md`, section 6): `status` shows the imports state beside it, and neither command changes the other.
 
 ## Recovery points for managed inbox files
