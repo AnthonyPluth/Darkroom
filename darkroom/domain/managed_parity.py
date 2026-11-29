@@ -108,6 +108,7 @@ class Claim:
     version: ManagedAssetVersion | None
     origins: int | None
     receipt_ok: bool = True
+    linked: bool = False
 
 
 @dataclass(frozen=True)
@@ -170,7 +171,7 @@ def judge(reader: immich.ManagedReader, claim: Claim, reading: Reading, owner_id
         return [*codes, "checksum_differs"], False
     if version is not None and (version.sha1 != claim.sha1 or (version.bytes is not None and version.bytes != claim.size) or version.kind != reading.kind):
         codes.append("type_differs" if version.kind != reading.kind else "receipt_differs")
-    broken = link_fault(reader, reading, version.linked_video_asset_id) if claim.origins is not None and version is not None and version.linked_video_asset_id else None
+    broken = link_fault(reader, reading, version.linked_video_asset_id) if (claim.origins is not None or claim.linked) and version is not None and version.linked_video_asset_id else None
     if broken is not None:
         codes.append(broken)
     done = False
@@ -209,16 +210,16 @@ def check_receipts(opened: Session, person: Person, reader: immich.ManagedReader
     while True:
         rows = opened.execute(
             select(ManagedImportReceipt.id, ManagedImportReceipt.asset_id, ManagedImportIntent.owner_id.label("owner_id"), ManagedImportReceipt.source_sha1, ManagedImportReceipt.expected_bytes,
-                   ManagedImportReceipt.verified_sha1, ManagedImportReceipt.verified_bytes)
+                   ManagedImportReceipt.verified_sha1, ManagedImportReceipt.verified_bytes, ManagedImportReceipt.compound_key, ManagedImportReceipt.resource_key)
             .join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
             .where(ManagedImportIntent.person_id == person.id, ManagedImportReceipt.state == RECEIPT_COMMITTED, ManagedImportReceipt.id > last)
             .order_by(ManagedImportReceipt.id).limit(BATCH)).all()
         if not rows:
             return True
-        versions = {(row.asset_id, row.sha1): row for row in opened.scalars(
+        versions = {(row.owner_id, row.asset_id, row.sha1): row for row in opened.scalars(
             select(ManagedAssetVersion).where(ManagedAssetVersion.person_id == person.id, ManagedAssetVersion.asset_id.in_([str(row.asset_id) for row in rows])))}
-        claims = [Claim(f"r{row.id}", str(row.asset_id), row.owner_id, row.source_sha1, row.expected_bytes, versions.get((row.asset_id, row.source_sha1)), None,
-                        (row.verified_sha1, row.verified_bytes) == (row.source_sha1, row.expected_bytes)) for row in rows]
+        claims = [Claim(f"r{row.id}", str(row.asset_id), row.owner_id, row.source_sha1, row.expected_bytes, versions.get((row.owner_id, row.asset_id, row.source_sha1)), None,
+                        (row.verified_sha1, row.verified_bytes) == (row.source_sha1, row.expected_bytes), row.compound_key == row.resource_key) for row in rows]
         try:
             readings = read_all(reader, [claim.asset_id for claim in claims if claim.owner_id == owner_id])
         except immich.ImmichFailed:

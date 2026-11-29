@@ -457,6 +457,44 @@ class UnsentTests(unittest.TestCase):
         self.assertIn(f"  unmapped: unmapped_unhashed: 2 ({managed_parity.EXCEPTIONS['unmapped_unhashed']})", done.lines)
 
 
+class SharedVersionTests(unittest.TestCase):
+    def shared(self):
+        world = clean_world(self)
+        still = world.phone_asset("IMG_7002.JPG")
+        version = world.opened.execute(select(ManagedAssetVersion).where(ManagedAssetVersion.asset_id == still.id)).scalar_one()
+        self.assertIsNotNone(version.linked_video_asset_id)
+        intent = ManagedImportIntent(person_id=version.person_id, owner_id=version.owner_id, export_id=None, kind="backfill", resource_manifest="{}", created_at=1.0)
+        world.opened.add(intent)
+        world.opened.flush()
+        receipt = ManagedImportReceipt(intent_id=intent.id, resource_key="backfill:media-item:9999", compound_key="backfill:media-item:9999", source_sha1=version.sha1,
+                                       expected_bytes=version.bytes, expected_metadata="{}", state="committed", asset_id=version.asset_id, upload_outcome="duplicate",
+                                       verified_sha1=version.sha1, verified_bytes=version.bytes, bytes_verified_at=1.0, metadata_evidence="{}", metadata_verified_at=1.0,
+                                       committed_at=1.0, updated_at=1.0)
+        world.opened.add(receipt)
+        world.opened.flush()
+        world.opened.add(ManagedAssetOrigin(version_id=version.id, person_id=version.person_id, owner_id=version.owner_id, asset_id=version.asset_id, sha1=version.sha1,
+                                            kind="other", source_key="shared", intent_id=intent.id, receipt_id=receipt.id, receipt_state="committed",
+                                            evidence_snapshot="{}", recorded_at=1.0))
+        world.opened.commit()
+        return world
+
+    def test_a_phone_live_photo_whose_still_also_has_a_receipt_is_at_parity_when_intact(self):
+        world = self.shared()
+        done = world.parity()
+        self.assertEqual((done.code, done.lines[-1]), (managed_parity_command.COMPLETE, "Parity: complete"))
+
+    def test_the_recorded_link_is_checked_for_a_version_the_receipt_group_covers(self):
+        for change in ("unlinked", "visible"):
+            with self.subTest(change):
+                world = self.shared()
+                if change == "unlinked":
+                    world.phone_asset("IMG_7002.JPG").live_video_id = None
+                else:
+                    world.phone_asset("IMG_7002.MOV").visibility = "timeline"
+                status, found = world.mismatches()
+                self.assertEqual((status, found), (managed_parity_command.NOT_COMPLETE, {"link_broken": 1}))
+
+
 class BatchFailureTests(unittest.TestCase):
     def test_a_batch_read_that_fails_stops_the_run_with_a_position_and_exit_two(self):
         world = clean_world(self)
