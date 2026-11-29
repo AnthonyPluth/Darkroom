@@ -120,7 +120,7 @@ class EnrichTests(unittest.TestCase):
                                                   exif={"dateTimeOriginal": None, "latitude": None, "description": None}))
             real = immich.Client.call
 
-            def answer(client, method, path, *args, field=field, **kwargs):
+            def answer(client, method, path, *args, field=field, asset=asset, real=real, **kwargs):
                 found = real(client, method, path, *args, **kwargs)
                 if method == "GET" and path == f"/api/assets/{asset.id}" and isinstance(found, dict):
                     found.pop(field, None)
