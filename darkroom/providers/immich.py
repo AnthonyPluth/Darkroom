@@ -852,12 +852,12 @@ class EnrichReader:
             raise ImmichFailed("not a managed asset id")
         self.check_access()
         found = self.reader._read_custody(asset_id)
-        if found.get("livePhotoVideoId") is not None or found.get("visibility") != "timeline":
+        if "livePhotoVideoId" not in found or found["livePhotoVideoId"] is not None or found.get("visibility") != "timeline":
             raise NotCustody("the asset is part of a Live Photo or not on the timeline", "compound")
         info = found.get("exifInfo")
-        if not isinstance(info, dict) or not info:
-            raise NotMissing("Immich has not read the asset's metadata yet")
-        present = info.get("description")
+        if not isinstance(info, dict) or "description" not in info:
+            raise NotMissing("Immich has not said whether the asset has a description")
+        present = info["description"]
         if present is not None and not (isinstance(present, str) and not present.strip()):
             raise NotMissing("the asset already has a description")
         sending()

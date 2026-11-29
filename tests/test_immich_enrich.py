@@ -80,7 +80,7 @@ class EnrichTests(unittest.TestCase):
         self.assertEqual(self.asset.exif["description"], TEXT)
         self.assertEqual(self.asset.data, DATA)
 
-    def test_a_whitespace_only_or_absent_description_counts_as_missing(self):
+    def test_a_whitespace_only_or_null_description_counts_as_missing(self):
         for present in ("", "  \n\t ", None):
             self.asset.exif["description"] = present
             self.fake.state.updates.clear()
@@ -110,9 +110,25 @@ class EnrichTests(unittest.TestCase):
         with self.assertRaises(immich.ImmichFailed):
             self.fill()
         self.asset.exif = {}
-        with self.assertRaisesRegex(immich.NotMissing, "not read"):
+        with self.assertRaises(immich.NotMissing):
             self.fill()
         self.assertEqual((self.writes(), self.sent), ([], []))
+
+    def test_an_answer_that_leaves_out_the_description_or_the_live_photo_link_is_never_filled(self):
+        for field in ("description", "livePhotoVideoId"):
+            asset = self.fake.add_asset(FakeAsset(f"7777777{len(field) % 10}-7777-4777-8777-777777777777", OWNER, DATA + field.encode(),
+                                                  exif={"dateTimeOriginal": None, "latitude": None, "description": None}))
+            real = immich.Client.call
+
+            def answer(client, method, path, *args, field=field, **kwargs):
+                found = real(client, method, path, *args, **kwargs)
+                if method == "GET" and path == f"/api/assets/{asset.id}" and isinstance(found, dict):
+                    found.pop(field, None)
+                    found.get("exifInfo", {}).pop(field, None)
+                return found
+            with self.subTest(field=field), mock.patch.object(immich.Client, "call", answer), self.assertRaises(immich.ImmichFailed):
+                self.fill(asset_id=asset.id)
+        self.assertEqual((self.fake.updates(), self.sent), ([], []))
 
     def test_a_second_fill_changes_nothing_and_sends_no_write(self):
         self.fill()
