@@ -14,11 +14,10 @@ from sqlalchemy.orm import Session
 from darkroom.domain import managed_compound, managed_manifest, managed_metadata, managed_upload, xmp
 from darkroom.domain.managed_metadata import Resource, complete_live_photo, complete_receipt, intend, snapshot
 from darkroom.providers import immich
-from darkroom.storage import db
 from darkroom.storage.models import Export, GoogleAccount, ManagedCompound, ManagedCompoundMember, ManagedImportIntent, ManagedImportReceipt, Person
 from tests.fakes.immich import FakeAsset, FakeImmich, FakePerson, extract
 from tests.privacy import no_leaks
-from tests.shared import own_database_url
+from tests.shared import shared_database
 
 OWNER = "11111111-1111-4111-8111-111111111111"
 EXISTING = "33333333-3333-4333-8333-333333333333"
@@ -61,16 +60,17 @@ def photo(seed, taken=None, offset=None, place=None, description=None):
     return out.getvalue(), tags
 
 
+def seed_rows(engine):
+    with engine.begin() as connection:
+        connection.execute(insert(Person).values(id=1, name="Jo", slug="jo", originals_path="o", google_only_path="g", created=1.0))
+        connection.execute(insert(GoogleAccount).values(id=1, email="jo@example.test", default_person_id=1, created=1.0))
+        connection.execute(insert(Export).values(id=1, account_id=1, kind="manual"))
+        connection.execute(insert(ManagedImportIntent).values(id=1, person_id=1, export_id=1, owner_id=OWNER, resource_manifest="{}", created_at=1.0))
+
+
 class ManagedMetadataTests(unittest.TestCase):
     def setUp(self):
-        self.engine = db.make_engine(own_database_url(self))
-        self.addCleanup(self.engine.dispose)
-        db.migrate(self.engine)
-        with self.engine.begin() as connection:
-            connection.execute(insert(Person).values(id=1, name="Jo", slug="jo", originals_path="o", google_only_path="g", created=1.0))
-            connection.execute(insert(GoogleAccount).values(id=1, email="jo@example.test", default_person_id=1, created=1.0))
-            connection.execute(insert(Export).values(id=1, account_id=1, kind="manual"))
-            connection.execute(insert(ManagedImportIntent).values(id=1, person_id=1, export_id=1, owner_id=OWNER, resource_manifest="{}", created_at=1.0))
+        self.engine = shared_database(self, "managed-metadata", seed_rows, migrate=True)
         self.fake = FakeImmich([FakePerson("jo", OWNER, "lib-jo", PERSON_KEY)], ADMIN_KEY).start()
         self.addCleanup(self.fake.stop)
         self.fake.state.version, self.fake.state.permissions = "v3.4.1", GRANTS

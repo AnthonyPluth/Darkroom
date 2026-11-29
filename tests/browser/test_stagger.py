@@ -786,7 +786,7 @@ class StaggeredDownloadTests(StaggerWorld):
     def test_a_sign_in_that_never_comes_while_parts_download_times_out(self):
         browser = StaggerBrowser(["ok", "ok", "ok"], self.clock)
         self.signed_out_while_reopening(browser, 60 * 60)
-        with self.assertRaises(session.SignInTimedOut):
+        with mock.patch.object(stagger, "POLL_SECONDS", 10 * MINUTE), self.assertRaises(session.SignInTimedOut):
             self.run_job(browser)
         self.assertEqual(self.parts()[0], ("done", 1, 1))
 

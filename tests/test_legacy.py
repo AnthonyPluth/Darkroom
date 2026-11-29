@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from darkroom.domain import events, legacy
 from darkroom.storage.models import LegacyFile, MediaItem, Person
-from tests.import_world import NOW, World, sha1_of, tree
+from tests.import_world import NOW, World, import_downloaded, imported_world, sha1_of, tree
 
 MOMENT = {"taken": "2019:07:04 08:30:15", "offset": "+02:00", "make": "Apple", "model": "iPhone 11"}
 
@@ -27,9 +27,9 @@ def listing(root):
 
 
 class LegacyWorld:
-    def __init__(self, test, **world):
+    def __init__(self, test, imported=False, **world):
         self.test = test
-        self.world = World(test, **world)
+        self.world = imported_world(test, ("legacy", *sorted(world.items())), import_downloaded, **world) if imported else World(test, **world)
         self.source = self.world.base / "old-sync" / "jo"
         self.source.mkdir(parents=True)
         self.jo = self.world.opened.get(Person, self.world.ids["jo"])
@@ -64,9 +64,8 @@ class LegacyWorld:
 
 class LegacyImportTests(unittest.TestCase):
     def setUp(self):
-        self.home = LegacyWorld(self)
+        self.home = LegacyWorld(self, imported=True)
         self.world = self.home.world
-        self.home.imported()
         self.moment_copy = self.world.scratch_jpeg("again.jpg", colour=(11, 119, 31), **MOMENT)
         self.fresh = self.world.scratch_jpeg("fresh.jpg", taken="2015:01:01 10:00:00", offset="+00:00", colour=(1, 2, 3))
         self.unconfirmed = (self.world.root / "jo/originals/IMG_3001.JPG").read_bytes()
@@ -380,9 +379,8 @@ class LegacyImportTests(unittest.TestCase):
 
 class CameraRawTests(unittest.TestCase):
     def setUp(self):
-        self.home = LegacyWorld(self)
+        self.home = LegacyWorld(self, imported=True)
         self.world = self.home.world
-        self.home.imported()
         self.moment_copy = self.world.scratch_jpeg("again.jpg", colour=(11, 119, 31), **MOMENT)
         self.home.put("reencoded.jpg", self.moment_copy)
         self.home.put("reencoded-raw.CR2", self.moment_copy + b"raw")

@@ -23,6 +23,14 @@ NOTICE_AT = END - 21 * DAY
 
 
 class RenewalCase(unittest.TestCase):
+    RENEWAL_JOBS = ("schedules.watch", "alerts.tick", "browser.leases")
+
+    def renewal_scheduler(self, now):
+        scheduler = jobs.build(self.settings, self.engine, now)
+        scheduler.jobs = {name: job for name, job in scheduler.jobs.items() if name in self.RENEWAL_JOBS}
+        self.assertEqual(sorted(scheduler.jobs), sorted(self.RENEWAL_JOBS))
+        return scheduler
+
     def setUp(self):
         self.engine = own_database(self)
         folder = tempfile.TemporaryDirectory()
@@ -657,7 +665,7 @@ class RenewalLifecycleTests(RenewalCase):
 
     def test_over_two_years_an_unconfirmed_renewal_found_in_takeout_leads_to_next_years_renewal(self):
         start = NOTICE_AT - DAY
-        scheduler = jobs.build(self.settings, self.engine, start)
+        scheduler = self.renewal_scheduler(start)
         clock = start
         while clock < NOTICE_AT + DAY:
             clock += 12 * HOUR
@@ -1025,7 +1033,7 @@ class RenewalSchedulerTests(RenewalCase):
         self.assertEqual((registered.interval, registered.hour), (None, 5))
 
     def test_a_fake_clock_over_the_whole_window_queues_exactly_one_renew_job(self):
-        scheduler = jobs.build(self.settings, self.engine, NOTICE_AT - 3 * DAY)
+        scheduler = self.renewal_scheduler(NOTICE_AT - 3 * DAY)
         ran = []
         for hour in range(0, 24 * 40, 6):
             ran += [name for name in scheduler.run_due(NOTICE_AT - 3 * DAY + hour * HOUR) if name == "schedules.watch"]

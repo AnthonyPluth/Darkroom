@@ -1,4 +1,4 @@
-import type { AccountState, AccountView, BrowserJobView, ExportPartDetail, ExportView, ImportFailure, ImportQueued, ImportView, PersonStatus, PixelSyncthing, SyncthingCard } from "./api-types";
+import type { AccountState, AccountView, BrowserJobView, ExportPartDetail, ExportView, ImmichBackfillView, ImmichSwitchView, ImportFailure, ImportQueued, ImportView, PersonStatus, PixelSyncthing, SyncthingCard } from "./api-types";
 import type { Tone } from "../components/Chip.svelte";
 import { ago, count, joined, lasted, onDay } from "./format";
 
@@ -333,4 +333,70 @@ export function reviewCount(runs: readonly ImportView[], exportId: number): numb
 export function checkNowSentence(queued: number, skipped: number): string {
   if (queued > 0) return queued === 1 ? "Checking one Google account for new exports." : `Checking ${queued} Google accounts for new exports.`;
   return skipped > 0 ? "A check is already waiting or running." : "No Google account is connected, so there is nothing to check.";
+}
+
+export type SwitchState = ImmichSwitchView["state"];
+
+export function switchChip(state: SwitchState): { tone: Tone; label: string } {
+  switch (state) {
+    case "off": return { tone: "neutral", label: "Off" };
+    case "pausing": return { tone: "warn", label: "Switching on" };
+    case "on": return { tone: "ok", label: "On" };
+    case "stopped": return { tone: "bad", label: "Stopped" };
+    case "unknown": return { tone: "warn", label: "Unknown" };
+  }
+}
+
+export function switchSentence(state: SwitchState): string {
+  switch (state) {
+    case "off": return "New Takeout exports are imported the old way, into this person's folders on the photo share.";
+    case "pausing": return "Darkroom is switching this on. Some old-way work has to finish first, so nothing new is imported yet.";
+    case "on": return "New Takeout exports go to Immich.";
+    case "stopped": return "Something already went to Immich, so new Takeout exports wait and the old folders stay closed until you turn this on again.";
+    case "unknown": return "Darkroom does not know this setting, so it leaves it as it is.";
+  }
+}
+
+export function sentenceOf(text: string): string {
+  const first = text.charAt(0).toUpperCase() + text.slice(1);
+  return /[.!?]$/.test(first) ? first : `${first}.`;
+}
+
+export function switchSince(view: ImmichSwitchView, now: number): string | null {
+  return view.since === null || view.state === "off" || view.state === "unknown" ? null : `${view.state === "pausing" ? "Waiting" : view.state === "on" ? "On" : "Stopped"} for ${lasted(now - view.since)}.`;
+}
+
+export function switchWaiting(waiting: NonNullable<ImmichSwitchView["waiting"]>): string {
+  const reason = sentenceOf(waiting.text);
+  return waiting.exports.length === 0 ? reason : `${reason} Exports waited for: ${waiting.exports.join(", ")}.`;
+}
+
+export function givenUpNote(ids: number[]): string {
+  return `Failed or expired exports started the old way will not be retried after the switch: ${ids.join(", ")}.`;
+}
+
+export function turnOffConfirmation(name: string): { title: string; message: string; detail: string; confirm: string } {
+  return {
+    title: `Stop ${name}'s managed imports?`,
+    message: `Something already went to Immich for ${name}, so turning this off makes it stopped, not off.`,
+    detail: "New Takeout exports wait, the old folders stay closed and nothing is taken out of Immich, until you turn it on again.",
+    confirm: "Stop managed imports",
+  };
+}
+
+export function backfillSentence(view: ImmichBackfillView): string {
+  return view.on
+    ? "The backfill is on: each import run maps the photos Immich already holds and uploads the rest. Stopping lets a run in flight finish its batch."
+    : "The backfill is off. Starting it maps this person's older photos that Immich already holds and uploads the rest, a batch at each import run.";
+}
+
+export function backfillFacts(view: ImmichBackfillView, now: number): { label: string; value: string }[] {
+  const facts = [
+    { label: "Mapped to Immich", value: view.already_in_immich > 0 ? `${view.mapped} (${view.already_in_immich} already there, not uploaded again)` : String(view.mapped) },
+    { label: "Items left", value: String(view.left) },
+    { label: "Last run", value: view.last_run === null ? "Never" : ago(view.last_run, now) },
+  ];
+  const held = view.held.reduce((sum, row) => sum + row.count, 0);
+  if (held > 0) facts.push({ label: "Same-shot photos held", value: `${held} (${view.held.map((row) => `${row.kind}: ${row.count}`).join(", ")})` });
+  return facts;
 }

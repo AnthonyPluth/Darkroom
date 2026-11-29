@@ -6,7 +6,7 @@ from sqlalchemy import select, update
 
 from darkroom.domain.ingest import run
 from darkroom.storage.models import Export, ExportPart, ImportRun
-from tests.import_world import ADMIN_KEY, DAY, NOW, World
+from tests.import_world import ADMIN_KEY, DAY, NOW, imported_world
 from tests.privacy import no_leaks
 from tests.shared import fetch, settings_from, start_server
 
@@ -16,12 +16,12 @@ ROUTES = (("POST", "/api/exports/{id}/import"), ("GET", "/api/imports"), ("GET",
 
 class ImportsApiTests(unittest.TestCase):
     def setUp(self):
-        self.world = World(self)
+        self.world = imported_world(self, ("hand-dropped",), lambda built: built.hand_dropped().id)
         settings = dataclasses.replace(settings_from(DARKROOM_ALLOW_NO_AUTH="1", DARKROOM_PUBLIC_URL="http://127.0.0.1"),
                                        photos_root=self.world.settings.photos_root, data_dir=self.world.settings.data_dir,
                                        immich_url=self.world.settings.immich_url, immich_admin_key=self.world.settings.immich_admin_key)
         self.base, self.settings = start_server(self, settings, self.world.engine)
-        self.export_id = self.world.hand_dropped().id
+        self.export_id = self.world.built
         self.replies = []
 
     def call(self, method, path):

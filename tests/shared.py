@@ -147,6 +147,25 @@ def database_template(keep: Callable[[Callable[[], object]], object], engine: En
     return DatabaseTemplate(server, name)
 
 
+TEMPLATES: dict[object, DatabaseTemplate] = {}
+
+
+def shared_database(test: unittest.TestCase, key: object, prepare: Callable[[Engine], object], migrate: bool = False) -> Engine:
+    if key not in TEMPLATES:
+        scaffold = Scaffold()
+        try:
+            engine = db.make_engine(own_database_url(scaffold))
+            if migrate:
+                db.migrate(engine)
+            else:
+                db.Base.metadata.create_all(engine)
+            prepare(engine)
+            TEMPLATES[key] = database_template(atexit.register, engine)
+        finally:
+            scaffold.doCleanups()
+    return own_database_from(test, TEMPLATES[key])
+
+
 def own_database_from(test: unittest.TestCase, template: DatabaseTemplate) -> Engine:
     if template.server is None:
         folder = tempfile.TemporaryDirectory()

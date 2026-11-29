@@ -11,7 +11,7 @@ from darkroom.providers import exiftool
 from darkroom.storage import paths
 from darkroom.storage.models import DedupeDecision, Event, Export, ExportPart, GoogleAccount, MediaItem, PixelCopy, PixelPerson
 from tests.fixtures import media as fixtures
-from tests.import_world import DAY, NOW, World
+from tests.import_world import DAY, NOW, World, imported_world
 from tests.takeout_fixtures import TakeoutBuilder
 
 CANAL = "A made-up canal"
@@ -20,23 +20,31 @@ OLD_PLACE = (45.4, 12.3)
 NEW_PLACE = (45.5, 12.4)
 
 
+def take_bytes(world, seed):
+    return TakeoutBuilder(world.base / f"scratch-{seed}", seed=seed).image_bytes(".JPG")
+
+
+def build_world(world):
+    phone, canal = take_bytes(world, 1), take_bytes(world, 2)
+    world.original("jo", "IMG_1.JPG", phone)
+    kept = [phone, canal]
+    if "sam" in world.people:
+        kept.append(take_bytes(world, 3))
+        world.original("sam", "IMG_3.JPG", kept[2])
+    world.index_all()
+    return tuple(kept)
+
+
 class IncrementalCase(unittest.TestCase):
     people = ("jo", "sam")
     pixel_people = ("jo", "sam")
 
     def setUp(self):
-        self.world = World(self, people=self.people, pixel_people=self.pixel_people)
-        self.phone = self.take_bytes(1)
-        self.canal = self.take_bytes(2)
-        self.world.original("jo", "IMG_1.JPG", self.phone)
-        if "sam" in self.people:
-            self.sam = self.take_bytes(3)
-            self.world.original("sam", "IMG_3.JPG", self.sam)
-        self.world.index_all()
+        self.world = imported_world(self, ("incremental", self.people, self.pixel_people), build_world, people=self.people, pixel_people=self.pixel_people)
+        self.phone, self.canal, *rest = self.world.built
+        if rest:
+            (self.sam,) = rest
         self.count = 0
-
-    def take_bytes(self, seed):
-        return TakeoutBuilder(self.world.base / f"scratch-{seed}", seed=seed).image_bytes(".JPG")
 
     def export(self, place=OLD_PLACE, description=CANAL, new=(), at=NOW, owner=None, form="json"):
         self.count += 1
