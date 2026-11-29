@@ -11,7 +11,7 @@ from darkroom.domain import alerts, events, hold_resolutions, holds, managed_ing
 from darkroom.domain.ingest import hold_apply, run
 from darkroom.providers import immich
 from darkroom.storage import db
-from darkroom.storage.models import Event, Export, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, ManagedSameShotHold, Person
+from darkroom.storage.models import Alert, Event, Export, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, ManagedSameShotHold, Person
 from darkroom.storage.paths import Photos
 
 HOLD: Final = "unknown_offset"
@@ -37,6 +37,33 @@ def held_due(opened: Session) -> list[int]:
                                                                           ManagedHoldResolution.state.in_(hold_resolutions.OPEN)))
              .order_by(receipt.id))
     return [receipt_id for receipt_id, facts in opened.execute(query).all() if derivable(facts)]
+
+
+PENDING_PREFIX: Final = "managed:release-pending:"
+
+
+def still_ours(opened: Session) -> set[int]:
+    receipt = ManagedImportReceipt
+    query = (select(receipt.id).where(receipt.state != "committed", or_(receipt.metadata_hold.is_(None), receipt.metadata_hold.not_in(managed_ingest.TERMINAL)),
+                                      receipt.resource_key == receipt.compound_key,
+                                      ~exists().where(ManagedHoldResolution.receipt_id == receipt.id, ManagedHoldResolution.state.in_(hold_resolutions.OPEN)),
+                                      ~exists().where(ManagedSameShotHold.receipt_id == receipt.id)))
+    return set(opened.scalars(query))
+
+
+def close_alerts(opened: Session, now: float) -> int:
+    keys = opened.scalars(select(Alert.key).where(Alert.key.startswith(PENDING_PREFIX), Alert.closed.is_(None))).all()
+    if not keys:
+        return 0
+    ours = still_ours(opened)
+    closed = 0
+    db.write_lock(opened)
+    for key in keys:
+        number = key.removeprefix(PENDING_PREFIX)
+        if not number.isdigit() or int(number) not in ours:
+            closed += alerts.close(opened, key, now)
+    opened.commit()
+    return closed
 
 
 def derived_unsent(raw: str) -> bool:

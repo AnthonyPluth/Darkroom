@@ -502,3 +502,56 @@ class OtherConsumerTests(unittest.TestCase):
                 change(world, receipt_id)
                 world.opened.commit()
                 self.assertEqual(offset_release.unsent_due(world.opened), [receipt_id] if retried else [])
+
+
+class AlertSweepTests(unittest.TestCase):
+    def test_a_pending_alert_closes_exactly_when_the_release_stops_being_responsible_for_the_receipt_and_no_other_alert_is_touched(self):
+        ends = {
+            "still waiting": (True, lambda world, receipt_id: None),
+            "committed": (False, lambda world, receipt_id: world.opened.execute(update(ManagedImportReceipt).values(
+                state="committed", asset_id="a", upload_outcome="created", verified_sha1=ManagedImportReceipt.source_sha1, verified_bytes=ManagedImportReceipt.expected_bytes,
+                bytes_verified_at=1.0, metadata_evidence="{}", metadata_verified_at=1.0, committed_at=1.0))),
+            "terminal hold": (False, lambda world, receipt_id: world.opened.execute(update(ManagedImportReceipt).values(metadata_hold="unusable"))),
+            "nonterminal hold": (True, lambda world, receipt_id: world.opened.execute(update(ManagedImportReceipt).values(metadata_hold="mismatch"))),
+            "same-shot hold": (False, lambda world, receipt_id: world.opened.add(ManagedSameShotHold(
+                person_id=world.ids["jo"], owner_id=OWNER, receipt_id=receipt_id, found_at=NOW, candidates="[]", status="pending"))),
+            "owner resolution": (False, lambda world, receipt_id: world.opened.add(ManagedHoldResolution(
+                receipt_id=receipt_id, hold="unknown_offset", action="skip", state="recorded", decided_at=NOW))),
+        }
+        others = ("managed:held:1", "managed:same-shot-upload:1")
+        for name, (ours, change) in ends.items():
+            for before in ("none", "release-pending", "held", "same-shot-upload", "all"):
+                with self.subTest(end=name, before=before):
+                    world = ManagedWorld(self)
+                    world.run_managed(clock_photo, parts=1)
+                    world.opened.execute(update(ManagedImportReceipt).values(state="prepared", asset_id=None, upload_outcome=None, verified_sha1=None, verified_bytes=None,
+                                                                           bytes_verified_at=None, metadata_evidence=None, metadata_verified_at=None, committed_at=None))
+                    receipt_id = world.opened.scalars(select(ManagedImportReceipt.id)).one()
+                    world.opened.execute(update(Alert).values(closed=NOW))
+                    change(world, receipt_id)
+                    shown = {"none": [], "release-pending": [f"managed:release-pending:{receipt_id}"], "held": [others[0]], "same-shot-upload": [others[1]],
+                             "all": [f"managed:release-pending:{receipt_id}", *others]}[before]
+                    for key in shown:
+                        world.opened.add(Alert(key=key, kind="failure", subject="x", message="x", opened=NOW))
+                    world.opened.commit()
+                    offset_release.close_alerts(world.opened, NOW + 10)
+                    left = sorted(world.opened.scalars(select(Alert.key).where(Alert.closed.is_(None))).all())
+                    expected = [key for key in shown if key not in (f"managed:release-pending:{receipt_id}",) or ours]
+                    self.assertEqual(left, sorted(expected))
+
+    def test_an_alert_for_a_receipt_that_no_longer_exists_or_has_a_bad_key_is_closed(self):
+        world = ManagedWorld(self)
+        world.opened.add(Alert(key="managed:release-pending:999", kind="failure", subject="x", message="x", opened=NOW))
+        world.opened.add(Alert(key="managed:release-pending:abc", kind="failure", subject="x", message="x", opened=NOW))
+        world.opened.commit()
+        self.assertEqual(offset_release.close_alerts(world.opened, NOW + 10), 2)
+
+    def test_the_finish_tick_closes_the_pending_alert_of_a_receipt_any_consumer_committed(self):
+        world = ManagedWorld(self)
+        world.run_managed(clock_photo, parts=1)
+        receipt_id = world.opened.scalars(select(ManagedImportReceipt.id)).one()
+        world.opened.add(Alert(key=f"managed:release-pending:{receipt_id}", kind="failure", subject="x", message="x", opened=NOW))
+        world.opened.commit()
+        finish_export.finish_ready(world.opened, world.settings, NOW + 10, world.tools)
+        world.opened.expire_all()
+        self.assertEqual(world.opened.scalars(select(Alert.key).where(Alert.closed.is_(None))).all(), [])

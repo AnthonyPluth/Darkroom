@@ -732,4 +732,5 @@ def finish_ready(opened: Session, settings: config.Settings, now: float, tools: 
                          lambda stack, receipt, export, person: source_for_resolution(opened, settings, photos, stack, receipt, export, person))
     same_shot_apply.send_released(opened, settings, photos, now, chosen,
                                   lambda stack, receipt, export, person: source_for_resolution(opened, settings, photos, stack, receipt, export, person))
+    offset_release.close_alerts(opened, now)
     return done
