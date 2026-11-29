@@ -3,7 +3,7 @@ from __future__ import annotations
 from contextlib import ExitStack
 from typing import Final
 
-from sqlalchemy import exists, select, update
+from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
@@ -11,7 +11,7 @@ from darkroom.domain import alerts, events, hold_resolutions, holds, managed_ing
 from darkroom.domain.ingest import hold_apply, run
 from darkroom.providers import immich
 from darkroom.storage import db
-from darkroom.storage.models import Export, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, Person
+from darkroom.storage.models import Event, Export, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, Person
 from darkroom.storage.paths import Photos
 
 HOLD: Final = "unknown_offset"
@@ -48,7 +48,7 @@ def unsent_due(opened: Session) -> list[int]:
     receipt, intent = ManagedImportReceipt, ManagedImportIntent
     query = (select(receipt.id, receipt.expected_metadata).join(intent, intent.id == receipt.intent_id).join(Export, Export.id == intent.export_id)
              .where(intent.kind == "import", Export.status == IMPORTED, receipt.resource_key.startswith("takeout-entry:"), receipt.resource_key == receipt.compound_key,
-                    receipt.state != "committed", receipt.metadata_hold.is_(None),
+                    receipt.state != "committed", or_(receipt.metadata_hold.is_(None), receipt.metadata_hold.not_in(managed_ingest.TERMINAL)),
                     ~exists().where(ManagedHoldResolution.receipt_id == receipt.id, ManagedHoldResolution.state.in_(hold_resolutions.OPEN)))
              .order_by(receipt.id))
     return [receipt_id for receipt_id, snapshot in opened.execute(query).all() if derived_unsent(snapshot)]
@@ -105,8 +105,13 @@ def release_one(opened: Session, settings: config.Settings, photos: Photos, rece
         hold_apply.send(opened, reader, source, receipt, intent, now, lambda: hold_apply.resolved(opened, receipt, intent, person, now))
 
 
+def released_at(opened: Session, receipt_id: int) -> float | None:
+    return opened.scalar(select(func.min(Event.time)).where(Event.type == RELEASED_EVENT, Event.subject == f"receipt {receipt_id}"))
+
+
 def waiting(opened: Session, settings: config.Settings, receipt: ManagedImportReceipt, intent: ManagedImportIntent, now: float, tools: run.Tools) -> None:
-    if now - receipt.updated_at < WAITING_DAY:
+    since = released_at(opened, receipt.id)
+    if since is None or now - since < WAITING_DAY:
         return
     db.write_lock(opened)
     managed_ingest.once(opened, settings, f"managed:release-pending:{receipt.id}", f"receipt {receipt.id}",

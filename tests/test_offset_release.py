@@ -4,7 +4,7 @@ from unittest import mock
 
 from sqlalchemy import select, update
 
-from darkroom.domain import hold_resolutions, managed_metadata, managed_upload
+from darkroom.domain import hold_resolutions, holds, managed_metadata, managed_upload
 from darkroom.domain import managed_ingest
 from darkroom.domain.ingest import finish_export, hold_apply, offset_release
 from darkroom.providers import immich
@@ -176,16 +176,75 @@ class ReleaseTests(unittest.TestCase):
         offset_release.release_one(world.opened, world.settings, world.photos, receipt_id, NOW + 100, world.tools, lambda *args: None)
         self.assertEqual((self.receipt(world, receipt_id).metadata_hold, self.released(world)), ("unknown_offset", []))
 
-    def test_a_release_still_unsent_after_a_day_opens_one_alert_and_the_commit_closes_it(self):
+    def test_a_release_whose_uploads_keep_failing_alerts_a_day_after_the_release_however_often_it_is_retried(self):
+        world, _, receipt_id = self.held()
+        key = f"managed:release-pending:{receipt_id}"
+        alerts_of = select(Alert.message).where(Alert.key == key)
+        world.fake.state.intercept = lambda method, path, slug: 500 if (method, path) == ("POST", "/api/assets") else None
+        self.tick(world, NOW + 100)
+        released = world.opened.scalar(select(Event.time).where(Event.type == offset_release.RELEASED_EVENT))
+        for later in (NOW + 40_000, NOW + 80_000):
+            self.tick(world, later)
+            self.assertGreater(self.receipt(world, receipt_id).updated_at, released)
+            self.assertEqual(world.opened.scalars(alerts_of).all(), [])
+        self.tick(world, NOW + 100 + offset_release.WAITING_DAY + 10)
+        self.tick(world, NOW + 100 + offset_release.WAITING_DAY + 20)
+        shown = world.opened.scalars(alerts_of).all()
+        self.assertEqual(len(shown), 1)
+        self.assertIn("could not finish uploading", shown[0])
+        self.assertEqual((self.receipt(world, receipt_id).state, world.fake.state.assets), ("outcome_unknown", []))
+        world.fake.state.intercept = None
+        self.tick(world, NOW + 100 + offset_release.WAITING_DAY + 30)
+        self.assertEqual((self.receipt(world, receipt_id).state, len(world.fake.state.assets)), ("committed", 1))
+
+    def test_every_state_a_released_import_can_be_left_in_ends_committed_or_visibly_waiting(self):
+        later = NOW + 5000
+
+        def crashed_in_flight(world, receipt_id):
+            world.opened.execute(update(ManagedImportReceipt).where(ManagedImportReceipt.id == receipt_id).values(
+                state="outcome_unknown", send_attempts=1, send_lease_until=NOW + 3000))
+            world.opened.commit()
+
+        def mismatch_while_extracting(world, receipt_id):
+            world.fake.state.extraction_delay = 600
+            self.tick(world, NOW + 50)
+            asset = world.fake.state.assets[0]
+            asset.ready_at = 0.0
+            asset.exif = asset.exif | {"dateTimeOriginal": "2016-04-24T12:01:08Z", "timeZone": None}
+            self.tick(world, NOW + 60)
+            self.assertEqual(self.receipt(world, receipt_id).metadata_hold, "mismatch")
+            asset.exif |= {"dateTimeOriginal": "2016-04-24T17:01:08.000Z", "timeZone": "UTC-05:00"}
+
+        def failed_upload(world, receipt_id):
+            world.fake.state.intercept = lambda method, path, slug: 500 if (method, path) == ("POST", "/api/assets") else None
+            self.tick(world, NOW + 50)
+            world.fake.state.intercept = None
+
+        for name, strand in (("sent_not_verified", mismatch_while_extracting), ("failed_upload", failed_upload), ("crashed_in_flight", crashed_in_flight)):
+            with self.subTest(name):
+                world, _, receipt_id = self.held()
+                with mock.patch.object(managed_upload, "send", return_value=managed_upload.Report("pending", "retry")):
+                    self.tick(world, NOW + 40)
+                self.assertEqual(self.receipt(world, receipt_id).metadata_hold, None)
+                strand(world, receipt_id)
+                self.assertIn(receipt_id, offset_release.unsent_due(world.opened))
+                self.tick(world, later)
+                self.assertEqual(self.receipt(world, receipt_id).state, "committed")
+                self.assertEqual(offset_release.unsent_due(world.opened), [])
+                self.tick(world, later + 100)
+                self.assertEqual(len(world.fake.state.assets), 1)
+
+    def test_a_released_import_that_ends_in_a_terminal_hold_is_listed_for_the_owner_and_not_sent_again(self):
         world, _, receipt_id = self.held()
         with mock.patch.object(managed_upload, "send", return_value=managed_upload.Report("pending", "retry")):
-            self.tick(world)
-            self.tick(world, NOW + 100 + offset_release.WAITING_DAY + 10)
-            self.tick(world, NOW + 100 + offset_release.WAITING_DAY + 20)
-        key = f"managed:release-pending:{receipt_id}"
-        self.assertEqual(len(world.opened.scalars(select(Alert.id).where(Alert.key == key)).all()), 1)
-        self.tick(world, NOW + 100 + offset_release.WAITING_DAY + 30)
-        self.assertEqual((self.receipt(world, receipt_id).state, len(world.opened.scalars(select(Alert.id).where(Alert.key == key)).all())), ("committed", 1))
+            self.tick(world, NOW + 40)
+        world.opened.execute(update(ManagedImportReceipt).where(ManagedImportReceipt.id == receipt_id).values(metadata_hold="unusable"))
+        world.opened.commit()
+        self.assertEqual(offset_release.unsent_due(world.opened), [])
+        self.tick(world, NOW + 200)
+        rows, _ = holds.listing(world.opened, None, None, None)
+        self.assertEqual([(row["id"], row["hold"]) for row in rows], [(receipt_id, "unusable")])
+        self.assertEqual(world.fake.state.assets, [])
 
     def test_a_copy_that_cannot_be_read_while_a_release_waits_to_be_sent_logs_and_keeps_it(self):
         world, _, receipt_id = self.held()
@@ -231,3 +290,23 @@ class BackfillReleaseTests(unittest.TestCase):
         world.backfill(at=NOW + 200)
         world.opened.expire_all()
         self.assertEqual((world.report(), world.uploads(), world.opened.get(ManagedImportReceipt, receipt_id).metadata_hold), ({"unknown_offset": [NAME]}, [], "unknown_offset"))
+
+    def test_a_backfilled_release_whose_uploads_fail_keeps_its_pending_since_time_and_commits_once_immich_answers(self):
+        world = BackfillWorld(self)
+        world.run_managed(clock_photo, parts=1)
+        with OLD_RULE:
+            world.backfill()
+        world.fake.state.intercept = lambda method, path, slug: 500 if (method, path) == ("POST", "/api/assets") else None
+        finish_export.finish_ready(world.opened, world.settings, NOW + 150, world.tools)
+        world.backfill(at=NOW + 200)
+        world.opened.expire_all()
+        row = world.opened.scalars(select(ManagedBackfillItem)).one()
+        since = row.since
+        self.assertEqual((row.reason, since), ("pending", NOW + 150))
+        world.backfill(at=NOW + 300)
+        world.opened.expire_all()
+        self.assertEqual(world.opened.scalars(select(ManagedBackfillItem.since)).one(), since)
+        world.fake.state.intercept = None
+        world.backfill(at=NOW + 400)
+        world.opened.expire_all()
+        self.assertEqual((world.opened.scalars(select(ManagedImportReceipt.state)).one(), world.opened.scalars(select(ManagedBackfillItem.outcome)).one()), ("committed", "mapped"))
