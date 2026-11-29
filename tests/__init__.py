@@ -3,7 +3,7 @@ import ssl
 
 try:
     from darkroom import tls
-except ImportError:  # the worker image's browser tests run without the app package
+except ImportError:
     pass
 else:
     real_client_context = tls.client_context
