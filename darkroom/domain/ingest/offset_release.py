@@ -132,6 +132,7 @@ def resume_one(opened: Session, settings: config.Settings, photos: Photos, recei
         reader = managed_ingest.reader_of(settings, person, intent, tools.immich)
 
         def done() -> None:
+            hold_apply.resolved(opened, receipt, intent, person, now)
             alerts.close(opened, f"managed:release-pending:{receipt.id}", now)
 
         if not hold_apply.send(opened, reader, source, receipt, intent, now, done):

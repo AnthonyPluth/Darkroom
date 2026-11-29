@@ -318,6 +318,7 @@ class BackfillReleaseTests(unittest.TestCase):
         world.opened.expire_all()
         self.assertEqual(world.report(), {"pending": [NAME]})
         world.backfill(at=NOW + 200)
+        self.assertEqual(world.opened.scalars(select(Alert.key).where(Alert.closed.is_(None))).all(), [])
         receipt = world.opened.scalars(select(ManagedImportReceipt)).one()
         row = world.opened.scalars(select(ManagedBackfillItem)).one()
         self.assertEqual((receipt.state, receipt.metadata_hold, row.outcome, len(world.uploads())), ("committed", None, "mapped", 1))
@@ -373,3 +374,71 @@ class BackfillReleaseTests(unittest.TestCase):
         world.backfill(at=NOW + 150 + backfill.STUCK_SECONDS + 100)
         world.opened.expire_all()
         self.assertEqual(world.opened.scalars(select(ManagedImportReceipt.state)).one(), "committed")
+
+
+def two_photos(builder):
+    clock_photo(builder, "IMG_4101.JPG")
+    clock_photo(builder, "IMG_4102.JPG", google=None)
+    builder.items[-1].sidecar_data = None
+    builder.items[-1].sidecar_name = None
+
+
+class AlertSetTests(unittest.TestCase):
+    def open_alerts(self, world):
+        world.opened.expire_all()
+        return sorted(world.opened.scalars(select(Alert.key).where(Alert.closed.is_(None))).all())
+
+    def held(self, build=clock_photo):
+        world = ManagedWorld(self)
+        with OLD_RULE:
+            export = world.run_managed(build, parts=1)
+        receipts = world.opened.scalars(select(ManagedImportReceipt.id).order_by(ManagedImportReceipt.id)).all()
+        return world, f"managed:held:{export.id}", receipts
+
+    def tick(self, world, now):
+        finish_export.finish_ready(world.opened, world.settings, now, world.tools)
+        world.opened.expire_all()
+
+    def test_the_alerts_left_open_are_exactly_those_the_owner_still_has_to_see_after_every_way_a_release_can_end(self):
+        pending = mock.patch.object(managed_upload, "send", return_value=managed_upload.Report("pending", "retry"))
+        for name in ("commits at once", "commits after a failed upload", "commits after a crash lease", "re-held terminal", "another photo still held", "owner skipped before"):
+            with self.subTest(name):
+                world, key, receipts = self.held(two_photos if name == "another photo still held" else clock_photo)
+                self.assertEqual(self.open_alerts(world), [key])
+                first = receipts[0]
+                if name == "commits at once":
+                    self.tick(world, NOW + 100)
+                    self.assertEqual(self.open_alerts(world), [])
+                elif name == "commits after a failed upload":
+                    world.fake.state.intercept = lambda method, path, slug: 500 if (method, path) == ("POST", "/api/assets") else None
+                    self.tick(world, NOW + 100)
+                    self.assertEqual(self.open_alerts(world), [key])
+                    world.fake.state.intercept = None
+                    self.tick(world, NOW + 200)
+                    self.assertEqual(self.open_alerts(world), [])
+                elif name == "commits after a crash lease":
+                    with pending:
+                        self.tick(world, NOW + 100)
+                    world.opened.execute(update(ManagedImportReceipt).values(state="outcome_unknown", send_attempts=1, send_lease_until=NOW + 3000))
+                    world.opened.commit()
+                    self.tick(world, NOW + 200)
+                    self.assertEqual(self.open_alerts(world), [key])
+                    self.tick(world, NOW + 4000)
+                    self.assertEqual(self.open_alerts(world), [])
+                elif name == "re-held terminal":
+                    with pending:
+                        self.tick(world, NOW + 100)
+                    world.opened.execute(update(ManagedImportReceipt).values(metadata_hold="unusable"))
+                    world.opened.commit()
+                    self.tick(world, NOW + 200)
+                    self.assertEqual(self.open_alerts(world), [key])
+                elif name == "another photo still held":
+                    self.tick(world, NOW + 100)
+                    self.assertEqual((world.opened.get(ManagedImportReceipt, first).state, world.opened.get(ManagedImportReceipt, receipts[1]).metadata_hold),
+                                     ("committed", "unknown_offset"))
+                    self.assertEqual(self.open_alerts(world), [key])
+                else:
+                    hold_resolutions.resolve(world.opened, first, "skip", None, None, None, NOW + 50)
+                    world.opened.commit()
+                    self.tick(world, NOW + 100)
+                    self.assertEqual(self.open_alerts(world), [key])
