@@ -75,7 +75,7 @@ The design ([section 2](../design/immich-managed-storage.md#live-spike-required-
 
 ## Row 4: existing-asset enrichment, E1 to E18
 
-The owner's reversal of 2026-11-24 on #548 brings enrichment back as [a design](../design/existing-asset-enrichment.md) that gates every code slice from the second on until these rows are recorded on #266 (section 16 there). Run them only on **disposable non-admin users with generated media**, on the version the app will enable (v3.4.1). Nothing here is part of an import: `--enrich` runs alone, never with the upload rows, the large video or another phase.
+The owner's reversal of 2026-11-24 on #548 brings enrichment back as [a design](../design/existing-asset-enrichment.md) that gates every code slice from the third on until these rows are recorded on #266 (section 16 there). The owner waived the gate for slice 2 (the dormant provider layer, #653) on 2026-11-29; that code may exist before these rows, but nothing may use it until they are recorded. Run them only on **disposable non-admin users with generated media**, on the version the app will enable (v3.4.1). Nothing here is part of an import: `--enrich` runs alone, never with the upload rows, the large video or another phase.
 
 **What the owner provides, in Immich, signed in as each disposable user:**
 

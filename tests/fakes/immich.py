@@ -160,6 +160,8 @@ class State:
     lose_uploads: int = 0
     keep_unlinked: bool = False
     upload_answer: dict[str, object] | None = None
+    lose_updates: int = 0
+    updates: list[tuple[str, dict[str, object]]] = field(default_factory=list)
 
 
 def library_json(person: FakePerson) -> dict[str, object]:
@@ -344,6 +346,12 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
                         exif["timeZone"] = "UTC"
             found.exif, found.ready_at = exif, 0.0
             found.updated_at = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            with state.lock:
+                state.updates.append((asset_id, sent))
+                lost, state.lose_updates = state.lose_updates > 0, max(state.lose_updates - 1, 0)
+            if lost:
+                self.drop()
+                return
             self.reply(200, found.json())
 
         def upload(self, person: FakePerson) -> None:
@@ -469,6 +477,10 @@ class FakeImmich:
     def user_agents(self) -> list[str]:
         with self.state.lock:
             return list(self.state.user_agents)
+
+    def updates(self) -> list[tuple[str, dict[str, object]]]:
+        with self.state.lock:
+            return list(self.state.updates)
 
     def scans(self) -> list[Scan]:
         with self.state.lock:

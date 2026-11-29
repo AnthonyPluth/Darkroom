@@ -72,6 +72,8 @@ The upload spike is incomplete on a live server. Pinned v3.3.6 API/source inspec
 
 Proposed replacements for promises 1 and 2 prohibit rewriting/replacing existing Immich originals and prohibit Darkroom trash/delete/purge calls. Cleanup may remove only authorised transient inbox/Pixel copies. These rules require provider allowlists, negative filesystem/API tests, privacy checks and a stronger-model safety review before implementation. The existing `AGENTS.md`/`SECURITY.md` rules remain enforced in current code; this spec does not grant new deletion authority.
 
+Existing-asset enrichment (#574, design 2026-11-24) is being built in slices, description first and dormant. Slice 2 (#653) adds only the provider layer: a request allowlist with one extra changing route, `PUT /api/assets/<id>`, reachable only from `EnrichReader.fill`, which sends exactly one description, only when Immich's own field is empty, for an `all`-form key (or an administrator's). No caller, opt-in or command exists yet, so nothing writes to Immich and a duplicate's gap stays a `not_enriched` hold with its zip kept. Date and place fills wait for the owner to record the live spikes on #266. See [the design](design/existing-asset-enrichment.md) and `docs/DECISIONS.md`.
+
 Until implementation is complete, keep `PHOTOS_ROOT` on a dedicated Darkroom share, never Immich's storage. Immich's database/media backup and restore procedure becomes essential: a verified API receipt is not a backup, and the target no longer has `originals/` as an independent durable copy. The iPhone policy is unchanged.
 
 ## Single-container target (#284)
