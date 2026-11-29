@@ -782,7 +782,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0062")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0067")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0068")
             for table, _, point, _ in columns:
                 self.assertIsNone(connection.exec_driver_sql(f"SELECT {point} FROM {table}").scalar_one())
             config.attributes["connection"] = connection
@@ -830,10 +830,30 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0063")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0067")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0068")
             config.attributes["connection"] = connection
             command.downgrade(config, "0063")
             self.assertEqual(connection.exec_driver_sql("SELECT status, hold_path FROM review_items").one(), ("pending", "_inbox/jo/review/export-1/a.jpg"))
+        db.migrate(self.engine)
+
+    def test_0068_people_gain_the_backfill_skip_missing_gps_option_keep_every_row_and_can_be_undone(self):
+        config = db.alembic_config(self.engine)
+        with self.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.upgrade(config, "0067")
+            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created, managed_backfill) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0, 'on')")
+            before = snapshot(connection, ("people",), " ORDER BY id")
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(connection.exec_driver_sql("SELECT managed_backfill, managed_backfill_skip_gps FROM people").one(), ("on", None))
+            connection.exec_driver_sql("UPDATE people SET managed_backfill_skip_gps = 1")
+            self.assertTrue(connection.exec_driver_sql("SELECT managed_backfill_skip_gps FROM people").scalar_one())
+            connection.exec_driver_sql("UPDATE people SET managed_backfill_skip_gps = NULL")
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0067")
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+            self.assertNotIn("managed_backfill_skip_gps", [column["name"] for column in inspect(connection).get_columns("people")])
         db.migrate(self.engine)
 
     def test_0067_import_runs_gain_progress_columns_keep_every_row_and_can_be_undone(self):
