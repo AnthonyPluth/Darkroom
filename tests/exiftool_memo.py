@@ -1,8 +1,3 @@
-"""A memo for the two exiftool calls a whole import makes (reading tags, writing an XMP sidecar), keyed by what is read or written.
-
-The suites that run an import many times over the same few files (every part order, every crash point) would otherwise start exiftool for the
-same bytes in every run; this makes the first run pay and the rest replay it. The files, the records and the sidecar bytes are the real ones.
-"""
 import hashlib
 
 from darkroom.providers import exiftool

@@ -360,11 +360,11 @@ class OrderCase(unittest.TestCase):
 
 
 FIVE_PART_ORDERS = (
-    (1, 2, 3, 4, 5),  # forward
-    (5, 4, 3, 2, 1),  # reverse
-    (3, 1, 5, 2, 4),  # interleaved: both albums before their year copies, so two paths are renamed
-    (2, 4, 1, 3, 5),  # interleaved: both year copies first, so no path is renamed
-    *(tuple(random.Random(seed).sample(range(1, 6), 5)) for seed in (485, 486, 488)),  # a fixed sample of the 120
+    (1, 2, 3, 4, 5),
+    (5, 4, 3, 2, 1),
+    (3, 1, 5, 2, 4),
+    (2, 4, 1, 3, 5),
+    *(tuple(random.Random(seed).sample(range(1, 6), 5)) for seed in (485, 486, 488)),
 )
 
 
