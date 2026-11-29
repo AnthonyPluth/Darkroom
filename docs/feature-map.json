@@ -152,6 +152,16 @@
       ]
     },
     {
+      "route": "POST /api/demo/immich",
+      "auth": "session",
+      "handler": "darkroom.server.api.demo.immich_state",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_status_api.py"
+      ]
+    },
+    {
       "route": "GET /api/people",
       "auth": "session",
       "handler": "darkroom.server.api.people.list_people",
@@ -164,6 +174,7 @@
         "tests/api_world.py",
         "tests/test_busy_api.py",
         "tests/test_every_route.py",
+        "tests/test_immich_controls_api.py",
         "tests/test_people_api.py",
         "tests/test_pixels_api.py",
         "tests/test_secretbox.py",
@@ -183,6 +194,7 @@
         "tests/api_world.py",
         "tests/test_busy_api.py",
         "tests/test_every_route.py",
+        "tests/test_immich_controls_api.py",
         "tests/test_people_api.py",
         "tests/test_pixels_api.py",
         "tests/test_secretbox.py",
@@ -208,6 +220,40 @@
       "handler": "darkroom.server.api.people.delete_person",
       "frontend": [
         "frontend/src/people/FamilyEditor.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "GET /api/immich/people",
+      "auth": "session",
+      "handler": "darkroom.server.api.immich_controls.list_controls",
+      "frontend": [
+        "frontend/src/people/ImmichControls.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_immich_controls_api.py"
+      ]
+    },
+    {
+      "route": "POST /api/people/{id}/managed-imports",
+      "auth": "session",
+      "handler": "darkroom.server.api.immich_controls.set_managed_imports",
+      "frontend": [
+        "frontend/src/people/PersonImmich.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /api/people/{id}/managed-backfill",
+      "auth": "session",
+      "handler": "darkroom.server.api.immich_controls.set_managed_backfill",
+      "frontend": [
+        "frontend/src/people/PersonImmich.svelte"
       ],
       "tests": [
         "tests/test_every_route.py"

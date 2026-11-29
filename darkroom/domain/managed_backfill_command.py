@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import dataclass
 from typing import Final
 
 from sqlalchemy import func, select
@@ -23,6 +24,7 @@ INDEPENDENT: Final = "The backfill does not depend on this person's Immich-manag
 SKIP_ON: Final = "Photos with no location (no latitude or longitude, from the file or from Google's sidecar) are skipped: they stay in the old folder, are not uploaded and are listed as no_gps."
 SKIP_OFF: Final = "Photos with no location are backfilled like any other; those skipped earlier are picked up by the next run."
 ALREADY: Final = "The backfill was already {state}; nothing was changed."
+NOTES: Final = frozenset({ON_NOTE, OFF_NOTE, SKIP_ON, SKIP_OFF, ALREADY.format(state="on"), ALREADY.format(state="off"), managed_switch_command.ADMIN_KEY})
 
 
 def is_on(person: Person) -> bool:
@@ -44,31 +46,51 @@ def held_by_reason(opened: Session, person: Person) -> Counter[str]:
     return held
 
 
-def status_lines(opened: Session, person: Person, now: float) -> list[str]:
-    lines = [f"{person.slug}: Immich backfill {'on' if is_on(person) else 'off'}",
-             f"Immich user and key: {'saved' if managed_switch.has_key(person) else 'missing'}",
-             INDEPENDENT.format(state=imports_state(person))]
+@dataclass(frozen=True)
+class Progress:
+    on: bool
+    imports_state: str
+    key_saved: bool
+    mapped: int
+    duplicates: int
+    skip_gps: bool
+    exceptions: tuple[tuple[str, int, str], ...]
+    last_run: float | None
+    left: int
+    held: tuple[tuple[str, int], ...]
+
+
+def progress(opened: Session, person: Person) -> Progress:
     mapped = opened.scalar(select(func.count(ManagedBackfillItem.id)).where(ManagedBackfillItem.person_id == person.id, ManagedBackfillItem.outcome == "mapped")) or 0
     duplicates = opened.scalar(select(func.count(ManagedBackfillItem.id)).join(ManagedImportReceipt, ManagedImportReceipt.id == ManagedBackfillItem.receipt_id)
                                .where(ManagedBackfillItem.person_id == person.id, ManagedBackfillItem.outcome == "mapped",
                                       ManagedImportReceipt.upload_outcome == "duplicate")) or 0
-    lines.append(f"Mapped to Immich: {mapped}")
-    lines.append(f"  of them already in Immich with the same bytes (not uploaded again): {duplicates}")
-    lines.append(f"Skip photos with missing GPS: {'yes' if person.managed_backfill_skip_gps is True else 'no'}")
     rows = opened.execute(select(ManagedBackfillItem.reason, func.count(ManagedBackfillItem.id)).where(ManagedBackfillItem.person_id == person.id,
                                                                                                      ManagedBackfillItem.reason.is_not(None))
                           .group_by(ManagedBackfillItem.reason).order_by(ManagedBackfillItem.reason)).all()
-    if rows:
+    left = opened.scalar(select(func.count(MediaItem.id)).where(*backfill.left_to_do(person))) or 0
+    held = tuple(sorted(held_by_reason(opened, person).items()))
+    exceptions = tuple((str(reason), count, backfill.REASONS.get(str(reason), UNKNOWN_REASON)) for reason, count in rows)
+    return Progress(is_on(person), imports_state(person), managed_switch.has_key(person), mapped, duplicates, person.managed_backfill_skip_gps is True, exceptions,
+                    last_run(opened, person), left, held)
+
+
+def status_lines(opened: Session, person: Person, now: float) -> list[str]:
+    found = progress(opened, person)
+    lines = [f"{person.slug}: Immich backfill {'on' if found.on else 'off'}",
+             f"Immich user and key: {'saved' if found.key_saved else 'missing'}",
+             INDEPENDENT.format(state=found.imports_state),
+             f"Mapped to Immich: {found.mapped}",
+             f"  of them already in Immich with the same bytes (not uploaded again): {found.duplicates}",
+             f"Skip photos with missing GPS: {'yes' if found.skip_gps else 'no'}"]
+    if found.exceptions:
         lines.append("Exceptions:")
-        lines.extend(f"  {reason}: {count} ({backfill.REASONS.get(str(reason), UNKNOWN_REASON)})" for reason, count in rows)
+        lines.extend(f"  {reason}: {count} ({text})" for reason, count, text in found.exceptions)
     else:
         lines.append("Exceptions: none")
-    ran = last_run(opened, person)
-    lines.append("Last backfill run: never" if ran is None else f"Last backfill run: {managed_switch_command.duration(now - ran)} ago")
-    left = opened.scalar(select(func.count(MediaItem.id)).where(*backfill.left_to_do(person))) or 0
-    lines.append(f"Local items left to process: {left}")
-    held = held_by_reason(opened, person)
-    lines.append(f"Same-shot photos held for a decision: {sum(held.values())}" + "".join(f"; {reason}: {count}" for reason, count in sorted(held.items())))
+    lines.append("Last backfill run: never" if found.last_run is None else f"Last backfill run: {managed_switch_command.duration(now - found.last_run)} ago")
+    lines.append(f"Local items left to process: {found.left}")
+    lines.append(f"Same-shot photos held for a decision: {sum(count for _, count in found.held)}" + "".join(f"; {reason}: {count}" for reason, count in found.held))
     return lines
 
 

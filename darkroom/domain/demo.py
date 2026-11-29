@@ -19,7 +19,7 @@ from darkroom.config import Settings, viewer_link
 from darkroom.domain import alerts, browser_jobs, events, index, media, pixel_check, renewal, share_check, transport, transport_status
 from darkroom.providers import syncthing
 from darkroom.storage import db
-from darkroom.storage.models import (Alert, BrowserJob, DedupeDecision, Export, ExportPart, GoogleAccount, ImportRun, ManagedImportIntent, ManagedImportReceipt, MediaItem,
+from darkroom.storage.models import (Alert, BrowserJob, DedupeDecision, Export, ExportPart, GoogleAccount, ImportRun, ManagedAssetVersion, ManagedBackfillItem, ManagedImportIntent, ManagedImportReceipt, MediaItem,
                                      Person, Pixel, PixelPerson, PixelTransport, ReviewItem, TakeoutEntry)
 from darkroom.storage.paths import Photos, write_once
 
@@ -385,6 +385,45 @@ def seed_managed_holds(opened: Session, export: Export, intent: ManagedImportInt
                                         expected_metadata="{}", metadata_hold=hold, hold_facts=json.dumps(facts), updated_at=now - HOUR))
 
 
+DEMO_SEALED_KEY = "demo-placeholder-not-a-sealed-key"
+IMMICH_USERS: dict[str, str] = {"avery": "00000000-0000-4000-8000-0000000000a1", "blair": "00000000-0000-4000-8000-0000000000b2", "casey": "00000000-0000-4000-8000-0000000000c3"}
+BACKFILL_EXCEPTIONS: tuple[tuple[str, int], ...] = (("no_gps", 2), ("missing", 1))
+
+
+def seed_immich_controls(opened: Session, people: dict[str, Person], now: float) -> None:
+    for slug, person in people.items():
+        person.immich_user_id = IMMICH_USERS[slug]
+        person.immich_api_key_sealed = DEMO_SEALED_KEY
+    people["blair"].managed_imports, people["blair"].managed_imports_since, people["blair"].managed_switch_waiting = "pausing", now - 26 * HOUR, "reconcile"
+    people["casey"].managed_imports, people["casey"].managed_imports_since = "stopped", now - 3 * DAY
+    avery = people["avery"]
+    avery.managed_backfill, avery.managed_backfill_skip_gps = "on", True
+    items = list(opened.execute(select(MediaItem).where(MediaItem.person_id == avery.id).order_by(MediaItem.id)).scalars())
+    mapped, *rest = items
+    version = ManagedAssetVersion(person_id=avery.id, owner_id=IMMICH_USERS["avery"], asset_id="demo-asset", sha1="1" * 40, bytes=mapped.bytes, kind="IMAGE",
+                                  metadata_snapshot="{}", seen_at=now - HOUR)
+    opened.add(version)
+    opened.flush()
+    opened.add(ManagedBackfillItem(person_id=avery.id, item_id=mapped.id, outcome="mapped", version_id=version.id, checked_at=now - HOUR, since=now - HOUR))
+    reasons = [reason for reason, count in BACKFILL_EXCEPTIONS for _ in range(count)]
+    for item, reason in zip(rest, reasons, strict=False):
+        opened.add(ManagedBackfillItem(person_id=avery.id, item_id=item.id, outcome="exception", reason=reason, checked_at=now - HOUR, since=now - HOUR))
+    events.record(opened, now - 25 * 60, "managed_backfill_run", avery.slug, "mapped 1, exceptions 3")
+
+
+IMMICH_STATES: tuple[str, ...] = ("off", "pausing", "on", "stopped")
+
+
+def immich_state(opened: Session, slug: str, state: str, now: float) -> bool:
+    person = opened.execute(select(Person).where(Person.slug == slug)).scalar_one_or_none()
+    if person is None:
+        return False
+    person.managed_imports = None if state == "off" else state
+    person.managed_imports_since = None if state == "off" else now - 26 * HOUR
+    person.managed_switch_waiting = "reconcile" if state == "pausing" else None
+    return True
+
+
 def seed_unpaired(opened: Session, people: dict[str, Person], spec: DemoPixel, now: float) -> None:
     account = opened.execute(select(GoogleAccount).where(GoogleAccount.email == spec.account)).scalar_one()
     pixel = Pixel(name=spec.name, syncthing_device_id=None, google_account_id=account.id, created=now - DAY)
@@ -549,6 +588,7 @@ def seed(opened: Session, photos: Photos, settings: Settings, today: date) -> Su
     seed_finishing(opened, now)
     seed_failed_items(opened, now)
     seed_kept_in_immich(opened, people, now)
+    seed_immich_controls(opened, people, now)
     events.record(opened, now - 3 * HOUR, transport.RECOVERED, transport.SUBJECT)
     seed_transport(opened, now)
     transport_status.review_unlocked(opened, settings, now - 2 * HOUR, alerts.recorded)
