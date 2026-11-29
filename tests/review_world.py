@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from darkroom.storage.models import DedupeDecision, Export, MediaItem, Person, ReviewItem
 from tests.import_world import Frozen, World, tree
-from tests.shared import add_person, fetch, settings_from, start_server
+from tests.shared import Scaffold, add_person, fetch, settings_from, start_server
 
 PAIR_NAME = "IMG_1005.JPG"
 GOOGLE_ONLY_NAME = "IMG_2001.JPG"
@@ -28,11 +28,6 @@ def failing_commit(kept):
         return real(session)
 
     return mock.patch.object(Session, "commit", autospec=True, side_effect=commit)
-
-
-class Scaffold(unittest.TestCase):
-    def runTest(self) -> None:
-        pass
 
 
 class ReviewCase(unittest.TestCase):

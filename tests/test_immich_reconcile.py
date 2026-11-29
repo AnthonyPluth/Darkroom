@@ -16,7 +16,7 @@ from darkroom.storage import secretbox
 from darkroom.storage.models import Alert, Event, Export, ImmichAsset, ImportRun, IndexSkip, MediaItem, Person, PixelCopy
 from tests.fakes.immich import FakeAsset
 from tests.fixtures import media as fixtures
-from tests.import_world import NOW, World, tree
+from tests.import_world import NOW, World, imported_world, tree
 
 OLD = "2020-01-01T00:00:00.000Z"
 SECRET = "reconcile-secret"
@@ -26,15 +26,20 @@ def sha1(data):
     return hashlib.sha1(data, usedforsecurity=False).hexdigest()
 
 
+def imported_with_a_key(world):
+    jo = world.opened.get(Person, world.ids["jo"])
+    jo.immich_api_key_sealed = secretbox.seal("key-jo", SECRET)
+    world.opened.commit()
+    export = world.downloaded()
+    world.run_import(export)
+    return export.id
+
+
 class ReconcileCase(unittest.TestCase):
     def setUp(self):
-        self.world = World(self)
+        self.world = imported_world(self, ("reconcile",), imported_with_a_key)
         self.settings = dataclasses.replace(self.world.settings, secret_key=SECRET)
         self.jo = self.world.opened.get(Person, self.world.ids["jo"])
-        self.jo.immich_api_key_sealed = secretbox.seal("key-jo", SECRET)
-        self.world.opened.commit()
-        export = self.world.downloaded()
-        self.world.run_import(export)
         self.counter = 0
 
     def photo(self, **fields):
