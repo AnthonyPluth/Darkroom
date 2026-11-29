@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import atexit
 import dataclasses
 import http.client
 import os
+import shutil
 import socket
 import sqlite3
 import tempfile
@@ -36,31 +38,134 @@ def on_postgres() -> bool:
     return bool(os.environ.get(TEST_DATABASE_URL))
 
 
+SPARE_DATABASES: dict[str, list[str]] = {}
+MADE_DATABASES: list[tuple[str, str]] = []
+
+
+def drop_made_databases() -> None:
+    for server, name in MADE_DATABASES:
+        admin = create_engine(db.normalise_url(server), isolation_level="AUTOCOMMIT")
+        try:
+            with admin.connect() as connection:
+                connection.exec_driver_sql(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+        except OperationalError:
+            pass
+        finally:
+            admin.dispose()
+    MADE_DATABASES.clear()
+
+
+def reset_database(server: str, name: str) -> None:
+    admin = create_engine(db.normalise_url(server), isolation_level="AUTOCOMMIT")
+    inside = create_engine(make_url(db.normalise_url(server)).set(database=name).render_as_string(hide_password=False), isolation_level="AUTOCOMMIT")
+    try:
+        with admin.connect() as connection:
+            connection.execute(text("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :name AND pid <> pg_backend_pid()"), {"name": name})
+        with inside.connect() as connection:
+            connection.exec_driver_sql("DROP SCHEMA public CASCADE")
+            connection.exec_driver_sql("CREATE SCHEMA public")
+    finally:
+        inside.dispose()
+        admin.dispose()
+
+
 def own_database_url(test: unittest.TestCase) -> str:
     server = os.environ.get(TEST_DATABASE_URL)
     if not server:
         folder = tempfile.TemporaryDirectory()
         test.addCleanup(folder.cleanup)
         return f"sqlite:///{Path(folder.name) / 'test.db'}"
-    admin = create_engine(db.normalise_url(server), isolation_level="AUTOCOMMIT")
-    test.addCleanup(admin.dispose)
-    name = f"darkroom_test_{uuid.uuid4().hex}"
-    for attempt in range(CREATE_TRIES):
+    spare = SPARE_DATABASES.setdefault(server, [])
+    if spare:
+        name = spare.pop()
+        reset_database(server, name)
+    else:
+        name = f"darkroom_test_{uuid.uuid4().hex}"
+        admin = create_engine(db.normalise_url(server), isolation_level="AUTOCOMMIT")
         try:
-            with admin.connect() as connection:
-                connection.exec_driver_sql(f'CREATE DATABASE "{name}" TEMPLATE template0')
-            break
-        except OperationalError:
-            if attempt == CREATE_TRIES - 1:
-                raise
-            time.sleep(0.1)
+            for attempt in range(CREATE_TRIES):
+                try:
+                    with admin.connect() as connection:
+                        connection.exec_driver_sql(f'CREATE DATABASE "{name}" TEMPLATE template0')
+                    break
+                except OperationalError:
+                    if attempt == CREATE_TRIES - 1:
+                        raise
+                    time.sleep(0.1)
+        finally:
+            admin.dispose()
+        if not MADE_DATABASES:
+            atexit.register(drop_made_databases)
+        MADE_DATABASES.append((server, name))
+    test.addCleanup(spare.append, name)
+    return make_url(db.normalise_url(server)).set(database=name).render_as_string(hide_password=False)
+
+
+@dataclasses.dataclass(frozen=True)
+class DatabaseTemplate:
+    server: str | None
+    location: str
+
+
+def database_template(keep: Callable[[Callable[[], object]], object], engine: Engine) -> DatabaseTemplate:
+    engine.dispose()
+    server = os.environ.get(TEST_DATABASE_URL)
+    if not server:
+        folder = tempfile.TemporaryDirectory()
+        keep(folder.cleanup)
+        target = Path(folder.name) / "template.db"
+        source = sqlite3.connect(engine.url.database)
+        copy = sqlite3.connect(target)
+        try:
+            source.backup(copy)
+        finally:
+            copy.close()
+            source.close()
+        return DatabaseTemplate(None, str(target))
+    admin = create_engine(db.normalise_url(server), isolation_level="AUTOCOMMIT")
+    keep(admin.dispose)
+    name = f"darkroom_template_{uuid.uuid4().hex}"
+    with admin.connect() as connection:
+        connection.exec_driver_sql(f'CREATE DATABASE "{name}" TEMPLATE "{engine.url.database}"')
 
     def drop() -> None:
         with admin.connect() as connection:
             connection.exec_driver_sql(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
 
-    test.addCleanup(drop)
-    return make_url(db.normalise_url(server)).set(database=name).render_as_string(hide_password=False)
+    keep(drop)
+    return DatabaseTemplate(server, name)
+
+
+def own_database_from(test: unittest.TestCase, template: DatabaseTemplate) -> Engine:
+    if template.server is None:
+        folder = tempfile.TemporaryDirectory()
+        test.addCleanup(folder.cleanup)
+        target = Path(folder.name) / "test.db"
+        shutil.copyfile(template.location, target)
+        url = f"sqlite:///{target}"
+    else:
+        admin = create_engine(db.normalise_url(template.server), isolation_level="AUTOCOMMIT")
+        test.addCleanup(admin.dispose)
+        name = f"darkroom_test_{uuid.uuid4().hex}"
+        for attempt in range(CREATE_TRIES):
+            try:
+                with admin.connect() as connection:
+                    connection.exec_driver_sql(f'CREATE DATABASE "{name}" TEMPLATE "{template.location}" STRATEGY WAL_LOG')
+                break
+            except OperationalError:
+                if attempt == CREATE_TRIES - 1:
+                    raise
+                time.sleep(0.1)
+
+        def drop() -> None:
+            with admin.connect() as connection:
+                connection.exec_driver_sql(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+        test.addCleanup(drop)
+        url = make_url(db.normalise_url(template.server)).set(database=name).render_as_string(hide_password=False)
+    engine = db.make_engine(url)
+    test.addCleanup(engine.dispose)
+    return engine
 
 
 PLENTY_OF_SPACE = 1000 * 10**9
