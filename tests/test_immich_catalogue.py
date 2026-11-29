@@ -686,9 +686,8 @@ class BackToOffTests(CatalogueCase):
 
 class LegacyCatalogueTests(unittest.TestCase):
     def test_a_legacy_file_is_copied_into_originals_though_a_catalogue_item_has_its_bytes(self):
-        home = LegacyWorld(self)
+        home = LegacyWorld(self, imported=True)
         world = home.world
-        home.imported()
         fresh = world.scratch_jpeg("fresh.jpg", taken="2015:01:01 10:00:00", offset="+00:00", colour=(1, 2, 3))
         home.put("fresh.jpg", fresh)
         home.configure()

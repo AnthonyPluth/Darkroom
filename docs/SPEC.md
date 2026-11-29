@@ -284,7 +284,7 @@ Day to day you only hear from the service when it needs a sign-in or has finishe
 
 **Web UI** (internal only, Traefik + Pocket ID, `parents` group, reachable remotely over Tailscale)
 
-- **People:** each person's Google accounts, Pixels, Immich user and session status. The per-iPhone check-in, uploads pending and photos eligible to delete went with the iPhone app (#201); a changed People page needs the owner's sign-off first (AGENTS.md, promise 6).
+- **People:** each person's Google accounts, Pixels, Immich user and session status, and for each person the Immich controls: the managed-imports switch (turn on or off, with its state and refusal reasons) and the backfill (start or stop, skip photos with missing GPS, progress and exceptions), the same as `run.py managed-imports` and `managed-backfill`. The per-iPhone check-in, uploads pending and photos eligible to delete went with the iPhone app (#201); a changed People page needs the owner's sign-off first (AGENTS.md, promise 6).
 - **Exports:** schedule end date, last and next export, download progress per part.
 - **Imports:** counts added, skipped as duplicates, sent to review, and missing GPS; the summary line also names the items already imported by an earlier export.
 - **Review queue:** side-by-side thumbnails for likely re-encodes. Keep both, skip, or undo any past decision.

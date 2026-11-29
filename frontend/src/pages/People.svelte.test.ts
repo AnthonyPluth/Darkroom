@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SIGNED_OUT } from "$lib/api";
 import { router } from "$lib/nav.svelte";
-import { emptyStatus, familyAccount, joAccount, jo, reply, sam, serve, shared, solo, transport } from "../test/server";
+import { emptyStatus, familyAccount, immichFor, joAccount, jo, reply, sam, serve, shared, solo, transport } from "../test/server";
 import People from "./People.svelte";
 
 beforeEach(() => {
@@ -22,6 +22,7 @@ const PAIRING = { "GET /api/pairing/device": { device_id: "DRKROOM-AAAAAAA-BBBBB
 
 const seeded = () => ({
   "GET /api/people": { people: [jo, sam] },
+  "GET /api/immich/people": { people: [immichFor(1), immichFor(2)] },
   "GET /api/accounts": { accounts: [joAccount, familyAccount] },
   "GET /api/pixels": { pixels: [solo, shared], syncthing: [] },
   ...PAIRING,

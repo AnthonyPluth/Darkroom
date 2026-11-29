@@ -6,6 +6,7 @@
   import AccountTable from "../people/AccountTable.svelte";
   import { loadFamily } from "../people/family";
   import FamilyEditor from "../people/FamilyEditor.svelte";
+  import ImmichControls from "../people/ImmichControls.svelte";
   import PersonTable from "../people/PersonTable.svelte";
   import PixelTable from "../people/PixelTable.svelte";
 
@@ -34,6 +35,8 @@
       </div>
       <PersonTable {data} empty="No one has been added yet." onedit={(item) => editor?.edit({ kind: "person", item })} />
     </section>
+
+    <ImmichControls people={data.people} />
 
     <section class="card" aria-label="Google accounts">
       <div class="flex items-center justify-between gap-3">

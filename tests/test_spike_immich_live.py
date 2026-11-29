@@ -1,3 +1,4 @@
+import functools
 import io
 import sys
 import tempfile
@@ -10,6 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from tests.fakes.immich import FakeAsset, FakeImmich, FakePerson
+from darkroom import tls
 from tools.spikes import immich_live, live_photo_fixtures
 
 KEY_A, KEY_B, KEY_Q = "canary-key-a-7f3e91", "canary-key-b-c41d02", "canary-key-q-9a8b7c"
@@ -19,6 +21,9 @@ USER_A, USER_B, USER_Q = "0b5e6a43-5b1f-4c7e-9d2a-1f0e2d3c4b5a", "1c6f7b54-6c2a-
 
 class HarnessTests(unittest.TestCase):
     def setUp(self):
+        patcher = mock.patch.object(tls, "client_context", functools.cache(tls.client_context))
+        patcher.start()
+        self.addCleanup(patcher.stop)
         people = [FakePerson("a", USER_A, "lib-a", KEY_A), FakePerson("b", USER_B, "lib-b", KEY_B), FakePerson("q", USER_Q, "lib-q", KEY_Q),
                   FakePerson("a-all", USER_A, "lib-a", KEY_AALL), FakePerson("b-all", USER_B, "lib-b", KEY_BALL), FakePerson("a-read", USER_A, "lib-a", KEY_READ)]
         self.fake = FakeImmich(people).start()
@@ -26,13 +31,13 @@ class HarnessTests(unittest.TestCase):
         self.fake.state.permissions = tuple(sorted(immich_live.GRANTS))
         self.fake.state.version = "v3.3.6"
         self.fake.state.key_permissions = {KEY_AALL: ("all",), KEY_BALL: ("all",), KEY_READ: tuple(sorted(immich_live.GRANTS))}
-        self.fake.state.extraction_delay = 0.2
+        self.fake.state.extraction_delay = 0.02
         self.folder = Path(tempfile.mkdtemp())
         self.env = {"IMMICH_URL": self.fake.url, "IMMICH_LIVE_KEY_A": KEY_A}
 
     def run_harness(self, *argv, out="result.md", **env):
         printed = io.StringIO()
-        code = immich_live.main(["--out", str(self.folder / out), "--extraction-timeout", "2", *argv], printed, {**self.env, **env}, poll_seconds=0.05)
+        code = immich_live.main(["--out", str(self.folder / out), "--extraction-timeout", "1", *argv], printed, {**self.env, **env}, poll_seconds=0.01)
         path = self.folder / out
         return code, printed.getvalue(), path.read_text() if path.exists() else ""
 

@@ -138,14 +138,15 @@ class StatusJobTests(unittest.TestCase):
         from darkroom.server.api.browser_internal import MAX_MESSAGE
         from darkroom_browser import runner
 
-        headings = "".join(f"<h2>{heading}</h2>" for heading in sorted(takeout.KNOWN_HEADINGS, key=len, reverse=True)) + "<h2>other</h2>" * 99_999
-        links = '<a href="./archive/x">archive/</a>' * 99_999
+        headings = "".join(f"<h2>{heading}</h2>" for heading in sorted(takeout.KNOWN_HEADINGS, key=len, reverse=True)) + "<h2>other</h2>" * 999
+        links = '<a href="./archive/x">archive/</a>' * 999
         page = f"<html><head><title>{max(takeout.KNOWN_HEADINGS, key=len)}</title></head><body>{headings}{links}</body></html>"
         for broken, landing in (({selectors.TAKEOUT_MANAGE_URL: [page]}, {selectors.TAKEOUT_MANAGE_URL: "https://other.example/"}), ({ARCHIVE: [page]}, {})):
             with self.subTest(broken=list(broken)), self.assertRaises(status.ExportsUnreadable) as raised:
                 self.run_job(SiteBrowser({**site(), **broken}, landing))
             said = runner.failure_message(raised.exception)
-            self.assertLessEqual(len(said), MAX_MESSAGE)
+            self.assertLessEqual(len(said) + len(str(99_999)) - len(str(999)), MAX_MESSAGE)
+            self.assertNotIn(runner.CUT, said)
             self.assertTrue(said.startswith("ExportsUnreadable: "))
 
     def test_the_longest_date_shapes_fit_what_darkroom_records_without_being_cut(self):

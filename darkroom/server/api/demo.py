@@ -26,3 +26,20 @@ def syncthing_state(request: Annotated[Request, contract.DemoSyncthingBody]) -> 
     with db.session(engine_of(request), writing=True) as opened:
         demo.syncthing_state(opened, request.settings, state, now())
     return json_response({"ok": True})
+
+
+def immich_state(request: Annotated[Request, contract.DemoImmichBody]) -> Annotated[Response, contract.Ok]:
+    if not demo_allowed(request.settings):
+        return error_response(NOT_DEMO, 404)
+    try:
+        body = validate.json_object(request.body, limit=MAX_BODY)
+        slug = validate.text(body, "person", limit=63)
+        state = validate.text(body, "state", limit=40)
+    except validate.Invalid as error:
+        return error_response(str(error), 400)
+    if state not in demo.IMMICH_STATES:
+        return error_response(f"state must be one of {', '.join(demo.IMMICH_STATES)}", 400)
+    with db.session(engine_of(request), writing=True) as opened:
+        if not demo.immich_state(opened, slug, state, now()):
+            return error_response("no such person", 404)
+    return json_response({"ok": True})
