@@ -43,6 +43,7 @@ MOVED: Final = "moved"
 IMPORTED: Final = "imported"
 ENDED: Final = ("failed", "expired")
 STUCK_SECONDS: Final = 24 * 3600.0
+BATCH: Final = 1000
 REASONS: Final[dict[str, str]] = {
     "missing": "the file is not a plain file in the person's folder any more",
     "changed": "the file's bytes are not the ones Darkroom recorded",
@@ -975,7 +976,7 @@ def alert(opened: Session, settings: config.Settings, person: Person, report: Su
 
 
 def run_person(opened: Session, settings: config.Settings, photos: Photos, person: Person, now: float, client: immich.Client | None = None,
-               tools: Tools | None = None, limit: int = 500, notifier: alerts.Notifier | None = None) -> Summary:
+               tools: Tools | None = None, limit: int = BATCH, notifier: alerts.Notifier | None = None) -> Summary:
     if person.managed_backfill != ON or not immich.is_canonical_id(person.immich_user_id):
         return Summary()
     key = immich_reconcile.person_key(settings, person)
