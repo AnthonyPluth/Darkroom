@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
@@ -30,7 +31,7 @@ MISMATCHES: Final[dict[str, str]] = {
     "external": "the asset is in an external library, not in Immich's own storage",
     "other_owner": "the asset belongs to another Immich user than the one recorded for this person",
     "unavailable": "Immich shows the asset as unavailable",
-    "unreadable": "Immich could not be read for this asset",
+    "unreadable": "Immich's record for this asset could not be understood",
     "checksum_differs": "Immich's checksum is not the recorded one",
     "read_back_differs": "the original read back from Immich is not the recorded bytes",
     "type_differs": "Immich holds the asset as another type than recorded",
@@ -109,6 +110,7 @@ class Claim:
     origins: int | None
     receipt_ok: bool = True
     linked: bool = False
+    kind: str | None = None
 
 
 @dataclass(frozen=True)
@@ -119,15 +121,33 @@ class Listed:
     text: str
 
 
+def understood(raw: object) -> Reading:
+    try:
+        return immich.asset_of(raw)
+    except immich.ImmichFailed:
+        return "unreadable"
+
+
+def snapshot_kind(snapshot: str) -> str | None:
+    try:
+        found = json.loads(snapshot)
+    except ValueError:
+        return None
+    kind = found.get("kind") if isinstance(found, dict) else None
+    return kind if kind in ("IMAGE", "VIDEO") else None
+
+
 def classify(reader: immich.ManagedReader, asset_id: str) -> Reading:
     try:
-        return immich.asset_of(reader.custody(asset_id))
+        return understood(reader.custody(asset_id))
     except immich.NotCustody as refusal:
         return KIND_OF_READ.get(refusal.kind, "unavailable")
     except immich.NotVisible:
         return "gone"
     except immich.ImmichFailed as failure:
-        return "gone" if failure.status == 404 else "unreadable"
+        if failure.status == 404:
+            return "gone"
+        raise
 
 
 def read_all(reader: immich.ManagedReader, asset_ids: Sequence[str]) -> dict[str, Reading]:
@@ -135,10 +155,7 @@ def read_all(reader: immich.ManagedReader, asset_ids: Sequence[str]) -> dict[str
     found: dict[str, Reading] = {}
     reads = reader.custody_all(wanted)
     for asset_id, raw in reads.found.items():
-        try:
-            found[asset_id] = immich.asset_of(raw)
-        except immich.ImmichFailed:
-            found[asset_id] = "unreadable"
+        found[asset_id] = understood(raw)
     for asset_id in wanted:
         if asset_id not in found:
             found[asset_id] = classify(reader, asset_id)
@@ -169,8 +186,11 @@ def judge(reader: immich.ManagedReader, claim: Claim, reading: Reading, owner_id
         return [*codes, reading], False
     if reading.sha1 != claim.sha1:
         return [*codes, "checksum_differs"], False
-    if version is not None and (version.sha1 != claim.sha1 or (version.bytes is not None and version.bytes != claim.size) or version.kind != reading.kind):
-        codes.append("type_differs" if version.kind != reading.kind else "receipt_differs")
+    expected_kind = version.kind if version is not None else claim.kind
+    if expected_kind is not None and expected_kind != reading.kind:
+        codes.append("type_differs")
+    elif version is not None and (version.sha1 != claim.sha1 or (version.bytes is not None and version.bytes != claim.size)):
+        codes.append("receipt_differs")
     broken = link_fault(reader, reading, version.linked_video_asset_id) if (claim.origins is not None or claim.linked) and version is not None and version.linked_video_asset_id else None
     if broken is not None:
         codes.append(broken)
@@ -179,29 +199,35 @@ def judge(reader: immich.ManagedReader, claim: Claim, reading: Reading, owner_id
         try:
             reader.verify_original(claim.asset_id, claim.sha1, claim.size)
             done = True
-        except immich.NotCustody:
-            codes.append("checksum_differs")
+        except immich.NotCustody as refusal:
+            codes.append("checksum_differs" if refusal.kind == "other_bytes" else KIND_OF_READ.get(refusal.kind, "unavailable"))
         except immich.ChecksumMismatch:
             codes.append("read_back_differs")
-        except immich.ImmichFailed:
-            codes.append("unreadable")
+        except immich.NotVisible:
+            codes.append("gone")
+        except immich.ImmichFailed as failure:
+            if failure.status != 404:
+                raise
+            codes.append("gone")
     return codes, done
 
 
-def settle(report: Report, reader: immich.ManagedReader, claims: Sequence[Claim], readings: dict[str, Reading], owner_id: str, group: str) -> None:
+def settle(report: Report, reader: immich.ManagedReader, claims: Sequence[Claim], readings: dict[str, Reading], owner_id: str, group: str, before: int) -> bool:
+    done = before
     for claim in claims:
+        try:
+            codes, read = judge(reader, claim, readings[claim.asset_id], owner_id, report.read_back)
+        except immich.ImmichFailed:
+            report.stopped = Cursor(group, done)
+            return False
         report.checked[group] += 1
-        codes, done = judge(reader, claim, readings[claim.asset_id], owner_id, report.read_back)
-        report.read_back_done += done
+        report.read_back_done += read
         if not codes:
             report.verified[group] += 1
         for code in codes:
             report.mismatch(code, claim.token)
-
-
-def stalled(claims: Sequence[Claim], readings: dict[str, Reading], owner_id: str) -> bool:
-    asked = [claim for claim in claims if claim.owner_id == owner_id]
-    return bool(asked) and all(readings[claim.asset_id] == "unreadable" for claim in asked)
+        done = int(claim.token[1:])
+    return True
 
 
 def check_receipts(opened: Session, person: Person, reader: immich.ManagedReader, report: Report, after: int) -> bool:
@@ -210,7 +236,8 @@ def check_receipts(opened: Session, person: Person, reader: immich.ManagedReader
     while True:
         rows = opened.execute(
             select(ManagedImportReceipt.id, ManagedImportReceipt.asset_id, ManagedImportIntent.owner_id.label("owner_id"), ManagedImportReceipt.source_sha1, ManagedImportReceipt.expected_bytes,
-                   ManagedImportReceipt.verified_sha1, ManagedImportReceipt.verified_bytes, ManagedImportReceipt.compound_key, ManagedImportReceipt.resource_key)
+                   ManagedImportReceipt.verified_sha1, ManagedImportReceipt.verified_bytes, ManagedImportReceipt.compound_key, ManagedImportReceipt.resource_key,
+                   ManagedImportReceipt.expected_metadata)
             .join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
             .where(ManagedImportIntent.person_id == person.id, ManagedImportReceipt.state == RECEIPT_COMMITTED, ManagedImportReceipt.id > last)
             .order_by(ManagedImportReceipt.id).limit(BATCH)).all()
@@ -219,17 +246,15 @@ def check_receipts(opened: Session, person: Person, reader: immich.ManagedReader
         versions = {(row.owner_id, row.asset_id, row.sha1): row for row in opened.scalars(
             select(ManagedAssetVersion).where(ManagedAssetVersion.person_id == person.id, ManagedAssetVersion.asset_id.in_([str(row.asset_id) for row in rows])))}
         claims = [Claim(f"r{row.id}", str(row.asset_id), row.owner_id, row.source_sha1, row.expected_bytes, versions.get((row.owner_id, row.asset_id, row.source_sha1)), None,
-                        (row.verified_sha1, row.verified_bytes) == (row.source_sha1, row.expected_bytes), row.compound_key == row.resource_key) for row in rows]
+                        (row.verified_sha1, row.verified_bytes) == (row.source_sha1, row.expected_bytes), row.compound_key == row.resource_key, snapshot_kind(row.expected_metadata)) for row in rows]
         try:
             readings = read_all(reader, [claim.asset_id for claim in claims if claim.owner_id == owner_id])
         except immich.ImmichFailed:
             report.stopped = Cursor("r", last)
             return False
         readings |= {claim.asset_id: "gone" for claim in claims if claim.asset_id not in readings}
-        if stalled(claims, readings, owner_id):
-            report.stopped = Cursor("r", last)
+        if not settle(report, reader, claims, readings, owner_id, "r", last):
             return False
-        settle(report, reader, claims, readings, owner_id, "r")
         last = rows[-1].id
 
 
@@ -252,10 +277,8 @@ def check_versions(opened: Session, person: Person, reader: immich.ManagedReader
             return False
         for claim in claims:
             readings.setdefault(claim.asset_id, "gone")
-        if stalled([claim for claim in claims if claim.version is not None and claim.version.state == VERIFIED], readings, owner_id):
-            report.stopped = Cursor("v", last)
+        if not settle(report, reader, claims, readings, owner_id, "v", last):
             return False
-        settle(report, reader, claims, readings, owner_id, "v")
         last = rows[-1].id
 
 
@@ -269,8 +292,12 @@ def check_compounds(opened: Session, person: Person, reader: immich.ManagedReade
             return True
         for compound_id, intent_id, compound_key, hold, committed_at in rows:
             if hold is None and committed_at is not None:
+                try:
+                    code = compound_fault(opened, reader, compound_id, intent_id, compound_key)
+                except immich.ImmichFailed:
+                    report.stopped = Cursor("c", compound_id - 1)
+                    return False
                 report.checked["c"] += 1
-                code = compound_fault(opened, reader, compound_id, intent_id, compound_key)
                 if code is None:
                     report.verified["c"] += 1
                 else:

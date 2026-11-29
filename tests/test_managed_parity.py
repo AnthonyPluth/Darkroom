@@ -237,13 +237,6 @@ class MismatchTests(unittest.TestCase):
         world.fake.state.intercept = None
         self.assertEqual(world.parity().code, managed_parity_command.COMPLETE)
 
-    def test_an_asset_that_cannot_be_read_while_the_rest_can_is_a_mismatch(self):
-        world = clean_world(self)
-        broken = world.asset_of("IMG_5001.JPG").id
-        world.fake.state.intercept = lambda method, path, slug: 503 if path.endswith(broken) else None
-        status, found = world.mismatches()
-        self.assertEqual((status, found), (managed_parity_command.NOT_COMPLETE, {"unreadable": 1}))
-
 
 class ExceptionTests(unittest.TestCase):
     def listed(self, world):
@@ -516,13 +509,99 @@ class BatchFailureTests(unittest.TestCase):
         self.assertEqual(resumed.code, managed_parity_command.PARTIAL)
         self.assertIn("  Other mapped versions (phone originals and owner decisions): 2 at parity of 2 checked", resumed.lines)
 
-    def test_an_outage_while_checking_a_compound_is_unreadable_not_a_broken_link(self):
-        world = ParityWorld.prepared(self, "mapped", with_live_photo, 1, False)[0]
-        video = next(asset for asset in world.fake.state.assets if asset.kind == "VIDEO")
-        world.fake.state.intercept = lambda method, path, slug: 503 if path.endswith(video.id) else None
-        found = world.mismatches()[1]
-        self.assertNotIn("link_broken", found)
-        self.assertGreaterEqual(found.get("unreadable", 0), 1)
+
+OUTAGES = (("down", immich.ImmichFailed("Immich could not be reached (made up)")), ("key rejected 401", immich.ImmichFailed("Immich refused the person key (401)", 401)),
+           ("key rejected 403", immich.ImmichFailed("Immich refused the person key (403)", 403)), ("server error", immich.ImmichFailed("Immich answered 500", 500)),
+           ("timeout", immich.ImmichFailed("Immich could not be reached (TimeoutError)")))
+
+
+class FailureKindTests(unittest.TestCase):
+    def run_with(self, world, read_back=True):
+        reader = managed_parity_command.reader_for(world.settings, world.jo())
+        return managed_parity.run(world.opened, world.jo(), reader, None, read_back)
+
+    def assert_stopped(self, report, group=None):
+        self.assertIsNotNone(report.stopped)
+        self.assertEqual(report.stopped.group, group or report.stopped.group)
+        self.assertEqual(dict(report.mismatches), {})
+
+    def test_every_immich_call_site_ends_an_outage_or_a_rejected_key_in_the_stopped_report(self):
+        for label, failure in OUTAGES:
+            with self.subTest(site="the batch check", failure=label):
+                world = clean_world(self)
+                with mock.patch.object(immich.ManagedReader, "custody_all", side_effect=failure):
+                    self.assert_stopped(self.run_with(world))
+                    self.assertEqual(world.parity().code, managed_parity_command.NOT_RUN)
+            with self.subTest(site="one asset's custody read", failure=label):
+                world = clean_world(self)
+                target = world.asset_of("IMG_5001.JPG").id
+                real = immich.ManagedReader._read_custody
+
+                def read_custody(reader, asset_id, failure=failure, target=target, real=real):
+                    if asset_id == target:
+                        raise failure
+                    return real(reader, asset_id)
+                with mock.patch.object(immich.ManagedReader, "_read_custody", read_custody):
+                    self.assert_stopped(self.run_with(world))
+                    self.assertEqual(world.parity().code, managed_parity_command.NOT_RUN)
+            with self.subTest(site="the read-back download", failure=label):
+                world = clean_world(self)
+                with mock.patch.object(immich.ManagedReader, "verify_original", side_effect=failure):
+                    self.assert_stopped(self.run_with(world))
+                    self.assertEqual(world.parity().code, managed_parity_command.NOT_RUN)
+            with self.subTest(site="a Live Photo's video read", failure=label):
+                world = clean_world(self)
+                video = world.phone_asset("IMG_7002.MOV").id
+                real = immich.ManagedReader.custody
+
+                def custody(reader, asset_id, failure=failure, video=video, real=real):
+                    if asset_id == video:
+                        raise failure
+                    return real(reader, asset_id)
+                with mock.patch.object(immich.ManagedReader, "custody", custody):
+                    self.assert_stopped(self.run_with(world, read_back=False), "v")
+            with self.subTest(site="a compound's still read", failure=label):
+                world = ParityWorld.prepared(self, "mapped", with_live_photo, 1, False)[0]
+                still = next(asset for asset in world.fake.state.assets if asset.live_video_id is not None).id
+                real = immich.ManagedReader.custody
+
+                def custody(reader, asset_id, failure=failure, still=still, real=real):
+                    if asset_id == still:
+                        raise failure
+                    return real(reader, asset_id)
+                with mock.patch.object(immich.ManagedReader, "custody", custody):
+                    self.assert_stopped(self.run_with(world, read_back=False), "c")
+
+    def test_only_a_definite_not_found_or_a_content_mismatch_is_a_mismatch(self):
+        world = clean_world(self)
+        with mock.patch.object(immich.ManagedReader, "verify_original", side_effect=immich.ImmichFailed("Immich answered 404", 404)):
+            report = self.run_with(world)
+        self.assertIsNone(report.stopped)
+        self.assertEqual(dict(report.mismatches), {"gone": 4})
+        with mock.patch.object(immich.ManagedReader, "verify_original", side_effect=immich.NotVisible("not readable", 400)):
+            self.assertEqual(dict(self.run_with(world).mismatches), {"gone": 4})
+        with mock.patch.object(immich.ManagedReader, "verify_original", side_effect=immich.ChecksumMismatch("other bytes")):
+            self.assertEqual(dict(self.run_with(world).mismatches), {"read_back_differs": 4})
+        with mock.patch.object(immich.ManagedReader, "verify_original", side_effect=immich.NotCustody("other", "other_bytes")):
+            self.assertEqual(dict(self.run_with(world).mismatches), {"checksum_differs": 4})
+
+    def test_a_failure_part_way_through_a_batch_resumes_after_the_last_asset_that_was_read_back(self):
+        world = clean_world(self)
+        receipts = world.opened.execute(select(ManagedImportReceipt.id).order_by(ManagedImportReceipt.id)).scalars().all()
+        real = immich.ManagedReader.verify_original
+        calls = []
+
+        def verify(reader, asset_id, sha, size):
+            calls.append(asset_id)
+            if len(calls) == 2:
+                raise immich.ImmichFailed("Immich could not be reached (made up)")
+            return real(reader, asset_id, sha, size)
+        with mock.patch.object(immich.ManagedReader, "verify_original", verify):
+            report = self.run_with(world)
+        self.assertEqual((report.stopped, report.checked["r"], report.read_back_done, dict(report.mismatches)), (managed_parity.Cursor("r", receipts[0]), 1, 1, {}))
+        resumed = world.parity(after=f"r{receipts[0]}")
+        self.assertEqual(resumed.code, managed_parity_command.PARTIAL)
+        self.assertIn("  Committed receipts (sent or mapped by an import or the backfill): 1 at parity of 1 checked", resumed.lines)
 
 
 class ReadOnlyTests(unittest.TestCase):
