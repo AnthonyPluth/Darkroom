@@ -49,18 +49,6 @@ jobs:
   python-postgres:
     runs-on: ubuntu-latest   # hosted: small repository
     timeout-minutes: 30
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:
@@ -68,6 +56,24 @@ jobs:
       - name: Install exiftool and noVNC
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libimage-exiftool-perl libheif1 libfaketime novnc
       - uses: ./.github/actions/setup-python-poetry   # zizmor: ignore[self-repository] -- GitHub's documented form for a local action
+      - name: Start PostgreSQL 17 on a RAM disk, without durability (a throwaway test server)
+        run: |
+          docker run -d --name postgres -p 5432:5432 \
+            -e POSTGRES_PASSWORD=postgres \
+            --tmpfs /var/lib/postgresql/data:rw,size=8g \
+            --shm-size=1g \
+            postgres:17 \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
+            -c wal_level=minimal -c max_wal_senders=0 \
+            -c checkpoint_timeout=1d -c max_wal_size=4GB -c min_wal_size=1GB \
+            -c shared_buffers=1GB -c max_connections=200 \
+            -c autovacuum=off -c log_checkpoints=off
+          for _ in $(seq 60); do
+            docker exec postgres pg_isready -U postgres -h 127.0.0.1 && exit 0
+            sleep 1
+          done
+          docker logs postgres
+          exit 1
       - name: Tests against PostgreSQL (each test makes its own database)
         env:
           TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
