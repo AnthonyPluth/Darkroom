@@ -62,11 +62,11 @@ class PostUploadResolutionTests(unittest.TestCase):
         self.assertTrue(all(method == "GET" for method, _ in requests), requests)
         return [path for _, path in requests]
 
-    def assert_committed(self, world, asset, resolution, result, intended):
+    def assert_committed(self, world, asset, resolution, result, intended, attempts=1):
         row = self.receipt(world, asset)
         decision = world.opened.get(ManagedHoldResolution, resolution)
         self.assertEqual((decision.state, decision.result, row.state, row.metadata_hold, row.expected_metadata, row.send_attempts),
-                         ("applied", result, "committed", None, intended, 1))
+                         ("applied", result, "committed", None, intended, attempts))
         self.assertFalse(hold_resolutions.undoable(row, decision))
         return json.loads(row.metadata_evidence)
 
@@ -249,9 +249,9 @@ class PostUploadResolutionTests(unittest.TestCase):
         self.correct(asset, receipt)
         resolution = self.record(world, receipt, "recheck")
         self.tick(world, NOW + 130)
-        self.assert_committed(world, asset, resolution, "rechecked", expected)
+        self.assert_committed(world, asset, resolution, "rechecked", expected, attempts=0)
         self.assertEqual(world.backfill(at=NOW + 140).mapped, 1)
         found = world.opened.scalars(select(ManagedBackfillItem)).one()
         self.assertEqual((found.outcome, found.reason, found.receipt_id), ("mapped", None, receipt.id))
-        self.assertEqual(world.uploads(), [("POST", "/api/assets")])
+        self.assertEqual(world.uploads(), [])
         self.assertEqual(world.files(), before)
