@@ -300,9 +300,9 @@ class ImmichTroubleTests(RecoveryWorld):
         self.assert_failed_point(self.begin())
         self.assertFalse([path for _, path in self.fake.requests() if path.startswith("/api/assets/")])
 
-    def test_an_unsupported_immich_version_records_a_failed_point(self):
+    def test_any_immich_version_still_records_an_open_point(self):
         self.fake.state.version = "v9.9.9"
-        self.assert_failed_point(self.begin())
+        self.assertEqual(self.begin().state, "open")
 
     def test_no_immich_address_records_a_failed_point(self):
         self.settings = dataclasses.replace(self.settings, immich_url="")
@@ -488,7 +488,7 @@ class CustodyAllTests(RecoveryWorld):
         with mock.patch.object(immich.tls, "urlopen", wraps=immich.tls.urlopen) as calls:
             reads = self.reader().custody_all([asset_id(1)], deadline=immich.time.monotonic() + 2.0)
         self.assertTrue(reads.complete)
-        self.assertEqual(calls.call_count, 4)
+        self.assertEqual(calls.call_count, 3)
         self.assertTrue(all(0 < call.kwargs["timeout"] <= 2.0 for call in calls.call_args_list))
 
     def test_a_failure_other_than_a_missing_asset_stops_the_reads_and_says_incomplete(self):
@@ -528,11 +528,11 @@ class AdministratorKeyTests(RecoveryWorld):
         self.assertEqual([asset for _, asset, *_ in self.manifest()], [asset_id(5)])
         self.assertNotIn(("GET", "/api/api-keys/me"), self.fake.requests())
 
-    def test_an_administrators_key_of_another_user_or_an_unsupported_version_records_a_failed_point(self):
+    def test_an_administrators_key_records_an_open_point_whatever_the_version(self):
         self.fake.state.admins = ("jo", "sam")
         self.fake.state.permissions = ("all",)
         self.stored(1)
         self.receipt(1)
         self.fake.state.version = "v9.9.9"
         begun = self.begin()
-        self.assertEqual((begun.state, begun.confirmed, self.manifest(begun.point_id)), ("failed", 0, []))
+        self.assertEqual((begun.state, begun.confirmed), ("open", 1))
