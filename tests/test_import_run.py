@@ -11,6 +11,7 @@ from darkroom.domain import alerts, dedupe, media
 from darkroom.domain.ingest import cleanup, finish_export, metadata, pairing, part_ingest, place, run, sidecar, unpack
 from darkroom.storage import locks, paths
 from darkroom.storage.models import Alert, DedupeDecision, Event, Export, ExportPart, ImportRun, MediaItem, Person, ReviewItem
+from tests.exiftool_memo import memoized
 from tests.import_world import DAY, NOW, World, sha1_of, tree
 from tests.privacy import no_leaks
 from tests.takeout_fixtures import TakeoutBuilder
@@ -184,12 +185,12 @@ class SpecialFolderTests(unittest.TestCase):
 
 class CrashTests(unittest.TestCase):
     def clean_state(self):
-        world = World(self)
+        world = memoized(World(self))
         world.run_import(world.hand_dropped())
         return world.state()
 
     def crashed_state(self, patch_target, attribute, replacement):
-        world = World(self)
+        world = memoized(World(self))
         export_id = world.hand_dropped().id
         with mock.patch.object(patch_target, attribute, replacement), self.assertRaises(KeyboardInterrupt):
             world.run_import(export_id)
