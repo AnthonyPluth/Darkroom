@@ -12,9 +12,8 @@ GIGABYTE = 1024**3
 
 class QueueCase(unittest.TestCase):
     def prepare(self, **world):
-        self.home = LegacyWorld(self, **world)
+        self.home = LegacyWorld(self, imported=True, **world)
         self.world = self.home.world
-        self.home.imported()
         self.fresh = self.world.scratch_jpeg("fresh.jpg", taken="2015:01:01 10:00:00", offset="+00:00", colour=(1, 2, 3))
         self.home.put("google-only-copy.jpg", self.home.takeout_bytes())
         self.home.put("fresh.jpg", self.fresh)
