@@ -30,6 +30,7 @@
       const done = await request();
       notice = done.notes.join(" ");
     }, { busy: (on) => (busy += on ? 1 : -1), onError: (message) => (error = message) });
+    if (reply) picked = null;
     await onchanged();
     return reply;
   }

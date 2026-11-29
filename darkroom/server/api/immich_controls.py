@@ -72,7 +72,10 @@ def set_managed_imports(request: Annotated[Request, contract.ManagedImportsBody]
         if want_on:
             done = managed_switch_command.turn_on(opened, request.settings, person, now())
         else:
+            db.write_lock(opened)
+            opened.refresh(person)
             if not confirmed and managed_switch_command.facts(opened, request.settings, person).stops_when_off:
+                opened.rollback()
                 return error_response(NEEDS_CONFIRMATION, 409)
             done = managed_switch_command.turn_off(opened, request.settings, person, now())
         return changed(request, opened, person, done, managed_switch_command.NOTES)

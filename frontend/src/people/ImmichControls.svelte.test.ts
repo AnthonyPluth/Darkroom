@@ -147,6 +147,31 @@ describe("the backfill of a person", () => {
     expect(server.sent(BACKFILL)[0].body).toEqual({ on: true, skip_missing_gps: true });
   });
 
+  it("keeps the latest saved skip option after a start, a change while on and a stop", async () => {
+    let state: ImmichPersonView = immichFor(1);
+    const server = show([immichFor(1), immichFor(2)], {
+      "GET /api/immich/people": () => ({ people: [state, immichFor(2)] }),
+      [BACKFILL]: (body: unknown) => {
+        const sent = body as { on: boolean; skip_missing_gps?: boolean };
+        state = immichFor(1, {}, { on: sent.on, skip_missing_gps: sent.skip_missing_gps ?? state.backfill.skip_missing_gps });
+        return changed(state);
+      },
+    });
+    const first = await card("Jo Example");
+    const toggle = first.getByRole("switch", { name: "Skip photos with missing GPS, Jo Example" });
+    await userEvent.click(toggle);
+    await userEvent.click(first.getByRole("button", { name: "Start backfill for Jo Example" }));
+    await userEvent.click(await first.findByRole("button", { name: "Stop backfill for Jo Example" }));
+    await userEvent.click(await first.findByRole("button", { name: "Start backfill for Jo Example" }));
+    await userEvent.click(toggle);
+    await userEvent.click(await first.findByRole("button", { name: "Stop backfill for Jo Example" }));
+    await userEvent.click(await first.findByRole("button", { name: "Start backfill for Jo Example" }));
+    await waitFor(() => expect(server.sent(BACKFILL)).toHaveLength(6));
+    expect(server.sent(BACKFILL).map((call) => call.body)).toEqual([
+      { on: true, skip_missing_gps: true }, { on: false }, { on: true, skip_missing_gps: true }, { on: true, skip_missing_gps: false }, { on: false }, { on: true, skip_missing_gps: false },
+    ]);
+  });
+
   it("stops the backfill", async () => {
     const server = show([immichFor(1, {}, { on: true }), immichFor(2)], { [BACKFILL]: changed(immichFor(1)) });
     await userEvent.click((await card("Jo Example")).getByRole("button", { name: "Stop backfill for Jo Example" }));
