@@ -847,7 +847,7 @@ class MigrationTests(unittest.TestCase):
         with self.engine.begin() as connection:
             self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
             self.assertEqual(connection.exec_driver_sql("SELECT managed_backfill, managed_backfill_skip_gps FROM people").one(), ("on", None))
-            connection.exec_driver_sql("UPDATE people SET managed_backfill_skip_gps = 1")
+            connection.execute(text("UPDATE people SET managed_backfill_skip_gps = :skip"), {"skip": True})
             self.assertTrue(connection.exec_driver_sql("SELECT managed_backfill_skip_gps FROM people").scalar_one())
             connection.exec_driver_sql("UPDATE people SET managed_backfill_skip_gps = NULL")
             config.attributes["connection"] = connection
