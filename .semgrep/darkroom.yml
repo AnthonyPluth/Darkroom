@@ -779,11 +779,95 @@ rules:
             ...
       - pattern-not-inside: |
           def open(self, method: str, path: str, key: str, body: object | None = None, *, importing: bool = False,
-                   upload: MultipartUpload | None = None) -> contextlib.AbstractContextManager[Any]:
+                   enriching: bool = False, upload: MultipartUpload | None = None) -> contextlib.AbstractContextManager[Any]:
             ...
       - pattern-not-inside: |
-          def call(self, method: str, path: str, keyed: bool = True, key: str | None = None, body: object | None = None, *, importing: bool = False) -> object:
+          def call(self, method: str, path: str, keyed: bool = True, key: str | None = None, body: object | None = None, *,
+                   importing: bool = False, enriching: bool = False) -> object:
             ...
+    paths:
+      include: ["/darkroom/providers/immich.py"]
+
+  - id: darkroom-immich-update-one-caller
+    message: >-
+      An existing Immich asset's description is changed only by darkroom/domain/managed_enrich.py through
+      EnrichReader.fill, which checks the person's key, the asset and that the field is empty first
+      (docs/design/existing-asset-enrichment.md, sections 5.2 and 10; #653). Nothing else calls fill or update_asset,
+      builds an EnrichReader or passes enriching= to the Immich client.
+    severity: ERROR
+    languages: [python]
+    pattern-either:
+      - patterns:
+          - pattern: $X.fill($ID, $BODY, $SENDING)
+          - metavariable-regex:
+              metavariable: $X
+              regex: (?i)^.*(reader|enrich).*$
+      - pattern: $X.update_asset(...)
+      - pattern: EnrichReader(...)
+      - pattern: immich.EnrichReader(...)
+      - pattern: $F(..., enriching=$I, ...)
+    paths:
+      include: ["/darkroom/", "/darkroom_browser/", "/run.py"]
+      exclude: ["/darkroom/providers/immich.py", "/darkroom/domain/managed_enrich.py"]
+
+  - id: darkroom-immich-update-behind-check-access
+    message: >-
+      In the Immich provider the update route is reached only after self.check_access() in the same method
+      (EnrichReader.fill), and from Client's own update_asset, which sends it; enriching is keyword-only and only
+      Client.open and Client.call forward it (docs/design/existing-asset-enrichment.md, section 5.2; #653).
+    severity: ERROR
+    languages: [python]
+    patterns:
+      - pattern-either:
+          - pattern: $X.update_asset(...)
+          - pattern: $F(..., enriching=$I, ...)
+      - pattern-not-inside: |
+          self.check_access()
+          ...
+      - pattern-not-inside: |
+          def update_asset(self, key: str, asset_id: str, body: dict[str, str]) -> None:
+            ...
+      - pattern-not-inside: |
+          def open(self, method: str, path: str, key: str, body: object | None = None, *, importing: bool = False,
+                   enriching: bool = False, upload: MultipartUpload | None = None) -> contextlib.AbstractContextManager[Any]:
+            ...
+      - pattern-not-inside: |
+          def call(self, method: str, path: str, keyed: bool = True, key: str | None = None, body: object | None = None, *,
+                   importing: bool = False, enriching: bool = False) -> object:
+            ...
+    paths:
+      include: ["/darkroom/providers/immich.py"]
+
+  - id: darkroom-immich-no-other-asset-writes
+    message: >-
+      Darkroom never sends a changing Immich request of its own beyond the two import routes and the one enrichment
+      update, and those live in darkroom/providers/immich.py. The person's key may be allowed more than that, so no
+      other module passes a PUT, PATCH or DELETE to the Immich client (docs/design/existing-asset-enrichment.md,
+      section 5.2; #653).
+    severity: ERROR
+    languages: [python]
+    pattern-either:
+      - pattern: $C.call("PUT", ...)
+      - pattern: $C.call("PATCH", ...)
+      - pattern: $C.call("DELETE", ...)
+      - pattern: $C.open("PUT", ...)
+      - pattern: $C.open("PATCH", ...)
+      - pattern: $C.open("DELETE", ...)
+    paths:
+      include: ["/darkroom/", "/darkroom_browser/", "/run.py"]
+      exclude: ["/darkroom/providers/"]
+
+  - id: darkroom-immich-no-delete-verb
+    message: >-
+      The Immich provider names no DELETE or PATCH verb at all: the person's key can be allowed to delete, and
+      Darkroom never asks it to (docs/design/existing-asset-enrichment.md, section 5.2; #653; promise 2).
+    severity: ERROR
+    languages: [python]
+    pattern-either:
+      - pattern: '"DELETE"'
+      - pattern: '"PATCH"'
+      - pattern: '"delete"'
+      - pattern: '"patch"'
     paths:
       include: ["/darkroom/providers/immich.py"]
 

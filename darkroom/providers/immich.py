@@ -33,6 +33,10 @@ AddressCheck = Literal["answered", "no_answer", "not_immich", "tls_failed"]
 MANAGED_READ_PERMISSIONS = frozenset({"user.read", "server.about", "asset.read", "asset.download"})
 MANAGED_IMPORT_PERMISSIONS = MANAGED_READ_PERMISSIONS | {"asset.upload"}
 ManagedAccess = Literal["read", "import", "read_or_import"]
+ManagedForm = Literal["scoped", "all"]
+ALL_PERMISSIONS = frozenset({"all"})
+ENRICH_BODY_FIELDS = frozenset({"description"})
+ALL_REFUSAL = "the Immich key must list exactly the all permission for enrichment"
 MANAGED_GRANTS: dict[str, tuple[tuple[frozenset[str], ...], str]] = {
     "read": ((MANAGED_READ_PERMISSIONS,), "managed Immich reads require only the approved read permissions"),
     "import": ((MANAGED_IMPORT_PERMISSIONS,), "managed Immich imports require only the approved import permissions"),
@@ -54,8 +58,10 @@ NEAR_PADDING = 1.0
 NEAR_MAX_SECONDS = 60.0
 
 
-def require_allowed_request(method: str, path: str, *, importing: bool = False) -> None:
+def require_allowed_request(method: str, path: str, *, importing: bool = False, enriching: bool = False) -> None:
     if (method, path) in READ_ROUTES or (importing is True and (method, path) in IMPORT_ROUTES):
+        return
+    if enriching is True and method == "PUT" and path.startswith("/api/assets/") and is_canonical_id(path[len("/api/assets/"):]):
         return
     if method == "GET" and re.fullmatch(r"/api/assets/[A-Za-z0-9_-]+(?:/metadata|/original(?:\?edited=false)?)?", path):
         return
@@ -98,6 +104,14 @@ class NotCustody(ImmichFailed):
 
 
 class UploadUncertain(ImmichFailed):
+    pass
+
+
+class NotMissing(ImmichFailed):
+    pass
+
+
+class NotPermitted(ImmichFailed):
     pass
 
 
@@ -442,8 +456,8 @@ class Client:
         return cls(settings.immich_url, settings.immich_admin_key)
 
     def open(self, method: str, path: str, key: str, body: object | None = None, *, importing: bool = False,
-             upload: MultipartUpload | None = None) -> contextlib.AbstractContextManager[Any]:
-        require_allowed_request(method, path, importing=importing)
+             enriching: bool = False, upload: MultipartUpload | None = None) -> contextlib.AbstractContextManager[Any]:
+        require_allowed_request(method, path, importing=importing, enriching=enriching)
         host = urlsplit(self.url).hostname or ""
         headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
         if key:
@@ -462,9 +476,10 @@ class Client:
                 raise ImmichFailed("the Immich read deadline passed")
         return tls.urlopen(f"{self.url}{path}", method=method, headers=headers, data=data, timeout=timeout, allow_http=config.local_host(host))
 
-    def call(self, method: str, path: str, keyed: bool = True, key: str | None = None, body: object | None = None, *, importing: bool = False) -> object:
+    def call(self, method: str, path: str, keyed: bool = True, key: str | None = None, body: object | None = None, *,
+             importing: bool = False, enriching: bool = False) -> object:
         try:
-            with self.open(method, path, (key or self.admin_key) if keyed else "", body, importing=importing) as response:
+            with self.open(method, path, (key or self.admin_key) if keyed else "", body, importing=importing, enriching=enriching) as response:
                 raw = response.read(MAX_REPLY + 1)
         except urllib.error.HTTPError as error:
             denial = denial_of(error)
@@ -485,6 +500,9 @@ class Client:
             return json.loads(raw)
         except ValueError:
             raise ImmichFailed("Immich's answer was not JSON") from None
+
+    def update_asset(self, key: str, asset_id: str, body: dict[str, str]) -> None:
+        self.call("PUT", asset_path(asset_id), key=key, body=body, enriching=True)
 
     def ping(self) -> bool:
         found = self.call("GET", "/api/server/ping", keyed=False)
@@ -662,10 +680,13 @@ class ManagedReader:
     key: str = field(repr=False)
     owner_id: str = field(repr=False)
     access: ManagedAccess = "read"
+    form: ManagedForm = "scoped"
 
     def __post_init__(self) -> None:
         if not isinstance(self.access, str) or self.access not in MANAGED_GRANTS:
             raise ImmichFailed("managed Immich access must be read, import or read_or_import")
+        if self.form not in ("scoped", "all"):
+            raise ImmichFailed("a managed Immich key is the scoped or the all form")
         if (not isinstance(self.key, str) or not self.key or any(not 33 <= ord(c) <= 126 for c in self.key)
                 or self.key == self.client.admin_key or not is_canonical_id(self.owner_id)):
             raise ImmichFailed("managed Immich access requires a person key and owner")
@@ -694,6 +715,8 @@ class ManagedReader:
         found = self.client.call("GET", "/api/api-keys/me", key=self.key)
         permissions = found.get("permissions") if isinstance(found, dict) else None
         accepted, refusal = MANAGED_GRANTS[self.access]
+        if self.form == "all":
+            accepted, refusal = (ALL_PERMISSIONS,), ALL_REFUSAL
         if (not isinstance(permissions, list) or not all(isinstance(p, str) for p in permissions)
                 or frozenset(permissions) not in accepted):
             raise ImmichFailed(refusal)
@@ -793,3 +816,48 @@ class ManagedReader:
         if asset.sha1 != expected_sha1:
             raise ChecksumMismatch("the managed original changed since it was recorded")
         yield from self.client.original_chunks(self.key, asset)
+
+
+def description_to_fill(body: object) -> str:
+    if not isinstance(body, dict) or set(body) != ENRICH_BODY_FIELDS:
+        raise ImmichFailed("an enrichment sends only a description")
+    text = body["description"]
+    if not isinstance(text, str) or not text.strip() or "\x00" in text:
+        raise ImmichFailed("an enrichment sends only a description text")
+    return text
+
+
+@dataclass(frozen=True)
+class EnrichReader:
+    client: Client = field(repr=False)
+    key: str = field(repr=False)
+    owner_id: str = field(repr=False)
+    reader: ManagedReader = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "reader", ManagedReader(self.client, self.key, self.owner_id, access="read", form="all"))
+
+    def check_access(self) -> None:
+        self.reader.check_access()
+
+    def fill(self, asset_id: str, body: dict[str, str], sending: Callable[[], None]) -> None:
+        text = description_to_fill(body)
+        if not is_canonical_id(asset_id):
+            raise ImmichFailed("not a managed asset id")
+        self.check_access()
+        found = self.reader._read_custody(asset_id)
+        if found.get("livePhotoVideoId") is not None or found.get("visibility") != "timeline":
+            raise NotCustody("the asset is part of a Live Photo or not on the timeline", "compound")
+        info = found.get("exifInfo")
+        if not isinstance(info, dict) or not info:
+            raise NotMissing("Immich has not read the asset's metadata yet")
+        present = info.get("description")
+        if present is not None and not (isinstance(present, str) and not present.strip()):
+            raise NotMissing("the asset already has a description")
+        sending()
+        try:
+            self.client.update_asset(self.key, asset_id, {"description": text})
+        except ImmichFailed as failure:
+            if failure.status == 403:
+                raise NotPermitted("the Immich key may not change this asset", 403) from None
+            raise

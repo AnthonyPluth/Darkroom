@@ -1,13 +1,43 @@
 class Client:
     def open(self, method: str, path: str, key: str, body: object | None = None, *, importing: bool = False,
-             upload: MultipartUpload | None = None) -> contextlib.AbstractContextManager[Any]:
-        # ok: darkroom-immich-import-routes-behind-check-access
-        require_allowed_request(method, path, importing=importing)
+             enriching: bool = False, upload: MultipartUpload | None = None) -> contextlib.AbstractContextManager[Any]:
+        # ok: darkroom-immich-import-routes-behind-check-access,darkroom-immich-update-behind-check-access
+        require_allowed_request(method, path, importing=importing, enriching=enriching)
 
-    def call(self, method: str, path: str, keyed: bool = True, key: str | None = None, body: object | None = None, *, importing: bool = False) -> object:
-        # ok: darkroom-immich-import-routes-behind-check-access
-        with self.open(method, path, key, body, importing=importing) as response:
+    def call(self, method: str, path: str, keyed: bool = True, key: str | None = None, body: object | None = None, *,
+             importing: bool = False, enriching: bool = False) -> object:
+        # ok: darkroom-immich-import-routes-behind-check-access,darkroom-immich-update-behind-check-access
+        with self.open(method, path, key, body, importing=importing, enriching=enriching) as response:
             return response
+
+    def update_asset(self, key: str, asset_id: str, body: dict[str, str]) -> None:
+        # ok: darkroom-immich-update-behind-check-access
+        self.call("PUT", asset_id, key=key, body=body, enriching=True)
+
+    def update_without_check(self, key, asset_id, body):
+        # ruleid: darkroom-immich-update-behind-check-access
+        self.client.update_asset(key, asset_id, body)
+
+    def update_after_check(self, key, asset_id, body):
+        self.check_access()
+        # ok: darkroom-immich-update-behind-check-access
+        self.client.update_asset(key, asset_id, body)
+
+    def forward_the_update_flag(self, key, enriching):
+        # ruleid: darkroom-immich-update-behind-check-access
+        return self.call("PUT", "/api/assets/x", key=key, enriching=enriching)
+
+    def delete_verb(self, path, key):
+        # ruleid: darkroom-immich-no-delete-verb
+        return self.call("DELETE", path, key=key)
+
+    def patch_verb(self, path, key):
+        # ruleid: darkroom-immich-no-delete-verb
+        return self.call("PATCH", path, key=key)
+
+    def read_verb(self, path, key):
+        # ok: darkroom-immich-no-delete-verb
+        return self.call("GET", path, key=key)
 
     def forward_a_flag(self, key, importing):
         # ruleid: darkroom-immich-import-routes-behind-check-access
