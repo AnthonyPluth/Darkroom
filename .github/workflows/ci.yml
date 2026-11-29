@@ -30,6 +30,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libimage-exiftool-perl libheif1 libfaketime novnc
       - uses: ./.github/actions/setup-python-poetry   # zizmor: ignore[self-repository] -- GitHub's documented form for a local action
       - name: Tests (parallel) with coverage
+        env:
+          TMPDIR: /dev/shm   # the tests' folders and SQLite databases in RAM: no fsync or directory churn on the runner's disk
         run: poetry run unittest-parallel -t . -s tests --level class -j 4 --coverage --coverage-rcfile pyproject.toml
       - name: Coverage floor (fleet coverage-floor, [tool.fleet.coverage] in pyproject.toml)
         run: |
@@ -77,6 +79,7 @@ jobs:
       - name: Tests against PostgreSQL (each test makes its own database)
         env:
           TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+          TMPDIR: /dev/shm
         run: make test-pg
 
   generated:
