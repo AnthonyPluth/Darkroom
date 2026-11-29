@@ -370,8 +370,7 @@ def seed_managed_holds(opened: Session, export: Export, intent: ManagedImportInt
     examples: list[tuple[str, str, dict[str, object]]] = [
         ("IMG_1074.HEIC", "unwritable", {"description_length": 46}),
         ("IMG_1078.JPG", "no_instant", {}),
-        ("IMG_1082.HEIC", "unknown_offset", {"wall_clock": "2026-09-12T14:03:22", "google_utc": datetime(2026, 9, 12, 12, 3, 22, tzinfo=UTC).timestamp(),
-                                           "place_known": False}),
+        ("IMG_1082.HEIC", "unknown_offset", {"wall_clock": "2026-09-12T14:03:22", "google_utc": None, "place_known": False}),
     ]
     opened.add(ExportPart(export_id=export.id, number=1, status="done", ingest_state="ingested"))
     opened.flush()

@@ -345,6 +345,18 @@ Everything the design says about Syncthing's REST API, Chromium in the merged im
 | Same-shot backfill (#554) | In progress; the report reads the same tables, so mapped same-shot items are covered and held ones listed once it lands, with no change here | #652 |
 | Not a backup | Parity shows what Immich holds now, not that it can be restored (design section 9) | #652 |
 
+## Google's time sets the offset when no place is known (2026-11-29)
+
+**Owner decision** (asked with the question tool in the coordinating session, relayed by it): the question was how a managed import or backfill should treat a photo whose clock has no offset, that has no place, and that has Google's capture instant (a great many photos were held `unknown_offset` for that reason). The answer: "Trust Google when no place."
+
+| Item | As built |
+| --- | --- |
+| The rule | When no place is known (the file has none and Google's sidecar gives none), `managed_metadata.taken_of` takes the offset that the photo's clock and Google's UTC instant differ by, if it is a real zone offset: a multiple of 15 minutes from -12:00 to +14:00, within 2 seconds of rounding (the same agreement #437 uses for the record's own time, `ingest.metadata.zone_offset`). The capture time's source is `sidecar_offset`. Immich cannot work an offset out of a photo with no place, so the upload's XMP carries `exif:DateTimeOriginal` and `photoshop:DateCreated` with that offset, and the read-back must show that instant and offset as for every other photo |
+| A place is known | Unchanged. The place's zone at that instant must equal the derived offset; a place in another zone, or one with no zone, still holds `unknown_offset`. A known place that agrees adds nothing to the XMP |
+| Still held | No Google instant; a difference that is not a multiple of 15 minutes, is out of range, or is more than 2 seconds off; a sidecar borrowed from a Live Photo's still (it does not correct). A QuickTime video's UTC instant with no place is not covered (both times are UTC, so there is no offset to read) |
+| Matching time and XMP rules | Unchanged (the entries above, #437, #438, #445): the rule only changes the managed capture time's offset and what a managed upload's own XMP carries |
+| Photos already held | `finish_ready` re-reads each receipt held `unknown_offset` that nothing has sent and that has no open owner resolution (an owner's offset or skip stays authoritative), works the offset out again from the file and the saved sidecar, and clears the hold with one guarded update under the write lock, in the same transaction that sets the backfill item to be retried. It then sends the photo. A release whose upload does not finish is sent again on each later tick (`offset_release.unsent_due`). A Live Photo compound frozen with a hold is not released: its snapshot and hold were frozen with it, and its video half has no offset to derive |
+
 ## Delete a managed ZIP once Immich verifies it (2026-11-29)
 
 **Owner decision, asked in session and relayed by the coordinating session; it is recorded on [#545](https://github.com/AnthonyPluth/Darkroom/issues/545#issuecomment-7263549567) in a comment the coordinating session posted, not in the owner's own text.** The owner asked: "Couldn't we just delete the zips after the photos are extracted?" Offered options, the owner chose "Delete once verified in Immich", and added: "this doesn't make Immich the only copy though because these photos are already in Google, right?" The coordinating session answered that Google is a second copy only while the photos stay in Google Photos, and that if the owner later deletes them from Google or loses the account, Immich is the only copy unless the owner has their own Immich backups. The owner then said: "Yes, go."
