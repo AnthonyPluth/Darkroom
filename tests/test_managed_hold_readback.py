@@ -129,8 +129,7 @@ class PostUploadResolutionTests(unittest.TestCase):
         self.assert_committed(world, asset, resolution, "rechecked", expected)
 
     def test_a_restored_kept_receipt_resumes_from_returned_and_closes_its_alert(self):
-        world = ManagedWorld(self)
-        world.run_managed()
+        world = ManagedWorld.ran(self)[0]
         pair = world.opened.scalars(select(ReviewItem)).one()
         data = (world.root / pair.hold_path).read_bytes()
         asset = FakeAsset(str(uuid.uuid4()), OWNER, data, name=NAME, exif=extract(data, None), trashed=True)

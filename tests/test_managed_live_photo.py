@@ -289,9 +289,7 @@ class FinishTests(unittest.TestCase):
 
 class ResumeTests(unittest.TestCase):
     def test_an_interruption_between_the_halves_resumes_with_only_the_still_and_one_video_in_immich(self):
-        world = LiveWorld(self)
-        export = world.create(live, parts=1)
-        world.ingest_all(export, (1,))
+        world, export = LiveWorld.prepared(self, "ingested", live, 1)
         sent = []
 
         def still_fails(method, path, slug):
@@ -315,9 +313,7 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual(world.asset_named("IMG_3001.MOV").visibility, "hidden")
 
     def test_a_lost_answer_for_the_video_and_then_for_the_still_is_found_by_checksum_and_never_sent_twice(self):
-        world = LiveWorld(self)
-        export = world.create(live, parts=1)
-        world.ingest_all(export, (1,))
+        world, export = LiveWorld.prepared(self, "ingested", live, 1)
         world.fake.state.lose_uploads = 1
         with mock.patch.object(managed_ingest.time, "sleep"):
             world.finish(export)
@@ -344,9 +340,7 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual(twin.compound().committed_at, NOW)
 
     def test_a_crash_after_the_freeze_resumes_to_the_uninterrupted_result(self):
-        world = LiveWorld(self)
-        export = world.create(live, parts=1)
-        world.ingest_all(export, (1,))
+        world, export = LiveWorld.prepared(self, "ingested", live, 1)
         export_id = export.id
         real, crashed = managed_upload.returned, []
 
@@ -366,9 +360,7 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual(world.count(ManagedCompound), 1)
 
     def test_a_pair_that_is_no_longer_grouped_is_never_sent_as_two_singles(self):
-        world = LiveWorld(self)
-        export = world.create(live, parts=1)
-        world.ingest_all(export, (1,))
+        world, export = LiveWorld.prepared(self, "ingested", live, 1)
         world.fake.state.intercept = lambda method, path, slug: 503 if (method, path) == ("POST", "/api/assets") else None
         with mock.patch.object(managed_ingest.time, "sleep"):
             world.finish(export)
@@ -384,9 +376,7 @@ class ResumeTests(unittest.TestCase):
 
 class PreflightTests(unittest.TestCase):
     def prepared(self, build=live):
-        world = LiveWorld(self)
-        export = world.create(build, parts=1)
-        world.ingest_all(export, (1,))
+        world, export = LiveWorld.prepared(self, "ingested", build, 1)
         return world, export
 
     def settle(self, world, export):
@@ -449,9 +439,7 @@ class PreflightTests(unittest.TestCase):
 
 class SequenceTests(unittest.TestCase):
     def test_a_video_trashed_before_its_still_is_sent_holds_the_compound_unusable_and_the_still_is_never_sent(self):
-        world = LiveWorld(self)
-        export = world.create(live, parts=1)
-        world.ingest_all(export, (1,))
+        world, export = LiveWorld.prepared(self, "ingested", live, 1)
         real = managed_metadata.complete_receipt
         calls = []
 
@@ -470,9 +458,7 @@ class SequenceTests(unittest.TestCase):
         self.assertEqual(world.uploads(), 1)
 
     def test_a_video_changed_in_immich_before_its_still_is_sent_is_not_linked(self):
-        world = LiveWorld(self)
-        export = world.create(live, parts=1)
-        world.ingest_all(export, (1,))
+        world, export = LiveWorld.prepared(self, "ingested", live, 1)
         real = managed_metadata.complete_receipt
         calls = []
 
@@ -487,9 +473,7 @@ class SequenceTests(unittest.TestCase):
         self.assertEqual((world.compound().hold, world.uploads()), ("unusable", 1))
 
     def test_a_still_returned_unlinked_is_pending_for_a_day_and_then_not_settled_and_the_export_completes(self):
-        world = LiveWorld(self)
-        export = world.create(live, parts=1)
-        world.ingest_all(export, (1,))
+        world, export = LiveWorld.prepared(self, "ingested", live, 1)
         world.fake.state.keep_unlinked = True
         with mock.patch.object(managed_ingest.time, "sleep"):
             world.finish(export)
@@ -505,9 +489,7 @@ class SequenceTests(unittest.TestCase):
         self.assertIn("2 items of export 1", world.alert("managed:held:1").message)
 
     def test_a_third_receipt_or_a_changed_member_stops_the_commit(self):
-        world = LiveWorld(self)
-        export = world.create(live, parts=1)
-        world.ingest_all(export, (1,))
+        world, export = LiveWorld.prepared(self, "ingested", live, 1)
         world.fake.state.keep_unlinked = False
         real = managed_compound.freeze
 
@@ -524,9 +506,7 @@ class SequenceTests(unittest.TestCase):
 
 class SameShotTests(unittest.TestCase):
     def test_a_different_byte_same_shot_of_the_still_holds_the_whole_compound_before_anything_is_sent(self):
-        world = LiveWorld(self)
-        export = world.create(live, parts=1)
-        world.ingest_all(export, (1,))
+        world, export = LiveWorld.prepared(self, "ingested", live, 1)
 
         def held(opened, reader, intent, receipt_id, entry, name, now):
             return same_shot.make_hold(opened, intent, receipt_id, entry.decision_id, same_shot.Verdict((), True, False), now)
@@ -542,9 +522,7 @@ class SameShotTests(unittest.TestCase):
         self.assertIsNone(world.compound().committed_at)
 
     def test_the_gate_is_asked_once_for_the_still_and_only_before_anything_of_the_pair_is_sent(self):
-        world = LiveWorld(self)
-        export = world.create(live, parts=1)
-        world.ingest_all(export, (1,))
+        world, export = LiveWorld.prepared(self, "ingested", live, 1)
         asked = []
         real = same_shot.gate
 
@@ -562,9 +540,7 @@ class SameShotTests(unittest.TestCase):
 
 class ManifestTests(unittest.TestCase):
     def test_an_unknown_manifest_sends_nothing_for_a_pair_either(self):
-        world = LiveWorld(self)
-        export = world.create(live, parts=1)
-        world.ingest_all(export, (1,))
+        world, export = LiveWorld.prepared(self, "ingested", live, 1)
         world.opened.execute(update(managed_ingest.ManagedImportIntent).values(resource_manifest="{}"))
         world.opened.commit()
         world.finish(export)

@@ -30,7 +30,7 @@ from darkroom.storage.models import (
 )
 from tests.fakes.immich import FakeAsset, FakeImmich, FakePerson
 from tests.privacy import no_leaks
-from tests.shared import own_database_url
+from tests.shared import own_migrated_database
 
 NOW = 1_000_000.0
 EARLIER = NOW - 3600.0
@@ -59,9 +59,7 @@ def sha1_of(number):
 
 class RecoveryWorld(unittest.TestCase):
     def setUp(self):
-        self.engine = db.make_engine(own_database_url(self))
-        self.addCleanup(self.engine.dispose)
-        db.migrate(self.engine)
+        self.engine = own_migrated_database(self)
         self.fake = FakeImmich([FakePerson("jo", JO, "lib-jo", JO_KEY), FakePerson("sam", SAM, "lib-sam", SAM_KEY)], ADMIN).start()
         self.addCleanup(self.fake.stop)
         self.fake.state.version = "v3.4.1"

@@ -360,8 +360,7 @@ class HoldTests(unittest.TestCase):
         self.assertEqual((world.receipts()["IMG_2003.JPG"], asked.call_count), (("prepared", None, "no_instant"), 2))
 
     def test_keep_both_on_a_review_pair_is_not_checked_and_goes_to_immich(self):
-        world = ManagedWorld(self)
-        world.run_managed()
+        world = ManagedWorld.ran(self)[0]
         held = world.opened.execute(select(ManagedImportReceipt.id)).scalars().first()
         pending = world.opened.execute(select(review.ReviewItem.id)).scalar_one()
         review.resolve(world.opened, world.photos, pending, "keep_both", NOW + 5, review.FileEffects())

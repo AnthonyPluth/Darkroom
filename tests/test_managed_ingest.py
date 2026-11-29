@@ -17,7 +17,7 @@ from darkroom.storage import secretbox
 from darkroom.storage.models import Alert, DedupeDecision, Export, ImportRun, ManagedCompound, ManagedImportIntent, ManagedImportReceipt, Person, ReviewItem, TakeoutEntry
 from tests.fakes.immich import FakeAsset, FakePerson, extract
 from tests.fixtures import media as media_fixtures
-from tests.import_world import DAY, NOW
+from tests.import_world import DAY, NOW, built
 from tests.privacy import no_leaks
 from tests.takeout_fixtures import GOOGLE_PHOTOS
 from tests.test_finish_export import FinishWorld
@@ -38,14 +38,36 @@ def single(name):
 
 
 class ManagedWorld(FinishWorld):
-    def __init__(self, test, state=managed_ingest.ON):
-        super().__init__(test)
+    carried: tuple[str, ...] = ()
+
+    def __init__(self, test, state=managed_ingest.ON, **kept):
+        super().__init__(test, **kept)
         self.settings = dataclasses.replace(self.settings, secret_key=SECRET)
-        jo = self.jo()
-        jo.immich_user_id, jo.immich_api_key_sealed, jo.managed_imports = OWNER, secretbox.seal(KEY, SECRET), state
-        self.opened.commit()
-        self.fake.state.people.append(FakePerson("jo-managed", OWNER, "lib-managed", KEY))
-        self.fake.state.version, self.fake.state.permissions = "v3.4.1", GRANTS
+        if kept.get("frozen") is None:
+            jo = self.jo()
+            jo.immich_user_id, jo.immich_api_key_sealed, jo.managed_imports = OWNER, secretbox.seal(KEY, SECRET), state
+            self.opened.commit()
+            self.fake.state.people.append(FakePerson("jo-managed", OWNER, "lib-managed", KEY))
+            self.fake.state.version, self.fake.state.permissions = "v3.4.1", GRANTS
+
+    @classmethod
+    def prepared(cls, test, method, *arguments, state=managed_ingest.ON):
+        for each in arguments:
+            assert not callable(each) or "<locals>" not in each.__qualname__
+
+        def run(world):
+            given = [getattr(world, each) if isinstance(each, str) else each for each in arguments]
+            return getattr(world, method)(*given).id, {name: getattr(world, name) for name in cls.carried}
+
+        key = (cls, state, method, tuple(each.__qualname__ if callable(each) else each for each in arguments))
+        world, (export_id, carried) = built(test, key, lambda made, **kept: cls(made, state=state, **kept), run)
+        for name, value in carried.items():
+            setattr(world, name, value)
+        return world, world.opened.get(Export, export_id)
+
+    @classmethod
+    def ran(cls, test, build=None, parts=3, state=managed_ingest.ON):
+        return cls.prepared(test, "run_managed", build, parts, state=state)
 
     def jo(self):
         self.opened.expire_all()
@@ -85,6 +107,11 @@ class ManagedWorld(FinishWorld):
         run_row = self.opened.execute(select(ImportRun).order_by(ImportRun.id.desc())).scalars().first()
         return (self.status(export), self.assets(), {name: state for name, (state, _, hold) in self.receipts().items()}, self.outcomes(),
                 self.google_only(), run_row.added, self.zips(export))
+
+    def ingested(self, build=None, parts=3):
+        export = self.create(build or self.scenario, parts=parts)
+        self.ingest_all(export, range(1, parts + 1))
+        return export
 
     def run_managed(self, build=None, parts=3):
         export = self.create(build or self.scenario, parts=parts)
@@ -252,8 +279,7 @@ class UploadTests(unittest.TestCase):
         self.assertFalse([path for _, path in world.fake.requests()[seen:] if trashed.id in path])
 
     def test_a_kept_photo_whose_immich_copy_is_unusable_alerts_once_and_is_not_read_again_until_the_owner_asks(self):
-        world = ManagedWorld(self)
-        world.run_managed()
+        world = ManagedWorld.ran(self)[0]
         held = world.opened.execute(select(ReviewItem.id)).scalar_one()
         data = (world.root / str(world.opened.get(ReviewItem, held).hold_path)).read_bytes()
         trashed = FakeAsset(str(uuid.uuid4()), OWNER, data, name="IMG_9041.JPG", exif=extract(data, None), trashed=True)
@@ -270,8 +296,7 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(len(world.opened.execute(select(Alert).where(Alert.key == f"managed:kept:{held}")).scalars().all()), 1)
 
     def test_a_kept_photo_that_never_shows_its_metadata_alerts_once_and_is_not_polled_again(self):
-        world = ManagedWorld(self)
-        world.run_managed()
+        world = ManagedWorld.ran(self)[0]
         held = world.opened.execute(select(ReviewItem.id)).scalar_one()
         review.resolve(world.opened, world.photos, held, "keep_both", NOW + 5, review.FileEffects())
         world.opened.commit()
@@ -285,8 +310,7 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(len(world.opened.execute(select(Alert).where(Alert.key == f"managed:kept:{held}")).scalars().all()), 1)
 
     def test_a_kept_photo_immich_has_not_extracted_alerts_once_a_day_after_keep_both_and_not_before(self):
-        world = ManagedWorld(self)
-        world.run_managed()
+        world = ManagedWorld.ran(self)[0]
         held = world.opened.execute(select(ReviewItem.id)).scalar_one()
         review.resolve(world.opened, world.photos, held, "keep_both", NOW + 5, review.FileEffects())
         world.opened.commit()
@@ -298,8 +322,7 @@ class UploadTests(unittest.TestCase):
                 self.assertEqual((len(world.opened.execute(kept).scalars().all()), world.receipts()[f"review:{held}"]), (alerted, ("bytes_verified", "created", None)))
 
     def test_a_kept_photo_whose_person_lost_their_key_waits_and_alerts_once_after_a_day(self):
-        world = ManagedWorld(self)
-        world.run_managed()
+        world = ManagedWorld.ran(self)[0]
         held = world.opened.execute(select(ReviewItem.id)).scalar_one()
         review.resolve(world.opened, world.photos, held, "keep_both", NOW + 5, review.FileEffects())
         world.jo().immich_api_key_sealed = None
@@ -342,8 +365,7 @@ class UploadTests(unittest.TestCase):
         self.assertEqual([asset.kind for asset in world.fake.state.assets if asset.name == "VID_7001.MP4"], ["VIDEO"])
 
     def test_keep_both_on_a_live_photo_half_leaves_the_pair_pending_in_review(self):
-        world = ManagedWorld(self)
-        world.run_managed()
+        world = ManagedWorld.ran(self)[0]
         held = world.opened.execute(select(ReviewItem)).scalar_one()
         with mock.patch.object(finish_export, "live_decisions", return_value={held.decision_id}), self.assertRaisesRegex(review.WrongState, "Live Photo"):
             review.resolve(world.opened, world.photos, held.id, "keep_both", NOW + 5, review.FileEffects())

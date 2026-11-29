@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import atexit
+import contextlib
 import dataclasses
 import http.client
 import os
@@ -101,6 +102,16 @@ def own_database_url(test: unittest.TestCase) -> str:
     return make_url(db.normalise_url(server)).set(database=name).render_as_string(hide_password=False)
 
 
+class Scaffold(unittest.TestCase):
+    def runTest(self) -> None:
+        pass
+
+
+KEPT = contextlib.ExitStack()
+atexit.register(KEPT.close)
+MIGRATED: dict[str | None, DatabaseTemplate] = {}
+
+
 @dataclasses.dataclass(frozen=True)
 class DatabaseTemplate:
     server: str | None
@@ -134,11 +145,6 @@ def database_template(keep: Callable[[Callable[[], object]], object], engine: En
 
     keep(drop)
     return DatabaseTemplate(server, name)
-
-
-class Scaffold(unittest.TestCase):
-    def runTest(self) -> None:
-        pass
 
 
 TEMPLATES: dict[object, DatabaseTemplate] = {}
@@ -206,6 +212,20 @@ def own_database(test: unittest.TestCase) -> Engine:
     db.Base.metadata.create_all(engine)
     test.addCleanup(engine.dispose)
     return engine
+
+
+def own_migrated_database(test: unittest.TestCase) -> Engine:
+    server = os.environ.get(TEST_DATABASE_URL)
+    template = MIGRATED.get(server)
+    if template is None:
+        scaffold = Scaffold()
+        try:
+            engine = db.make_engine(own_database_url(scaffold))
+            db.migrate(engine)
+            template = MIGRATED[server] = database_template(KEPT.callback, engine)
+        finally:
+            scaffold.doCleanups()
+    return own_database_from(test, template)
 
 
 def own_sqlite_database(test: unittest.TestCase) -> Engine:

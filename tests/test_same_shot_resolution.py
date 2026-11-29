@@ -15,7 +15,7 @@ from darkroom.storage.models import (Alert, Event, ManagedAssetOrigin, ManagedAs
                                      MediaItem)
 from tests.import_world import DAY, NOW
 from tests.privacy import no_leaks
-from tests.shared import own_database_url
+from tests.shared import own_migrated_database
 from tests.test_managed_live_photo import LiveWorld, live
 from tests.test_managed_ingest import KEY, OWNER, SECRET, ManagedWorld, single
 from tests.test_same_shot import NAME, holds, with_neighbour
@@ -300,9 +300,7 @@ def same_shot_sha(found):
 
 class LiveUploadTests(unittest.TestCase):
     def test_undo_is_refused_once_either_half_of_a_released_live_photo_was_claimed_and_allowed_before(self):
-        world = LiveWorld(self)
-        export = world.create(live, parts=1)
-        world.ingest_all(export, (1,))
+        world, export = LiveWorld.prepared(self, "ingested", live, 1)
 
         def held(opened, reader, intent, receipt_id, entry, name, now):
             return same_shot.make_hold(opened, intent, receipt_id, entry.decision_id, same_shot.Verdict((), True, False), now)
@@ -324,9 +322,7 @@ class LiveUploadTests(unittest.TestCase):
         self.assertEqual(resolution.act(world.opened, world.settings, None, person, hold.id, "undo", None, None, LATER + 2).status, "pending")
 
     def test_the_video_of_a_live_photo_whose_release_was_undone_cannot_be_claimed(self):
-        world = LiveWorld(self)
-        export = world.create(live, parts=1)
-        world.ingest_all(export, (1,))
+        world, export = LiveWorld.prepared(self, "ingested", live, 1)
 
         def held(opened, reader, intent, receipt_id, entry, name, now):
             return same_shot.make_hold(opened, intent, receipt_id, entry.decision_id, same_shot.Verdict((), True, False), now)
@@ -344,9 +340,7 @@ class LiveUploadTests(unittest.TestCase):
         self.assertEqual(managed_upload.claim(world.opened, managed_upload.fresh(world.opened, other), LATER + 4), 1)
 
     def test_a_released_live_photo_is_sent_as_one_compound_from_an_imported_export_and_closes_its_alert(self):
-        world = LiveWorld(self)
-        export = world.create(live, parts=1)
-        world.ingest_all(export, (1,))
+        world, export = LiveWorld.prepared(self, "ingested", live, 1)
 
         def held(opened, reader, intent, receipt_id, entry, name, now):
             return same_shot.make_hold(opened, intent, receipt_id, entry.decision_id, same_shot.Verdict((), True, False), now)
@@ -384,10 +378,7 @@ class ListingTests(Held, unittest.TestCase):
 
 class CommandTests(unittest.TestCase):
     def setUp(self):
-        self.url = own_database_url(self)
-        self.engine = db.make_engine(self.url)
-        self.addCleanup(self.engine.dispose)
-        db.migrate(self.engine)
+        self.engine = own_migrated_database(self)
         self.environment = {"DARKROOM_PHOTOS_ROOT": "/tmp", "DARKROOM_DATA_DIR": "/tmp", "DATABASE_URL": self.engine.url.render_as_string(hide_password=False)}
 
     def same_shot(self, *argv):

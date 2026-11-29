@@ -32,10 +32,16 @@ def sha1(data):
 
 
 class BackfillWorld(ManagedWorld):
-    def __init__(self, test):
-        super().__init__(test, state=None)
+    carried = ("phone_data",)
+
+    def __init__(self, test, state=None, **kept):
+        super().__init__(test, state=None, **kept)
         self.settings = dataclasses.replace(self.settings, pixel_immich_source=True)
         self.phone_data = b""
+
+    @classmethod
+    def seeded_world(cls, test):
+        return cls.prepared(test, "seeded")[0]
 
     def earlier_imports(self, builder):
         self.phone_data = self.scratch_jpeg("phone.jpg", colour=(30, 60, 90), **MOMENT | {"taken": "2024:05:01 09:00:00"})
@@ -129,8 +135,7 @@ class BackfillWorld(ManagedWorld):
 
 class BackfillTests(unittest.TestCase):
     def test_an_exact_duplicate_in_this_persons_immich_is_mapped_and_never_uploaded(self):
-        world = BackfillWorld(self)
-        world.seeded()
+        world = BackfillWorld.seeded_world(self)
         world.backfill()
         held = world.google_only_item("IMG_5002.JPG")
         receipt = world.opened.execute(select(ManagedImportReceipt).where(ManagedImportReceipt.source_sha1 == held.sha1)).scalar_one()
@@ -141,16 +146,14 @@ class BackfillTests(unittest.TestCase):
         self.assertIn("  of them already in Immich with the same bytes (not uploaded again): 1", lines)
 
     def test_a_same_shot_with_other_bytes_stays_held_and_is_not_uploaded(self):
-        world = BackfillWorld(self)
-        world.seeded()
+        world = BackfillWorld.seeded_world(self)
         world.backfill()
         shot = world.google_only_item("IMG_6001.JPG")
         self.assertEqual(world.report()["same_shot"], ["IMG_6001.JPG"])
         self.assertEqual([asset for asset in world.fake.state.assets if sha1(asset.data) == shot.sha1], [])
 
     def test_missing_gps_is_skipped_only_when_the_person_asked_and_picked_up_when_it_is_turned_off(self):
-        world = BackfillWorld(self)
-        world.seeded()
+        world = BackfillWorld.seeded_world(self)
         without = world.google_only_item("IMG_5001.JPG")
         world.opened.execute(update(MediaItem).where(MediaItem.id == without.id).values(lat=None, lon=None))
         world.jo().managed_backfill_skip_gps = True
@@ -168,8 +171,7 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual(world.opened.execute(select(ManagedBackfillItem.outcome).where(ManagedBackfillItem.item_id == without.id)).scalar_one(), "mapped")
 
     def test_the_skip_option_off_uploads_a_photo_without_gps(self):
-        world = BackfillWorld(self)
-        world.seeded()
+        world = BackfillWorld.seeded_world(self)
         without = world.google_only_item("IMG_5001.JPG")
         world.opened.execute(update(MediaItem).where(MediaItem.id == without.id).values(lat=None, lon=None))
         world.opened.commit()
@@ -177,8 +179,7 @@ class BackfillTests(unittest.TestCase):
         self.assertNotIn("no_gps", world.report())
 
     def test_earlier_imports_in_google_only_are_uploaded_or_mapped_with_a_receipt_each_and_no_file_changes(self):
-        world = BackfillWorld(self)
-        export = world.seeded()
+        world, export = BackfillWorld.prepared(self, "seeded")
         before = world.library()
         with no_leaks(self, KEY, SECRET, "IMG_5001", "IMG_7001", world.fake.url):
             summary = world.backfill()
@@ -221,8 +222,7 @@ class BackfillTests(unittest.TestCase):
                                             "description_length": None, "description_unwritable": False})
 
     def test_live_photo_halves_renamed_on_a_name_collision_are_linked_using_recorded_paths(self):
-        world = BackfillWorld(self)
-        export = world.run_managed(live_only, parts=1)
+        world, export = BackfillWorld.ran(self, live_only, 1)
         renamed = []
         for name, new_name in (("IMG_3001.HEIC", "IMG_3001-0a1b2c3d.HEIC"), ("IMG_3001.MOV", "IMG_3001-4e5f6a7b.MOV")):
             item = world.google_only_item(name)
@@ -261,8 +261,7 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual((world.backfill(at=NOW + 200).mapped, len(world.uploads())), (0, 2))
 
     def test_live_photo_backfill_resumes_the_frozen_pair_after_a_failed_still_send(self):
-        world = BackfillWorld(self)
-        world.run_managed(live_only, parts=1)
+        world = BackfillWorld.ran(self, live_only, 1)[0]
 
         def refuse_still(method, path, slug):
             return 503 if (method, path) == ("POST", "/api/assets") and world.fake.state.assets else None
@@ -282,8 +281,7 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual((matched_video.id, still.live_video_id), (video.id, video.id))
 
     def test_a_whole_existing_managed_live_photo_maps_both_duplicates_without_an_upload(self):
-        world = BackfillWorld(self)
-        world.run_managed(live_only, parts=1)
+        world = BackfillWorld.ran(self, live_only, 1)[0]
         still_item, video_item = (world.google_only_item(name) for name in ("IMG_3001.HEIC", "IMG_3001.MOV"))
         still_id, video_id = (str(uuid.uuid4()) for _ in range(2))
         world.fake.add_asset(FakeAsset(video_id, OWNER, world.data(video_item), kind="VIDEO", visibility="hidden", exif=world.extracted(video_item, still_item)))
@@ -294,8 +292,7 @@ class BackfillTests(unittest.TestCase):
         self.assertCountEqual(rows, [(still_id, "duplicate", "committed"), (video_id, "duplicate", "committed")])
 
     def test_a_standalone_duplicate_video_is_held_without_being_linked_or_hidden(self):
-        world = BackfillWorld(self)
-        world.run_managed(live_only, parts=1)
+        world = BackfillWorld.ran(self, live_only, 1)[0]
         video = world.google_only_item("IMG_3001.MOV")
         asset = FakeAsset(str(uuid.uuid4()), OWNER, world.data(video), kind="VIDEO")
         world.fake.add_asset(asset)
@@ -303,8 +300,7 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual((world.report(), world.uploads(), asset.visibility), ({"compound_conflict": ["IMG_3001.HEIC", "IMG_3001.MOV"]}, [], "timeline"))
 
     def test_a_changed_live_photo_half_blocks_both_uploads(self):
-        world = BackfillWorld(self)
-        world.run_managed(live_only, parts=1)
+        world = BackfillWorld.ran(self, live_only, 1)[0]
         item = world.google_only_item("IMG_3001.HEIC")
         (world.root / item.path).write_bytes(b"the original changed")
         before = world.library()
@@ -312,8 +308,7 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual((world.report(), world.uploads(), world.library()), ({"changed": ["IMG_3001.HEIC", "IMG_3001.MOV"]}, [], before))
 
     def test_a_live_photo_with_a_missing_file_is_held_without_a_receipt(self):
-        world = BackfillWorld(self)
-        world.run_managed(live_only, parts=1)
+        world = BackfillWorld.ran(self, live_only, 1)[0]
         (world.root / world.google_only_item("IMG_3001.MOV").path).unlink()
         before = world.library()
         self.assertEqual(world.backfill().mapped, 0)
@@ -321,8 +316,7 @@ class BackfillTests(unittest.TestCase):
                          ({"missing": ["IMG_3001.HEIC", "IMG_3001.MOV"]}, [], before, 0))
 
     def test_a_reversed_decision_while_reading_a_pair_leaves_neither_receipt_nor_upload(self):
-        world = BackfillWorld(self)
-        world.run_managed(live_only, parts=1)
+        world = BackfillWorld.ran(self, live_only, 1)[0]
         video_id = world.google_only_item("IMG_3001.MOV").id
         taken_back = False
 
@@ -338,8 +332,7 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual((world.report(), world.uploads(), world.count(ManagedImportReceipt)), ({}, [], 0))
 
     def test_a_live_photo_retries_after_an_immich_preflight_outage(self):
-        world = BackfillWorld(self)
-        world.run_managed(live_only, parts=1)
+        world = BackfillWorld.ran(self, live_only, 1)[0]
         world.fake.state.intercept = lambda method, path, slug: 503 if (method, path) == ("POST", "/api/assets/bulk-upload-check") else None
         self.assertEqual(world.backfill().mapped, 0)
         self.assertEqual((world.report(), world.uploads(), world.count(ManagedImportReceipt)), ({"pending": ["IMG_3001.HEIC", "IMG_3001.MOV"]}, [], 2))
@@ -347,8 +340,7 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual((world.backfill(at=NOW + 200).mapped, len(world.uploads())), (2, 2))
 
     def test_a_takeout_pair_whose_still_contains_embedded_motion_is_held(self):
-        world = BackfillWorld(self)
-        world.run_managed(live_only, parts=1)
+        world = BackfillWorld.ran(self, live_only, 1)[0]
 
         def read(paths):
             return {path: original | {"XMP:MotionPhoto": 1} for path, original in exiftool.read(paths).items()}
@@ -358,8 +350,7 @@ class BackfillTests(unittest.TestCase):
                          ({"embedded_motion": ["IMG_3001.HEIC", "IMG_3001.MOV"]}, [], 0))
 
     def test_a_pair_with_unreadable_tags_is_held_and_a_temporary_read_error_can_retry(self):
-        world = BackfillWorld(self)
-        world.run_managed(live_only, parts=1)
+        world = BackfillWorld.ran(self, live_only, 1)[0]
 
         def temporarily_unreadable(paths):
             raise OSError("metadata reader unavailable")
@@ -371,8 +362,7 @@ class BackfillTests(unittest.TestCase):
                          ({"unreadable": ["IMG_3001.HEIC", "IMG_3001.MOV"]}, [], 0))
 
     def test_a_backfilled_video_that_becomes_unusable_blocks_the_still_upload(self):
-        world = BackfillWorld(self)
-        world.run_managed(live_only, parts=1)
+        world = BackfillWorld.ran(self, live_only, 1)[0]
         complete = managed_metadata.complete_receipt
 
         def trash_after_video(opened, reader, resource, *args):
@@ -388,8 +378,7 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual((world.backfill(at=NOW + 200).mapped, len(world.uploads())), (0, 1))
 
     def test_a_live_photo_whose_placement_decisions_are_missing_is_held_even_when_the_ledger_preserves_the_names(self):
-        world = BackfillWorld(self)
-        world.run_managed(live_only, parts=1)
+        world = BackfillWorld.ran(self, live_only, 1)[0]
         world.opened.execute(delete(DedupeDecision))
         world.opened.commit()
         self.assertEqual(world.backfill().mapped, 0)
@@ -468,8 +457,7 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual((world.report(), world.uploads(), world.count(ManagedAssetVersion)), ({}, [], 0))
 
     def test_pixel_copies_left_unconverted_are_converted_on_a_later_run_without_another_upload(self):
-        world = BackfillWorld(self)
-        world.seeded()
+        world = BackfillWorld.seeded_world(self)
         phone = world.item(f"jo/originals/{PHONE}")
         removal = DuplicateRemoval(person_id=world.ids["jo"], kept_item_id=world.google_only_item("IMG_5001.JPG").id, removed_item_id=phone.id,
                                    kept_path="jo/google-only/kept.jpg", kept_sha1="b" * 40, removed_path=phone.path, removed_sha1=phone.sha1,
@@ -513,8 +501,7 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual((world.report(), world.uploads()), ({"live_partial": ["IMG_3002.MOV", "IMG_3003.JPG"]}, []))
 
     def test_settled_items_do_not_rescan_for_live_photo_companions(self):
-        world = BackfillWorld(self)
-        world.run_managed(single_photo, parts=1)
+        world = BackfillWorld.ran(self, single_photo, 1)[0]
         with mock.patch.object(backfill, "live_halves", wraps=backfill.live_halves) as scanned:
             world.backfill()
             world.backfill()
@@ -536,8 +523,7 @@ class BackfillTests(unittest.TestCase):
         self.assertLessEqual(index.lookups, 5 * len(items))
 
     def test_the_scheduled_pixel_job_places_a_backfilled_copy_with_the_same_key_and_only_reads(self):
-        world = BackfillWorld(self)
-        world.seeded()
+        world = BackfillWorld.seeded_world(self)
         world.backfill()
         world.fake.state.requests.clear()
         readers = jobs.pixel_readers(world.settings)
@@ -581,16 +567,14 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual((len(checked), min(at for at, _ in checked), {reason for _, reason in checked}), (60, NOW + 10, {"pending"}))
 
     def test_running_again_uploads_nothing_more(self):
-        world = BackfillWorld(self)
-        world.seeded()
+        world = BackfillWorld.seeded_world(self)
         world.backfill()
         uploads, rows = len(world.uploads()), world.count(ManagedImportReceipt)
         second = world.backfill()
         self.assertEqual((len(world.uploads()), world.count(ManagedImportReceipt), second.mapped), (uploads, rows, 0))
 
     def test_a_crash_after_the_upload_resumes_from_the_receipt_without_a_second_upload(self):
-        world = BackfillWorld(self)
-        world.run_managed(single_photo, parts=1)
+        world = BackfillWorld.ran(self, single_photo, 1)[0]
         real = managed_metadata.verify_metadata
 
         def crash(*args, **kwargs):
@@ -605,16 +589,14 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual((len(world.uploads()), len(world.fake.state.assets)), (1, 1))
 
     def test_a_lost_upload_answer_is_recovered_by_checksum_and_not_sent_twice(self):
-        world = BackfillWorld(self)
-        world.run_managed(single_photo, parts=1)
+        world = BackfillWorld.ran(self, single_photo, 1)[0]
         world.fake.state.lose_uploads = 1
         world.backfill()
         self.assertEqual(world.opened.execute(select(ManagedImportReceipt.state)).scalars().all(), ["committed"])
         self.assertEqual(len(world.fake.state.assets), 1)
 
     def test_a_photo_whose_immich_copy_is_unusable_is_held_with_its_kind_and_is_not_read_again_by_the_next_run(self):
-        world = BackfillWorld(self)
-        world.run_managed(single_photo, parts=1)
+        world = BackfillWorld.ran(self, single_photo, 1)[0]
         item = world.google_only_item("IMG_5001.JPG")
         trashed = FakeAsset(str(uuid.uuid4()), OWNER, world.data(item), name="IMG_9001.JPG", exif=world.extracted(item), trashed=True)
         world.fake.add_asset(trashed)
@@ -630,8 +612,7 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual(world.opened.execute(select(ManagedImportReceipt.state, ManagedImportReceipt.metadata_hold)).one(), ("returned", "unusable"))
 
     def test_nothing_is_backfilled_without_the_persons_own_opt_in(self):
-        world = BackfillWorld(self)
-        world.run_managed(single_photo, parts=1)
+        world = BackfillWorld.ran(self, single_photo, 1)[0]
         jo = world.jo()
         jo.managed_imports = "on"
         world.opened.commit()
@@ -639,8 +620,7 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual((summary.mapped, world.uploads(), world.count(ManagedImportIntent), world.count(ManagedBackfillItem)), (0, [], 0, 0))
 
     def test_an_immich_outage_leaves_the_photo_pending_and_it_is_tried_again(self):
-        world = BackfillWorld(self)
-        world.run_managed(single_photo, parts=1)
+        world = BackfillWorld.ran(self, single_photo, 1)[0]
         world.fake.mode("500")
         world.backfill()
         self.assertEqual((world.report(), world.fake.state.assets), ({"pending": ["IMG_5001.JPG"]}, []))
@@ -653,8 +633,7 @@ class BackfillTests(unittest.TestCase):
                  "unreadable": ("unreadable", None)}
         for name, (reason, change) in cases.items():
             with self.subTest(name):
-                world = BackfillWorld(self)
-                world.run_managed(single_photo, parts=1)
+                world = BackfillWorld.ran(self, single_photo, 1)[0]
                 path = world.root / world.google_only_item("IMG_5001.JPG").path
                 if change is not None:
                     change(path)
@@ -669,8 +648,7 @@ class BackfillTests(unittest.TestCase):
                     "exiftool timeout": (mock.patch.object(backfill, "sha1_of", backfill.sha1_of), backfill.Tools(read=timed_out, pause=lambda seconds: None))}
         for name, (patched, tools) in failures.items():
             with self.subTest(name):
-                world = BackfillWorld(self)
-                world.run_managed(single_photo, parts=1)
+                world = BackfillWorld.ran(self, single_photo, 1)[0]
                 with patched:
                     world.backfill(tools=tools)
                     world.backfill(tools=tools, at=NOW + 2 * 86400)
@@ -683,8 +661,7 @@ class BackfillTests(unittest.TestCase):
     def test_a_folder_or_photo_root_that_is_not_there_leaves_the_photo_pending_until_it_is_back(self):
         for name, folder in (("person folder", ("jo",)), ("photo root", ())):
             with self.subTest(name):
-                world = BackfillWorld(self)
-                world.run_managed(single_photo, parts=1)
+                world = BackfillWorld.ran(self, single_photo, 1)[0]
                 gone = world.root.joinpath(*folder)
                 aside = gone.with_name(f"{gone.name}-unmounted")
                 gone.rename(aside)
@@ -699,8 +676,7 @@ class BackfillTests(unittest.TestCase):
                 self.assertEqual(world.report(), {})
 
     def test_a_photo_taken_back_while_the_run_reads_it_is_left_alone_and_the_run_goes_on(self):
-        world = BackfillWorld(self)
-        world.run_managed(single_photo, parts=1)
+        world = BackfillWorld.ran(self, single_photo, 1)[0]
         item_id, real = world.google_only_item("IMG_5001.JPG").id, backfill.sha1_of
 
         def taken_back(handle):
@@ -712,8 +688,7 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual((dict(summary.exceptions), world.uploads(), world.count(ManagedBackfillItem), world.count(ManagedImportReceipt)), ({}, [], 0, 0))
 
     def test_an_exception_for_a_photo_taken_back_before_it_is_written_is_neither_counted_nor_alerted(self):
-        world = BackfillWorld(self)
-        world.run_managed(single_photo, parts=1)
+        world = BackfillWorld.ran(self, single_photo, 1)[0]
         item_id = world.google_only_item("IMG_5001.JPG").id
 
         def taken_back(*args):
@@ -726,8 +701,7 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual(world.opened.execute(select(Alert.id).where(Alert.key.startswith("managed:backfill:"))).all(), [])
 
     def test_an_exception_recorded_for_another_person_does_not_settle_the_photo_for_its_owner(self):
-        world = BackfillWorld(self)
-        world.run_managed(single_photo, parts=1)
+        world = BackfillWorld.ran(self, single_photo, 1)[0]
         item = world.google_only_item("IMG_5001.JPG")
         world.opened.add(ManagedBackfillItem(person_id=world.ids["sam"], item_id=item.id, outcome="exception", reason="same_shot", checked_at=NOW, since=NOW))
         world.opened.commit()
@@ -739,8 +713,7 @@ class BackfillTests(unittest.TestCase):
         for evidence in ("decision", "ledger", "library name"):
             for phone in (False, True):
                 with self.subTest(evidence=evidence, phone=phone):
-                    world = BackfillWorld(self)
-                    world.run_managed(single_photo, parts=1)
+                    world = BackfillWorld.ran(self, single_photo, 1)[0]
                     item = world.google_only_item("IMG_5001.JPG")
                     name = "IMG_5001.JPG"
                     if evidence == "decision":
@@ -763,8 +736,7 @@ class BackfillTests(unittest.TestCase):
     def test_a_photo_of_a_failed_or_expired_export_is_listed_and_backfilled_once_the_export_is_imported(self):
         for status in ("failed", "expired"):
             with self.subTest(status=status):
-                world = BackfillWorld(self)
-                export = world.run_managed(single_photo, parts=1)
+                world, export = BackfillWorld.ran(self, single_photo, 1)
                 world.opened.execute(update(Export).where(Export.id == export.id).values(status=status))
                 world.opened.commit()
                 world.backfill()
@@ -775,8 +747,7 @@ class BackfillTests(unittest.TestCase):
                 self.assertEqual(world.report(), {})
 
     def test_an_export_retried_while_the_run_decides_is_not_uploaded_from(self):
-        world = BackfillWorld(self)
-        export = world.run_managed(single_photo, parts=1)
+        world, export = BackfillWorld.ran(self, single_photo, 1)
         world.opened.execute(update(Export).where(Export.id == export.id).values(status="failed"))
         world.opened.commit()
         real = backfill.live_halves
@@ -794,8 +765,7 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual(world.report(), {"export_unfinished": ["IMG_5001.JPG"]})
 
     def test_an_export_retried_after_the_run_read_it_as_imported_is_refused_under_the_write_lock(self):
-        world = BackfillWorld(self)
-        export = world.run_managed(single_photo, parts=1)
+        world, export = BackfillWorld.ran(self, single_photo, 1)
         real = backfill.sha1_of
 
         def retried(handle):
@@ -811,8 +781,7 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual((world.count(ManagedImportReceipt), world.report()), (1, {}))
 
     def test_an_export_imported_after_the_run_read_its_ledger_waits_for_the_next_run(self):
-        world = BackfillWorld(self)
-        export = world.run_managed(single_photo, parts=1)
+        world, export = BackfillWorld.ran(self, single_photo, 1)
         world.opened.execute(update(Export).where(Export.id == export.id).values(status="failed"))
         world.opened.commit()
         real = backfill.live_halves
@@ -828,8 +797,7 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual(world.backfill(at=NOW + 200).mapped, 1)
 
     def test_a_changed_file_is_reported_and_not_uploaded(self):
-        world = BackfillWorld(self)
-        world.run_managed(single_photo, parts=1)
+        world = BackfillWorld.ran(self, single_photo, 1)[0]
         item = world.google_only_item("IMG_5001.JPG")
         world.opened.execute(update(MediaItem).where(MediaItem.id == item.id).values(sha1="f" * 40))
         world.opened.commit()
