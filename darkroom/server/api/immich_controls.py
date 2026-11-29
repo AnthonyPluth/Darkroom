@@ -5,7 +5,7 @@ from typing import Annotated
 from sqlalchemy.orm import Session
 
 from darkroom import validate
-from darkroom.domain import managed_backfill_command, managed_switch_command, people
+from darkroom.domain import managed_backfill_command, managed_switch, managed_switch_command, people
 from darkroom.domain.managed_switch_command import Result
 from darkroom.server import contract
 from darkroom.server.common import Request, Response, engine_of, error_response, json_response, now, path_id
@@ -72,8 +72,7 @@ def set_managed_imports(request: Annotated[Request, contract.ManagedImportsBody]
         if want_on:
             done = managed_switch_command.turn_on(opened, request.settings, person, now())
         else:
-            db.write_lock(opened)
-            opened.refresh(person)
+            managed_switch.claim(opened, person)
             if not confirmed and managed_switch_command.facts(opened, request.settings, person).stops_when_off:
                 opened.rollback()
                 return error_response(NEEDS_CONFIRMATION, 409)

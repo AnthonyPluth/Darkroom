@@ -1,3 +1,5 @@
+import sqlite3
+import tempfile
 import unittest
 from unittest import mock
 
@@ -23,7 +25,9 @@ class ControlsCase(ApiCase):
         self.fake = FakeImmich([FakePerson("jo-managed", OWNER, "lib-managed", KEY)]).start()
         self.addCleanup(self.fake.stop)
         self.fake.state.version, self.fake.state.permissions = "v3.4.1", GRANTS
-        self.extra_env = {"IMMICH_URL": self.fake.url, "IMMICH_ADMIN_KEY": "admin-key", "DARKROOM_PIXEL_IMMICH_SOURCE": self.pixel_source}
+        data = tempfile.TemporaryDirectory()
+        self.addCleanup(data.cleanup)
+        self.extra_env = {"DARKROOM_DATA_DIR": data.name, "IMMICH_URL": self.fake.url, "IMMICH_ADMIN_KEY": "admin-key", "DARKROOM_PIXEL_IMMICH_SOURCE": self.pixel_source}
         super().setUp()
 
     def keyed(self):
@@ -40,7 +44,7 @@ class ControlsCase(ApiCase):
         self.assertEqual(status, 200)
         return next(found for found in reply["people"] if found["person_id"] == person["id"])
 
-    def intent(self, person):
+    def export(self, person):
         with db.session(self.engine, writing=True) as opened:
             account = GoogleAccount(email="jo@example.com", default_person_id=person["id"], created=1.0)
             opened.add(account)
@@ -48,7 +52,12 @@ class ControlsCase(ApiCase):
             export = Export(account_id=account.id, kind="manual", google_id="g", status="imported", stage="placed", owner_person_id=person["id"])
             opened.add(export)
             opened.flush()
-            opened.add(ManagedImportIntent(person_id=person["id"], export_id=export.id, owner_id=OWNER, resource_manifest="{}", created_at=1.0, kind="import"))
+            return export.id
+
+    def intent(self, person):
+        export_id = self.export(person)
+        with db.session(self.engine, writing=True) as opened:
+            opened.add(ManagedImportIntent(person_id=person["id"], export_id=export_id, owner_id=OWNER, resource_manifest="{}", created_at=1.0, kind="import"))
 
     def record(self, person, reason, name=FILE):
         with db.session(self.engine, writing=True) as opened:
@@ -130,15 +139,29 @@ class SwitchTests(ControlsCase):
         self.assertEqual((status, reply["person"]["switch"]["state"], reply["notes"]), (200, "stopped", [managed_switch_command.STOPPED_NOTE]))
         self.assertEqual(self.switch(person, on=True)[1]["person"]["switch"]["state"], "on")
 
-    def test_the_confirmation_check_reads_the_state_under_the_write_lock(self):
+    def test_the_confirmation_check_holds_the_write_lock_so_an_import_cannot_start_meanwhile(self):
         person = self.keyed()
         self.switch(person, on=True)
-        order = []
-        real_lock, real_facts = immich_controls.db.write_lock, managed_switch_command.facts
-        with mock.patch.object(immich_controls.db, "write_lock", side_effect=lambda opened: (order.append("lock"), real_lock(opened))[1]), \
-                mock.patch.object(managed_switch_command, "facts", side_effect=lambda *args: (order.append("facts"), real_facts(*args))[1]):
+        export_id = self.export(person)
+        real_facts = managed_switch_command.facts
+        raced = []
+
+        def facts_while_an_import_tries_to_start(*args):
+            if self.engine.dialect.name == "sqlite":
+                other = sqlite3.connect(self.engine.url.database, timeout=0.2)
+                try:
+                    other.execute("INSERT INTO managed_import_intents (person_id, export_id, owner_id, resource_manifest, created_at, kind) VALUES (?, ?, ?, '{}', 1.0, 'import')",
+                                  (person["id"], export_id, OWNER))
+                except sqlite3.OperationalError as error:
+                    raced.append(str(error))
+                finally:
+                    other.close()
+            return real_facts(*args)
+
+        with mock.patch.object(managed_switch_command, "facts", side_effect=facts_while_an_import_tries_to_start):
             self.assertEqual(self.switch(person, on=False)[0], 200)
-        self.assertEqual(order[:2], ["lock", "facts"])
+        self.assertEqual(raced, ["database is locked"] if self.engine.dialect.name == "sqlite" else [])
+        self.assertEqual(self.shown(person)["switch"]["state"], "off")
 
     def test_a_bad_body_or_an_unknown_person_changes_nothing(self):
         person = self.keyed()
