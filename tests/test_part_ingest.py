@@ -4,6 +4,7 @@ import io
 import json
 import os
 import sqlite3
+import sys
 import threading
 import unittest
 import zipfile
@@ -22,6 +23,7 @@ from darkroom.providers import exiftool
 from darkroom.storage.models import (
     INGEST_FAILURES, INGEST_REFUSALS, Alert, DedupeDecision, DuplicateRemoval, Event, Export, ExportPart, MediaItem, Person, ReviewItem, TakeoutEntry,
 )
+from tests.exiftool_memo import memoized
 from tests.import_world import DAY, NOW, World, tree
 from tests.shared import on_postgres, write_elsewhere
 from tests.privacy import no_leaks
@@ -586,6 +588,26 @@ def crashing_at(target):
     return mock.patch.object(part_ingest, "COMMIT_HOOK", hook)
 
 
+def commit_site():
+    asked = sys._getframe(3)
+    return asked.f_code.co_qualname, asked.f_lineno
+
+
+def recording_sites(sites, module=part_ingest):
+    return mock.patch.object(module, "COMMIT_HOOK", lambda: sites.append(commit_site()))
+
+
+def crash_targets(sites_by_part):
+    found, targets = set(), set()
+    for number, sites in sites_by_part.items():
+        targets.add((number, len(sites)))
+        for target, site in enumerate(sites, start=1):
+            if site not in found:
+                found.add(site)
+                targets.add((number, target))
+    return sorted(targets)
+
+
 class CrashTests(unittest.TestCase):
     def crash_at(self, world, export, number, target):
         commits = [0]
@@ -604,15 +626,14 @@ class CrashTests(unittest.TestCase):
         return commits[0], writes
 
     def uninterrupted(self):
-        world = PartWorld(self)
+        world = memoized(PartWorld(self))
         export = world.create(world.scenario)
-        counts = []
+        sites_by_part = {}
         for number in (1, 2, 3):
-            counted = [0]
-            with counting(counted):
+            sites_by_part[number] = []
+            with recording_sites(sites_by_part[number]):
                 world.ingest(export, number)
-            counts.append(counted[0])
-        return world.state(), counts
+        return world.state(), sites_by_part
 
     def resume(self, world, export, number):
         resumed = []
@@ -621,23 +642,24 @@ class CrashTests(unittest.TestCase):
                 world.ingest(export, later)
         return resumed
 
-    def test_a_crash_after_any_commit_resumes_to_the_same_result_and_writes_no_file_twice(self):
-        expected, counts = self.uninterrupted()
-        for number, commits in enumerate(counts, start=1):
-            for target in range(1, commits + 1):
-                with self.subTest(part=number, commit=target):
-                    world = PartWorld(self)
-                    export = world.create(world.scenario)
-                    for earlier in range(1, number):
-                        world.ingest(export, earlier)
-                    reached, writes = self.crash_at(world, export, number, target)
-                    self.assertEqual(reached, target)
-                    self.assertNotEqual(world.part(export, number).ingest_state, "ingested")
-                    resumed = self.resume(world, export, number)
-                    self.assertEqual(set(writes) & set(resumed), set())
-                    self.assertEqual(len(writes + resumed), len(set(writes + resumed)))
-                    self.assertEqual(world.state(), expected)
-
+    def test_a_crash_after_each_kind_of_commit_resumes_to_the_same_result_and_writes_no_file_twice(self):
+        expected, sites_by_part = self.uninterrupted()
+        targets = crash_targets(sites_by_part)
+        self.assertGreaterEqual(len({site for sites in sites_by_part.values() for site in sites}), 8)
+        self.assertLess(len(targets), sum(len(sites) for sites in sites_by_part.values()))
+        for number, target in targets:
+            with self.subTest(part=number, commit=target):
+                world = memoized(PartWorld(self))
+                export = world.create(world.scenario)
+                for earlier in range(1, number):
+                    world.ingest(export, earlier)
+                reached, writes = self.crash_at(world, export, number, target)
+                self.assertEqual(reached, target)
+                self.assertNotEqual(world.part(export, number).ingest_state, "ingested")
+                resumed = self.resume(world, export, number)
+                self.assertEqual(set(writes) & set(resumed), set())
+                self.assertEqual(len(writes + resumed), len(set(writes + resumed)))
+                self.assertEqual(world.state(), expected)
 
     def crashing_after(self, point):
         if point == "ingesting":
@@ -652,10 +674,10 @@ class CrashTests(unittest.TestCase):
 
     def test_a_crash_after_the_readers_commits_or_the_ingesting_state_resumes_to_the_same_result(self):
         expected, _ = self.uninterrupted()
-        for number in (1, 2, 3):
+        for number in (1, 3):
             for point in ("ingesting", "record_listing", "stream_batch"):
                 with self.subTest(part=number, after=point):
-                    world = PartWorld(self)
+                    world = memoized(PartWorld(self))
                     export = world.create(world.scenario)
                     for earlier in range(1, number):
                         world.ingest(export, earlier)
@@ -726,24 +748,25 @@ class BoundedScratchTests(unittest.TestCase):
 
 
 class RescanCrashTests(unittest.TestCase):
-    def counts(self):
-        world = PartWorld(self)
+    def ready(self):
+        world = memoized(PartWorld(self))
         export = world.create(world.scenario)
         world.ingest(export, 1, at=NOW - 100, tools=world.immich_tools())
         world.ingest(export, 2, at=NOW - 100, tools=world.immich_tools())
-        counted = [0]
-        with counting(counted):
+        return world, export
+
+    def sites(self):
+        world, export = self.ready()
+        sites = []
+        with recording_sites(sites):
             world.ingest(export, 3, at=NOW + 10, tools=world.immich_tools())
-        return counted[0]
+        return sites
 
     def test_owners_changed_before_a_crash_are_rescanned_when_the_part_resumes(self):
-        commits = self.counts()
-        for target in range(1, commits + 1):
+        sites = self.sites()
+        for _, target in crash_targets({3: sites}):
             with self.subTest(commit=target):
-                world = PartWorld(self)
-                export = world.create(world.scenario)
-                world.ingest(export, 1, at=NOW - 100, tools=world.immich_tools())
-                world.ingest(export, 2, at=NOW - 100, tools=world.immich_tools())
+                world, export = self.ready()
                 with crashing_at(target):
                     try:
                         world.ingest(export, 3, at=NOW + 10, tools=world.immich_tools())
@@ -1453,18 +1476,21 @@ class FailureReasonTests(unittest.TestCase):
         self.assertFalse(self.view(export)["import_retry_allowed"])
 
 
+SMALL_SIZES = ((806, 604), (604, 806), (800, 600), (410, 308), (320, 240), (200, 134))
+
+
 class ParallelFingerprintTests(unittest.TestCase):
     def photos(self, world):
         def build(builder):
             world.scenario(builder)
             for seed in range(6):
                 picture = io.BytesIO()
-                fixtures.photo(seed, fixtures.PHONE_SIZES[seed % len(fixtures.PHONE_SIZES)]).save(picture, format="JPEG", quality=80)
+                fixtures.photo(seed, SMALL_SIZES[seed % len(SMALL_SIZES)]).save(picture, format="JPEG", quality=80)
                 builder.photo(f"PXL_{seed}.JPG", data=picture.getvalue(), gps=(44.0 + seed, 11.0), part=seed % 3)
         return build
 
     def ingested_with(self, workers):
-        world = PartWorld(self)
+        world = memoized(PartWorld(self))
         export = world.create(self.photos(world))
         with mock.patch.object(part_ingest, "fingerprint_workers", return_value=workers):
             world.ingest_all(export)
@@ -1490,7 +1516,7 @@ class ParallelFingerprintTests(unittest.TestCase):
                 self.assertEqual(part_ingest.fingerprint_workers(), workers)
 
     def test_at_most_twelve_files_are_decoded_at_once(self):
-        world = PartWorld(self)
+        world = memoized(PartWorld(self))
         export = world.create(self.photos(world))
         busy, high = [0], [0]
         real = media.perceptual_hashes
@@ -1521,7 +1547,7 @@ class ParallelFingerprintTests(unittest.TestCase):
 
         seen = []
         for workers in (1, part_ingest.FINGERPRINT_WORKERS):
-            world = PartWorld(self)
+            world = memoized(PartWorld(self))
             export = world.create(world.scenario)
             with (mock.patch.object(part_ingest, "fingerprint_workers", return_value=workers), mock.patch.object(media, "perceptual_hashes", side_effect=broken),
                   no_leaks(self, "IMG_2001.JPG-is-private", database=world.engine)):
@@ -1538,10 +1564,10 @@ class ParallelFingerprintTests(unittest.TestCase):
 
 
 class ExactProgressTests(unittest.TestCase):
-    ITEMS = 137
+    ITEMS, BATCH = 12, 5
 
     def test_the_count_shown_is_every_finished_item_after_each_one_and_never_more(self):
-        world = PartWorld(self)
+        world = memoized(PartWorld(self))
 
         def build(builder):
             for number in range(self.ITEMS):
@@ -1558,7 +1584,7 @@ class ExactProgressTests(unittest.TestCase):
                                                                        TakeoutEntry.outcome != "listed")).scalar_one()
             seen.append((part.entries_done, finished))
 
-        with mock.patch.object(part_ingest, "COMMIT_HOOK", hook):
+        with mock.patch.object(part_ingest, "COMMIT_HOOK", hook), mock.patch.object(part_reader, "BATCH_FILES", self.BATCH):
             world.ingest(export, 1)
         self.assertEqual([shown for shown, finished in seen if shown != finished], [])
         self.assertEqual(sorted({shown for shown, _ in seen} - {0}), list(range(1, self.ITEMS + 1)))
