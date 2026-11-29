@@ -589,7 +589,6 @@ def crashing_at(target):
 
 
 def commit_site():
-    """Where the commit that is calling the hook was asked for: the function and the line of the code that commits (called from the hook, called by commit)."""
     asked = sys._getframe(3)
     return asked.f_code.co_qualname, asked.f_lineno
 
@@ -599,8 +598,6 @@ def recording_sites(sites, module=part_ingest):
 
 
 def crash_targets(sites_by_part):
-    """The commits worth a crash: each part's last one, and the first one of each place in the code that commits (the one in the earliest part that
-    reaches it). A crash after any other commit leaves the same kind of state as one of these, only with one more entry done."""
     found, targets = set(), set()
     for number, sites in sites_by_part.items():
         targets.add((number, len(sites)))
@@ -1479,8 +1476,6 @@ class FailureReasonTests(unittest.TestCase):
         self.assertFalse(self.view(export)["import_retry_allowed"])
 
 
-# Phone proportions at a fifth of the size along each side, still above the 256 pixels the reduced-size decode aims for: what the pool has to give the same
-# answer for is which thread hashed a file, not how many pixels it has.
 SMALL_SIZES = ((806, 604), (604, 806), (800, 600), (410, 308), (320, 240), (200, 134))
 
 
@@ -1569,7 +1564,7 @@ class ParallelFingerprintTests(unittest.TestCase):
 
 
 class ExactProgressTests(unittest.TestCase):
-    ITEMS, BATCH = 12, 5  # two full batches and a short one: the count has to stay exact across the batch boundaries too
+    ITEMS, BATCH = 12, 5
 
     def test_the_count_shown_is_every_finished_item_after_each_one_and_never_more(self):
         world = memoized(PartWorld(self))

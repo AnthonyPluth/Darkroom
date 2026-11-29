@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import type { AccountView, BrowserJobView, EventView, ExportPartDetail, ExportView, Exports, Me, PersonView, PixelSyncthing, PixelView, Status, SyncthingCard, Version } from "$lib/api-types";
+import type { AccountView, BrowserJobView, EventView, ExportPartDetail, ExportView, Exports, ImmichBackfillView, ImmichPersonView, ImmichSwitchView, Me, PersonView, PixelSyncthing, PixelView, Status, SyncthingCard, Version } from "$lib/api-types";
 
 export type Answer = { status: number; body: unknown };
 export type Handler = unknown | ((body: unknown, url: string) => unknown);
@@ -24,6 +24,14 @@ export function serve(routes: Record<string, Handler>) {
   });
   return { mock, calls, sent: (key: string) => calls.filter((c) => c.key === key) };
 }
+
+export const quietSwitch: ImmichSwitchView = { state: "off", since: null, key_saved: true, waiting: null, side_effect: null, given_up: [], stops_when_off: false };
+export const quietBackfill: ImmichBackfillView = { on: false, skip_missing_gps: false, mapped: 0, already_in_immich: 0, left: 0, exceptions: [], held: [], last_run: null };
+export const immichFor = (person_id: number, switchPart: Partial<ImmichSwitchView> = {}, backfill: Partial<ImmichBackfillView> = {}): ImmichPersonView => ({
+  person_id,
+  switch: { ...quietSwitch, ...switchPart },
+  backfill: { ...quietBackfill, ...backfill },
+});
 
 export const me: Me = { sub: "u-1", email: "sam@example.com", name: "Sam Example", groups: ["parents"] };
 

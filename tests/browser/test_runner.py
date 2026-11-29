@@ -802,7 +802,7 @@ class OnlyTheAppSocketTests(unittest.TestCase):
         env = {"DARKROOM_BROWSER_TOKEN_FD": str(handed(TOKEN)), "DARKROOM_PORT": str(stand_in.port), "PHOTOS_ROOT": str(photos), "POLL_SECONDS": "1"}
         with mock.patch.dict("os.environ", env, clear=True), mock.patch.object(app_client, "SOCKET_FOLDER", folder, create=True), \
                 mock.patch.object(app_client, "APP_SOCKET", folder / "worker-api.sock", create=True), \
-                mock.patch.object(runner.Runner, "run_forever", lambda worker: ticks.append(worker.tick())), \
+                mock.patch.object(runner.Runner, "run_forever", lambda worker: ticks.append(worker.tick())), mock.patch.object(runner, "BACKOFF_SECONDS", 0), \
                 mock.patch.object(worker_main.live, "open_context", lambda *args, **kwargs: opened.append(args) or FakeBrowser()), mock.patch.object(worker_main.os, "umask"):
             self.assertEqual(worker_main.main(), 0)
         self.assertEqual((stand_in.seen, [job["id"] for job in stand_in.queue], opened, ticks), ([], [7], [], [False]))

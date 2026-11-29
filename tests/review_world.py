@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import shutil
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -9,9 +11,9 @@ from unittest import mock
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from darkroom.storage.models import DedupeDecision, MediaItem, Person, ReviewItem
-from tests.import_world import World, tree
-from tests.shared import add_person, fetch, settings_from, start_server
+from darkroom.storage.models import DedupeDecision, Export, MediaItem, Person, ReviewItem
+from tests.import_world import Frozen, World, tree
+from tests.shared import Scaffold, add_person, fetch, settings_from, start_server
 
 PAIR_NAME = "IMG_1005.JPG"
 GOOGLE_ONLY_NAME = "IMG_2001.JPG"
@@ -31,15 +33,32 @@ def failing_commit(kept):
 class ReviewCase(unittest.TestCase):
     people: tuple[str, ...] = ("jo", "sam")
     pixel_people: tuple[str, ...] = ("jo", "sam")
+    frozen: Frozen
+    export_id: int
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        scaffold = Scaffold()
+        folder = tempfile.mkdtemp()
+        cls.addClassCleanup(shutil.rmtree, folder, True)
+        try:
+            (Path(folder) / "world").mkdir()
+            world = World(scaffold, people=cls.people, pixel_people=cls.pixel_people, base=Path(folder) / "world")
+            export = world.hand_dropped()
+            world.run_import(export)
+            cls.export_id = export.id
+            cls.frozen = world.freeze(Path(folder) / "files", cls.addClassCleanup)
+        finally:
+            scaffold.doCleanups()
 
     def setUp(self):
-        self.world = World(self, people=self.people, pixel_people=self.pixel_people)
+        self.world = World(self, base=self.frozen.base, frozen=self.frozen)
         settings = dataclasses.replace(settings_from(DARKROOM_ALLOW_NO_AUTH="1", DARKROOM_PUBLIC_URL="http://127.0.0.1"),
                                        photos_root=self.world.settings.photos_root, data_dir=self.world.settings.data_dir,
                                        immich_url=self.world.settings.immich_url, immich_admin_key=self.world.settings.immich_admin_key)
         self.base, self.settings = start_server(self, settings, self.world.engine)
-        self.export = self.world.hand_dropped()
-        self.world.run_import(self.export)
+        self.export = self.world.opened.get(Export, self.export_id)
         self.replies: list[bytes] = []
 
     def call(self, method, path, body=None):
