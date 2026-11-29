@@ -11,7 +11,7 @@ from darkroom.domain import alerts, events, hold_resolutions, holds, managed_ing
 from darkroom.domain.ingest import hold_apply, run
 from darkroom.providers import immich
 from darkroom.storage import db
-from darkroom.storage.models import Event, Export, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, Person
+from darkroom.storage.models import Event, Export, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, ManagedSameShotHold, Person
 from darkroom.storage.paths import Photos
 
 HOLD: Final = "unknown_offset"
@@ -49,7 +49,8 @@ def unsent_due(opened: Session) -> list[int]:
     query = (select(receipt.id, receipt.expected_metadata).join(intent, intent.id == receipt.intent_id).join(Export, Export.id == intent.export_id)
              .where(intent.kind == "import", Export.status == IMPORTED, receipt.resource_key.startswith("takeout-entry:"), receipt.resource_key == receipt.compound_key,
                     receipt.state != "committed", or_(receipt.metadata_hold.is_(None), receipt.metadata_hold.not_in(managed_ingest.TERMINAL)),
-                    ~exists().where(ManagedHoldResolution.receipt_id == receipt.id, ManagedHoldResolution.state.in_(hold_resolutions.OPEN)))
+                    ~exists().where(ManagedHoldResolution.receipt_id == receipt.id, ManagedHoldResolution.state.in_(hold_resolutions.OPEN)),
+                    ~exists().where(ManagedSameShotHold.receipt_id == receipt.id))
              .order_by(receipt.id))
     return [receipt_id for receipt_id, snapshot in opened.execute(query).all() if derived_unsent(snapshot)]
 

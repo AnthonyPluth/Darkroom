@@ -1,19 +1,22 @@
 import unittest
+import uuid
 from datetime import UTC, datetime
 from unittest import mock
 
 from sqlalchemy import select, update
 
+from darkroom.domain import same_shot_resolution as resolution
 from darkroom.domain import backfill, hold_resolutions, holds, managed_metadata, managed_upload
 from darkroom.domain import managed_ingest
 from darkroom.domain.ingest import finish_export, hold_apply, offset_release
 from darkroom.providers import immich
-from darkroom.storage.models import Alert, Event, Export, ManagedBackfillItem, ManagedHoldResolution, ManagedImportReceipt, Person
+from darkroom.storage.models import Alert, Event, Export, ManagedBackfillItem, ManagedHoldResolution, ManagedImportReceipt, ManagedSameShotHold, Person
+from tests.fakes.immich import FakeAsset
 from tests.fixtures import media as fixtures
 from tests.import_world import NOW
 from tests.test_backfill import BackfillWorld
 from tests.privacy import no_leaks
-from tests.test_managed_ingest import KEY, SECRET, ManagedWorld
+from tests.test_managed_ingest import KEY, OWNER, SECRET, ManagedWorld
 
 NAME = "IMG_4101.JPG"
 CLOCK = "2016:04:24 12:01:08"
@@ -442,3 +445,60 @@ class AlertSetTests(unittest.TestCase):
                     world.opened.commit()
                     self.tick(world, NOW + 100)
                     self.assertEqual(self.open_alerts(world), [key])
+
+
+class OtherConsumerTests(unittest.TestCase):
+    def test_a_derived_offset_photo_released_from_a_same_shot_hold_is_retried_only_by_the_same_shot_path_and_its_alert_closes(self):
+        world = ManagedWorld(self)
+        stamp = datetime.fromtimestamp(GOOGLE + 0.4, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        world.fake.add_asset(FakeAsset(str(uuid.uuid4()), OWNER, b"neighbour bytes " + uuid.uuid4().bytes, name="NEIGHBOUR.JPG", file_created_at=stamp))
+        export = world.create(clock_photo, parts=1)
+        world.ingest_all(export, (1,))
+        world.finish(export)
+        hold = world.opened.scalars(select(ManagedSameShotHold)).one()
+        receipt_id = hold.receipt_id
+        intended = managed_metadata.intended_of(world.opened.get(ManagedImportReceipt, receipt_id).expected_metadata)
+        self.assertEqual((intended.taken_from, intended.latitude), ("sidecar_offset", None))
+        resolution.act(world.opened, world.settings, world.tools.immich, world.jo(), hold.id, "upload", None, None, NOW + 100)
+        key = f"managed:same-shot-upload:{hold.id}"
+        world.fake.state.intercept = lambda method, path, slug: 500 if (method, path) == ("POST", "/api/assets") else None
+        for at in (NOW + 110, NOW + 100 + offset_release.WAITING_DAY + 10):
+            finish_export.finish_ready(world.opened, world.settings, at, world.tools)
+            self.assertEqual(offset_release.unsent_due(world.opened), [])
+        world.opened.expire_all()
+        self.assertEqual(len(world.opened.scalars(select(Alert.id).where(Alert.key == key)).all()), 1)
+        self.assertEqual(world.opened.scalars(select(Alert.id).where(Alert.key == f"managed:release-pending:{receipt_id}")).all(), [])
+        world.fake.state.intercept = None
+        finish_export.finish_ready(world.opened, world.settings, NOW + 100 + offset_release.WAITING_DAY + 20, world.tools)
+        world.opened.expire_all()
+        self.assertEqual((world.opened.get(ManagedImportReceipt, receipt_id).state, len(world.fake.state.assets)), ("committed", 2))
+        self.assertEqual(world.opened.scalars(select(Alert.key).where(Alert.closed.is_(None))).all(), [])
+
+    def test_only_an_unsent_import_receipt_nothing_else_owns_is_retried_by_the_release(self):
+        owned = {
+            "baseline": (True, lambda world, receipt_id: None),
+            "a kept photo": (False, lambda world, receipt_id: world.opened.execute(update(ManagedImportReceipt).values(resource_key="review:1", compound_key="review:1"))),
+            "a backfilled photo": (False, lambda world, receipt_id: world.opened.execute(update(ManagedImportReceipt).values(
+                resource_key="backfill:media-item:1", compound_key="backfill:media-item:1"))),
+            "a Live Photo member": (False, lambda world, receipt_id: world.opened.execute(update(ManagedImportReceipt).values(compound_key="live-photo:1"))),
+            "an owner resolution": (False, lambda world, receipt_id: world.opened.add(ManagedHoldResolution(
+                receipt_id=receipt_id, hold="unknown_offset", action="skip", state="recorded", decided_at=NOW))),
+            "a same-shot hold": (False, lambda world, receipt_id: world.opened.add(ManagedSameShotHold(
+                person_id=world.ids["jo"], owner_id=OWNER, receipt_id=receipt_id, found_at=NOW, candidates="[]", status="upload", resolved_at=NOW))),
+            "an export being imported": (False, lambda world, receipt_id: world.opened.execute(update(Export).values(status="importing"))),
+            "a terminal hold": (False, lambda world, receipt_id: world.opened.execute(update(ManagedImportReceipt).values(metadata_hold="not_enriched"))),
+            "a nonterminal hold": (True, lambda world, receipt_id: world.opened.execute(update(ManagedImportReceipt).values(metadata_hold="mismatch"))),
+            "a committed photo": (False, lambda world, receipt_id: world.opened.execute(update(ManagedImportReceipt).where(ManagedImportReceipt.id == receipt_id).values(
+                state="committed", asset_id="a", upload_outcome="created", verified_sha1=ManagedImportReceipt.source_sha1, verified_bytes=ManagedImportReceipt.expected_bytes,
+                bytes_verified_at=1.0, metadata_evidence="{}", metadata_verified_at=1.0, committed_at=1.0))),
+        }
+        for name, (retried, change) in owned.items():
+            with self.subTest(name):
+                world = ManagedWorld(self)
+                world.run_managed(clock_photo, parts=1)
+                world.opened.execute(update(ManagedImportReceipt).values(state="prepared", asset_id=None, upload_outcome=None, verified_sha1=None, verified_bytes=None,
+                                                                       bytes_verified_at=None, metadata_evidence=None, metadata_verified_at=None, committed_at=None))
+                receipt_id = world.opened.scalars(select(ManagedImportReceipt.id)).one()
+                change(world, receipt_id)
+                world.opened.commit()
+                self.assertEqual(offset_release.unsent_due(world.opened), [receipt_id] if retried else [])
