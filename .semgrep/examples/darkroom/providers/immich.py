@@ -14,13 +14,9 @@ class Client:
         # ok: darkroom-immich-update-behind-check-access
         self.call("PUT", asset_id, key=key, body=body, enriching=True)
 
-    def update_without_check(self, key, asset_id, body):
-        # ruleid: darkroom-immich-update-behind-check-access
-        self.client.update_asset(key, asset_id, body)
-
-    def update_after_check(self, key, asset_id, body):
+    def update_by_a_manager(self, key, asset_id, body):
         self.check_access()
-        # ok: darkroom-immich-update-behind-check-access
+        # ruleid: darkroom-immich-update-behind-check-access
         self.client.update_asset(key, asset_id, body)
 
     def forward_the_update_flag(self, key, enriching):
@@ -82,3 +78,14 @@ class ManagedReader:
 def upload_without_check_access(client, key, body):
     # ruleid: darkroom-immich-import-routes-behind-check-access
     return client.upload(key, body)
+
+
+class EnrichReader:
+    def fill_after_check(self, key, asset_id, body):
+        self.check_access()
+        # ok: darkroom-immich-update-behind-check-access
+        self.client.update_asset(key, asset_id, body)
+
+    def fill_without_check(self, key, asset_id, body):
+        # ruleid: darkroom-immich-update-behind-check-access
+        self.client.update_asset(key, asset_id, body)

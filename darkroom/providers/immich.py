@@ -458,6 +458,10 @@ class Client:
     def open(self, method: str, path: str, key: str, body: object | None = None, *, importing: bool = False,
              enriching: bool = False, upload: MultipartUpload | None = None) -> contextlib.AbstractContextManager[Any]:
         require_allowed_request(method, path, importing=importing, enriching=enriching)
+        if enriching is True:
+            if method != "PUT":
+                raise ImmichFailed("an enrichment only updates")
+            description_to_fill(body)
         host = urlsplit(self.url).hostname or ""
         headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
         if key:
@@ -687,6 +691,8 @@ class ManagedReader:
             raise ImmichFailed("managed Immich access must be read, import or read_or_import")
         if self.form not in ("scoped", "all"):
             raise ImmichFailed("a managed Immich key is the scoped or the all form")
+        if self.form == "all" and self.access != "read":
+            raise ImmichFailed("the all form of a managed Immich key only reads")
         if (not isinstance(self.key, str) or not self.key or any(not 33 <= ord(c) <= 126 for c in self.key)
                 or self.key == self.client.admin_key or not is_canonical_id(self.owner_id)):
             raise ImmichFailed("managed Immich access requires a person key and owner")

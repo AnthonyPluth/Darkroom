@@ -792,8 +792,8 @@ rules:
     message: >-
       An existing Immich asset's description is changed only by darkroom/domain/managed_enrich.py through
       EnrichReader.fill, which checks the person's key, the asset and that the field is empty first
-      (docs/design/existing-asset-enrichment.md, sections 5.2 and 10; #653). Nothing else calls fill or update_asset,
-      builds an EnrichReader or passes enriching= to the Immich client.
+      (docs/design/existing-asset-enrichment.md, sections 5.2 and 10; #653). Nothing else calls fill or builds an
+      EnrichReader, and nothing outside the provider asks for the all form of a ManagedReader.
     severity: ERROR
     languages: [python]
     pattern-either:
@@ -802,39 +802,64 @@ rules:
           - metavariable-regex:
               metavariable: $X
               regex: (?i)^.*(reader|enrich).*$
-      - pattern: $X.update_asset(...)
       - pattern: EnrichReader(...)
       - pattern: immich.EnrichReader(...)
-      - pattern: $F(..., enriching=$I, ...)
+      - pattern: ManagedReader(..., form=$F, ...)
+      - pattern: immich.ManagedReader(..., form=$F, ...)
     paths:
       include: ["/darkroom/", "/darkroom_browser/", "/run.py"]
       exclude: ["/darkroom/providers/immich.py", "/darkroom/domain/managed_enrich.py"]
 
-  - id: darkroom-immich-update-behind-check-access
+  - id: darkroom-immich-update-asset-provider-only
     message: >-
-      In the Immich provider the update route is reached only after self.check_access() in the same method
-      (EnrichReader.fill), and from Client's own update_asset, which sends it; enriching is keyword-only and only
-      Client.open and Client.call forward it (docs/design/existing-asset-enrichment.md, section 5.2; #653).
+      Client.update_asset and the enriching flag belong to darkroom/providers/immich.py: even the enrichment module
+      goes through EnrichReader.fill, which checks the key, the asset and the body first (docs/design/existing-asset-
+      enrichment.md, section 5.2; #653).
     severity: ERROR
     languages: [python]
-    patterns:
-      - pattern-either:
-          - pattern: $X.update_asset(...)
-          - pattern: $F(..., enriching=$I, ...)
-      - pattern-not-inside: |
-          self.check_access()
-          ...
-      - pattern-not-inside: |
-          def update_asset(self, key: str, asset_id: str, body: dict[str, str]) -> None:
-            ...
-      - pattern-not-inside: |
-          def open(self, method: str, path: str, key: str, body: object | None = None, *, importing: bool = False,
-                   enriching: bool = False, upload: MultipartUpload | None = None) -> contextlib.AbstractContextManager[Any]:
-            ...
-      - pattern-not-inside: |
-          def call(self, method: str, path: str, keyed: bool = True, key: str | None = None, body: object | None = None, *,
-                   importing: bool = False, enriching: bool = False) -> object:
-            ...
+    pattern-either:
+      - pattern: $X.update_asset(...)
+      - pattern: $F(..., enriching=$I, ...)
+    paths:
+      include: ["/darkroom/", "/darkroom_browser/", "/run.py"]
+      exclude: ["/darkroom/providers/immich.py"]
+
+  - id: darkroom-immich-update-behind-check-access
+    message: >-
+      In the Immich provider Client.update_asset is called only from EnrichReader, after self.check_access() in the
+      same method (EnrichReader.fill); enriching is keyword-only and only Client.open, Client.call and
+      Client.update_asset forward it (docs/design/existing-asset-enrichment.md, section 5.2; #653).
+    severity: ERROR
+    languages: [python]
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: $X.update_asset(...)
+              - pattern: $F(..., enriching=$I, ...)
+          - pattern-not-inside: |
+              class EnrichReader:
+                ...
+          - pattern-not-inside: |
+              def update_asset(self, key: str, asset_id: str, body: dict[str, str]) -> None:
+                ...
+          - pattern-not-inside: |
+              def open(self, method: str, path: str, key: str, body: object | None = None, *, importing: bool = False,
+                       enriching: bool = False, upload: MultipartUpload | None = None) -> contextlib.AbstractContextManager[Any]:
+                ...
+          - pattern-not-inside: |
+              def call(self, method: str, path: str, keyed: bool = True, key: str | None = None, body: object | None = None, *,
+                       importing: bool = False, enriching: bool = False) -> object:
+                ...
+      - patterns:
+          - pattern-either:
+              - pattern: $X.update_asset(...)
+              - pattern: $F(..., enriching=$I, ...)
+          - pattern-inside: |
+              class EnrichReader:
+                ...
+          - pattern-not-inside: |
+              self.check_access()
+              ...
     paths:
       include: ["/darkroom/providers/immich.py"]
 

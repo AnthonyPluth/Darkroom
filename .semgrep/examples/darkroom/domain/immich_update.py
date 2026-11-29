@@ -8,8 +8,18 @@ def fill_from_anywhere(reader, asset_id, body, sending):
 
 
 def update_by_hand(client, key, asset_id):
-    # ruleid: darkroom-immich-update-one-caller
+    # ruleid: darkroom-immich-update-asset-provider-only
     return client.update_asset(key, asset_id, {"description": "x"})
+
+
+def ask_for_the_all_form(client, key, owner):
+    # ruleid: darkroom-immich-update-one-caller
+    return immich.ManagedReader(client, key, owner, access="read", form="all")
+
+
+def ask_for_the_scoped_reader(client, key, owner):
+    # ok: darkroom-immich-update-one-caller
+    return immich.ManagedReader(client, key, owner, access="read")
 
 
 def build_the_writer(client, key, owner):
@@ -18,7 +28,7 @@ def build_the_writer(client, key, owner):
 
 
 def send_the_route_by_hand(client, key, asset_id):
-    # ruleid: darkroom-immich-update-one-caller,darkroom-immich-no-other-asset-writes
+    # ruleid: darkroom-immich-update-asset-provider-only,darkroom-immich-no-other-asset-writes
     return client.call("PUT", f"/api/assets/{asset_id}", key=key, body={}, enriching=True)
 
 
@@ -43,5 +53,5 @@ def read_an_asset(client, key, asset_id):
 
 
 def enrich_through_the_module(opened, reader, receipt_id, now):
-    # ok: darkroom-immich-update-one-caller
+    # ok: darkroom-immich-update-one-caller,darkroom-immich-update-asset-provider-only
     return managed_enrich.send(opened, reader, receipt_id, now)

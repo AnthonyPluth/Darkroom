@@ -132,10 +132,13 @@ class EnrichTests(unittest.TestCase):
             self.fill()
         self.assertEqual(self.fake.updates(), [(ASSET, {"description": TEXT})])
 
-    def test_a_write_the_server_ignored_is_still_missing_and_the_fill_does_not_claim_success(self):
+    def test_a_write_the_server_ignored_looks_like_success_so_only_a_read_back_can_tell(self):
         self.fake.state.ignore_updates = True
-        self.fill()
+        self.assertIsNone(self.reader.fill(ASSET, {"description": TEXT}, lambda: self.sent.append(TEXT)))
+        self.assertEqual(len(self.fake.updates()), 0)
+        self.assertEqual([m for m, _ in self.fake.requests()].count("PUT"), 1)
         self.assertIsNone(self.asset.exif["description"])
+        self.assertIsNone(immich.ManagedReader(self.client, PERSON_KEY, OWNER, form="all").extracted(ASSET)[1].description)
 
     def test_a_body_with_anything_but_one_description_is_refused_before_any_request(self):
         bodies = ({}, {"description": None}, {"description": ""}, {"description": " \n"}, {"description": 5}, {"description": "a\x00b"},
@@ -227,19 +230,21 @@ class EnrichTests(unittest.TestCase):
         replies = []
         with no_leaks(self, PERSON_KEY, ADMIN_KEY, TEXT, NAME, canary, replies=replies):
             replies.extend([repr(self.reader).encode(), repr(self.reader.reader).encode(), repr(self.client).encode()])
+            real = tls.urlopen
             for status in (401, 400, 500):
-                error = urllib.error.HTTPError(self.fake.url, status, canary, {}, io.BytesIO(canary.encode()))
-                with mock.patch.object(immich.Client, "update_asset", side_effect=immich.ImmichFailed(f"Immich answered {status}", status)):
+                def answer(url, *, method, status=status, **kwargs):
+                    if method == "PUT":
+                        raise urllib.error.HTTPError(url, status, canary, {}, io.BytesIO(canary.encode()))
+                    return real(url, method=method, **kwargs)
+                with mock.patch.object(tls, "urlopen", side_effect=answer):
                     with self.assertRaises(immich.ImmichFailed) as caught:
                         self.fill()
+                self.assertEqual(caught.exception.status, status)
                 replies.append(str(caught.exception).encode())
-                with mock.patch.object(tls, "urlopen", side_effect=error):
-                    with self.assertRaises(immich.ImmichFailed) as caught:
-                        self.fill()
-                replies.append(str(caught.exception).encode())
+                self.assertEqual(self.fake.updates(), [])
 
     def test_the_read_reader_has_no_way_to_send_a_put_even_with_an_all_key(self):
-        reader = immich.ManagedReader(self.client, PERSON_KEY, OWNER, access="read_or_import", form="all")
+        reader = immich.ManagedReader(self.client, PERSON_KEY, OWNER, access="read", form="all")
         self.assertFalse(hasattr(reader, "fill") or hasattr(reader, "update_asset"))
         self.assertEqual(reader.get_asset(ASSET).sha1, SHA1)
         self.assertEqual(b"".join(reader.original_chunks(ASSET, SHA1)), DATA)
@@ -258,6 +263,26 @@ class EnrichTests(unittest.TestCase):
         self.assertEqual(immich.ManagedReader(self.client, PERSON_KEY, OWNER).get_asset(ASSET).id, ASSET)
         with self.assertRaisesRegex(immich.ImmichFailed, "exactly the all"):
             immich.ManagedReader(self.client, PERSON_KEY, OWNER, form="all").get_asset(ASSET)
+
+    def test_the_all_form_only_reads_so_an_import_or_pixel_reader_cannot_ask_for_it(self):
+        for access in ("import", "read_or_import"):
+            with self.subTest(access=access), self.assertRaisesRegex(immich.ImmichFailed, "only reads"):
+                immich.ManagedReader(self.client, PERSON_KEY, OWNER, access=access, form="all")
+        self.assertEqual(self.fake.requests(), [])
+        self.fake.state.permissions = ("all", *READ_GRANTS)
+        importer = immich.ManagedReader(self.client, PERSON_KEY, OWNER, access="import")
+        with self.assertRaises(immich.ImmichFailed):
+            importer.check_access()
+
+    def test_the_client_refuses_any_body_but_one_description_and_any_verb_but_put_when_enriching(self):
+        for body in ({"isFavorite": True}, {"rating": 5}, {"description": TEXT, "rating": 5}, {}, None, {"description": " "}):
+            with self.subTest(body=body), self.assertRaises(immich.ImmichFailed):
+                self.client.update_asset(PERSON_KEY, ASSET, body)
+            with self.subTest(call=body), self.assertRaises(immich.ImmichFailed):
+                self.client.call("PUT", f"/api/assets/{ASSET}", key=PERSON_KEY, body=body, enriching=True)
+        with self.assertRaises(immich.ImmichFailed):
+            self.client.call("GET", f"/api/assets/{ASSET}", key=PERSON_KEY, enriching=True)
+        self.assertEqual(self.fake.requests(), [])
 
     def test_a_person_key_that_is_the_admin_key_or_an_invalid_owner_never_builds_a_reader(self):
         for key, owner in (("", OWNER), (ADMIN_KEY, OWNER), ("bad key", OWNER), (PERSON_KEY, "u-jo"), (PERSON_KEY, None)):

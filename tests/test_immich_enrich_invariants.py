@@ -10,7 +10,8 @@ from tests.fakes.immich import FakeAsset, FakeImmich, FakePerson
 ROOT = Path(immich.__file__).resolve().parents[2]
 PROVIDER = Path(immich.__file__).resolve()
 ONLY = {PROVIDER, ROOT / "darkroom" / "domain" / "managed_enrich.py"}
-WATCHED = {"EnrichReader", "update_asset", "enriching", "description_to_fill", "NotMissing", "NotPermitted"}
+WATCHED = {"EnrichReader", "update_asset", "enriching", "description_to_fill", "NotMissing", "NotPermitted", "ALL_PERMISSIONS", "ALL_REFUSAL",
+           "ENRICH_BODY_FIELDS"}
 FILE_OR_DELETE_CALLS = {"unlink", "remove", "rmtree", "rename", "replace", "write_bytes", "write_text", "mkdir", "move", "copy", "copyfile",
                         "upload", "bulk_check", "delete", "trash", "rescan_library", "open", "chmod", "symlink", "link", "makedirs"}
 OWNER = "11111111-1111-4111-8111-111111111111"
@@ -45,11 +46,34 @@ class EnrichInvariants(unittest.TestCase):
                 with self.subTest(path=str(path.relative_to(ROOT))):
                     self.assertEqual(names & WATCHED, set())
 
+    def test_nothing_outside_the_provider_asks_for_the_all_form(self):
+        for path in sources():
+            if path == PROVIDER:
+                continue
+            for node in ast.walk(ast.parse(path.read_text())):
+                if isinstance(node, ast.Call):
+                    with self.subTest(path=str(path.relative_to(ROOT))):
+                        self.assertNotIn("form", {keyword.arg for keyword in node.keywords if isinstance(node.func, ast.Name | ast.Attribute)
+                                                  and getattr(node.func, "id", getattr(node.func, "attr", "")) == "ManagedReader"})
+
+    def test_only_the_enrich_reader_calls_update_asset_inside_the_provider(self):
+        tree = ast.parse(PROVIDER.read_text())
+        callers = {}
+        for cls in (node for node in tree.body if isinstance(node, ast.ClassDef)):
+            for node in ast.walk(cls):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "update_asset":
+                    callers.setdefault(cls.name, 0)
+                    callers[cls.name] += 1
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef):
+                self.assertEqual([n for n in ast.walk(node) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "update_asset"], [])
+        self.assertEqual(callers, {"EnrichReader": 1})
+
     def test_the_provider_has_no_delete_or_patch_verb_and_one_put(self):
         tree = ast.parse(PROVIDER.read_text())
         strings = [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str)]
         self.assertEqual([s for s in strings if s.strip().upper() in ("DELETE", "PATCH", "HEAD", "OPTIONS")], [])
-        self.assertEqual(strings.count("PUT"), 2)
+        self.assertEqual(strings.count("PUT"), 3)
         self.assertEqual(sorted(s for s in strings if s.startswith("/api/") and ("trash" in s or ("api-keys" in s and not s.endswith("/me")) or "shared" in s or "jobs" in s)), [])
 
     def test_enrichment_uses_one_changing_route_besides_the_import_routes(self):
