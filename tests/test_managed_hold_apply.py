@@ -27,8 +27,11 @@ def without_time(builder):
 
 class PreUploadResolutionTests(unittest.TestCase):
     def imports(self, build=without_time):
-        world = ManagedWorld(self)
-        export = world.run_managed(build, parts=1)
+        if build is without_time:
+            world, export = ManagedWorld.ran(self, build, 1)
+        else:
+            world = ManagedWorld(self)
+            export = world.run_managed(build, parts=1)
         row = world.opened.scalars(select(ManagedImportReceipt)).one()
         return world, export, row.id
 
@@ -185,8 +188,7 @@ class PreUploadResolutionTests(unittest.TestCase):
         self.assertEqual(world.fake.state.assets, [])
 
     def test_a_changed_backfill_file_is_never_sent_and_the_matching_copy_can_be_retried(self):
-        world = BackfillWorld(self)
-        world.run_managed(without_time, parts=1)
+        world = BackfillWorld.ran(self, without_time, 1)[0]
         world.backfill()
         item = world.google_only_item(NAME)
         path = world.root / item.path
@@ -230,8 +232,7 @@ class PreUploadResolutionTests(unittest.TestCase):
         self.assertEqual(world.uploads(), [])
 
     def test_a_backfill_resolution_does_not_send_a_frozen_live_photo_member_on_its_own(self):
-        world = BackfillWorld(self)
-        world.run_managed(without_time, parts=1)
+        world = BackfillWorld.ran(self, without_time, 1)[0]
         world.backfill()
         item = world.google_only_item(NAME)
         receipt = world.opened.scalars(select(ManagedImportReceipt)).one()
@@ -250,8 +251,7 @@ class PreUploadResolutionTests(unittest.TestCase):
         self.assertEqual(world.uploads(), [])
 
     def test_a_kept_receipt_rechecks_its_copy_before_retrying_a_saved_metadata_plan(self):
-        world = ManagedWorld(self)
-        world.run_managed()
+        world = ManagedWorld.ran(self)[0]
         review_id = world.opened.scalars(select(ReviewItem.id)).one()
         review.resolve(world.opened, world.photos, review_id, "keep_both", NOW + 5, review.FileEffects())
         kept = world.opened.get(ReviewItem, review_id)

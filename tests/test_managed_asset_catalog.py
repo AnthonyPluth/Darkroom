@@ -6,7 +6,7 @@ from sqlalchemy.exc import IntegrityError
 
 from darkroom.storage import db
 from darkroom.storage.models import Export, GoogleAccount, ManagedAssetOrigin, ManagedAssetVersion, ManagedImportIntent, ManagedImportReceipt, Person
-from tests.shared import own_database_url
+from tests.shared import own_migrated_database
 
 SHA1 = "a" * 40
 BIG_BYTES = 5 * 1024 ** 4 + 17
@@ -15,9 +15,7 @@ SNAPSHOT = ' {"caption":"  generated\\ntext ","date":"2024-01-02T03:04:05.678+05
 
 class ManagedAssetCatalogTests(unittest.TestCase):
     def setUp(self):
-        self.engine = db.make_engine(own_database_url(self))
-        self.addCleanup(self.engine.dispose)
-        db.migrate(self.engine)
+        self.engine = own_migrated_database(self)
         with self.engine.connect() as connection:
             self.head_revision = connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
         with self.engine.begin() as connection:

@@ -12,7 +12,7 @@ from darkroom.storage import paths
 from darkroom.storage.models import (
     ENTRY_OUTCOMES, PART_INGEST_STATES, DedupeDecision, Event, Export, ExportPart, ImportRun, MediaItem, ReviewItem,
 )
-from tests.import_world import DAY, NOW, World, tree
+from tests.import_world import DAY, NOW, World, built, tree
 from tests.privacy import no_leaks
 from tests.test_finish_export import FinishWorld
 
@@ -20,11 +20,22 @@ LATER = NOW + 14 * DAY
 TOO_SOON = NOW + 13 * DAY
 
 
+def hand_imported(world):
+    export_id = world.hand_dropped().id
+    world.run_import(export_id)
+    return export_id
+
+
+def finished_per_part(world):
+    export = world.create(world.scenario, google_id="export-1")
+    world.ingest_all(export)
+    world.finish(export)
+    return export.id
+
+
 class Imported(unittest.TestCase):
     def setUp(self):
-        self.world = World(self)
-        self.export_id = self.world.hand_dropped().id
-        self.world.run_import(self.export_id)
+        self.world, self.export_id = built(self, "cleanup-hand-imported", World, hand_imported)
         self.root = self.world.root
         self.staging = self.root / "_inbox/jo/export-1"
         self.zips = sorted(self.world.photos.manual_inbox("jo").glob("*.zip"))
@@ -557,11 +568,7 @@ class InterruptedRemovalTests(Imported):
 
 class PerPartImported(unittest.TestCase):
     def setUp(self):
-        self.world = FinishWorld(self)
-        export = self.world.create(self.world.scenario, google_id="export-1")
-        self.world.ingest_all(export)
-        self.world.finish(export)
-        self.export_id = export.id
+        self.world, self.export_id = built(self, "cleanup-per-part", FinishWorld, finished_per_part)
         self.assertEqual(self.world.opened.get(Export, self.export_id).status, "imported")
         self.root = self.world.root
         self.folder = self.root / "_inbox/jo/export-1"

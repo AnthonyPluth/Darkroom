@@ -11,8 +11,8 @@ from darkroom.domain import alerts, retention_gate
 from darkroom.domain.ingest import part_free, part_reader, unpack
 from darkroom.providers import immich
 from darkroom.storage import db, paths
-from darkroom.storage.models import Alert, DedupeDecision, Event, ManagedAssetVersion, ManagedBackfillItem, ManagedImportReceipt, MediaItem
-from tests.import_world import DAY, NOW
+from darkroom.storage.models import Alert, DedupeDecision, Event, Export, ManagedAssetVersion, ManagedBackfillItem, ManagedImportReceipt, MediaItem
+from tests.import_world import DAY, NOW, built
 from tests.privacy import no_leaks
 from tests.test_managed_ingest import GRANTS, KEY, ManagedWorld, single
 from tests.test_managed_live_photo import live
@@ -26,11 +26,15 @@ EVIDENCE = "https://github.com/AnthonyPluth/Darkroom/issues/266#issuecomment-710
 
 
 class ReleaseFixture(unittest.TestCase):
-    def imported(self, build):
-        self.world = ManagedWorld(self)
-        self.export = self.world.create(build, parts=1, google_id="export-1")
-        self.world.ingest_all(self.export, (1,))
-        self.world.finish(self.export)
+    def imported(self, key, make_build):
+        def run(world):
+            export = world.create(make_build(world), parts=1, google_id="export-1")
+            world.ingest_all(export, (1,))
+            world.finish(export)
+            return export.id
+
+        self.world, export_id = built(self, ("release", key), ManagedWorld, run)
+        self.export = self.world.opened.get(Export, export_id)
         self.world.opened.expire_all()
         self.part = self.world.part(self.export, 1)
         self.zip = Path(self.export.inbox_dir) / self.part.filename
@@ -63,7 +67,7 @@ class ReleaseFixture(unittest.TestCase):
 
 class ReleaseTests(ReleaseFixture):
     def setUp(self):
-        self.imported(single(PHOTO))
+        self.imported("single", lambda world: single(PHOTO))
         self.entry = self.world.entry(f"Photos from 2019/{PHOTO}")
         self.asset = self.world.fake.state.assets[0]
         self.assertEqual(self.world.receipts()[PHOTO][0], "committed")
@@ -378,7 +382,7 @@ class ReleaseTests(ReleaseFixture):
 
 class LiveReleaseTests(ReleaseFixture):
     def test_a_live_photo_still_must_link_to_its_covered_video_at_release(self):
-        self.imported(live)
+        self.imported("live", lambda world: live)
         recovery = self.authorize()
         still = next(asset for asset in self.world.fake.state.assets if asset.kind == "IMAGE")
         self.assertIsNotNone(still.live_video_id)
