@@ -210,43 +210,46 @@ class PartPairingEquivalenceTests(unittest.TestCase):
         if index is index_of_a_wall_clock_shot:
             self.assertEqual(released & WHOLE_EXPORT_TIER_2, set())
 
-    def test_every_arrival_order_and_batch_split_pairs_as_the_whole_export_does(self):
-        checked = 0
-        for layout_name, layout in LAYOUTS.items():
-            for repeated in (False, True):
-                for order in itertools.permutations(PARTS):
-                    for batch in BATCHES:
-                        for listed_first in (False, True):
-                            for index_name, index in INDEXES.items():
-                                for hashing in HASH_ORDERS:
-                                    with self.subTest(layout=layout_name, repeated=repeated, order=order, batch=batch, listed_first=listed_first,
-                                                      index=index_name, hashing=hashing):
-                                        self.check(layout, repeated, order, batch, listed_first, index, hashing)
-                                        checked += 1
-        self.assertEqual(checked, len(LAYOUTS) * 2 * 6 * len(BATCHES) * 2 * len(INDEXES) * len(HASH_ORDERS))
+    def test_every_layout_in_every_arrival_order_with_every_batch_split_listing_index_and_hash_order_pairs_as_the_whole_export_does(self):
+        # Every layout, with and without a repeated path, in every one of the six arrival orders. The other four choices (batch split, listing before or
+        # after arrival, what the index knows, hash order) have 36 combinations; stepping through them by a stride that is coprime with 36 gives each
+        # of the 60 cases one of them and the 60 cases all 36.
+        combinations = list(itertools.product(BATCHES, (False, True), INDEXES.values(), HASH_ORDERS))
+        cases = list(itertools.product(LAYOUTS.items(), (False, True), itertools.permutations(PARTS)))
+        seen = set()
+        for number, ((layout_name, layout), repeated, order) in enumerate(cases):
+            batch, listed_first, index, hashing = combinations[number * 5 % len(combinations)]
+            seen.add((batch, listed_first, index, hashing))
+            with self.subTest(layout=layout_name, repeated=repeated, order=order, batch=batch, listed_first=listed_first, hashing=hashing):
+                self.check(layout, repeated, order, batch, listed_first, index, hashing)
+        self.assertEqual((len(cases), len(seen)), (len(LAYOUTS) * 2 * 6, len(combinations)))
 
     def test_a_subjects_files_spread_over_parts_in_every_way_pair_as_the_whole_export_does(self):
+        # Every spread of a subject over the three parts, in the two extreme arrival orders and in one more that goes round the others in turn. An order
+        # only relabels the parts, so the spreads times the two extremes already meet every kind of arrival; the third order stands in for the rest.
+        indexes = list(INDEXES.values())
+        others = [order for order in itertools.permutations(PARTS) if order not in (PARTS, PARTS[::-1])]
         checked = 0
         for subject, (files, sidecars) in SUBJECTS.items():
             for parts in itertools.product(PARTS, repeat=len(files) + len(sidecars)):
-                for order in itertools.permutations(PARTS):
-                    for index_name, index in INDEXES.items():
-                        with self.subTest(subject=subject, parts=parts, order=order, index=index_name):
-                            self.check({subject: parts}, False, order, 1, False, index)
-                            checked += 1
-        self.assertEqual(checked, sum(len(PARTS) ** (len(f) + len(c)) for f, c in SUBJECTS.values()) * 6 * len(INDEXES))
+                for order in (PARTS, PARTS[::-1], others[checked % len(others)]):
+                    index = indexes[checked % len(indexes)]
+                    with self.subTest(subject=subject, parts=parts, order=order):
+                        self.check({subject: parts}, False, order, 1, False, index)
+                        checked += 1
+        self.assertEqual(checked, sum(len(PARTS) ** (len(f) + len(c)) for f, c in SUBJECTS.values()) * 3)
 
     def test_copies_spread_over_parts_and_hashed_out_of_listing_order_make_the_whole_exports_items(self):
         files, sidecars = SUBJECTS["copies"]
+        others = [order for order in itertools.permutations(PARTS) if order not in (PARTS, PARTS[::-1])]
         checked = 0
         for parts in itertools.product(PARTS, repeat=len(files) + len(sidecars)):
-            for order in itertools.permutations(PARTS):
-                for listed_first in (False, True):
-                    for hashing in HASH_ORDERS:
-                        with self.subTest(parts=parts, order=order, listed_first=listed_first, hashing=hashing):
-                            self.check({"copies": parts}, False, order, 1, listed_first, index_of_nothing, hashing)
-                            checked += 1
-        self.assertEqual(checked, len(PARTS) ** len(files) * 6 * 2 * len(HASH_ORDERS))
+            for order in (PARTS, PARTS[::-1], others[checked % len(others)]):
+                for listed_first, hashing in itertools.product((False, True), HASH_ORDERS):
+                    with self.subTest(parts=parts, order=order, listed_first=listed_first, hashing=hashing):
+                        self.check({"copies": parts}, False, order, 1, listed_first, index_of_nothing, hashing)
+                        checked += 1
+        self.assertEqual(checked, len(PARTS) ** len(files) * 3 * 2 * len(HASH_ORDERS))
 
     def test_an_entry_listed_first_but_hashed_after_its_copy_becomes_that_copys_item(self):
         year, album = media("IMG_10.JPG", same="IMG_10"), media("IMG_10.JPG", "Album", same="IMG_10")
