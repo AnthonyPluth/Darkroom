@@ -1,5 +1,6 @@
 import dataclasses
 import hashlib
+import inspect
 import json
 import unittest
 import uuid
@@ -574,6 +575,25 @@ class BackfillTests(unittest.TestCase):
         world.opened.expire_all()
         checked = world.opened.execute(select(ManagedBackfillItem.checked_at, ManagedBackfillItem.reason)).all()
         self.assertEqual((len(checked), min(at for at, _ in checked), {reason for _, reason in checked}), (60, NOW + 10, {"pending"}))
+
+    def test_the_default_batch_is_the_named_constant(self):
+        self.assertEqual((backfill.BATCH, inspect.signature(backfill.run_person).parameters["limit"].default), (1000, backfill.BATCH))
+
+    def test_a_run_takes_at_most_the_batch_of_items(self):
+        world = BackfillWorld(self)
+        jo = world.jo()
+        jo.managed_backfill = backfill.ON
+        rows = [MediaItem(person_id=jo.id, source="takeout", path=f"jo/google-only/2030/01/IMG_{number:04d}.JPG", sha1=f"{number:040x}", bytes=1,
+                          sidecar_from_still=False, indexed_at=NOW) for number in range(1, backfill.BATCH + 11)]
+        world.opened.add_all(rows)
+        world.opened.commit()
+        taken: list[int] = []
+        with mock.patch.object(backfill.Backfill, "takeout", lambda self, item: taken.append(item.id)):
+            backfill.run_person(world.opened, world.settings, world.photos, world.jo(), NOW + 10, tools=NO_PAUSE)
+            self.assertEqual(len(taken), backfill.BATCH)
+            taken.clear()
+            backfill.run_person(world.opened, world.settings, world.photos, world.jo(), NOW + 20, tools=NO_PAUSE, limit=7)
+            self.assertEqual(len(taken), 7)
 
     def test_running_again_uploads_nothing_more(self):
         world = BackfillWorld.seeded_world(self)
