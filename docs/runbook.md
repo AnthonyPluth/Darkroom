@@ -176,9 +176,9 @@ If the folder is on and the count stays, the items may differ from Google's copy
 
 ### Managed review holds (#545)
 
-With `DARKROOM_MANAGED_RELEASE=1` and the owner's records in place (the restore rehearsal, the accepted boundary and the backup hook; the recovery-point section of this runbook says how to record them), Darkroom also releases a managed export's resolved review hold. It is released 14 days after the review was resolved, once every zip of that export that needs the hold has been released, and only after the same checks as for a zip: a covering recovery point, the file proof, and a fresh read of the photo in Immich right before the delete. A review that is still pending is never released. Release is off by default; with it off, or while any check fails, the hold stays in `_inbox/<person>/review/export-<id>/` and the status page's `cleanup_kept` events (and `retention status`) say which check kept it.
+With `DARKROOM_MANAGED_RELEASE=1`, Darkroom also releases a managed export's resolved review hold, by the rule in [Releasing managed Takeout ZIPs](#releasing-managed-takeout-zips): as soon as the review is resolved, once every zip of that export that needs the hold has been released, and only when a fresh read of the photo in Immich right before the delete confirms it and the file proof passes. A review that is still pending is never released, and while one is pending its export's zip stays too. Release is off by default; with it off, or while any check fails, the hold stays in `_inbox/<person>/review/export-<id>/` and the status page's `cleanup_kept` events (and `retention status`) say which check kept it.
 
-The kept reasons specific to holds, in the events `export_hold_kept` (`review <id>: <reason>`): `zip_needs_hold` (a zip of the export still needs it; it goes after the zip), `hold_shared` (another review item names the same file; it stays), `hold_differs`, `review_differs` and `hash_differs` (the file is not the one Darkroom recorded; nothing is deleted, look at the file), and `owner_action` (a review undo or move is in progress, or a claim from an interrupted release is being put back). A hold never goes while Immich cannot confirm the photo: `immich_unconfirmed` is retried on a later tick, and a day of it opens the existing "Immich verification waiting" alert. To keep a hold for good, withdraw an attestation or turn the setting off; Darkroom removes nothing else.
+The kept reasons specific to holds, in the events `export_hold_kept` (`review <id>: <reason>`): `zip_needs_hold` (a zip of the export still needs it; it goes after the zip), `hold_shared` (another review item names the same file; it stays), `hold_differs`, `review_differs` and `hash_differs` (the file is not the one Darkroom recorded; nothing is deleted, look at the file), and `owner_action` (a review undo or move is in progress, or a claim from an interrupted release is being put back). A hold never goes while Immich cannot confirm the photo: `immich_unconfirmed` is retried on a later tick, and a day of it opens the existing "Immich verification waiting" alert. To keep a hold for good, turn the setting off; Darkroom removes nothing else.
 
 ### Where alerts arrive
 
@@ -320,29 +320,23 @@ Exit status: 0 only when the run began at the start, found no mismatch and no ex
 
 It is the parity check of the cutover's gates, not a backup: parity shows what Immich holds now, not that it can be restored (`docs/design/immich-managed-storage.md`, section 9, and the recovery points below). The same-shot backfill (#554) adds mapped versions and the same-shot holds the report already reads, so nothing here changes when it lands. A page for this on the People page would be a design change and needs the owner's sign-off first.
 
-## Recovery points for managed inbox files
+## Releasing managed Takeout ZIPs
 
-Darkroom keeps managed inbox files by default. With `DARKROOM_MANAGED_RELEASE=1`, a Takeout ZIP or held copy can be released once its import is at least 14 days old and the recovery point, local file and fresh Immich checks all pass. Managed review holds stay in the inbox.
+Darkroom keeps the Takeout ZIPs and held copies of an Immich-managed import by default. This is the rule that replaces the 14-day wait, the recovery point, the restore rehearsal, the accepted boundary and the backup hook (the owner's decision of 2026-11-29 in `docs/DECISIONS.md`).
 
-1. Run the [restore rehearsal on a disposable copy](spikes/immich-owner-runbook.md#row-8-the-restore-test) and post the result on [#266](https://github.com/AnthonyPluth/Darkroom/issues/266). After a successful rehearsal, record that comment's URL, the date, the versions you restored and the Darkroom database type. Replace the placeholders and use `postgresql` for Darkroom on PostgreSQL.
+**The rule.** With `DARKROOM_MANAGED_RELEASE=1`, a managed export's ZIP (and its held copies and resolved review holds) is removed as soon as all of this holds, and not before:
 
-   ```sh
-   docker exec darkroom python run.py retention record-rehearsal \
-       --evidence '<restore rehearsal comment URL on #266>' \
-       --rehearsed-on '<YYYY-MM-DD>' \
-       --immich-version '<Immich version with leading v>' \
-       --darkroom-version '<Darkroom release tag>' --database sqlite
-   ```
+1. Its import is finished: the export is `imported`, its latest import run is done, and every photo extracted from the ZIP is accounted for (a photo placed in Immich, skipped as a recorded duplicate of a photo Immich holds, or decided by you).
+2. Darkroom reads Immich again right before the removal, under its write lock, with the person's own key. Every photo from that ZIP that goes to Immich must still exist, belong to that person, not be trashed, offline or in an external library, and still have the checksum Darkroom sent (a Live Photo's still must still link to its video; a photo whose Google place or date Darkroom filled must still show it). One photo failing any of that, or Immich not answering, keeps the whole ZIP.
+3. The file proof on disk passes immediately before the removal (the ZIP is the file Darkroom read, its entries are in the ledger, nothing was swapped or linked).
+4. Nothing in the ZIP is held for review, unresolved, not enriched, mismatched, unreadable or still waiting. A partial ZIP is never released; it stays in the inbox until the rest is settled. A pending review keeps its ZIP; a review you resolved lets it go.
 
-2. Read the remote-deletion boundary the installed version prints. Darkroom checks Immich just before removing an inbox file. Immich users can still change the asset between that check and removal, so the recovery point provides the fallback. If you accept the boundary, post the decision on [#266](https://github.com/AnthonyPluth/Darkroom/issues/266) and repeat the command with the acceptance comment URL and `--accept`. Darkroom records acceptance for the exact text it displayed.
+Darkroom deletes nothing in Immich. It removes only the inbox file, through the same remover as before.
 
-   ```sh
-   docker exec darkroom python run.py retention accept-boundary \
-       --evidence '<boundary decision comment URL on #266>'
-   ```
+**What this does and does not protect.** The photos in a released ZIP are in Immich. Google Photos is a second copy only while the photos stay in Google Photos. If you later delete them from Google or lose the Google account, Immich is the only copy, unless you keep your own backups of Immich. Darkroom no longer asks for, checks or records a backup or a restore rehearsal. Another Immich client can still trash a photo between Darkroom's last read and the removal, a window of moments.
 
-3. Set up the [backup hook](deploy/backup-hook.md) in the scheduler that runs your backups. The hook reports when each backup starts, whether it succeeded, what it covers and how long the backup tool keeps it.
+**Turning it on.** Set `DARKROOM_MANAGED_RELEASE=1` and restart Darkroom. It takes effect on the next release tick for every export that qualifies, including exports that finished long ago. To pause it, set the variable back to `0` (or empty) and restart; the files then stay.
 
-Run `docker exec darkroom python run.py retention status` to see the active records, the latest open and finished recovery points, and why files past the 14-day retention period are waiting. `release_pending` means the recorded prerequisites passed and Darkroom still needs the on-disk proof and the fresh Immich read. If a backup failed, check the backup job and run it through the hook again. A newer failed backup blocks release even if an older backup still covers the photos.
+Run `docker exec darkroom python run.py retention status` to see why files are waiting. Each line counts files by what keeps them: `import_not_finished`, `receipt_not_committed` (a photo is not yet in Immich, or is held, such as `not_enriched`), `keeper_not_managed` (a photo of the ZIP is unaccounted, failed, or its keeper is not a verified Immich asset), `held_for_review` (a review is still pending), `metadata_not_in_immich` (Immich lacks the place or date Google had), `release_off` (the setting is off) and `release_pending` (nothing in the database keeps it; Darkroom still needs the on-disk proof and the fresh Immich read on its next tick). `immich_unconfirmed` is the fresh read failing: it is retried on a later tick, and a day of it opens the "Immich verification waiting" alert.
 
-To pause release, set `DARKROOM_MANAGED_RELEASE=0` and restart Darkroom. To withdraw an attestation, use `docker exec darkroom python run.py retention withdraw rehearsal` or `docker exec darkroom python run.py retention withdraw boundary`. A withdrawn attestation stops counting immediately. If `status` reports the boundary text has changed, read the new text and record a new decision before release can resume.
+The old commands `retention record-rehearsal`, `accept-boundary` and `withdraw` and `recovery-point begin|finish` are gone, and so is the backup hook (`docs/deploy/backup-hook.md`). The tables they filled (`retention_attestations`, `recovery_points`, `recovery_point_assets`) and the journal columns that point at recovery points stay in the database, empty or as history, and nothing reads them. The "Immich backup failed" and "out of date" alerts are closed by the cleanup job and not raised again.

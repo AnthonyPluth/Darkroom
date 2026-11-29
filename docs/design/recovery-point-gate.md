@@ -1,5 +1,7 @@
 # Recovery-point gate for managed cleanup
 
+> **Superseded on 2026-11-29.** The owner decided that a managed Takeout ZIP is released once its import is finished and a fresh Immich read confirms every photo from it, with no 14-day age, no recovery point or backup hook, no restore-rehearsal attestation and no boundary acceptance (the decision, with the owner's words, is the last section of [DECISIONS.md](../DECISIONS.md); the rule as built is in [the runbook](../runbook.md#releasing-managed-takeout-zips)). Of the gate's conditions only G2 (the setting), G5 to G7 (everything is accounted for in Immich), G11 (the file proof) and G12 (the fresh read) remain. G1, G3, G4, G8, G9 and G10, the attestations, the recovery points and the begin/finish hook described below are not built any more; the tables stay in the schema unread. Read the rest of this page as history.
+
 Design for [#545](https://github.com/AnthonyPluth/Darkroom/issues/545) (part of the epic [#530](https://github.com/AnthonyPluth/Darkroom/issues/530)), prepared 2026-11-24. The owner accepted its proposed defaults, including the boundary text digest. Slices A through C implement the owner records, the backup hook, alerts and refusal reporting. Slice D adds verified ZIP and held-copy release with an opt-in that defaults to off. Slice E releases managed review holds (section 9). [Owner decision](https://github.com/AnthonyPluth/Darkroom/issues/545#issuecomment-7131017264) · [Managed storage design](immich-managed-storage.md) · [Backup hook](../deploy/backup-hook.md)
 
 ## 1. Where things stand
