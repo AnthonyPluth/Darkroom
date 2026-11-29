@@ -55,7 +55,7 @@ class TakenNearTests(unittest.TestCase):
                                                 "withExif": True, "size": 100, "orderBy": {"field": "fileCreatedAt", "direction": "asc"}}])
         self.assertTrue(all(call.kwargs["headers"]["x-api-key"] == PERSON_KEY for call in opened.call_args_list))
         self.assertEqual(self.fake.requests()[-1], SEARCH)
-        self.assertEqual(self.fake.requests()[:3], [("GET", "/api/users/me"), ("GET", "/api/api-keys/me")])
+        self.assertEqual(self.fake.requests()[:2], [("GET", "/api/users/me"), ("GET", "/api/api-keys/me")])
         self.assertEqual(([n.asset.id for n in shots.found], shots.crowded), ([asset_id(1)], False))
         with mock.patch.object(tls, "urlopen", wraps=tls.urlopen) as opened:
             self.reader().taken_near(INSTANT + 0.25, 0)
