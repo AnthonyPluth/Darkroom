@@ -13,6 +13,7 @@ from darkroom.domain.ingest import finish_export, metadata, part_free, part_inge
 from darkroom.server import jobs
 from darkroom.storage import paths
 from darkroom.storage.models import Alert, DedupeDecision, Event, Export, GoogleAccount, ImportRun, MediaItem, TakeoutEntry, TakeoutSidecar
+from tests.exiftool_memo import memoized
 from tests.import_world import DAY, NOW
 from tests.privacy import no_leaks
 from tests.test_part_ingest import Crash, PartWorld, recording_writes, short
@@ -465,7 +466,7 @@ class UnreadableSidecarTests(unittest.TestCase):
 
 class CrashTests(unittest.TestCase):
     def ready(self):
-        world = FinishWorld(self)
+        world = memoized(FinishWorld(self))
         export = world.create(small_scenario(world), parts=2)
         world.ingest_all(export, (1, 2))
         return world, export

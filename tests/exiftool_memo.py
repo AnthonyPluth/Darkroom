@@ -3,10 +3,14 @@
 The suites that run an import many times over the same few files (every part order, every crash point) would otherwise start exiftool for the
 same bytes in every run; this makes the first run pay and the rest replay it. The files, the records and the sidecar bytes are the real ones.
 """
+import dataclasses
 import hashlib
 
+from darkroom.domain import index
 from darkroom.providers import exiftool
 from darkroom.storage import paths
+from darkroom.storage.models import Person
+from tests.import_world import INDEXED
 
 
 def digest(path):
@@ -52,3 +56,19 @@ class Memo:
 
 MEMO = Memo()
 
+
+def memoized(world):
+    """Make a test world read tags and write sidecars through the memo: the indexing in its setup, the tools an import is given by default and
+    the tools with a fake Immich client."""
+    world.tools = dataclasses.replace(world.tools, read=MEMO.read, write=MEMO.write)
+
+    def index_all(at=INDEXED):
+        for slug in world.people:
+            index.index_person(world.opened, world.photos, world.opened.get(Person, world.ids[slug]), at, read=MEMO.read)
+        world.opened.commit()
+
+    world.index_all = index_all
+    if hasattr(world, "immich_tools"):
+        with_immich = world.immich_tools
+        world.immich_tools = lambda: dataclasses.replace(with_immich(), read=MEMO.read, write=MEMO.write)
+    return world
