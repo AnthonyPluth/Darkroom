@@ -4,11 +4,11 @@ from unittest import mock
 
 from sqlalchemy import select, update
 
-from darkroom.domain import hold_resolutions, holds, managed_metadata, managed_upload
+from darkroom.domain import backfill, hold_resolutions, holds, managed_metadata, managed_upload
 from darkroom.domain import managed_ingest
 from darkroom.domain.ingest import finish_export, hold_apply, offset_release
 from darkroom.providers import immich
-from darkroom.storage.models import Alert, Event, ManagedBackfillItem, ManagedHoldResolution, ManagedImportReceipt, Person
+from darkroom.storage.models import Alert, Event, Export, ManagedBackfillItem, ManagedHoldResolution, ManagedImportReceipt, Person
 from tests.fixtures import media as fixtures
 from tests.import_world import NOW
 from tests.test_backfill import BackfillWorld
@@ -234,6 +234,51 @@ class ReleaseTests(unittest.TestCase):
                 self.tick(world, later + 100)
                 self.assertEqual(len(world.fake.state.assets), 1)
 
+    def test_every_way_a_released_import_cannot_be_retried_alerts_a_day_after_the_release_and_is_sent_once_repaired(self):
+        down = lambda method, path, slug: 500
+        breakages = {
+            "the copy cannot be read": (lambda world: [path.write_bytes(b"not a zip") for path in world.root.rglob("*.zip")], None),
+            "immich is down": (lambda world: setattr(world.fake.state, "intercept", down), lambda world: setattr(world.fake.state, "intercept", None)),
+            "the key is missing": (lambda world: world.opened.execute(update(Person).where(Person.id == world.ids["jo"]).values(immich_api_key_sealed=None)), None),
+            "the person's immich user changed": (lambda world: world.opened.execute(update(Person).where(Person.id == world.ids["jo"]).values(
+                immich_user_id="22222222-2222-4222-8222-222222222222")), None),
+        }
+        for name, (break_it, repair) in breakages.items():
+            with self.subTest(name):
+                world, _, receipt_id = self.held()
+                saved = {path: path.read_bytes() for path in world.root.rglob("*.zip")}
+                person = world.opened.get(Person, world.ids["jo"])
+                sealed, user = person.immich_api_key_sealed, person.immich_user_id
+                with mock.patch.object(managed_upload, "send", return_value=managed_upload.Report("pending", "retry")):
+                    self.tick(world, NOW + 100)
+                break_it(world)
+                world.opened.commit()
+                key = f"managed:release-pending:{receipt_id}"
+                self.tick(world, NOW + 200)
+                self.assertEqual(world.opened.scalars(select(Alert.id).where(Alert.key == key)).all(), [])
+                self.assertEqual(offset_release.unsent_due(world.opened), [receipt_id])
+                self.tick(world, NOW + 100 + offset_release.WAITING_DAY + 10)
+                self.tick(world, NOW + 100 + offset_release.WAITING_DAY + 20)
+                self.assertEqual(len(world.opened.scalars(select(Alert.id).where(Alert.key == key)).all()), 1)
+                self.assertEqual(self.receipt(world, receipt_id).state, "prepared")
+                for path, data in saved.items():
+                    path.write_bytes(data)
+                world.opened.execute(update(Person).where(Person.id == world.ids["jo"]).values(immich_api_key_sealed=sealed, immich_user_id=user))
+                world.opened.commit()
+                if repair is not None:
+                    repair(world)
+                self.tick(world, NOW + 100 + offset_release.WAITING_DAY + 30)
+                self.assertEqual((self.receipt(world, receipt_id).state, len(world.fake.state.assets)), ("committed", 1))
+
+    def test_a_released_import_whose_export_is_no_longer_imported_is_left_to_the_exports_own_retry(self):
+        world, _, receipt_id = self.held()
+        with mock.patch.object(managed_upload, "send", return_value=managed_upload.Report("pending", "retry")):
+            self.tick(world, NOW + 100)
+        world.opened.execute(update(Export).values(status="failed"))
+        world.opened.commit()
+        self.assertEqual(offset_release.unsent_due(world.opened), [])
+        self.assertEqual(self.receipt(world, receipt_id).state, "prepared")
+
     def test_a_released_import_that_ends_in_a_terminal_hold_is_listed_for_the_owner_and_not_sent_again(self):
         world, _, receipt_id = self.held()
         with mock.patch.object(managed_upload, "send", return_value=managed_upload.Report("pending", "retry")):
@@ -310,3 +355,21 @@ class BackfillReleaseTests(unittest.TestCase):
         world.backfill(at=NOW + 400)
         world.opened.expire_all()
         self.assertEqual((world.opened.scalars(select(ManagedImportReceipt.state)).one(), world.opened.scalars(select(ManagedBackfillItem.outcome)).one()), ("committed", "mapped"))
+
+    def test_a_backfilled_release_with_immich_down_stays_pending_alerts_after_a_day_and_commits_once_repaired(self):
+        world = BackfillWorld(self)
+        world.run_managed(clock_photo, parts=1)
+        with OLD_RULE:
+            world.backfill()
+        world.fake.state.intercept = lambda method, path, slug: 500
+        finish_export.finish_ready(world.opened, world.settings, NOW + 150, world.tools)
+        for at in (NOW + 200, NOW + 40_000, NOW + 80_000):
+            world.backfill(at=at)
+        self.assertEqual(world.opened.scalars(select(Alert.id).where(Alert.key.like("managed:backfill:%:stuck:%"))).all(), [])
+        world.backfill(at=NOW + 150 + backfill.STUCK_SECONDS + 10)
+        world.opened.expire_all()
+        self.assertEqual((len(world.opened.scalars(select(Alert.id).where(Alert.key.like("managed:backfill:%:stuck:%"))).all()), world.report()), (1, {"pending": [NAME]}))
+        world.fake.state.intercept = None
+        world.backfill(at=NOW + 150 + backfill.STUCK_SECONDS + 100)
+        world.opened.expire_all()
+        self.assertEqual(world.opened.scalars(select(ManagedImportReceipt.state)).one(), "committed")

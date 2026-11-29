@@ -123,6 +123,7 @@ def waiting(opened: Session, settings: config.Settings, receipt: ManagedImportRe
 def resume_one(opened: Session, settings: config.Settings, photos: Photos, receipt_id: int, now: float, tools: run.Tools, import_source: hold_apply.ImportSource) -> None:
     found = context_of(opened, receipt_id)
     if found is None:
+        alert_stuck(opened, settings, receipt_id, now, tools)
         return
     receipt, intent, person = found
     with ExitStack() as stack:
@@ -137,6 +138,15 @@ def resume_one(opened: Session, settings: config.Settings, photos: Photos, recei
             waiting(opened, settings, receipt, intent, now, tools)
 
 
+def alert_stuck(opened: Session, settings: config.Settings, receipt_id: int, now: float, tools: run.Tools) -> None:
+    receipt = opened.get(ManagedImportReceipt, receipt_id, populate_existing=True)
+    intent = None if receipt is None else opened.get(ManagedImportIntent, receipt.intent_id, populate_existing=True)
+    if receipt is None or intent is None or receipt.state == "committed":
+        opened.rollback()
+        return
+    waiting(opened, settings, receipt, intent, now, tools)
+
+
 def apply(opened: Session, settings: config.Settings, photos: Photos, now: float, tools: run.Tools, import_source: hold_apply.ImportSource) -> None:
     for receipt_id in held_due(opened):
         try:
@@ -144,12 +154,15 @@ def apply(opened: Session, settings: config.Settings, photos: Photos, now: float
         except (hold_apply.UnreadableSource, *hold_apply.SOURCE_ERRORS):
             opened.rollback()
             monitoring.log("photo copy for a derived offset could not be read", receipt=receipt_id)
+            alert_stuck(opened, settings, receipt_id, now, tools)
         except (immich.ImmichFailed, run.Busy) as error:
             opened.rollback()
             monitoring.log("derived offset not sent to Immich", receipt=receipt_id, error=type(error).__name__)
+            alert_stuck(opened, settings, receipt_id, now, tools)
     for receipt_id in unsent_due(opened):
         try:
             resume_one(opened, settings, photos, receipt_id, now, tools, import_source)
         except (hold_apply.UnreadableSource, *hold_apply.SOURCE_ERRORS, immich.ImmichFailed, run.Busy) as error:
             opened.rollback()
             monitoring.log("derived offset not sent to Immich", receipt=receipt_id, error=type(error).__name__)
+            alert_stuck(opened, settings, receipt_id, now, tools)
