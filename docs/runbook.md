@@ -287,6 +287,23 @@ Both commands are also on each person's "Immich" card on the People page (`GET /
 
 The backfill is independent of `managed-imports` (`docs/design/per-person-switch.md`, section 6): `status` shows the imports state beside it, and neither command changes the other.
 
+## Immich parity report
+
+`python run.py managed-parity --person <slug> [--after r<N>|v<N>|c<N>]` compares, for one person, what Darkroom believes is in Immich with Immich itself (#652, a prerequisite of the cutover, #536). It is read-only: it calls only Immich's read routes with the person's own key (the key check, one read of each asset's record and one download of each original), uploads, trashes, updates and deletes nothing, writes no file, records no event and changes no database row. Run it as often as you like; on a large library it is slow, because it downloads every mapped original again, one at a time and in batches of 100 records, so it never holds a library in memory.
+
+It checks, for every committed receipt (an import's or the backfill's), every other mapped version (phone originals and same-shot decisions) and every Live Photo compound: the asset exists with the recorded ID, belongs to the person's Immich user, is in Immich's own storage (no library), is not trashed or offline, has the recorded checksum, and its original read back now has the recorded SHA-1 and size; a Live Photo's still is linked to its hidden video; the receipt, version and origin agree. Counts and names never count as parity.
+
+The output has the same layout every time:
+
+- `Compared with Immich now`: for each of the three groups, how many are at parity of how many were checked, and how many originals were read back.
+- `Mismatches`: Darkroom believes the asset is in Immich and Immich disagrees. One line per kind with its count, a fixed text and up to 10 numeric positions (`r12` is receipt 12, `v7` version 7, `c3` compound 3: Darkroom's own row numbers, never an Immich ID, file name or path). The kinds are `gone`, `trashed`, `offline`, `external`, `other_owner`, `unavailable`, `unreadable`, `checksum_differs`, `read_back_differs`, `type_differs`, `receipt_differs`, `no_origin`, `link_broken`, `compound_differs` and `not_verified`.
+- `Exceptions`: what is not mapped or is held for a decision, with the backfill's own texts: each `backfill` reason of `managed-backfill status`, same-shot photos waiting for the owner (`same-shot list`) and owner decisions recorded but not applied, imports held for review, items pending enrichment, imports still in progress, held or unfinished Live Photo compounds, and files in `google-only/` or phone originals in `originals/immich/` with no mapping and no reason (`unmapped`). A held item can appear in two lines because the lines count different things (photos, receipts, compounds); the exit status only needs one.
+- The last line is `Parity: complete`, `Parity: not complete` or `Parity: not known (partial run)`.
+
+Exit status: 0 only when the run began at the start, found no mismatch and no exception and every original read back; 1 when it ran and found anything; 2 when it could not run (no such person, no Immich user and key saved, Immich refused the key or could not be reached) or stopped because Immich stopped answering (it prints the position to continue from: run again with `--after`); 3 for a run started with `--after`, which covers only part of the library and is never parity. A script can therefore treat 0 as the only pass.
+
+It is the parity check of the cutover's gates, not a backup: parity shows what Immich holds now, not that it can be restored (`docs/design/immich-managed-storage.md`, section 9, and the recovery points below). The same-shot backfill (#554) adds mapped versions and the same-shot holds the report already reads, so nothing here changes when it lands. A page for this on the People page would be a design change and needs the owner's sign-off first.
+
 ## Recovery points for managed inbox files
 
 Darkroom keeps managed inbox files by default. With `DARKROOM_MANAGED_RELEASE=1`, a Takeout ZIP or held copy can be released once its import is at least 14 days old and the recovery point, local file and fresh Immich checks all pass. Managed review holds stay in the inbox.

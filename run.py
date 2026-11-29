@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from darkroom import config, monitoring, oidc
 from darkroom.providers import exiftool, immich, resend
 from darkroom.dates import local_today, utc_now
-from darkroom.domain import demo, immich_reconcile, index, legacy, managed_backfill_command, managed_switch, managed_switch_command, retention_gate, same_shot_resolution, share_bind, share_check, video_times
+from darkroom.domain import demo, immich_reconcile, index, legacy, managed_backfill_command, managed_parity_command, managed_switch, managed_switch_command, retention_gate, same_shot_resolution, share_bind, share_check, video_times
 from darkroom.domain.managed_switch_command import Result
 from darkroom.domain.ingest import run as ingest_run
 from darkroom.domain.ingest import unpack
@@ -341,6 +341,29 @@ def run_managed_backfill(slug: str | None, action: str | None, skip_gps: bool | 
                              lambda opened, settings, person, now: Result(True, tuple(managed_backfill_command.status_lines(opened, person, now))),
                              lambda opened, settings, person, now: managed_backfill_command.turn_on(opened, settings, person, now, skip_gps=skip_gps),
                              lambda opened, settings, person, now: managed_backfill_command.turn_off(opened, person, now))
+
+
+def run_managed_parity(slug: str | None, after: str | None) -> int:
+    if not slug:
+        print("managed-parity needs --person", file=sys.stderr)
+        return managed_parity_command.NOT_RUN
+    from_environment = config.load()
+    engine = db.make_engine(db.database_url(from_environment))
+    settings = with_stored(from_environment, engine)
+    if settings is None:
+        engine.dispose()
+        return managed_parity_command.NOT_RUN
+    with db.session(engine) as opened:
+        person = opened.query(Person).filter(Person.slug == slug).one_or_none()
+        if person is None:
+            print(f"no person called {slug}", file=sys.stderr)
+            engine.dispose()
+            return managed_parity_command.NOT_RUN
+        done = managed_parity_command.compare(opened, settings, person, after)
+        print("\n".join(done.lines), file=sys.stderr if done.refused else sys.stdout)
+        opened.rollback()
+    engine.dispose()
+    return done.code
 
 
 def run_reconcile_immich(slug: str | None) -> int:
@@ -853,7 +876,7 @@ def serve() -> int:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="run.py")
     parser.add_argument("command", choices=["serve", "check-config", "migrate", "jobs", "index", "import-takeout", "import-legacy", "reconcile-immich", "reread-video-times", "legacy-report", "revoke-sessions", "demo", "seal-secret", "bind-share", "reopen-setup", "retention", "recovery-point", "same-shot",
-                                            "copy-browser-state", "managed-imports", "managed-backfill"])
+                                            "copy-browser-state", "managed-imports", "managed-backfill", "managed-parity"])
     parser.add_argument("name", nargs="?")
     parser.add_argument("--person")
     parser.add_argument("--dir")
@@ -869,6 +892,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--skip-missing-gps", action="store_true")
     parser.add_argument("--keep-missing-gps", action="store_true")
+    parser.add_argument("--after")
     if argv[:1] == ["retention"]:
         return retention(argv[1:])
     if argv[:1] == ["same-shot"]:
@@ -901,6 +925,8 @@ def main(argv: list[str]) -> int:
             print("managed-backfill: use --skip-missing-gps or --keep-missing-gps, not both", file=sys.stderr)
             return 1
         return run_managed_backfill(args.person, args.name, True if args.skip_missing_gps else False if args.keep_missing_gps else None)
+    if args.command == "managed-parity":
+        return run_managed_parity(args.person, args.after)
     if args.command == "reconcile-immich":
         return run_reconcile_immich(args.person)
     if args.command == "reread-video-times":

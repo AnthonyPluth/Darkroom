@@ -1,0 +1,334 @@
+from __future__ import annotations
+
+import re
+from collections import Counter, defaultdict
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from typing import Final
+
+from sqlalchemy import ColumnElement, and_, exists, func, or_, select
+from sqlalchemy.orm import Session
+
+from darkroom.domain import backfill, managed_metadata, managed_upload, same_shot_resolution
+from darkroom.providers import immich
+from darkroom.storage.models import (ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution,
+                                     ManagedImportIntent, ManagedImportReceipt, ManagedSameShotHold, MediaItem, Person, known_contents)
+
+BATCH: Final = 100
+SAMPLE: Final = 10
+ORDER: Final = ("r", "v", "c")
+TOKEN: Final = re.compile(r"([rvc])([0-9]{1,18})")
+VERIFIED: Final = "bytes_verified"
+RECEIPT_COMMITTED: Final = "committed"
+NOT_SENT: Final = "in_progress"
+UNKNOWN_HOLD: Final = "a hold this version of Darkroom does not know"
+MISMATCHES: Final[dict[str, str]] = {
+    "not_verified": "Darkroom recorded the asset but never verified its bytes",
+    "gone": "Immich has no asset with the recorded ID that this person can read",
+    "trashed": "the asset is in Immich's trash",
+    "offline": "the asset is offline in Immich",
+    "external": "the asset is in an external library, not in Immich's own storage",
+    "other_owner": "the asset belongs to another Immich user than the one recorded for this person",
+    "unavailable": "Immich shows the asset as unavailable",
+    "unreadable": "Immich could not be read for this asset",
+    "checksum_differs": "Immich's checksum is not the recorded one",
+    "read_back_differs": "the original read back from Immich is not the recorded bytes",
+    "type_differs": "Immich holds the asset as another type than recorded",
+    "receipt_differs": "the recorded receipt and version do not agree on the asset's bytes",
+    "no_origin": "no origin explains why this asset is in Immich",
+    "link_broken": "the Live Photo's still is not linked to its hidden video",
+    "compound_differs": "the compound's receipts are not exactly its members",
+}
+EXCEPTIONS: Final[dict[str, str]] = {
+    "same_shot": ("held: the same shot as an asset already in Immich with other bytes; nothing is sent until the owner decides "
+                  "(python run.py same-shot list)"),
+    "same_shot_edited": ("held: an edited copy of a shot already in Immich; nothing is sent until the owner decides "
+                         "(python run.py same-shot list)"),
+    "resolution_recorded": "the owner decided a held photo's metadata, but the decision is not applied yet",
+    "pending_enrichment": managed_metadata.REASONS["not_enriched"],
+    "compound_held": "a Live Photo is held and has not been sent as one compound",
+    "compound_open": "a Live Photo is frozen but not committed yet",
+    NOT_SENT: "not committed yet: the import is still running or waiting for Immich",
+    "unmapped_google_only": "a file in google-only/ has no mapping to Immich and no recorded reason",
+    "unmapped_phone": "a phone original in originals/immich/ has no mapping to Immich and no recorded reason",
+}
+STATE_MISMATCH: Final[dict[str, str]] = {"observed": "not_verified", "missing": "gone", "trashed": "trashed", "offline": "offline", "external": "external"}
+KIND_OF_READ: Final[dict[str, str]] = {"other_owner": "other_owner", "external": "external", "trashed": "trashed", "offline": "offline"}
+Reading = immich.Asset | str
+
+
+@dataclass(frozen=True)
+class Cursor:
+    group: str
+    last: int
+
+    @classmethod
+    def parse(cls, text: str) -> Cursor | None:
+        found = TOKEN.fullmatch(text)
+        return cls(found.group(1), int(found.group(2))) if found else None
+
+    def token(self) -> str:
+        return f"{self.group}{self.last}"
+
+    def passed(self, group: str) -> int | None:
+        if ORDER.index(group) < ORDER.index(self.group):
+            return None
+        return self.last if group == self.group else 0
+
+
+@dataclass
+class Report:
+    checked: Counter[str] = field(default_factory=Counter)
+    verified: Counter[str] = field(default_factory=Counter)
+    mismatches: Counter[str] = field(default_factory=Counter)
+    samples: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))
+    read_back: bool = True
+    read_back_done: int = 0
+    stopped: Cursor | None = None
+
+    def mismatch(self, code: str, token: str) -> None:
+        self.mismatches[code] += 1
+        if len(self.samples[code]) < SAMPLE:
+            self.samples[code].append(token)
+
+
+@dataclass(frozen=True)
+class Claim:
+    token: str
+    asset_id: str
+    owner_id: str
+    sha1: str
+    size: int
+    version: ManagedAssetVersion | None
+    origins: int | None
+    receipt_ok: bool = True
+
+
+@dataclass(frozen=True)
+class Listed:
+    group: str
+    code: str
+    count: int
+    text: str
+
+
+def classify(reader: immich.ManagedReader, asset_id: str) -> Reading:
+    try:
+        return immich.asset_of(reader.custody(asset_id))
+    except immich.NotCustody as refusal:
+        return KIND_OF_READ.get(refusal.kind, "unavailable")
+    except immich.NotVisible:
+        return "gone"
+    except immich.ImmichFailed as failure:
+        return "gone" if failure.status == 404 else "unreadable"
+
+
+def read_all(reader: immich.ManagedReader, asset_ids: Sequence[str]) -> dict[str, Reading]:
+    wanted = sorted(set(asset_ids))
+    found: dict[str, Reading] = {}
+    reads = reader.custody_all(wanted)
+    for asset_id, raw in reads.found.items():
+        try:
+            found[asset_id] = immich.asset_of(raw)
+        except immich.ImmichFailed:
+            found[asset_id] = "unreadable"
+    for asset_id in wanted:
+        if asset_id not in found:
+            found[asset_id] = classify(reader, asset_id)
+    return found
+
+
+def link_fault(reader: immich.ManagedReader, still: immich.Asset, video_id: str) -> bool:
+    if still.live_video_id != video_id:
+        return True
+    video = classify(reader, video_id)
+    return not isinstance(video, immich.Asset) or video.kind != "VIDEO" or video.visibility != "hidden"
+
+
+def judge(reader: immich.ManagedReader, claim: Claim, reading: Reading, owner_id: str, read_back: bool) -> tuple[list[str], bool]:
+    codes: list[str] = []
+    if claim.owner_id != owner_id:
+        return ["other_owner"], False
+    version = claim.version
+    if version is not None and version.state != VERIFIED:
+        return [STATE_MISMATCH.get(version.state, "not_verified"), *(["no_origin"] if claim.origins == 0 else [])], False
+    if claim.origins == 0:
+        codes.append("no_origin")
+    if not claim.receipt_ok:
+        codes.append("receipt_differs")
+    if not isinstance(reading, immich.Asset):
+        return [*codes, reading], False
+    if reading.sha1 != claim.sha1:
+        return [*codes, "checksum_differs"], False
+    if version is not None and (version.sha1 != claim.sha1 or (version.bytes is not None and version.bytes != claim.size) or version.kind != reading.kind):
+        codes.append("type_differs" if version.kind != reading.kind else "receipt_differs")
+    if claim.origins is not None and version is not None and version.linked_video_asset_id is not None and link_fault(reader, reading, version.linked_video_asset_id):
+        codes.append("link_broken")
+    done = False
+    if read_back and not codes:
+        try:
+            reader.verify_original(claim.asset_id, claim.sha1, claim.size)
+            done = True
+        except immich.NotCustody:
+            codes.append("checksum_differs")
+        except immich.ChecksumMismatch:
+            codes.append("read_back_differs")
+        except immich.ImmichFailed:
+            codes.append("unreadable")
+    return codes, done
+
+
+def settle(report: Report, reader: immich.ManagedReader, claims: Sequence[Claim], readings: dict[str, Reading], owner_id: str, group: str) -> None:
+    for claim in claims:
+        report.checked[group] += 1
+        codes, done = judge(reader, claim, readings[claim.asset_id], owner_id, report.read_back)
+        report.read_back_done += done
+        if not codes:
+            report.verified[group] += 1
+        for code in codes:
+            report.mismatch(code, claim.token)
+
+
+def stalled(claims: Sequence[Claim], readings: dict[str, Reading], owner_id: str) -> bool:
+    asked = [claim for claim in claims if claim.owner_id == owner_id]
+    return bool(asked) and all(readings[claim.asset_id] == "unreadable" for claim in asked)
+
+
+def check_receipts(opened: Session, person: Person, reader: immich.ManagedReader, report: Report, after: int) -> bool:
+    owner_id = str(person.immich_user_id)
+    last = after
+    while True:
+        rows = opened.execute(
+            select(ManagedImportReceipt.id, ManagedImportReceipt.asset_id, ManagedImportIntent.owner_id.label("owner_id"), ManagedImportReceipt.source_sha1, ManagedImportReceipt.expected_bytes,
+                   ManagedImportReceipt.verified_sha1, ManagedImportReceipt.verified_bytes)
+            .join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
+            .where(ManagedImportIntent.person_id == person.id, ManagedImportReceipt.state == RECEIPT_COMMITTED, ManagedImportReceipt.id > last)
+            .order_by(ManagedImportReceipt.id).limit(BATCH)).all()
+        if not rows:
+            return True
+        versions = {(row.asset_id, row.sha1): row for row in opened.scalars(
+            select(ManagedAssetVersion).where(ManagedAssetVersion.person_id == person.id, ManagedAssetVersion.asset_id.in_([str(row.asset_id) for row in rows])))}
+        claims = [Claim(f"r{row.id}", str(row.asset_id), row.owner_id, row.source_sha1, row.expected_bytes, versions.get((row.asset_id, row.source_sha1)), None,
+                        (row.verified_sha1, row.verified_bytes) == (row.source_sha1, row.expected_bytes)) for row in rows]
+        readings = read_all(reader, [claim.asset_id for claim in claims if claim.owner_id == owner_id])
+        readings |= {claim.asset_id: "gone" for claim in claims if claim.asset_id not in readings}
+        if stalled(claims, readings, owner_id):
+            report.stopped = Cursor("r", last)
+            return False
+        settle(report, reader, claims, readings, owner_id, "r")
+        last = rows[-1].id
+
+
+def check_versions(opened: Session, person: Person, reader: immich.ManagedReader, report: Report, after: int) -> bool:
+    owner_id = str(person.immich_user_id)
+    last = after
+    by_receipt = exists(select(ManagedAssetOrigin.id).where(ManagedAssetOrigin.version_id == ManagedAssetVersion.id, ManagedAssetOrigin.receipt_id.is_not(None)))
+    while True:
+        rows = opened.scalars(select(ManagedAssetVersion).where(ManagedAssetVersion.person_id == person.id, ManagedAssetVersion.state != "superseded",
+                                                                ~by_receipt, ManagedAssetVersion.id > last).order_by(ManagedAssetVersion.id).limit(BATCH)).all()
+        if not rows:
+            return True
+        origins = dict(opened.execute(select(ManagedAssetOrigin.version_id, func.count(ManagedAssetOrigin.id))
+                                      .where(ManagedAssetOrigin.version_id.in_([row.id for row in rows])).group_by(ManagedAssetOrigin.version_id)).all())
+        claims = [Claim(f"v{row.id}", row.asset_id, row.owner_id, row.sha1, row.bytes or 0, row, origins.get(row.id, 0)) for row in rows]
+        readings = read_all(reader, [claim.asset_id for claim in claims if claim.owner_id == owner_id and claim.version is not None and claim.version.state == VERIFIED])
+        for claim in claims:
+            readings.setdefault(claim.asset_id, "gone")
+        if stalled([claim for claim in claims if claim.version is not None and claim.version.state == VERIFIED], readings, owner_id):
+            report.stopped = Cursor("v", last)
+            return False
+        settle(report, reader, claims, readings, owner_id, "v")
+        last = rows[-1].id
+
+
+def check_compounds(opened: Session, person: Person, reader: immich.ManagedReader, report: Report, after: int) -> bool:
+    last = after
+    while True:
+        rows = opened.execute(select(ManagedCompound.id, ManagedCompound.intent_id, ManagedCompound.compound_key, ManagedCompound.hold, ManagedCompound.committed_at)
+                              .join(ManagedImportIntent, ManagedImportIntent.id == ManagedCompound.intent_id)
+                              .where(ManagedImportIntent.person_id == person.id, ManagedCompound.id > last).order_by(ManagedCompound.id).limit(BATCH)).all()
+        if not rows:
+            return True
+        for compound_id, intent_id, compound_key, hold, committed_at in rows:
+            if hold is None and committed_at is not None:
+                report.checked["c"] += 1
+                code = compound_fault(opened, reader, compound_id, intent_id, compound_key)
+                if code is None:
+                    report.verified["c"] += 1
+                else:
+                    report.mismatch(code, f"c{compound_id}")
+        last = rows[-1][0]
+
+
+def compound_fault(opened: Session, reader: immich.ManagedReader, compound_id: int, intent_id: int, compound_key: str) -> str | None:
+    members = opened.scalars(select(ManagedCompoundMember).where(ManagedCompoundMember.compound_id == compound_id)).all()
+    receipts = opened.scalars(select(ManagedImportReceipt).where(ManagedImportReceipt.intent_id == intent_id, ManagedImportReceipt.compound_key == compound_key)).all()
+    roles = {member.role: member for member in members}
+    by_key = {(receipt.resource_key, receipt.source_sha1): receipt for receipt in receipts}
+    if (set(roles) != {"live_still", "live_video"} or len(receipts) != len(members)
+            or any((member.resource_key, member.source_sha1) not in by_key for member in members)
+            or any(by_key[(member.resource_key, member.source_sha1)].expected_bytes != member.expected_bytes
+                   or by_key[(member.resource_key, member.source_sha1)].state != RECEIPT_COMMITTED for member in members)):
+        return "compound_differs"
+    still = by_key[(roles["live_still"].resource_key, roles["live_still"].source_sha1)]
+    video = by_key[(roles["live_video"].resource_key, roles["live_video"].source_sha1)]
+    if still.asset_id is None or video.asset_id is None or still.asset_id == video.asset_id:
+        return "compound_differs"
+    seen = classify(reader, still.asset_id)
+    if not isinstance(seen, immich.Asset) or seen.kind != "IMAGE" or link_fault(reader, seen, video.asset_id):
+        return "link_broken"
+    return None
+
+
+def run(opened: Session, person: Person, reader: immich.ManagedReader, start: Cursor | None = None, read_back: bool = True) -> Report:
+    report = Report(read_back=read_back)
+    steps: dict[str, Callable[[Session, Person, immich.ManagedReader, Report, int], bool]] = {"r": check_receipts, "v": check_versions, "c": check_compounds}
+    for group in ORDER:
+        after = 0 if start is None else start.passed(group)
+        if after is not None and not steps[group](opened, person, reader, report, after):
+            break
+    return report
+
+
+def phone_originals(person: Person) -> ColumnElement[bool]:
+    return and_(MediaItem.source == "phone", MediaItem.path.startswith(f"{person.slug}/originals/{backfill.IMMICH_FOLDER}/"))
+
+
+def listed(opened: Session, person: Person) -> tuple[Listed, ...]:
+    rows: list[Listed] = []
+    items = opened.execute(select(ManagedBackfillItem.reason, func.count(ManagedBackfillItem.id)).where(ManagedBackfillItem.person_id == person.id,
+                                                                                                      ManagedBackfillItem.reason.is_not(None))
+                           .group_by(ManagedBackfillItem.reason).order_by(ManagedBackfillItem.reason)).all()
+    rows += [Listed("backfill", str(reason), found, backfill.REASONS.get(str(reason), UNKNOWN_HOLD)) for reason, found in items]
+    pending = opened.execute(select(ManagedSameShotHold).where(ManagedSameShotHold.person_id == person.id, ManagedSameShotHold.status == "pending")).scalars()
+    held = Counter("same_shot_edited" if same_shot_resolution.stored_of(hold).get("edited") is True else "same_shot" for hold in pending)
+    rows += [Listed("same-shot", code, held[code], EXCEPTIONS[code]) for code in ("same_shot", "same_shot_edited") if held[code]]
+    recorded = opened.scalar(select(func.count(ManagedHoldResolution.id)).join(ManagedImportReceipt, ManagedImportReceipt.id == ManagedHoldResolution.receipt_id)
+                             .join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
+                             .where(ManagedImportIntent.person_id == person.id, ManagedHoldResolution.state == "recorded")) or 0
+    if recorded:
+        rows.append(Listed("holds", "resolution_recorded", recorded, EXCEPTIONS["resolution_recorded"]))
+    open_receipts = opened.execute(select(ManagedImportReceipt.metadata_hold, func.count(ManagedImportReceipt.id)).join(ManagedImportIntent,
+                                                                                                                   ManagedImportIntent.id == ManagedImportReceipt.intent_id)
+                                   .where(ManagedImportIntent.person_id == person.id, ManagedImportIntent.kind == "import", ManagedImportReceipt.state != RECEIPT_COMMITTED,
+                                          or_(ManagedImportReceipt.metadata_hold.is_(None), ManagedImportReceipt.metadata_hold != managed_upload.SAME_SHOT_HOLD))
+                                   .group_by(ManagedImportReceipt.metadata_hold).order_by(ManagedImportReceipt.metadata_hold)).all()
+    for hold, found in open_receipts:
+        if hold is None:
+            rows.append(Listed("in progress", NOT_SENT, found, EXCEPTIONS[NOT_SENT]))
+        elif hold == "not_enriched":
+            rows.append(Listed("pending enrichment", "pending_enrichment", found, EXCEPTIONS["pending_enrichment"]))
+        else:
+            rows.append(Listed("held", str(hold), found, backfill.REASONS.get(str(hold)) or managed_metadata.REASONS.get(str(hold), UNKNOWN_HOLD)))
+    compounds = opened.execute(select(ManagedCompound.hold, func.count(ManagedCompound.id)).join(ManagedImportIntent, ManagedImportIntent.id == ManagedCompound.intent_id)
+                               .where(ManagedImportIntent.person_id == person.id, ManagedCompound.committed_at.is_(None)).group_by(ManagedCompound.hold)
+                               .order_by(ManagedCompound.hold)).all()
+    for hold, found in compounds:
+        why = EXCEPTIONS["compound_open"] if hold is None else f"{EXCEPTIONS['compound_held']}: {backfill.REASONS.get(str(hold), UNKNOWN_HOLD)}"
+        rows.append(Listed("compounds", "compound_open" if hold is None else f"compound_held:{hold}", found, why))
+    unmapped = ~exists(select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == MediaItem.id))
+    for code, where in (("unmapped_google_only", backfill.google_only(person)), ("unmapped_phone", phone_originals(person))):
+        found = opened.scalar(select(func.count(MediaItem.id)).where(MediaItem.person_id == person.id, known_contents(), where, unmapped)) or 0
+        if found:
+            rows.append(Listed("unmapped", code, found, EXCEPTIONS[code]))
+    return tuple(rows)

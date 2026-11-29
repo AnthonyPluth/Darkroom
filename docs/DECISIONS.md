@@ -235,3 +235,19 @@ The owner accepted the proposed defaults of `docs/design/recovery-point-gate.md`
 | Result | The decisions, files, items, run row and summary equal an uninterrupted finish's, checked by crashing after each kind of commit and resuming (`tests/test_finish_resume.py`, `tests/test_finish_export.py`'s `CrashTests`) | #647 |
 | Schema | Migration 0069 adds two nullable integer columns, no boolean | #647 |
 | Not taken | Crash-mid-item hardening, resuming part ingest or unpack differently, a durable state for the rescan | #647 |
+
+## A read-only parity and exception report for the cutover (#652, 2026-11-29)
+
+**Owner request.** The remaining Immich-managed work is to be built; the cutover (#536) needs per-owner parity by ID, checksum, read-back bytes and compound links, with the exceptions listed. This slice is the report; the cutover itself stays #536.
+
+| Item | Decision | Source |
+| --- | --- | --- |
+| Command | `python run.py managed-parity --person <slug> [--after r<N>\|v<N>\|c<N>]`, CLI only (`darkroom/domain/managed_parity.py`, `managed_parity_command.py`). An API route or a People-page view is a follow-up that needs the owner's design sign-off | #652 |
+| Read-only | Only the managed reader's read routes (key check, one asset record, the original download); no upload, trash, update or delete, no file written, no event and no database write. Checked by `tests/test_managed_parity.py` (the fake Immich sees only `GET`, every table and the tree are equal before and after, and an AST check of the modules) | #652 |
+| What is compared | For each committed receipt, each other mapped version and each Live Photo compound: owner, managed custody, not trashed or offline, checksum, a fresh read-back of the original (SHA-1 and size), the still's link to its hidden video, and that the receipt, version and origin agree. The unit of the three groups differs, so a held item can be listed in two lines | #652 |
+| Always reads back | The report always downloads each mapped original again, since #536's definition of parity includes read-back bytes and counts alone are not parity; there is no quick mode that could exit 0 | #652 |
+| Exit status | 0 only for a run from the start with no mismatch, no exception and every original read back; 1 for anything found; 2 when it could not run or Immich stopped answering; 3 for a run with `--after`, which covers part only | #652 |
+| Exceptions | The backfill's reasons with its own texts, pending same-shot holds, recorded and unapplied owner decisions, held and unfinished imports, items pending enrichment, held Live Photo compounds, and files in `google-only/` or phone originals with no mapping and no reason | #652 |
+| Output | Counts, fixed texts and Darkroom's own row numbers (`r12`); never a key, URL, Immich ID, file name or path | #652 |
+| Same-shot backfill (#554) | In progress; the report reads the same tables, so mapped same-shot items are covered and held ones listed once it lands, with no change here | #652 |
+| Not a backup | Parity shows what Immich holds now, not that it can be restored (design section 9) | #652 |
