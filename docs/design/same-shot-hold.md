@@ -1,6 +1,6 @@
 # Hold a different-byte same shot for the owner
 
-Design for [#546](https://github.com/AnthonyPluth/Darkroom/issues/546), prepared 2026-11-24, part of the epic [#530](https://github.com/AnthonyPluth/Darkroom/issues/530). It also unblocks [#554](https://github.com/AnthonyPluth/Darkroom/issues/554) (backfill step 7c). **Draft: needs design review. The approach is the owner's decision of 2026-11-24 ([recorded on #546](https://github.com/AnthonyPluth/Darkroom/issues/546#issuecomment-7121463395)). The items in section 9 are still open.**
+Design for [#546](https://github.com/AnthonyPluth/Darkroom/issues/546), prepared 2026-11-24, part of the epic [#530](https://github.com/AnthonyPluth/Darkroom/issues/530). It also unblocks [#554](https://github.com/AnthonyPluth/Darkroom/issues/554) (backfill step 7c). **Draft: needs design review. The approach is the owner's decision of 2026-11-24 ([recorded on #546](https://github.com/AnthonyPluth/Darkroom/issues/546#issuecomment-7121463395)). The owner answered the items in section 9 on 2026-11-27 ([recorded on #546](https://github.com/AnthonyPluth/Darkroom/issues/546#issuecomment-7224481556)); the answers are in `docs/DECISIONS.md` and below.**
 
 The owner's decision: a Takeout photo that is a different-byte same shot of an asset already in the person's Immich library goes into a `same_shot` hold that the owner resolves. Until the owner resolves it, nothing is uploaded and nothing is deleted. The design does not use a catalogue refresh into `managed_asset_versions`, and it does not upload both.
 
@@ -176,9 +176,13 @@ Slices 1 and 2 can merge before #266's new row passes, because nothing outside t
 
 ## 9. Open questions for the owner
 
-1. **Tolerance.** Is 1 second right, or should the window be the review window of 2 seconds (more holds, fewer missed pairs)?
-2. **Trashed and external candidates.** A trashed, offline or external-library asset of the same owner also causes a hold in this design. Should a trashed one instead be ignored, so that the Takeout copy is uploaded?
-3. **Interim command.** Is a `run.py same-shot` command acceptable as the way to resolve holds until a review screen is designed and signed off, or should no hold be resolvable before the screen exists?
-4. **Bulk tier 2 action for #554.** Should the backfill offer the owner-run `--tier2 --action represented` bulk resolution in section 7, step 4, or should every pair be resolved one by one?
-5. **Google proof.** **Already in Immich** is an owner action, so by the approved design it never proves Google backup for Pixel pruning. Is that intended for these pairs, or does the owner want a separate decision on it?
-6. **The review screen.** Should the Immich side be a link to Immich (no new grant), or should Darkroom show a thumbnail, which needs `asset.view` added to the approved grants?
+The owner answered all six on 2026-11-27. The answers are on #546 in a comment posted under the owner's account that says it was "recorded by the agent", so they are the agent's summary of what the owner said, and the owner's own words are not in the issue. The whole comment: "Owner answers (recorded by the agent, 2026-11-27): SSH-1 1 second window. SSH-2 hold trashed/offline/external candidates. SSH-3 `run.py same-shot list/resolve` is the interim CLI. SSH-4 bulk `--tier2 --action represented` for #554, owner-run only. SSH-5 \"Already in Immich\" is not proof of Google backup. SSH-6 the review screen shows a thumbnail, which needs `asset.view` added to the approved grants (design must say so)." See [docs/DECISIONS.md](../DECISIONS.md#same-shot-holds-546-2026-11-24-and-2026-11-27).
+
+1. **Tolerance.** Answered (SSH-1): 1 second. The design's own value stands.
+2. **Trashed and external candidates.** Answered (SSH-2): hold trashed, offline and external candidates, as designed.
+3. **Interim command.** Answered (SSH-3): `run.py same-shot list` and `resolve` are the interim way to resolve holds. Built.
+4. **Bulk tier 2 action for #554.** Answered (SSH-4): `same-shot resolve --tier2 --action represented`, run by the owner only, as section 7 step 4 describes. Not built yet; it is part of #554.
+5. **Google proof.** Answered (SSH-5): **Already in Immich** is not proof of Google backup, as designed.
+6. **The review screen.** Answered (SSH-6): the screen shows a thumbnail, so `asset.view` has to be added to the approved grants. The grant is not in `immich.MANAGED_READ_PERMISSIONS` today, so adding it is a change to the approved key grants and needs its own design and the owner's sign-off, with the screen's own signed-off design (promise 6). The answer does not say who creates the key with the extra grant or whether it applies to every person's key; those are not decided.
+
+Still open: the review screen's design and the `asset.view` grant's details above; everything else is answered.

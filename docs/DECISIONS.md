@@ -143,9 +143,23 @@ Everything the design says about Syncthing's REST API, Chromium in the merged im
 | The Pixel job's reader | `ManagedReader` access `read_or_import` (`jobs.pixel_readers`): the person's own key: for a non-admin user exactly the approved read grants or exactly the approved import grants, every other set refused; an administrator's own key is accepted with any grants since #620 (below). The configured `IMMICH_ADMIN_KEY` is still refused as a person's key. It issues read requests only; `upload` and `bulk_check` still require access `import` | #535, [#555](https://github.com/AnthonyPluth/Darkroom/pull/555#issuecomment-7115935945) |
 | Options not taken | A separate read-only key per person; not converting Pixel copies until such a key exists | #535 |
 
-## The recovery-point gate's defaults (#545, 2026-11-24)
+## The recovery-point gate's defaults (#545, 2026-11-24 and 2026-11-27)
 
-The owner accepted the proposed defaults of `docs/design/recovery-point-gate.md`: one acceptance of the remote-deletion boundary for the whole installation, and the accepted boundary stores a SHA-256 of the text shown, which the gate's check counts only when it matches the current text. Recorded on #545 (https://github.com/AnthonyPluth/Darkroom/issues/545#issuecomment-7131017264). The backup tool and the thresholds are still the owner's to answer; until then the design's own constants and the begin/finish command contract apply.
+**First answer (2026-11-24).** The owner accepted the proposed defaults of `docs/design/recovery-point-gate.md`: one acceptance of the remote-deletion boundary for the whole installation, and the accepted boundary stores a SHA-256 of the text shown, which the gate's check counts only when it matches the current text. Recorded on #545 (https://github.com/AnthonyPluth/Darkroom/issues/545#issuecomment-7131017264), which also says: "The owner's backup tool and the thresholds are still unanswered; the design's own constants and the begin/finish command contract apply until they are."
+
+**Second answer (2026-11-27).** Recorded on #545 ([comment 7224482454](https://github.com/AnthonyPluth/Darkroom/issues/545#issuecomment-7224482454)). The comment is posted under the owner's account and says it was "recorded by the agent": it is the agent's summary of answers given in session, and the owner's own words are not in the issue. The whole text: "Owner answers (recorded by the agent, 2026-11-27): RPG-1 begin/finish hook. RPG-2 24 h / 3 days, ordinary alerts. RPG-3 rehearsal never goes stale until withdrawn. RPG-4 release only after 14 days. RPG-5 zip stays pinned until enrichment. RPG-6 zip waits for the backfill (G6). RPG-7 CLI only. RPG-9 30 s lock wait." RPG-n is question n of the design's section 10. RPG-8 is not in the comment; the 2026-11-24 answer above settles it.
+
+| Question (design section 10) | Answer | What the code does |
+| --- | --- | --- |
+| 1. The backup integration | "begin/finish hook": the `run.py recovery-point begin` and `finish` contract. The comment does not name the backup tool, and no other answer in #545 does, so which tool calls the hook is still the owner's | `run.py recovery-point begin` and `finish` (slice B) |
+| 2. Health thresholds | "24 h / 3 days, ordinary alerts": a backup open longer than 24 hours counts as failed, units waiting on coverage for 3 days raise the stale alert, and both go through the ordinary alert channel (not pushed separately) | `retention_gate.OPEN_LIMIT` is 24 hours and `STALE_AFTER` is 3 days; alerts `retention:backup_failed` and `retention:backup_stale` |
+| 3. When a rehearsal goes stale | "rehearsal never goes stale until withdrawn": no upgrade, database change or age ends it | No age or version check: the record stores the versions, and `run.py retention withdraw rehearsal` ends it |
+| 4. Release before 14 days | "release only after 14 days": a managed export's zips and held copies are not freed before the 14-day window, unlike own-folder imports (#424, decision 1 above) | `retention_gate.WINDOW` is 14 days |
+| 5. Photos whose Google metadata is not in Immich | "zip stays pinned until enrichment": no explicit discard | G7 keeps the zip; existing-asset enrichment returned on 2026-11-24 (below) |
+| 6. Keepers not yet in Immich's managed library | "zip waits for the backfill (G6)": not the old-folder rules | G6, refusal `keeper_not_managed` |
+| 7. Where the owner records | "CLI only": no page in the app | `run.py retention` commands only |
+| 8. One acceptance or one per person | One acceptance for the installation (2026-11-24 answer above) | `retention accept-boundary` |
+| 9. How long the write lock may wait | "30 s lock wait" | `retention_gate.READ_DEADLINE` is 30 seconds |
 
 ## Existing-asset enrichment returns (#548 reversed, #574, 2026-11-24)
 
@@ -254,3 +268,43 @@ The owner accepted the proposed defaults of `docs/design/recovery-point-gate.md`
 | The recovery-point gate | Unchanged. This slice releases no zip and clears no `not_enriched` hold, so a gap still pins its zip (RPG-5, `tests/test_managed_retention.py`). When the apply path lands, a zip is released only by the design's section 12 rule: the field verified, a recovery point opened after it that saw the value, and G12's fresh read | design section 12, #653 |
 | Not verified | Everything ran against the fake Immich. No row of section 16 has run on a real server: what Immich lists for an `all` key (E1), that `exifInfo.description` is null or an empty string for an unfilled asset (E2), that the write is stored as sent (E2) and the sidecar Immich writes afterwards (E8) are all unobserved, and nothing is to be used before E1, E2, E6, E9, E10, E11, E13 and E14 pass (the waiver above allows building, not using) | design section 16, #653 |
 
+
+## Live Photo compounds from Takeout (#547, 2026-11-27)
+
+**Owner answers.** Recorded on #547 ([comment 7224480533](https://github.com/AnthonyPluth/Darkroom/issues/547#issuecomment-7224480533)), posted under the owner's account and saying it was "recorded by the agent": the owner's own words are not in the issue. The whole text: "Owner answers (recorded by the agent, 2026-11-27): LPC-1 lone half stays held (`live_partial`). LPC-2 ambiguous pairing stays held (`live_ambiguous`). LPC-3 upload the video without a `visibility` field. LPC-4 existing unlinked/linked-elsewhere asset: hold as `compound_conflict`. LPC-5 unknown video offset: hold the whole compound." LPC-n is question n of `docs/design/live-photo-compounds.md` section 11, and each answer is that question's interim behaviour, so the code that already shipped is what the owner chose.
+
+| Item | Decision | Source |
+| --- | --- | --- |
+| LPC-1, a lone half | Stays held in the inbox as `live_partial` | #547, 7224480533 |
+| LPC-2, an ambiguous pairing | Stays held as `live_ambiguous` | #547, 7224480533 |
+| LPC-3, the video between the halves | Uploaded without a `visibility` field (what the live spike did); a failed pair can leave a visible short video, and Darkroom never hides or removes an asset | #547, 7224480533 |
+| LPC-4, linking to something already in Immich | A video already there as a visible standalone video, or a still already there unlinked or linked elsewhere, is held as `compound_conflict`; Darkroom does not change an asset it did not create | #547, 7224480533 |
+| LPC-5, the video's offset is unknown | The whole Live Photo is held, as for any resource with an unknown offset | #547, 7224480533 |
+
+## Same-shot holds (#546, 2026-11-24 and 2026-11-27)
+
+**Approach (2026-11-24).** Recorded on #546 ([comment 7121463395](https://github.com/AnthonyPluth/Darkroom/issues/546#issuecomment-7121463395)): "**Owner decision (2026-11-24): same-instant hold, not a catalogue refresh.** A Takeout photo that is a different-byte same shot of an asset already in the person's Immich library goes into a `same_shot` hold that the owner resolves. Until the owner resolves it, nothing is uploaded and nothing is deleted. The design does not use a catalogue refresh into `managed_asset_versions`, and it does not upload both." The comment adds that no resolution deletes, trashes or replaces an Immich asset, and that #554 uses the same hold.
+
+**Answers (2026-11-27).** Recorded on #546 ([comment 7224481556](https://github.com/AnthonyPluth/Darkroom/issues/546#issuecomment-7224481556)), posted under the owner's account and saying it was "recorded by the agent": the owner's own words are not in the issue. The whole text: "Owner answers (recorded by the agent, 2026-11-27): SSH-1 1 second window. SSH-2 hold trashed/offline/external candidates. SSH-3 `run.py same-shot list/resolve` is the interim CLI. SSH-4 bulk `--tier2 --action represented` for #554, owner-run only. SSH-5 \"Already in Immich\" is not proof of Google backup. SSH-6 the review screen shows a thumbnail, which needs `asset.view` added to the approved grants (design must say so)." SSH-n is question n of `docs/design/same-shot-hold.md` section 9.
+
+| Item | Decision | What the code does |
+| --- | --- | --- |
+| SSH-1, tolerance | A 1 second window | `same_shot.TOLERANCE_SECONDS` is 1.0 |
+| SSH-2, trashed, offline and external candidates | They hold too | `same_shot` classes a candidate as managed, external, offline or trashed |
+| SSH-3, the interim command | `run.py same-shot list` and `resolve` until a review screen is signed off | Built (`run.py same_shot`, `same_shot_resolution`) |
+| SSH-4, bulk action for #554 | `same-shot resolve --tier2 --action represented`, run by the owner only, never automatically | Not built: it belongs to #554, and `same_shot_resolution` has no `--tier2` option yet |
+| SSH-5, Google proof | **Already in Immich** is an owner action and never proves Google backup, so it never lets a Pixel copy be pruned | Designed that way in `same-shot-hold.md` section 5 |
+| SSH-6, the review screen's Immich side | A thumbnail, which needs `asset.view` added to the approved grants. This is the owner's choice of the design's second option; the grant is not added yet and the screen is not designed or built, so it still needs a signed-off design (promise 6) | `MANAGED_READ_PERMISSIONS` has no `asset.view` |
+
+## Re-uploading large Google Photos videos (#591, 2026-11-27)
+
+**Owner answers.** Recorded on #591 ([comment 7224483238](https://github.com/AnthonyPluth/Darkroom/issues/591#issuecomment-7224483238)), posted under the owner's account and saying it was "recorded by the agent": the owner's own words are not in the issue. The whole text: "Owner answers (recorded by the agent, 2026-11-27): Q1 start at 1 GiB per person, one video per approval. Q2 skip every video with album or sharing references. Q4 wait for Trash expiry only, no early permanent removal. Q5 review list and status as a section of the Review page (boards still need sign-off). Q3 is the live experiment V2-V5 on #266." Q-n is question n of `docs/design/google-photos-video-reupload.md`, "Open questions". Nothing is built; the design is a draft and no code follows until the owner approves it.
+
+| Item | Decision | Source |
+| --- | --- | --- |
+| Q1, where to start | A 1 GiB minimum per person and one video per approval. The comment does not say which person, Google account or Pixel the pilot uses, which the question also asked | #591, 7224483238 |
+| Q2, album and sharing references | Skip every video that has album or sharing references, in the first release | #591, 7224483238 |
+| Q3, the order that works | Not decided: it is the live experiment V2 to V5 on #266. If only permanent removal first works, the design returns to #591 | #591, 7224483238 |
+| Q4, after a verified replacement | Wait for Trash expiry only, with no early permanent removal. The comment does not answer the restore-reminder lead time or what happens to retained staging when replacement proof stays inconclusive | #591, 7224483238 |
+| Q5, where the owner sees it | The review list and status are a section of the Review page. The boards still need the owner's sign-off (promise 6), and the comment does not answer the wording or the access check on an installation that permits sessions without sign-in | #591, 7224483238 |
+| Trash length | Google documents 30 days in Trash, and the design uses 30 days. #591's body says 60 days, which is wrong; the issue text is not edited here | #591 |
