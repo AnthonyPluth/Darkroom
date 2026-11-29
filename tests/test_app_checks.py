@@ -22,7 +22,7 @@ class Checks(unittest.TestCase):
             self.assertEqual(check(context()), [], check.__name__)
 
     def test_the_checks_are_registered(self):
-        self.assertEqual([c.__name__ for c in ac.CHECKS], ["semgrep_targets", "conflict_markers"])
+        self.assertEqual([c.__name__ for c in ac.CHECKS], ["semgrep_targets", "conflict_markers", "unsourced_decisions"])
 
 
 class ConflictMarkers(unittest.TestCase):
@@ -74,3 +74,27 @@ class SemgrepTargets(unittest.TestCase):
     def test_a_missing_workflow_is_a_problem(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(ac.semgrep_targets(context(Path(d))), [f"{ac.SECURITY_WORKFLOW}: missing"])
+
+
+class UnsourcedDecisions(unittest.TestCase):
+    def found(self, files):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for name, text in files.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text)
+            return ac.unsourced_in(root)
+
+    def test_a_decisions_section_without_an_issue_is_named(self):
+        found = self.found({"docs/DECISIONS.md": "# Decisions\n\n## One (#12)\n\ntext\n\n## Two\n\nno issue here\n"})
+        self.assertEqual(len(found), 1)
+        self.assertIn("'Two'", found[0])
+
+    def test_an_appended_paragraph_without_an_issue_is_named_and_one_with_it_is_not(self):
+        text = "Appended by #626 on a decision.\n\nAppended by the owner's decision of today.\n\nOther text.\n"
+        found = self.found({".github/agent-review/invariants.md": text})
+        self.assertEqual(len(found), 1)
+        self.assertIn("Appended by the owner", found[0])
+
+    def test_missing_files_are_not_a_problem(self):
+        self.assertEqual(self.found({}), [])

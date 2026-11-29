@@ -735,6 +735,13 @@ rules:
       - pattern: $S.get(RetentionAttestation, ...).$A = $V
       - pattern: $S.get(RecoveryPoint, ...).$A = $V
       - pattern: $S.get(RecoveryPointAsset, ...).$A = $V
+      - pattern: $X.release_point_id = $V
+      - pattern: $X.held_release_point_id = $V
+      - pattern: $X.hold_release_point_id = $V
+      - pattern: $X.release_point_id.$F(...)
+      - pattern: ExportPart(..., release_point_id=$V, ...)
+      - pattern: TakeoutEntry(..., held_release_point_id=$V, ...)
+      - pattern: ReviewItem(..., hold_release_point_id=$V, ...)
     paths:
       include: ["/darkroom/", "/darkroom_browser/", "/run.py"]
 

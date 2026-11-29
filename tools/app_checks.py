@@ -61,4 +61,27 @@ def conflict_markers(context: Any) -> list[str]:
     return conflict_markers_in(context.root)
 
 
-CHECKS = [semgrep_targets, conflict_markers]
+ISSUE = re.compile(r"#[0-9]+")
+DECISION_SECTION = re.compile(r"^## ", re.MULTILINE)
+
+
+def unsourced_in(root: Path) -> list[str]:
+    problems = []
+    decisions = root / "docs/DECISIONS.md"
+    if decisions.is_file():
+        for section in DECISION_SECTION.split(decisions.read_text(encoding="utf-8"))[1:]:
+            if not ISSUE.search(section):
+                problems.append(f"docs/DECISIONS.md: the section '{section.splitlines()[0]}' names no #issue; link the issue or comment that records the decision")
+    invariants = root / ".github/agent-review/invariants.md"
+    if invariants.is_file():
+        for line in invariants.read_text(encoding="utf-8").splitlines():
+            if line.startswith("Appended by") and not ISSUE.search(line):
+                problems.append(f".github/agent-review/invariants.md: '{line[:60]}' names no #issue; link the issue that asked for the change")
+    return problems
+
+
+def unsourced_decisions(context: Any) -> list[str]:
+    return unsourced_in(context.root)
+
+
+CHECKS = [semgrep_targets, conflict_markers, unsourced_decisions]

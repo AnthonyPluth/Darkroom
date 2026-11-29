@@ -58,7 +58,7 @@ class RetentionWorld(unittest.TestCase):
         self.environment = {"DARKROOM_PHOTOS_ROOT": data.name, "DARKROOM_DATA_DIR": data.name, "DATABASE_URL": self.engine.url.render_as_string(hide_password=False)}
 
     def retention(self, *argv, release=False):
-        environment = self.environment | ({"DARKROOM_MANAGED_RELEASE": "1"} if release else {})
+        environment = self.environment | ({"DARKROOM_MANAGED_RELEASE_VERIFIED": "1"} if release else {})
         with mock.patch.dict(os.environ, environment, clear=True), contextlib.redirect_stdout(io.StringIO()) as out, \
                 contextlib.redirect_stderr(io.StringIO()) as err:
             code = run.main(["retention", *argv])
@@ -340,6 +340,23 @@ class StatusTests(ProofWorld):
         self.assertEqual((code, err), (0, ""))
         self.assertIn("  release_pending: 2", out)
         self.assertIn(run.RETENTION_ENABLED, out)
+
+    def test_an_unmigrated_database_is_refused_cleanly_without_creating_anything(self):
+        blank = Path(self.environment["DARKROOM_DATA_DIR"]) / "blank.db"
+        with mock.patch.dict(os.environ, self.environment | {"DATABASE_URL": f"sqlite:///{blank}"}, clear=True), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = run.main(["retention", "status"])
+        self.assertEqual((code, out.getvalue()), (1, ""))
+        self.assertEqual(err.getvalue().strip(), run.RETENTION_NOT_MIGRATED)
+        self.assertNotIn("Traceback", err.getvalue())
+
+    def test_status_says_when_the_old_switch_is_still_set_and_does_not_count_it(self):
+        with mock.patch.dict(os.environ, self.environment | {"DARKROOM_MANAGED_RELEASE": "1"}, clear=True), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+            code = run.main(["retention", "status"])
+        self.assertEqual(code, 0)
+        self.assertIn(run.RETENTION_OLD_SWITCH, out.getvalue())
+        self.assertIn(run.RETENTION_KEPT, out.getvalue())
 
     def test_the_old_retention_commands_are_gone(self):
         for argv in (("record-rehearsal",), ("accept-boundary",), ("withdraw", "rehearsal")):

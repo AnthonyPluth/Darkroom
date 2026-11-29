@@ -61,3 +61,23 @@ def read_the_active_records(opened):
 def write_something_else(opened, item_id):
     # ok: darkroom-retired-recovery-tables-unwritten
     opened.execute(update(MediaItem).where(MediaItem.id == item_id).values(width=1))
+
+
+def journal_a_point_on_a_part(part, point_id):
+    # ruleid: darkroom-retired-recovery-tables-unwritten
+    part.release_point_id = point_id
+
+
+def journal_a_point_on_a_held_copy(row, point_id):
+    # ruleid: darkroom-retired-recovery-tables-unwritten
+    row.held_release_point_id = point_id
+
+
+def journal_a_point_on_a_hold(review, point_id):
+    # ruleid: darkroom-retired-recovery-tables-unwritten
+    review.hold_release_point_id = point_id
+
+
+def read_a_part_without_a_point(part):
+    # ok: darkroom-retired-recovery-tables-unwritten
+    return part.free_state

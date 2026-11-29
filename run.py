@@ -556,16 +556,26 @@ def retention_parser() -> argparse.ArgumentParser:
     return parser
 
 
+RETENTION_NOT_MIGRATED = "retention: the database is not migrated yet; run `python run.py migrate` (or start the service once), then run this again"
+RETENTION_OLD_SWITCH = "DARKROOM_MANAGED_RELEASE is set but no longer read; set DARKROOM_MANAGED_RELEASE_VERIFIED=1 to turn on release under the current rule."
+
+
 def retention(argv: list[str]) -> int:
     retention_parser().parse_args(argv)
     settings = config.load()
     engine = db.make_engine(db.database_url(settings))
     try:
+        tables = set(inspect(engine).get_table_names())
+        if not {"exports", "import_runs", "export_parts", "takeout_entries", "review_items", "managed_import_intents"} <= tables:
+            print(RETENTION_NOT_MIGRATED, file=sys.stderr)
+            return 1
         with db.session(engine) as opened:
             lines = [*retention_gate.release_status(opened, release_enabled=settings.managed_release),
                      RETENTION_ENABLED if settings.managed_release else RETENTION_KEPT]
     finally:
         engine.dispose()
+    if os.environ.get("DARKROOM_MANAGED_RELEASE", "").strip():
+        lines.append(RETENTION_OLD_SWITCH)
     print("\n".join(lines))
     return 0
 
