@@ -10,9 +10,8 @@ from sqlalchemy.orm import Session
 from darkroom.domain import managed_compound, managed_manifest, managed_metadata, xmp
 from darkroom.domain.ingest import finish_export, pairing
 from darkroom.domain.managed_compound import Planned, Refused
-from darkroom.storage import db
 from darkroom.storage.models import Export, GoogleAccount, ManagedCompound, ManagedCompoundMember, ManagedImportIntent, ManagedImportReceipt, Person, TakeoutEntry
-from tests.shared import own_database_url
+from tests.shared import own_migrated_database
 
 ROME = (45.4340, 12.3388)
 NOW = 1_800_000_000.0
@@ -94,9 +93,7 @@ class GroupingTests(unittest.TestCase):
 
 class DatabaseCase(unittest.TestCase):
     def setUp(self):
-        self.engine = db.make_engine(own_database_url(self))
-        self.addCleanup(self.engine.dispose)
-        db.migrate(self.engine)
+        self.engine = own_migrated_database(self)
         with self.engine.begin() as connection:
             connection.execute(insert(Person).values(id=1, name="Jo", slug="jo", originals_path="o", google_only_path="g", created=1.0))
             connection.execute(insert(GoogleAccount).values(id=1, email="jo@example.test", default_person_id=1, created=1.0))
