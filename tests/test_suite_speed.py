@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
-LONGEST_POLL = 0.1
+LONGEST_POLL = 0.01
 
 
 def serving_threads(tree: ast.AST):
@@ -34,16 +34,16 @@ class ServerShutdownTests(unittest.TestCase):
                 found.append(where)
                 poll = poll_of(thread)
                 with self.subTest(where=where):
-                    self.assertIsNotNone(poll, "pass kwargs={'poll_interval': 0.05}: serve_forever's default 0.5 s makes every shutdown() wait")
+                    self.assertIsNotNone(poll, "pass kwargs={'poll_interval': 0.005}: serve_forever's default 0.5 s makes every shutdown() wait")
                     self.assertLessEqual(poll, LONGEST_POLL)
         self.assertGreaterEqual(len(found), 10)
 
     def test_the_check_sees_a_thread_without_a_poll(self):
         slow = ast.parse("threading.Thread(target=server.serve_forever, daemon=True)")
-        quick = ast.parse("threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True)")
+        quick = ast.parse("threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.005}, daemon=True)")
         other = ast.parse("threading.Thread(target=work, daemon=True)")
         self.assertEqual([poll_of(thread) for thread in serving_threads(slow)], [None])
-        self.assertEqual([poll_of(thread) for thread in serving_threads(quick)], [0.05])
+        self.assertEqual([poll_of(thread) for thread in serving_threads(quick)], [0.005])
         self.assertEqual(list(serving_threads(other)), [])
 
 
