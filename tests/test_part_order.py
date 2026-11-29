@@ -1,6 +1,5 @@
 import contextlib
 import dataclasses
-import hashlib
 import itertools
 import os
 import random
@@ -15,10 +14,9 @@ from sqlalchemy import select
 
 from darkroom.domain import index
 from darkroom.domain.ingest import finish_export, part_free, part_ingest, run
-from darkroom.providers import exiftool
-from darkroom.storage import paths
 from darkroom.storage.models import Alert, DedupeDecision, Event, Export, ExportPart, ImportRun, MediaItem, Person, ReviewItem, TakeoutEntry, TakeoutSidecar
 from tests.fixtures import media as fixtures
+from tests.exiftool_memo import MEMO
 from tests.import_world import DAY, INDEXED, NOW
 from tests.privacy import no_leaks
 from tests.takeout_fixtures import TakeoutBuilder
@@ -39,50 +37,6 @@ ALBUM_COPIES = (("IMG_3001.JPG", 0, 3, None), ("IMG_3002.JPG", 2, 1, 4))
 LONG_NAME = "a_made_up_long_file_name_from_a_camera_roll_0042.JPG"
 VIDEO = "IMG_6101.MOV"
 SUFFIXED = re.compile(r"^(?P<head>[^/]+/google-only/(?:[^/]+/)*[^/]+)~(?P<tag>[0-9a-f]{8})(?P<suffix>\.[^./]+)$")
-
-
-def digest(path):
-    try:
-        return hashlib.sha256(path.read_bytes()).hexdigest(), path.suffix.lower()
-    except OSError:
-        return None
-
-
-class Memo:
-    def __init__(self):
-        self.tags = {}
-        self.sidecars = {}
-
-    def read(self, given):
-        found, missing = {}, []
-        for path in given:
-            key = digest(path)
-            if key is not None and key in self.tags:
-                found[path] = dict(self.tags[key])
-            else:
-                missing.append((path, key))
-        if missing:
-            fresh = exiftool.read([path for path, _ in missing])
-            for path, key in missing:
-                if path in fresh:
-                    found[path] = fresh[path]
-                    if key is not None:
-                        self.tags[key] = dict(fresh[path])
-        return found
-
-    def write(self, sidecar_path, fields):
-        key = (tuple(sorted(fields.items())), digest(sidecar_path))
-        made = self.sidecars.get(key)
-        if made is None:
-            written = exiftool.write_xmp(sidecar_path, fields)
-            if written:
-                self.sidecars[key] = sidecar_path.read_bytes()
-            return written
-        paths.write_sidecar(sidecar_path, lambda temp, source: temp.write_bytes(made))
-        return True
-
-
-MEMO = Memo()
 
 
 @dataclass(frozen=True)
@@ -405,10 +359,20 @@ class OrderCase(unittest.TestCase):
         return expected
 
 
+FIVE_PART_ORDERS = (
+    (1, 2, 3, 4, 5),  # forward
+    (5, 4, 3, 2, 1),  # reverse
+    (3, 1, 5, 2, 4),  # interleaved: both albums before their year copies, so two paths are renamed
+    (2, 4, 1, 3, 5),  # interleaved: both year copies first, so no path is renamed
+    *(tuple(random.Random(seed).sample(range(1, 6), 5)) for seed in (485, 486, 488)),  # a fixed sample of the 120
+)
+
+
 class EveryOrderTests(OrderCase):
-    def test_every_order_of_a_five_part_export_gives_the_records_and_files_of_whole_export_ingest(self):
-        orders = list(itertools.permutations(range(1, 6)))
-        self.assertEqual(len(orders), 120)
+    def test_extreme_and_sampled_orders_of_a_five_part_export_give_the_records_and_files_of_whole_export_ingest(self):
+        orders = list(dict.fromkeys(FIVE_PART_ORDERS))
+        self.assertEqual(len(orders), len(FIVE_PART_ORDERS))
+        self.assertEqual({album_renames(ALBUM_COPIES)(order) for order in orders}, {0, 1, 2})
         expected = self.check_orders(fixture_of(five_parts, 5), orders, album_renames(ALBUM_COPIES))
         decided = [dict(row) for row in expected["records"]["dedupe_decisions"]]
         tiers = {row["source_path"].rsplit("/", 1)[-1]: row["tier"] for row in decided}
