@@ -20,6 +20,7 @@ from darkroom.storage.models import (
     Alert, DedupeDecision, Export, ExportPart, GoogleAccount, ImportRun, MediaItem, Person, Pixel, PixelPerson, ReviewItem,
 )
 from darkroom.storage.paths import Photos
+from tests.exiftool_memo import MEMO
 from tests.fakes.immich import FakeImmich, FakePerson
 from tests.fixtures import media as fixtures
 from tests.shared import DatabaseTemplate, add_person, database_template, own_database, own_database_from, settings_from
@@ -131,7 +132,7 @@ class World:
         self.recorder = Recorder()
         if frozen is not None:
             self.recorder.sent = list(frozen.sent)
-        self.tools = run.Tools(notifier=self.recorder)
+        self.tools = run.Tools(read=MEMO.read, write=MEMO.write, notifier=self.recorder)
         self.extra_items: Callable[[TakeoutBuilder], object] | None = None
 
     def freeze(self, files: Path, keep: Callable[[Callable[[], object]], object]) -> Frozen:
@@ -159,7 +160,7 @@ class World:
         for slug in self.people:
             person = self.opened.get(Person, self.ids[slug])
             assert person is not None
-            index.index_person(self.opened, self.photos, person, at)
+            index.index_person(self.opened, self.photos, person, at, read=MEMO.read)
         self.opened.commit()
 
     def scratch_jpeg(self, name: str, **tags: object) -> bytes:

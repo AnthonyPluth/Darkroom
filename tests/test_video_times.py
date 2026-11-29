@@ -17,6 +17,7 @@ from darkroom.providers import exiftool
 from darkroom.storage import db, locks
 from darkroom.storage.models import DedupeDecision, Event, Export, GoogleAccount, ImportRun, MediaItem, Person, ReviewItem
 from darkroom.storage.paths import Photos
+from tests.exiftool_memo import MEMO
 from tests.fixtures import media as fixtures
 from tests.import_world import tree
 from tests.privacy import no_leaks
@@ -70,7 +71,7 @@ class VideoTimesCase(unittest.TestCase):
             self.account_id = account.id
         self.originals = self.photos.ensure_person_tree("jo")[0]
 
-    def index(self, read=exiftool.read):
+    def index(self, read=MEMO.read):
         with db.session(self.engine) as opened:
             index.index_person(opened, self.photos, opened.get(Person, self.person_id), NOW - 100, read)
 
@@ -83,7 +84,7 @@ class VideoTimesCase(unittest.TestCase):
             item = opened.execute(select(MediaItem).where(MediaItem.path == f"jo/originals/{name}")).scalar_one()
             return {column: getattr(item, column) for column in TIMES}
 
-    def reread(self, apply=True, read=exiftool.read, at=NOW):
+    def reread(self, apply=True, read=MEMO.read, at=NOW):
         with db.session(self.engine) as opened:
             people = list(opened.execute(select(Person).order_by(Person.id)).scalars())
             return video_times.reread(opened, self.settings, people, at, apply=apply, read=read)

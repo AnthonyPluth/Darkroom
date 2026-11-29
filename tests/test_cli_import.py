@@ -1,4 +1,5 @@
 import contextlib
+import functools
 import io
 import os
 import tempfile
@@ -8,9 +9,11 @@ from unittest import mock
 
 import run
 from darkroom.domain import managed_switch
+from darkroom.domain.ingest import run as ingest_run
 from darkroom.storage import db, secretbox
 from darkroom.storage.models import Export, ExportPart, GoogleAccount, ImportRun, Person
 from darkroom.storage.paths import Photos
+from tests.exiftool_memo import MEMO
 from tests.shared import add_person
 from tests.takeout_fixtures import standard_export
 
@@ -29,6 +32,9 @@ class CliCase(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, values, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
+        memoised = mock.patch.object(ingest_run, "Tools", functools.partial(ingest_run.Tools, read=MEMO.read, write=MEMO.write))
+        memoised.start()
+        self.addCleanup(memoised.stop)
         with contextlib.redirect_stderr(io.StringIO()):
             run.migrate()
         from darkroom import config
@@ -97,7 +103,6 @@ class ImportTakeoutTests(CliCase):
 
     def test_an_import_already_running_for_the_account_is_refused(self):
         from darkroom import config
-        from darkroom.domain.ingest import run as ingest_run
         from darkroom.storage import locks
 
         standard_export(Photos(self.photos).manual_inbox("jo"))
@@ -114,7 +119,6 @@ class ImportTakeoutTests(CliCase):
     def test_a_run_left_to_resume_is_reported_as_resuming_and_finishes_when_run_again(self):
         from sqlalchemy.exc import OperationalError
 
-        from darkroom.domain.ingest import run as ingest_run
 
         standard_export(Photos(self.photos).manual_inbox("jo"))
         real = ingest_run.mark
@@ -175,7 +179,6 @@ class ImportTakeoutTests(CliCase):
             self.assertEqual([(r.status, r.failed) for r in opened.query(ImportRun).order_by(ImportRun.id)], [("done", 1), ("done", 0)])
 
     def test_a_failed_run_still_reports_the_failure(self):
-        from darkroom.domain.ingest import run as ingest_run
 
         standard_export(Photos(self.photos).manual_inbox("jo"))
         with mock.patch.object(ingest_run, "stage_report", side_effect=RuntimeError("boom")):

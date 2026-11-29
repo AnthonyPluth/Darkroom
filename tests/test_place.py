@@ -18,6 +18,7 @@ from darkroom.providers import exiftool
 from darkroom.storage import paths
 from darkroom.storage.models import DedupeDecision, Export, ExportPart, GoogleAccount, MediaItem, Person, Pixel, PixelPerson, ReviewItem
 from tests.fixtures import media as fixtures
+from tests.exiftool_memo import MEMO
 from tests.import_world import Recorder
 from tests.shared import add_person, own_database, settings_from
 from tests.takeout_fixtures import TakeoutBuilder, standard_export
@@ -620,14 +621,14 @@ class FixtureExportRun(unittest.TestCase):
             (self.root / relative).parent.mkdir(parents=True, exist_ok=True)
             (self.root / relative).write_bytes(data)
         for person_id in (self.jo, self.sam):
-            index.index_person(self.opened, self.photos, self.opened.get(Person, person_id), 5.0)
+            index.index_person(self.opened, self.photos, self.opened.get(Person, person_id), 5.0, read=MEMO.read)
 
     def originals_tree(self):
         return {key: value for key, value in tree(self.root).items() if "/originals/" in f"/{key}"}
 
     def run_once(self):
         report = pairing.pair(self.staging)
-        tags = exiftool.read([item.path for item in report.items])
+        tags = MEMO.read([item.path for item in report.items])
         fields = {}
         for item in report.items:
             raw = item.sidecar.read_text() if item.sidecar else None
@@ -637,7 +638,7 @@ class FixtureExportRun(unittest.TestCase):
         decisions = dedupe.decide_all(dedupe.PersonIndex.load(self.opened, self.export.account_id), candidates, OFF)
         rows = [dedupe.apply(self.opened, decision, self.export, 10.0) for decision in decisions]
         entries = [place.Entry(item, fields[item.path], row) for item, row in zip(report.items, rows, strict=True)]
-        return place.place(self.opened, self.photos, self.export, entries)
+        return place.place(self.opened, self.photos, self.export, entries, read=MEMO.read, write=MEMO.write)
 
     def test_every_original_keeps_its_sha1_and_only_sidecars_are_added(self):
         before = self.originals_tree()
@@ -664,7 +665,7 @@ class FixtureExportRun(unittest.TestCase):
                             ingest_queued_at=10.0) for number, path in enumerate(self.manifest.parts, start=1)]
         self.opened.add_all(parts)
         self.opened.commit()
-        tools = run.Tools(notifier=Recorder())
+        tools = run.Tools(read=MEMO.read, write=MEMO.write, notifier=Recorder())
         for part in reversed(parts):
             part_ingest.ingest_part(self.opened, settings, export, part, 20.0, tools)
         finished = finish_export.finish(self.opened, settings, export, 20.0, tools)
