@@ -22,7 +22,7 @@ from darkroom.storage.models import (
 from darkroom.storage.paths import Photos
 from tests.fakes.immich import FakeImmich, FakePerson
 from tests.fixtures import media as fixtures
-from tests.shared import DatabaseTemplate, add_person, database_template, own_database, own_database_from, settings_from
+from tests.shared import KEPT, DatabaseTemplate, Scaffold, add_person, database_template, own_database, own_database_from, settings_from
 from tests.takeout_fixtures import TakeoutBuilder
 
 NOW = 1_800_000_000.0
@@ -75,6 +75,26 @@ def empty(folder: Path) -> None:
             shutil.rmtree(child)
         else:
             child.unlink()
+
+
+BUILT: dict[object, tuple[Frozen, object]] = {}
+
+
+def built(test: unittest.TestCase, key: object, make: Callable[..., World], build: Callable[[World], object] | None = None) -> tuple[World, Any]:
+    found = BUILT.get(key)
+    if found is None:
+        scaffold = Scaffold()
+        folder = Path(tempfile.mkdtemp())
+        KEPT.callback(shutil.rmtree, folder, True)
+        try:
+            (folder / "world").mkdir()
+            world = make(scaffold, base=folder / "world")
+            value = build(world) if build is not None else None
+            found = BUILT[key] = (world.freeze(folder / "files", KEPT.callback), value)
+        finally:
+            scaffold.doCleanups()
+    frozen, value = found
+    return make(test, base=frozen.base, frozen=frozen), value
 
 
 class World:
