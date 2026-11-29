@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import copy
+import dataclasses
 import hashlib
+import shutil
 import tempfile
 import unittest
 from collections.abc import Callable
@@ -19,7 +22,7 @@ from darkroom.storage.models import (
 from darkroom.storage.paths import Photos
 from tests.fakes.immich import FakeImmich, FakePerson
 from tests.fixtures import media as fixtures
-from tests.shared import add_person, own_database, settings_from
+from tests.shared import DatabaseTemplate, add_person, database_template, own_database, own_database_from, settings_from
 from tests.takeout_fixtures import TakeoutBuilder
 
 NOW = 1_800_000_000.0
@@ -50,45 +53,95 @@ class Recorder:
         return alerts.SENT
 
 
+@dataclasses.dataclass(frozen=True)
+class Frozen:
+    base: Path
+    files: Path
+    database: DatabaseTemplate
+    people: tuple[str, ...]
+    ids: dict[str, int]
+    account: int
+    pixel: int | None
+    fake: dict[str, object]
+    sent: list[tuple[str, str]]
+
+
+FAKE_KEPT = ("lock", "on_search", "intercept")
+
+
+def empty(folder: Path) -> None:
+    for child in folder.iterdir():
+        if child.is_dir() and not child.is_symlink():
+            shutil.rmtree(child)
+        else:
+            child.unlink()
+
+
 class World:
     def __init__(self, test: unittest.TestCase, people: tuple[str, ...] = ("jo", "sam"), pixel_people: tuple[str, ...] = ("jo", "sam"),
-                 immich_configured: bool = True) -> None:
+                 immich_configured: bool = True, base: Path | None = None, frozen: Frozen | None = None) -> None:
         self.test = test
-        self.people = people
-        folder = tempfile.TemporaryDirectory()
-        test.addCleanup(folder.cleanup)
-        self.base = Path(folder.name).resolve()
+        self.people = people if frozen is None else frozen.people
+        if frozen is not None:
+            base = frozen.base
+        if base is None:
+            folder = tempfile.TemporaryDirectory()
+            test.addCleanup(folder.cleanup)
+            self.base = Path(folder.name).resolve()
+        else:
+            self.base = base.resolve()
+            empty(self.base)
+            test.addCleanup(empty, self.base)
+        if frozen is not None:
+            shutil.copytree(frozen.files, self.base, symlinks=True, dirs_exist_ok=True)
         self.root = self.base / "photos"
-        self.root.mkdir()
+        self.root.mkdir(exist_ok=True)
         self.photos = Photos(self.root)
-        self.engine = own_database(test)
+        self.engine = own_database(test) if frozen is None else own_database_from(test, frozen.database)
         self.opened = Session(self.engine, expire_on_commit=False)
         test.addCleanup(lambda: self.opened.close())
-        self.ids = {slug: add_person(self.opened, slug) for slug in self.people}
-        for slug in self.people:
-            person = self.opened.get(Person, self.ids[slug])
-            assert person is not None
-            person.immich_user_id = f"u-{slug}"
-            self.photos.ensure_person_tree(slug)
-        account = GoogleAccount(email="family@x.test", default_person_id=self.ids[self.people[0]], created=1.0)
-        self.opened.add(account)
-        self.opened.flush()
-        self.account = account.id
         self.pixel: int | None = None
-        if pixel_people:
-            pixel = Pixel(name="Hall Pixel", google_account_id=account.id, created=1.0)
-            self.opened.add(pixel)
+        if frozen is None:
+            self.ids = {slug: add_person(self.opened, slug) for slug in self.people}
+            for slug in self.people:
+                person = self.opened.get(Person, self.ids[slug])
+                assert person is not None
+                person.immich_user_id = f"u-{slug}"
+                self.photos.ensure_person_tree(slug)
+            account = GoogleAccount(email="family@x.test", default_person_id=self.ids[self.people[0]], created=1.0)
+            self.opened.add(account)
             self.opened.flush()
-            self.pixel = pixel.id
-            self.opened.add_all(PixelPerson(pixel_id=pixel.id, person_id=self.ids[slug]) for slug in pixel_people)
-        self.opened.commit()
+            self.account = account.id
+            if pixel_people:
+                pixel = Pixel(name="Hall Pixel", google_account_id=account.id, created=1.0)
+                self.opened.add(pixel)
+                self.opened.flush()
+                self.pixel = pixel.id
+                self.opened.add_all(PixelPerson(pixel_id=pixel.id, person_id=self.ids[slug]) for slug in pixel_people)
+            self.opened.commit()
+        else:
+            self.ids, self.account, self.pixel = dict(frozen.ids), frozen.account, frozen.pixel
         self.fake = FakeImmich([FakePerson(slug, f"u-{slug}", f"lib-{slug}", f"key-{slug}") for slug in self.people], ADMIN_KEY).start()
         test.addCleanup(self.fake.stop)
+        if frozen is not None:
+            for name, value in frozen.fake.items():
+                setattr(self.fake.state, name, copy.deepcopy(value))
         immich_env = {"IMMICH_URL": self.fake.url, "IMMICH_ADMIN_KEY": ADMIN_KEY} if immich_configured else {}
         self.settings = settings_from(DARKROOM_PHOTOS_ROOT=str(self.root), DARKROOM_DATA_DIR=str(self.base / "data"), **immich_env)
         self.recorder = Recorder()
+        if frozen is not None:
+            self.recorder.sent = list(frozen.sent)
         self.tools = run.Tools(notifier=self.recorder)
         self.extra_items: Callable[[TakeoutBuilder], object] | None = None
+
+    def freeze(self, files: Path, keep: Callable[[Callable[[], object]], object]) -> Frozen:
+        self.opened.rollback()
+        self.opened.close()
+        shutil.copytree(self.base, files, symlinks=True, dirs_exist_ok=True)
+        fake = {field.name: copy.deepcopy(getattr(self.fake.state, field.name)) for field in dataclasses.fields(self.fake.state)
+                if field.name not in FAKE_KEPT}
+        return Frozen(self.base, files, database_template(keep, self.engine), self.people, dict(self.ids), self.account, self.pixel, fake,
+                      list(self.recorder.sent))
 
     def reopen(self) -> Session:
         self.opened.rollback()
