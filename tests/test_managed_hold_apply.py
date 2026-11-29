@@ -1,19 +1,22 @@
 import json
 import unittest
+import uuid
 from pathlib import Path
 from unittest import mock
 from zipfile import ZipFile
 
 from sqlalchemy import select
 
-from darkroom.domain import backfill, backfill_live, hold_resolutions, managed_ingest, managed_metadata, managed_upload, review, xmp
+from darkroom.domain import backfill, backfill_live, hold_resolutions, managed_ingest, managed_metadata, managed_upload, review, same_shot_resolution as resolution, xmp
 from darkroom.domain.ingest import finish_export
 from darkroom.storage import db
-from darkroom.storage.models import Event, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, ReviewItem
+from darkroom.storage.models import (Event, ManagedAssetVersion, ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution, ManagedImportIntent,
+                                     ManagedImportReceipt, ManagedSameShotHold, ReviewItem)
+from tests.fakes.immich import FakeAsset
 from tests.import_world import DAY, NOW
 from tests.privacy import no_leaks
 from tests.test_backfill import MOMENT, BackfillWorld
-from tests.test_managed_ingest import ALLOWED, GRANTS, KEY, SECRET, ManagedWorld
+from tests.test_managed_ingest import ALLOWED, GRANTS, KEY, OWNER, SECRET, ManagedWorld
 
 
 NAME = "IMG_6201.JPG"
@@ -230,6 +233,31 @@ class PreUploadResolutionTests(unittest.TestCase):
         self.assertEqual(world.opened.get(ManagedHoldResolution, resolution_id).state, "recorded")
         self.assertEqual(world.opened.get(ManagedImportReceipt, receipt.id).metadata_hold, "unwritable")
         self.assertEqual(world.uploads(), [])
+
+    def test_a_metadata_held_backfill_item_released_into_a_same_shot_hold_is_decided_to_completion(self):
+        for action in ("upload", "represented"):
+            with self.subTest(action):
+                world = BackfillWorld.ran(self, without_time, 1)[0]
+                world.backfill()
+                item = world.google_only_item(NAME)
+                receipt_id = world.opened.scalars(select(ManagedImportReceipt.id)).one()
+                found = world.fake.add_asset(FakeAsset(str(uuid.uuid4()), OWNER, b"neighbour bytes " + uuid.uuid4().bytes, name="IMG_0001.JPG",
+                                                       file_created_at="2020-02-03T15:34:05.000Z"))
+                self.resolve(world, receipt_id)
+                self.tick(world)
+                hold = world.opened.scalars(select(ManagedSameShotHold)).one()
+                row = world.opened.scalars(select(ManagedBackfillItem)).one()
+                self.assertEqual((hold.status, row.reason, row.receipt_id, world.uploads()), ("pending", "same_shot", receipt_id, []))
+                resolution.act(world.opened, world.settings, world.tools.immich, world.jo(), hold.id, action, found.id if action == "represented" else None, None, NOW + 200)
+                for number in range(2):
+                    world.backfill(at=NOW + 300 + number)
+                world.opened.expire_all()
+                row = world.opened.scalars(select(ManagedBackfillItem)).one()
+                self.assertEqual((row.outcome, row.reason, len(world.uploads())), ("mapped", None, 1 if action == "upload" else 0))
+                version = world.opened.get(ManagedAssetVersion, row.version_id)
+                self.assertEqual(version.asset_id == found.id, action == "represented")
+                self.assertEqual(world.opened.get(ManagedSameShotHold, hold.id).status, action)
+                self.assertEqual(world.opened.scalars(select(ManagedBackfillItem.item_id)).one(), item.id)
 
     def test_a_backfill_resolution_does_not_send_a_frozen_live_photo_member_on_its_own(self):
         world = BackfillWorld.ran(self, without_time, 1)[0]

@@ -94,8 +94,14 @@ def send(opened: Session, reader: immich.ManagedReader, source: Source, receipt:
          on_commit: Callable[[], None]) -> bool:
     if source.entry is not None and same_shot.gate(opened, reader, intent, receipt.id, source.entry, source.filename, now) != "clear":
         return False
-    if source.item is not None and same_shot.gate_item(opened, reader, intent, receipt.id, source.item, source.filename, False, now) != "clear":
-        return False
+    if source.item is not None:
+        outcome = same_shot.gate_item(opened, reader, intent, receipt.id, source.item, source.filename, False, now)
+        if outcome == "held":
+            held_person = opened.get(Person, intent.person_id)
+            if held_person is not None:
+                backfill.held_as_same_shot(opened, held_person, source.item.id, receipt.id, now)
+        if outcome != "clear":
+            return False
 
     def original() -> immich.UploadSource:
         source.handle.seek(0)

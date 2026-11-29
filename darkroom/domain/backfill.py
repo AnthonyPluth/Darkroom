@@ -139,6 +139,21 @@ def record(opened: Session, person: Person, item_id: int, reason: str | None, no
     row.person_id, row.outcome, row.reason, row.version_id, row.receipt_id, row.checked_at = person.id, outcome, reason, version_id, receipt_id, now
 
 
+def held_as_same_shot(opened: Session, person: Person, item_id: int, receipt_id: int, now: float) -> None:
+    opened.commit()
+    db.write_lock(opened)
+    row = opened.execute(select(ManagedBackfillItem).where(ManagedBackfillItem.item_id == item_id, ManagedBackfillItem.person_id == person.id)
+                         .execution_options(populate_existing=True)).scalar_one_or_none()
+    item = opened.get(MediaItem, item_id, populate_existing=True)
+    hold = same_shot.hold_of(opened, receipt_id)
+    if (row is None or row.outcome != "exception" or item is None or item.person_id != person.id or hold is None or hold.status != "pending"
+            or (row.reason, row.receipt_id) == (same_shot.HOLD, receipt_id)):
+        opened.commit()
+        return
+    record(opened, person, item_id, same_shot.HOLD, now, None, receipt_id)
+    opened.commit()
+
+
 def revisit_resolution(opened: Session, person: Person, intent: ManagedImportIntent, receipt: ManagedImportReceipt,
                        item_id: int, hold: str | None, now: float) -> None:
     item = opened.get(MediaItem, item_id, populate_existing=True)
@@ -442,14 +457,30 @@ class Backfill:
         if receipt_id is None or hold is None or hold.status != "represented":
             return None
         found = self.opened.execute(select(ManagedAssetOrigin).where(ManagedAssetOrigin.person_id == self.person.id, ManagedAssetOrigin.kind == "takeout",
-                                                                     ManagedAssetOrigin.source_key == f"{same_shot.DECISION_PREFIX}{hold.id}")).scalar_one_or_none()
+                                                                     ManagedAssetOrigin.source_key == f"{same_shot.DECISION_PREFIX}{hold.id}")
+                                    .execution_options(populate_existing=True)).scalar_one_or_none()
         return receipt_id, found
 
-    def map_represented(self, item: MediaItem, receipt_id: int, found: ManagedAssetOrigin | None) -> str | None:
+    def map_represented(self, item: MediaItem, intent: ManagedImportIntent) -> str | None:
+        self.opened.commit()
+        db.write_lock(self.opened)
+        settled = self.represented(item, intent)
+        current = self.opened.get(MediaItem, item.id, populate_existing=True)
+        person = self.opened.get(Person, self.person.id, populate_existing=True)
+        if (settled is None or current is None or current.person_id != self.person.id or person is None or person.managed_backfill != ON
+                or person.immich_user_id != self.owner_id):
+            self.opened.commit()
+            return MOVED
+        receipt_id, found = settled
         version = None if found is None else self.opened.get(ManagedAssetVersion, found.version_id, populate_existing=True)
         if version is None or version.state != pixel_source.VERIFIED or version.library_id is not None or version.owner_id != self.owner_id:
-            return "unusable"
-        self.mapped(item, version, None, receipt_id, False)
+            record(self.opened, self.person, item.id, "unusable", self.now, None, receipt_id)
+            self.opened.commit()
+            self.report.exceptions["unusable"] += 1
+            return MOVED
+        record(self.opened, self.person, item.id, None, self.now, version.id, receipt_id)
+        self.opened.commit()
+        self.report.mapped += 1
         return None
 
     def pair_input(self, item: MediaItem, role: managed_compound.MemberRole, handle: BinaryIO,
@@ -651,9 +682,8 @@ class Backfill:
             return "name_refused"
         export = None if item.export_id is None else self.opened.get(Export, item.export_id)
         intent = self.intent(export)
-        settled = self.represented(item, intent)
-        if settled is not None:
-            return self.map_represented(item, *settled)
+        if self.represented(item, intent) is not None:
+            return self.map_represented(item, intent)
         receipt_id, outcome = self.sent(item, intent, name)
         if isinstance(receipt_id, str) or outcome is None:
             return str(receipt_id)

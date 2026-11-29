@@ -13,6 +13,7 @@ from darkroom.domain import backfill, managed_backfill_command, managed_metadata
 from darkroom.domain.ingest import hold_apply, place
 from darkroom.providers import exiftool, immich
 from darkroom.server import jobs
+from darkroom.storage import db
 from darkroom.storage.models import (Alert, DedupeDecision, DuplicateRemoval, Export, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem,
                                      ManagedCompound, ManagedCompoundMember, ManagedImportIntent, ManagedImportReceipt, ManagedPixelSource, MediaItem,
                                      ManagedSameShotHold, Person, PixelCopy, TakeoutEntry)
@@ -1003,6 +1004,119 @@ class SameShotBackfillTests(unittest.TestCase):
         world.opened.commit()
         self.assertFalse(same_shot.pending_for_item(world.opened, item.id))
         self.assertEqual(review.reverse(world.opened, decision.id, NOW + 7).reversed_at, NOW + 7)
+
+    def test_an_undo_between_the_read_and_the_mapping_leaves_the_item_pending_and_not_mapped(self):
+        world, _, found = self.held()
+        world.backfill()
+        hold = self.hold(world)
+        self.decide(world, hold, "represented", found.id)
+        real = backfill.Backfill.represented
+        calls = []
+
+        def stale(backfiller, *args):
+            result = real(backfiller, *args)
+            if not calls:
+                calls.append(1)
+                world.opened.commit()
+                with db.session(world.engine, writing=True) as other:
+                    resolution.undo(other, other.get(Person, world.ids["jo"]), hold.id, None, NOW + 160)
+            return result
+        with mock.patch.object(backfill.Backfill, "represented", stale):
+            summary = world.backfill(at=NOW + 200)
+        self.assertEqual(summary.mapped, 0)
+        row = world.opened.execute(select(ManagedBackfillItem)).scalar_one()
+        self.assertEqual((self.hold(world).status, row.outcome, row.reason, row.version_id, world.count(ManagedAssetOrigin), world.uploads()),
+                         ("pending", "exception", "same_shot", None, 0, []))
+        self.assertEqual(world.backfill(at=NOW + 300).mapped, 0)
+        self.assertEqual(world.uploads(), [])
+
+    def settle(self, world, found, number):
+        world.opened.expire_all()
+        row = world.opened.execute(select(ManagedBackfillItem)).scalar_one_or_none()
+        hold = world.opened.execute(select(ManagedSameShotHold)).scalar_one_or_none()
+        receipt = world.opened.execute(select(ManagedImportReceipt)).scalar_one()
+        origins = world.opened.execute(select(ManagedAssetOrigin).where(ManagedAssetOrigin.source_key.startswith("same-shot:"))).scalars().all()
+        self.assertIsNotNone(hold)
+        self.assertIsNotNone(row)
+        if hold.status == "pending":
+            self.assertEqual((row.outcome, row.reason, row.receipt_id, len(world.uploads()), origins), ("exception", "same_shot", receipt.id, 0, []))
+            self.assertEqual((receipt.metadata_hold, receipt.send_attempts), ("same_shot", 0))
+            return "pending"
+        for extra in range(2):
+            world.backfill(at=NOW + 900 + number * 10 + extra)
+        world.opened.expire_all()
+        row = world.opened.execute(select(ManagedBackfillItem)).scalar_one()
+        self.assertEqual((row.outcome, row.reason), ("mapped", None))
+        version = world.opened.get(ManagedAssetVersion, row.version_id)
+        receipt = world.opened.execute(select(ManagedImportReceipt)).scalar_one()
+        if hold.status == "upload":
+            self.assertEqual((len(world.uploads()), receipt.state, origins), (1, "committed", []))
+        else:
+            self.assertEqual((len(world.uploads()), version.asset_id, len(origins)), (0, found.id, 1))
+        return hold.status
+
+    def test_every_legal_sequence_of_ticks_decisions_undos_and_edits_ends_mapped_or_visibly_pending(self):
+        def tick(ctx):
+            ctx.world.backfill(at=ctx.next())
+
+        def decision(action):
+            def act(ctx):
+                try:
+                    self.decide(ctx.world, ctx.hold(), action, ctx.found.id if action == "represented" else None, at=ctx.next())
+                except resolution.Conflict:
+                    ctx.world.opened.rollback()
+                    ctx.refused += 1
+            return act
+
+        def reassign(ctx):
+            with self.assertRaises(review.WrongState):
+                review.reassign(ctx.world.opened, ctx.world.photos, ctx.item.id, ctx.world.ids["sam"], ctx.next(), review.FileEffects())
+            ctx.world.opened.rollback()
+
+        def gone(ctx):
+            ctx.world.fake.state.assets.remove(ctx.found)
+
+        def crash(ctx):
+            def boom(*args, **kwargs):
+                raise Crash()
+            with mock.patch.object(managed_metadata, "verify_metadata", boom), self.assertRaises(Crash):
+                ctx.world.backfill(at=ctx.next())
+            ctx.world.opened.rollback()
+
+        class Context:
+            def __init__(self, world, item, found):
+                self.world, self.item, self.found, self.at, self.refused = world, item, found, NOW + 150, 0
+
+            def next(self):
+                self.at += 10
+                return self.at
+
+            def hold(self):
+                self.world.opened.expire_all()
+                return self.world.opened.execute(select(ManagedSameShotHold)).scalar_one()
+        upload, represented, undo = decision("upload"), decision("represented"), decision("undo")
+        walks = {"tick then upload": [tick, upload], "tick then already in immich": [tick, represented], "upload then undo then represented": [tick, upload, undo, represented],
+                 "represented then undo then upload": [tick, represented, undo, upload], "represented, mapped, then an undo that is refused": [tick, represented, tick, undo],
+                 "upload, sent, then an undo that is refused": [tick, upload, tick, undo], "reassigning while pending then upload": [tick, reassign, tick, upload],
+                 "upload then undo and left pending": [tick, upload, undo], "represented then undo and left pending": [tick, represented, undo, tick],
+                 "the candidate disappearing keeps the hold": [tick, gone, tick, tick, upload], "a crash after the upload resumes": [tick, upload, crash],
+                 "repeated ticks while pending": [tick, tick, tick, represented]}
+        for number, (name, steps) in enumerate(walks.items()):
+            with self.subTest(name):
+                world, item, found = self.held()
+                context = Context(world, item, found)
+                for step in steps:
+                    step(context)
+                self.settle(world, found, number)
+
+    def test_a_legacy_exception_walks_to_a_hold_and_then_to_a_mapped_item(self):
+        for action in ("upload", "represented"):
+            with self.subTest(action):
+                world, item, found = self.held()
+                self.legacy(world, item)
+                world.backfill()
+                self.decide(world, self.hold(world), action, found.id if action == "represented" else None)
+                self.assertIn(self.settle(world, found, 0), ("upload", "represented"))
 
     def test_a_released_hold_is_sent_by_the_hold_resolution_path_only_after_the_same_check_clears(self):
         world, item, _ = self.held()
