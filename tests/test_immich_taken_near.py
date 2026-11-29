@@ -55,7 +55,7 @@ class TakenNearTests(unittest.TestCase):
                                                 "withExif": True, "size": 100, "orderBy": {"field": "fileCreatedAt", "direction": "asc"}}])
         self.assertTrue(all(call.kwargs["headers"]["x-api-key"] == PERSON_KEY for call in opened.call_args_list))
         self.assertEqual(self.fake.requests()[-1], SEARCH)
-        self.assertEqual(self.fake.requests()[:3], [("GET", "/api/users/me"), ("GET", "/api/server/about"), ("GET", "/api/api-keys/me")])
+        self.assertEqual(self.fake.requests()[:2], [("GET", "/api/users/me"), ("GET", "/api/api-keys/me")])
         self.assertEqual(([n.asset.id for n in shots.found], shots.crowded), ([asset_id(1)], False))
         with mock.patch.object(tls, "urlopen", wraps=tls.urlopen) as opened:
             self.reader().taken_near(INSTANT + 0.25, 0)
@@ -67,7 +67,7 @@ class TakenNearTests(unittest.TestCase):
             with self.subTest(access=access):
                 self.assertEqual(len(self.reader(access).taken_near(INSTANT, 1.0).found), 1)
         refusals = (("read", IMPORT_GRANTS, {}), ("import", READ_GRANTS, {}), ("read", (*READ_GRANTS, "asset.delete"), {}),
-                    ("read_or_import", ("all",), {}), ("read", READ_GRANTS, {"version": "v3.4.2"}))
+                    ("read_or_import", ("all",), {}), ("read", (*READ_GRANTS, "asset.update"), {}))
         for access, grants, state in refusals:
             reader = immich.ManagedReader(self.client, PERSON_KEY, OWNER, access=access)
             self.fake.state.permissions, self.fake.state.version, self.fake.state.admins = grants, state.get("version", "v3.4.1"), state.get("admins", ())

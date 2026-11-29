@@ -116,19 +116,18 @@ class ManagedAccessTests(unittest.TestCase):
             reader.get_asset(ASSET)
         self.assertEqual(self.fake.requests(), [("GET", "/api/users/me")])
 
-    def test_version_is_pinned_and_rechecked_after_a_successful_read(self):
-        self.reader.get_asset(ASSET)
-        self.fake.state.version = "v3.3.7"
-        self.fake.state.requests.clear()
-        with self.assertRaisesRegex(immich.ImmichFailed, "version is not supported"):
-            self.reader.get_asset(ASSET)
-        self.assertEqual(self.fake.requests(), [("GET", "/api/users/me"), ("GET", "/api/server/about")])
+    def test_the_server_version_is_never_asked_for_or_checked(self):
+        for version in ("v3.3.7", "v3.4.2", "v9.9.9", "dev", "", None, 341):
+            self.fake.state.version = version
+            self.fake.state.requests.clear()
+            with self.subTest(version=version):
+                self.assertEqual(self.reader.get_asset(ASSET).id, ASSET)
+                self.assertNotIn(("GET", "/api/server/about"), self.fake.requests())
 
     def test_malformed_identity_version_and_permission_answers_fail_closed(self):
         real = self.client.call
         cases = (("/api/users/me", None), ("/api/users/me", {}), ("/api/users/me", {"id": 1}),
-                 ("/api/server/about", None), ("/api/server/about", {"version": "3.3.6"}),
-                 ("/api/server/about", {"version": "v3.3.6-dev"}), ("/api/api-keys/me", None),
+                 ("/api/api-keys/me", None),
                  ("/api/api-keys/me", {"permissions": "all"}), ("/api/api-keys/me", {"permissions": [{}]}))
         for target, answer in cases:
             def replied(method, path, target=target, answer=answer, **kwargs):
@@ -195,26 +194,14 @@ class ManagedAccessTests(unittest.TestCase):
         self.fake.state.permissions = tuple(sorted(IMPORT_GRANTS))
         return immich.ManagedReader(self.client, PERSON_KEY, OWNER, access="import")
 
-    def test_only_the_reviewed_versions_are_accepted_on_both_paths(self):
+    def test_any_server_version_is_accepted_on_both_paths(self):
         for access in ("read", "import"):
-            for version in ("v3.3.6", "v3.4.1"):
+            for version in ("v3.3.6", "v3.4.1", "v3.4.2", "v3.3.7", "v3.5.0", "v4.0.0", "3.4.1", "v3.4.1-rc.0", "", None, 341):
                 self.fake.state.version = version
                 reader = self.importer() if access == "import" else self.reader
                 self.fake.state.permissions = tuple(sorted(IMPORT_GRANTS if access == "import" else READ_GRANTS))
                 with self.subTest(access=access, version=version):
                     self.assertEqual(reader.get_asset(ASSET).sha1, SHA1)
-
-    def test_unreviewed_and_malformed_versions_are_refused_before_the_key_or_asset_is_read(self):
-        versions = ("v3.3.5", "v3.3.7", "v3.4.0", "v3.4.2", "v3.4.10", "v3.5.0", "v4.0.0", "3.4.1", "V3.4.1", "v3.4.1-rc.0",
-                    "v3.4.1 ", " v3.4.1", "v3.4", "v3.4.x", "v3.4.*", "v3.4.1.0", "", None, 341, ["v3.4.1"])
-        for access in ("read", "import"):
-            reader = self.importer() if access == "import" else self.reader
-            for version in versions:
-                self.fake.state.version = version
-                self.fake.state.requests.clear()
-                with self.subTest(access=access, version=version), self.assertRaisesRegex(immich.ImmichFailed, "version is not supported"):
-                    reader.get_asset(ASSET)
-                self.assertEqual(self.fake.requests(), [("GET", "/api/users/me"), ("GET", "/api/server/about")])
 
     def test_read_path_still_requires_exactly_the_four_read_grants(self):
         self.fake.state.version = "v3.4.1"
@@ -289,20 +276,13 @@ class ManagedAccessTests(unittest.TestCase):
         stranger = immich.ManagedReader(self.client, PERSON_KEY, OTHER, access="read_or_import")
         with self.assertRaisesRegex(immich.ImmichFailed, "expected person"):
             stranger.get_asset(ASSET)
-        self.fake.state.version = "v3.3.7"
-        with self.assertRaisesRegex(immich.ImmichFailed, "not supported"):
-            reader.get_asset(ASSET)
 
-    def test_an_admin_key_of_another_user_or_an_unsupported_version_is_still_refused(self):
+    def test_an_admin_key_of_another_user_is_still_refused(self):
         self.fake.state.admins = ("jo",)
         self.fake.state.permissions = ("all",)
         stranger = immich.ManagedReader(self.client, self.reader.key, OTHER, "read")
         with self.assertRaisesRegex(immich.ImmichFailed, "expected person"):
             stranger.get_asset(ASSET)
-        self.fake.state.version = "v3.3.7"
-        self.fake.state.requests.clear()
-        with self.assertRaisesRegex(immich.ImmichFailed, "not supported"):
-            self.reader.get_asset(ASSET)
         self.assertNotIn(("GET", f"/api/assets/{ASSET}"), self.fake.requests())
 
     def test_an_admin_key_never_reads_or_finds_another_owners_shared_asset(self):
@@ -505,8 +485,7 @@ class ManagedAccessTests(unittest.TestCase):
                 list(reader.original_chunks(ASSET, SHA1))
         self.fake.state.permissions = tuple(IMPORT_GRANTS)
         self.fake.state.version = "v3.4.2"
-        with self.assertRaisesRegex(immich.ImmichFailed, "version is not supported"):
-            reader.get_asset(ASSET)
+        self.assertEqual(reader.get_asset(ASSET).id, ASSET)
 
     def test_secrets_do_not_escape_repr_network_errors_or_rejection_messages(self):
         canary = "private-response-body-canary"

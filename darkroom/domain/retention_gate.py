@@ -87,7 +87,7 @@ REASONS: Final = {
     "evidence": "--evidence must be the link to a comment on issue #266, https://github.com/AnthonyPluth/Darkroom/issues/266#issuecomment-<number>",
     "rehearsed_on": "--rehearsed-on must be a date written YYYY-MM-DD",
     "rehearsed_in_future": "--rehearsed-on is after today",
-    "immich_version": f"--immich-version must be one of the Immich versions Darkroom supports for managed imports: {', '.join(sorted(immich.MANAGED_VERSIONS))}",
+    "immich_version": "--immich-version must be the Immich version restored, written as a release tag such as v3.4.2",
     "darkroom_version": "--darkroom-version must be a Darkroom release tag, such as v5.9.0",
     "database": f"--database must be one of: {', '.join(REHEARSAL_DATABASES)}",
     "withdraw_what": "withdraw needs rehearsal or boundary",
@@ -166,7 +166,7 @@ def checked_rehearsal(evidence_url: str, rehearsed_on: str, immich_version: str,
         raise Refused("rehearsed_on") from None
     if day > date.fromisoformat(today):
         raise Refused("rehearsed_in_future")
-    if immich_version not in immich.MANAGED_VERSIONS:
+    if not config.RELEASE_VERSION.fullmatch(immich_version):
         raise Refused("immich_version")
     if not config.RELEASE_VERSION.fullmatch(darkroom_version):
         raise Refused("darkroom_version")
