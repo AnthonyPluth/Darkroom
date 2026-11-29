@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal
@@ -16,7 +16,7 @@ from darkroom.domain.media import CAMERA_RAW_SUFFIXES
 from darkroom.providers import immich
 from darkroom.storage import db
 from darkroom.storage.models import (DedupeDecision, Export, ManagedAssetOrigin, ManagedAssetVersion, ManagedImportIntent, ManagedImportReceipt,
-                                     ManagedSameShotHold, Person, TakeoutEntry)
+                                     ManagedSameShotHold, MediaItem, Person, TakeoutEntry)
 
 HOLD: Final = managed_upload.SAME_SHOT_HOLD
 TOLERANCE_SECONDS: Final = 1.0
@@ -25,6 +25,7 @@ ALERT_KIND: Final = "same_shot"
 VERIFIED_VERSION: Final = "bytes_verified"
 OWN_ORIGINS: Final = ("phone", "other")
 DECISION_PREFIX: Final = "same-shot:"
+BACKFILL_KEY: Final = "backfill:media-item:"
 WAITS_FOR_REVERSAL: Final = "this photo looks like one already in Immich and waits for the owner's decision, so its decision stays as it is"
 WAITS_FOR_REASSIGNMENT: Final = "this photo looks like one already in Immich and waits for the owner's decision, so it stays with its person"
 
@@ -156,11 +157,18 @@ def hold_of(opened: Session, receipt_id: int) -> ManagedSameShotHold | None:
     return opened.execute(query.execution_options(populate_existing=True)).scalar_one_or_none()
 
 
-def make_hold(opened: Session, intent: ManagedImportIntent, receipt_id: int, decision_id: int | None, verdict: Verdict, now: float) -> Outcome:
+def incoming_of_item(row: ManagedImportReceipt, intent: ManagedImportIntent, item: MediaItem, name: str, intended: managed_metadata.Intended,
+                     edited: bool) -> Incoming | None:
+    if intended.taken_utc is None:
+        return None
+    return Incoming(intent.owner_id, row.source_sha1, intended.taken_utc, intended.kind, name, item.make, item.model, item.width, item.height, item.duration_ms, edited)
+
+
+def make_hold(opened: Session, intent: ManagedImportIntent, receipt_id: int, decision_id: int | None, verdict: Verdict, now: float, decided: bool = True) -> Outcome:
     opened.commit()
     db.write_lock(opened)
     decision = None if decision_id is None else opened.get(DedupeDecision, decision_id, populate_existing=True)
-    if decision is None or decision.reversed_at is not None:
+    if decided and (decision is None or decision.reversed_at is not None):
         opened.commit()
         return "reversed"
     row = opened.get(ManagedImportReceipt, receipt_id, populate_existing=True)
@@ -177,7 +185,8 @@ def make_hold(opened: Session, intent: ManagedImportIntent, receipt_id: int, dec
     return "held"
 
 
-def gate(opened: Session, reader: immich.ManagedReader, intent: ManagedImportIntent, receipt_id: int, entry: TakeoutEntry, name: str, now: float) -> Outcome:
+def check(opened: Session, reader: immich.ManagedReader, intent: ManagedImportIntent, receipt_id: int,
+          build: Callable[[ManagedImportReceipt, managed_metadata.Intended], Incoming | None], decision_id: int | None, decided: bool, now: float) -> Outcome:
     row = managed_upload.fresh(opened, receipt_id)
     if row.metadata_hold == HOLD:
         return "held"
@@ -185,7 +194,7 @@ def gate(opened: Session, reader: immich.ManagedReader, intent: ManagedImportInt
         opened.commit()
         return "clear"
     intended = managed_metadata.intended_of(row.expected_metadata)
-    incoming = None if intended is None or intended.hold is not None else incoming_of(row, intent, entry, name, intended)
+    incoming = None if intended is None or intended.hold is not None else build(row, intended)
     if incoming is None:
         return "clear"
     try:
@@ -198,7 +207,16 @@ def gate(opened: Session, reader: immich.ManagedReader, intent: ManagedImportInt
     if not verdict.held:
         opened.commit()
         return "clear"
-    return make_hold(opened, intent, receipt_id, entry.decision_id, verdict, now)
+    return make_hold(opened, intent, receipt_id, decision_id, verdict, now, decided)
+
+
+def gate(opened: Session, reader: immich.ManagedReader, intent: ManagedImportIntent, receipt_id: int, entry: TakeoutEntry, name: str, now: float) -> Outcome:
+    return check(opened, reader, intent, receipt_id, lambda row, intended: incoming_of(row, intent, entry, name, intended), entry.decision_id, True, now)
+
+
+def gate_item(opened: Session, reader: immich.ManagedReader, intent: ManagedImportIntent, receipt_id: int, item: MediaItem, name: str, edited: bool,
+              now: float) -> Outcome:
+    return check(opened, reader, intent, receipt_id, lambda row, intended: incoming_of_item(row, intent, item, name, intended, edited), None, False, now)
 
 
 def pending_for_receipt_keys(opened: Session, keys: Collection[str]) -> bool:
@@ -211,13 +229,16 @@ def pending_for_receipt_keys(opened: Session, keys: Collection[str]) -> bool:
 
 def pending_for_decision(opened: Session, decision_id: int) -> bool:
     entries = opened.execute(select(TakeoutEntry.id).where(TakeoutEntry.decision_id == decision_id)).scalars().all()
-    return pending_for_receipt_keys(opened, [f"takeout-entry:{entry_id}" for entry_id in entries])
+    item_id = opened.execute(select(DedupeDecision.takeout_item_id).where(DedupeDecision.id == decision_id)).scalar_one_or_none()
+    keys = [f"takeout-entry:{entry_id}" for entry_id in entries] + ([] if item_id is None else [f"{BACKFILL_KEY}{item_id}"])
+    return pending_for_receipt_keys(opened, keys)
 
 
 def pending_for_item(opened: Session, item_id: int) -> bool:
     entries = opened.execute(select(TakeoutEntry.id).where(TakeoutEntry.item_id == item_id)).scalars().all()
     decisions = opened.execute(select(DedupeDecision.id).where(DedupeDecision.takeout_item_id == item_id)).scalars().all()
-    return pending_for_receipt_keys(opened, [f"takeout-entry:{entry_id}" for entry_id in entries]) or any(pending_for_decision(opened, each) for each in decisions)
+    keys = [f"takeout-entry:{entry_id}" for entry_id in entries] + [f"{BACKFILL_KEY}{item_id}"]
+    return pending_for_receipt_keys(opened, keys) or any(pending_for_decision(opened, each) for each in decisions)
 
 
 def pending_count(opened: Session, export: Export, person: Person) -> int:

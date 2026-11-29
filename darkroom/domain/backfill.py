@@ -17,25 +17,26 @@ from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
 from darkroom.domain import (alerts, backfill_live, dedupe, events, immich_reconcile, managed_compound, managed_ingest, managed_manifest, managed_metadata,
-                             managed_upload, media, pixel_folder, pixel_source, xmp)
+                             managed_upload, media, pixel_folder, pixel_source, same_shot, xmp)
 from darkroom.domain.ingest import pairing
 from darkroom.domain.managed_upload import Report
 from darkroom.providers import exiftool, immich
 from darkroom.storage import db, paths
 from darkroom.storage.models import (HOLD_ACTIONS, DedupeDecision, Export, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem, ManagedImportIntent,
-                                     ManagedImportReceipt, ManagedPixelSource, MediaItem, Person, PixelCopy, TakeoutEntry, known_contents)
+                                     ManagedImportReceipt, ManagedPixelSource, ManagedSameShotHold, MediaItem, Person, PixelCopy, TakeoutEntry, known_contents)
 from darkroom.storage.paths import Photos
 
 ON: Final = "on"
 KIND: Final = "backfill"
 MANIFEST: Final = managed_manifest.MEDIA_ITEM
-KEY: Final = "backfill:media-item:"
+KEY: Final = same_shot.BACKFILL_KEY
 SOURCE: Final = "media-item:"
 IMMICH_FOLDER: Final = "immich"
 NEAR_TIERS: Final = (2, 3, 4)
 RETRIED: Final = ("pending", "mismatch", "export_unfinished")
 SKIPPED: Final = ("no_gps",)
 REVISIT: Final = (*RETRIED, "live_photo", *SKIPPED)
+DECIDED: Final = ("upload", "represented")
 CHUNK: Final = 1024 * 1024
 LIVE_SECONDS: Final = 1.0
 MOVED: Final = "moved"
@@ -53,7 +54,8 @@ REASONS: Final[dict[str, str]] = {
     "embedded_motion": "the still already contains motion video",
     "compound_conflict": "Immich already holds conflicting parts of the Live Photo",
     "no_gps": "the photo has no location and this person asked the backfill to skip those; it stays in the old folder until that option is turned off",
-    "same_shot": "the same shot as a phone original with other bytes, or an edited copy, left for the same-shot step (#554)",
+    "same_shot": ("looks like a photo Immich already holds with other bytes, so nothing was uploaded; decide it with `python run.py same-shot list` and `resolve`. "
+                  "A Live Photo that looks like a phone original with other bytes is left out for now"),
     "export_unfinished": ("its Takeout export failed or expired before it was imported, so its companions may be unknown; retry a failed export's import "
                           "from the Exports page and it is backfilled once that import finishes; an expired export cannot finish, so its photos stay listed"),
     "unusable": "Immich's asset is trashed, offline, in an external library or another person's",
@@ -137,6 +139,21 @@ def record(opened: Session, person: Person, item_id: int, reason: str | None, no
     row.person_id, row.outcome, row.reason, row.version_id, row.receipt_id, row.checked_at = person.id, outcome, reason, version_id, receipt_id, now
 
 
+def held_as_same_shot(opened: Session, person: Person, item_id: int, receipt_id: int, now: float) -> None:
+    opened.commit()
+    db.write_lock(opened)
+    row = opened.execute(select(ManagedBackfillItem).where(ManagedBackfillItem.item_id == item_id, ManagedBackfillItem.person_id == person.id)
+                         .execution_options(populate_existing=True)).scalar_one_or_none()
+    item = opened.get(MediaItem, item_id, populate_existing=True)
+    hold = same_shot.hold_of(opened, receipt_id)
+    if (row is None or row.outcome != "exception" or item is None or item.person_id != person.id or hold is None or hold.status != "pending"
+            or (row.reason, row.receipt_id) == (same_shot.HOLD, receipt_id)):
+        opened.commit()
+        return
+    record(opened, person, item_id, same_shot.HOLD, now, None, receipt_id)
+    opened.commit()
+
+
 def revisit_resolution(opened: Session, person: Person, intent: ManagedImportIntent, receipt: ManagedImportReceipt,
                        item_id: int, hold: str | None, now: float) -> None:
     item = opened.get(MediaItem, item_id, populate_existing=True)
@@ -214,6 +231,7 @@ class Backfill:
         self.owner_id = str(person.immich_user_id)
         self.report = Summary()
         self.handled: set[int] = set()
+        self.held_receipt: int | None = None
 
     def mapped(self, item: MediaItem, version: ManagedAssetVersion, reason: str | None, receipt_id: int | None, queue: bool) -> None:
         version_id = version.id
@@ -225,8 +243,8 @@ class Backfill:
         if reason or refused:
             self.report.exceptions[str(reason or refused)] += 1
 
-    def exception(self, item: MediaItem, reason: str) -> None:
-        if note(self.opened, self.person, item.id, reason, self.now):
+    def exception(self, item: MediaItem, reason: str, receipt_id: int | None = None) -> None:
+        if note(self.opened, self.person, item.id, reason, self.now, None, receipt_id):
             self.report.exceptions[reason] += 1
 
     def current(self, ids: tuple[int, int], saved: list[tuple[str, str, int, str, int | None]]) -> bool:
@@ -424,10 +442,46 @@ class Backfill:
         self.opened.commit()
         return found
 
+    def edited(self, item: MediaItem) -> bool:
+        return item.id in edited_copies(self.opened, [item], [candidate(self.opened, item)])
+
     def takeout(self, item: MediaItem) -> None:
+        self.held_receipt = None
         reason = self.takeout_problem(item)
         if reason is not None and reason != MOVED:
-            self.exception(item, reason)
+            self.exception(item, reason, self.held_receipt if reason == same_shot.HOLD else None)
+
+    def represented(self, item: MediaItem, intent: ManagedImportIntent) -> tuple[int, ManagedAssetOrigin | None] | None:
+        receipt_id = self.opened.execute(receipt_query(intent, item)).scalar_one_or_none()
+        hold = None if receipt_id is None else same_shot.hold_of(self.opened, receipt_id)
+        if receipt_id is None or hold is None or hold.status != "represented":
+            return None
+        found = self.opened.execute(select(ManagedAssetOrigin).where(ManagedAssetOrigin.person_id == self.person.id, ManagedAssetOrigin.kind == "takeout",
+                                                                     ManagedAssetOrigin.source_key == f"{same_shot.DECISION_PREFIX}{hold.id}")
+                                    .execution_options(populate_existing=True)).scalar_one_or_none()
+        return receipt_id, found
+
+    def map_represented(self, item: MediaItem, intent: ManagedImportIntent) -> str | None:
+        self.opened.commit()
+        db.write_lock(self.opened)
+        settled = self.represented(item, intent)
+        current = self.opened.get(MediaItem, item.id, populate_existing=True)
+        person = self.opened.get(Person, self.person.id, populate_existing=True)
+        if (settled is None or current is None or current.person_id != self.person.id or person is None or person.managed_backfill != ON
+                or person.immich_user_id != self.owner_id):
+            self.opened.commit()
+            return MOVED
+        receipt_id, found = settled
+        version = None if found is None else self.opened.get(ManagedAssetVersion, found.version_id, populate_existing=True)
+        if version is None or version.state != pixel_source.VERIFIED or version.library_id is not None or version.owner_id != self.owner_id:
+            record(self.opened, self.person, item.id, "unusable", self.now, None, receipt_id)
+            self.opened.commit()
+            self.report.exceptions["unusable"] += 1
+            return MOVED
+        record(self.opened, self.person, item.id, None, self.now, version.id, receipt_id)
+        self.opened.commit()
+        self.report.mapped += 1
+        return None
 
     def pair_input(self, item: MediaItem, role: managed_compound.MemberRole, handle: BinaryIO,
                    still_sidecar: str | None = None) -> managed_compound.Planned | str:
@@ -594,6 +648,13 @@ class Backfill:
                 return "unreadable", None
             if not self.map_exact_duplicate(receipt_id):
                 return "pending", None
+            outcome = same_shot.gate_item(self.opened, self.reader, intent, receipt_id, item, name, self.edited(item), self.now)
+            if outcome == "pending":
+                return "pending", None
+            if outcome == "held":
+                return receipt_id, Report("held", "the photo waits for the owner's same-shot decision")
+            if outcome == "reversed":
+                return MOVED, None
 
             def original() -> immich.UploadSource:
                 handle.seek(0)
@@ -621,9 +682,12 @@ class Backfill:
             return "name_refused"
         export = None if item.export_id is None else self.opened.get(Export, item.export_id)
         intent = self.intent(export)
+        if self.represented(item, intent) is not None:
+            return self.map_represented(item, intent)
         receipt_id, outcome = self.sent(item, intent, name)
         if isinstance(receipt_id, str) or outcome is None:
             return str(receipt_id)
+        self.held_receipt = receipt_id
         if outcome.outcome == "verified":
             outcome = managed_metadata.commit_compound(self.opened, self.reader, intent.id, f"{KEY}{item.id}", self.now)
         row = managed_upload.fresh(self.opened, receipt_id)
@@ -657,7 +721,8 @@ class Backfill:
         for row in rows:
             item_id, version_id, receipt_id, before = row.item_id, row.version_id, row.receipt_id, row.reason
             item = self.opened.get(MediaItem, item_id)
-            if item is None or version_id is None:
+            version = None if version_id is None else self.opened.get(ManagedAssetVersion, version_id)
+            if item is None or version_id is None or version is None or version.sha1 != item.sha1:
                 continue
             refused = pixels(self.opened, self.settings, item, version_id, self.now, self.report)
             written = refused == before or note(self.opened, self.person, item_id, refused, self.now, version_id, receipt_id)
@@ -682,7 +747,7 @@ class Backfill:
         recorded = backfill_live.recorded(self.opened, self.person.id, halves - frozen.holds.keys(), sources.keys()) if halves else backfill_live.Groups({}, {})
         pairs = recorded.pairs | frozen.pairs
         paired_ids = {other for pair in pairs.values() for other in pair.items}
-        near = same_shots(self.opened, self.person, [item for item in takeouts if item.id in paired_ids or item.id in pending_ids])
+        near = same_shots(self.opened, self.person, [item for item in takeouts if item.id in paired_ids])
         skipping = self.person.managed_backfill_skip_gps is True
         for item in waiting:
             if item.id in self.handled:
@@ -710,8 +775,6 @@ class Backfill:
                 self.exception(item, "no_gps")
             elif item.id in halves or item.id in frozen.holds:
                 self.exception(item, recorded.holds.get(item.id, "live_photo"))
-            elif item.id in near:
-                self.exception(item, "same_shot")
             else:
                 self.takeout(item)
         return self.report
@@ -724,7 +787,9 @@ def no_location(item: MediaItem) -> bool:
 def left_to_do(person: Person) -> tuple[ColumnElement[bool], ...]:
     row = ManagedBackfillItem
     mine = and_(row.item_id == MediaItem.id, row.person_id == person.id)
-    unsettled = ~exists(select(row.id).where(mine, or_(row.reason.is_(None), row.reason.not_in(REVISIT))))
+    released = exists(select(ManagedSameShotHold.id).where(ManagedSameShotHold.receipt_id == row.receipt_id, ManagedSameShotHold.status.in_(DECIDED)))
+    undecided = and_(row.receipt_id.is_not(None), ~released)
+    unsettled = ~exists(select(row.id).where(mine, or_(row.reason.is_(None), row.reason.not_in(REVISIT)), or_(row.reason.is_(None), row.reason != "same_shot", undecided)))
     finished = ~exists(select(Export.id).where(Export.id == MediaItem.export_id, Export.status.not_in((IMPORTED, *ENDED))))
     phones = and_(MediaItem.source == "phone", MediaItem.path.startswith(f"{person.slug}/originals/{IMMICH_FOLDER}/"))
     return MediaItem.person_id == person.id, known_contents(), or_(phones, google_only(person)), unsettled, finished
@@ -743,7 +808,7 @@ def takeout_held(opened: Session, person: Person, item: MediaItem) -> bool:
     if not any(source.id == item.id for source in takeouts) or item.id in live_halves(opened, person, takeouts, [item]):
         return True
     frozen = backfill_live.frozen(opened, person.id, str(person.immich_user_id), [item.id])
-    return item.id in frozen.holds or item.id in same_shots(opened, person, [item])
+    return item.id in frozen.holds
 
 
 def receipt_query(intent: ManagedImportIntent, item: MediaItem) -> Select[int]:

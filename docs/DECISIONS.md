@@ -292,7 +292,7 @@ Everything the design says about Syncthing's REST API, Chromium in the merged im
 | SSH-1, tolerance | A 1 second window | `same_shot.TOLERANCE_SECONDS` is 1.0 |
 | SSH-2, trashed, offline and external candidates | They hold too | `same_shot` classes a candidate as managed, external, offline or trashed |
 | SSH-3, the interim command | `run.py same-shot list` and `resolve` until a review screen is signed off | Built (`run.py same_shot`, `same_shot_resolution`) |
-| SSH-4, bulk action for #554 | `same-shot resolve --tier2 --action represented`, run by the owner only, never automatically | Not built: it belongs to #554, and `same_shot_resolution` has no `--tier2` option yet |
+| SSH-4, bulk action for #554 | `same-shot resolve --tier2 --action represented`, run by the owner only, never automatically | Built in #554: `same_shot_resolution.tier2` and `run.py same-shot resolve --tier2 --action represented`, owner-run only |
 | SSH-5, Google proof | **Already in Immich** is an owner action and never proves Google backup, so it never lets a Pixel copy be pruned | Designed that way in `same-shot-hold.md` section 5 |
 | SSH-6, the review screen's Immich side | A thumbnail, which needs `asset.view` added to the approved grants. This is the owner's choice of the design's second option; the grant is not added yet and the screen is not designed or built, so it still needs a signed-off design (promise 6) | `MANAGED_READ_PERMISSIONS` has no `asset.view` |
 
@@ -308,6 +308,19 @@ Everything the design says about Syncthing's REST API, Chromium in the merged im
 | Q4, after a verified replacement | Wait for Trash expiry only, with no early permanent removal. The comment does not answer the restore-reminder lead time or what happens to retained staging when replacement proof stays inconclusive | #591, 7224483238 |
 | Q5, where the owner sees it | The review list and status are a section of the Review page. The boards still need the owner's sign-off (promise 6), and the comment does not answer the wording or the access check on an installation that permits sessions without sign-in | #591, 7224483238 |
 | Trash length | Google documents 30 days in Trash, and the design uses 30 days. #591's body says 60 days, which is wrong; the issue text is not edited here | #591 |
+
+## What the backfill does with a same-shot hold (#554, 2026-11-29)
+
+**What #554 built**, on the answers in "Same-shot holds" above (SSH-4 is built here).
+
+| Item | Behaviour | Source |
+| --- | --- | --- |
+| The check in the backfill | Every single Takeout item in `google-only/` goes through the same check before its first send, after the exact-duplicate check; no item is excepted by Darkroom's own tier match any more. An edited copy is held with the flag `edited` when Immich holds a candidate, and uploaded when it does not | #554 |
+| The exception row | `managed_backfill_items` keeps `reason = 'same_shot'` and now carries the receipt, which names the hold; a decided hold is revisited by the next run, a pending one is not | #554 |
+| Already in Immich | The next run maps the item to the candidate's version with no upload and no Pixel copy queued, and a Pixel copy whose bytes differ from the version's is never converted | #554 |
+| Bulk resolution | Only a pending, unedited, one-candidate hold of a backfill item with an automatic, unreversed tier 2 decision against a mapped phone original whose version is that candidate and whose Takeout copy has no more pixels; each hold is read back by the same code as a single resolution | #554, SSH-4 |
+| Live Photo pairs | A pair that looks like a phone original with other bytes is still listed as `same_shot` without a hold; the check for Live compounds waits for #547's design | #554 |
+| What the backfill still never does | Delete anything, call a remover or write a file (`BackfillDeletesNothing`) | #554 |
 
 ## A read-only parity and exception report for the cutover (#652, 2026-11-29)
 

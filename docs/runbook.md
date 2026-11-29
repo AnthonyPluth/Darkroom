@@ -295,6 +295,12 @@ Before any of it is switched on, the owner runs the design's live-spike rows on 
 
 Both commands are also on each person's "Immich" card on the People page (`GET /api/immich/people`, `POST /api/people/<id>/managed-imports` with `{"on": true|false, "confirmed": true}` and `POST /api/people/<id>/managed-backfill` with `{"on": true|false, "skip_missing_gps": true|false}`), with the same results and refusal texts; the card asks for confirmation before a turn off that would make the person `stopped`.
 
+`python run.py same-shot list|resolve --person <slug>` shows and settles the photos held because Immich already holds a different-byte asset taken at the same second (`docs/design/same-shot-hold.md`). It deletes nothing in Immich, writes no file and never prints a file name, place or description.
+
+- `list` prints each pending hold with its ID, its capture time, the flags `edited` and `crowded`, and each candidate's asset ID, library state and whether the camera and size agree and whether the Takeout copy has more pixels, with a link to the asset in Immich.
+- `resolve --hold <id> --action upload` lets the photo be sent: a managed import's next tick or the backfill's next run sends it once, without checking again. `--action represented --asset <candidate id>` marks the photo as already in Immich: Darkroom reads the candidate again, records its version and a `takeout` origin, and sends nothing; for a backfill item the next run maps the item to that version. It never counts as proof of Google backup. `--action undo` puts either decision back to pending while nothing depends on it (a sent upload, a Pixel copy or a backfill mapping makes it refuse).
+- `resolve --tier2 --action represented` resolves, as **Already in Immich**, every pending backfill hold whose item has an automatic, unreversed tier 2 decision against a phone original that the backfill mapped to the hold's only candidate, where the Takeout copy has no more pixels and is not an edited copy. It prints how many it resolved, how many are left for you and how many it could not do because Immich could not be asked. It runs only when you run it, and each hold is read back and recorded as if you had resolved it alone.
+
 The backfill is independent of `managed-imports` (`docs/design/per-person-switch.md`, section 6): `status` shows the imports state beside it, and neither command changes the other.
 
 ## Immich parity report

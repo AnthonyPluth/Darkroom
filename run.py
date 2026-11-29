@@ -697,10 +697,26 @@ def same_shot_parser() -> argparse.ArgumentParser:
     actions.add_parser("list").add_argument("--person", required=True)
     resolving = actions.add_parser("resolve")
     resolving.add_argument("--person", required=True)
-    resolving.add_argument("--hold", type=int, required=True)
+    resolving.add_argument("--hold", type=int)
     resolving.add_argument("--action", required=True, choices=same_shot_resolution.ACTIONS)
     resolving.add_argument("--asset")
+    resolving.add_argument("--tier2", action="store_true")
     return parser
+
+
+def same_shot_bulk(opened: Session, settings: config.Settings, person: Person, args: argparse.Namespace) -> int:
+    if args.tier2 == (args.hold is not None):
+        print(f"same-shot: {same_shot_resolution.HOLD_OR_TIER2}; nothing changed", file=sys.stderr)
+        return 1
+    if args.action != same_shot_resolution.TIER2_ACTION:
+        print(f"same-shot: {same_shot_resolution.TIER2_NEEDS_ACTION}; nothing changed", file=sys.stderr)
+        return 1
+    if args.asset is not None:
+        print(f"same-shot: {same_shot_resolution.TIER2_NO_HOLD}; nothing changed", file=sys.stderr)
+        return 1
+    done = same_shot_resolution.tier2(opened, settings, None, person, None, utc_now().timestamp())
+    print(f"same-shot tier 2: {done.resolved} marked already in Immich, {done.left} left for you, {done.unavailable} not done because Immich could not be asked")
+    return 1 if done.unavailable else 0
 
 
 def same_shot(argv: list[str]) -> int:
@@ -722,6 +738,8 @@ def same_shot(argv: list[str]) -> int:
             if args.action == "list":
                 print("\n".join(same_shot_resolution.lines(same_shot_resolution.listing(opened, person), settings.immich_url)))
                 return 0
+            if args.tier2 or args.hold is None:
+                return same_shot_bulk(opened, settings, person, args)
             try:
                 done = same_shot_resolution.act(opened, settings, None, person, args.hold, args.action, args.asset, None, utc_now().timestamp())
             except same_shot_resolution.NoSuchHold:

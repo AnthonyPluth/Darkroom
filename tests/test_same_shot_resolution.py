@@ -1,21 +1,26 @@
+import base64
 import contextlib
+import hashlib
 import io
+import json
 import os
 import unittest
+from datetime import UTC, datetime
 from unittest import mock
 
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 
 import run
 from darkroom.domain import managed_ingest, managed_upload, pixel_source, same_shot, same_shot_resolution as resolution
 from darkroom.domain.ingest import finish_export, hold_apply, same_shot_apply
 from darkroom.providers import immich
 from darkroom.storage import db
-from darkroom.storage.models import (Alert, Event, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem, ManagedImportReceipt,
-                                     MediaItem)
+from darkroom.storage.models import (Alert, DedupeDecision, Event, Export, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem,
+                                     ManagedImportReceipt, ManagedSameShotHold, MediaItem)
 from tests.import_world import DAY, NOW
 from tests.privacy import no_leaks
 from tests.shared import own_migrated_database
+from tests.test_backfill import PHONE, BackfillWorld
 from tests.test_managed_live_photo import LiveWorld, live
 from tests.test_managed_ingest import KEY, OWNER, SECRET, ManagedWorld, single
 from tests.test_same_shot import NAME, holds, with_neighbour
@@ -376,6 +381,149 @@ class ListingTests(Held, unittest.TestCase):
         self.assertEqual(resolution.listing(world.opened, world.opened.get(type(world.jo()), world.ids["sam"])), [])
 
 
+class BulkTests(unittest.TestCase):
+    def tier2_world(self):
+        world = BackfillWorld.seeded_world(self)
+        phone = world.item(f"jo/originals/{PHONE}")
+        asset = world.opened.execute(select(ImmichAsset)).scalar_one().asset_id
+        item = world.google_only_item("IMG_5001.JPG")
+        taken = datetime.fromtimestamp(item.captured_utc + 0.2, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        world.by_id(asset).file_created_at = taken
+        found = world.opened.execute(select(DedupeDecision).where(DedupeDecision.takeout_item_id == item.id)).scalars().all()
+        decision = {"tier": 2, "matched_item_id": phone.id, "decided_by": "auto", "reversed_at": None}
+        if found:
+            world.opened.execute(update(DedupeDecision).where(DedupeDecision.takeout_item_id == item.id).values(**decision))
+        else:
+            export = world.opened.get(Export, item.export_id)
+            world.opened.add(DedupeDecision(export_id=export.id, account_id=export.account_id, person_id=world.ids["jo"], takeout_item_id=item.id, reason="same second",
+                                            decided_at=NOW, **decision))
+        world.opened.commit()
+        world.backfill()
+        world.backfill(at=NOW + 150)
+        hold = world.opened.execute(select(ManagedSameShotHold).join(ManagedImportReceipt, ManagedImportReceipt.id == ManagedSameShotHold.receipt_id)
+                                    .where(ManagedImportReceipt.resource_key == f"backfill:media-item:{item.id}")).scalar_one()
+        return world, item, phone, asset, hold
+
+    def bulk(self, world, at=LATER + 100):
+        return resolution.tier2(world.opened, world.settings, world.tools.immich, world.jo(), None, at)
+
+    def left_alone(self, world, hold, expected_unavailable=0):
+        done = self.bulk(world)
+        world.opened.expire_all()
+        self.assertEqual((done.resolved, done.unavailable), (0, expected_unavailable))
+        self.assertEqual(world.opened.get(ManagedSameShotHold, hold.id).status, "pending")
+        self.assertEqual(world.opened.execute(select(ManagedAssetOrigin).where(ManagedAssetOrigin.source_key.startswith("same-shot:"))).first(), None)
+
+    def test_the_bulk_action_marks_only_the_tier_2_holds_whose_only_candidate_is_the_mapped_phone_original_and_the_next_run_maps_them(self):
+        world, item, _phone, asset, hold = self.tier2_world()
+        pending = world.opened.execute(select(ManagedSameShotHold.id).where(ManagedSameShotHold.status == "pending")).scalars().all()
+        self.assertGreater(len(pending), 1)
+        before, uploads = world.library(), world.uploads()
+        with no_leaks(self, KEY, SECRET, "IMG_5001", "IMG_6001", world.fake.url):
+            done = self.bulk(world)
+        self.assertEqual((done.resolved, done.left, done.unavailable), (1, len(pending) - 1, 0))
+        world.opened.expire_all()
+        self.assertEqual([(each.id, each.status, each.asset_id) for each in world.opened.scalars(select(ManagedSameShotHold).where(ManagedSameShotHold.status != "pending"))],
+                         [(hold.id, "represented", asset)])
+        self.assertEqual(world.opened.execute(select(Event.detail).where(Event.type == "same_shot_resolved")).scalars().all(), [f"hold {hold.id} represented"])
+        self.assertEqual(world.backfill(at=NOW + 300).mapped, 1)
+        mapped = world.opened.execute(select(ManagedBackfillItem.version_id, ManagedBackfillItem.reason).where(ManagedBackfillItem.item_id == item.id)).one()
+        version = world.opened.get(ManagedAssetVersion, mapped.version_id)
+        self.assertEqual((mapped.reason, version.asset_id, world.library(), world.uploads()), (None, asset, before, uploads))
+        again = self.bulk(world, LATER + 200)
+        self.assertEqual((again.resolved, world.uploads()), (0, uploads))
+
+    def test_a_hold_that_fails_any_condition_is_left_for_the_owner(self):
+        def decision(**values):
+            return lambda world, item, phone, hold: world.opened.execute(update(DedupeDecision).where(DedupeDecision.takeout_item_id == item.id).values(**values))
+
+        def candidates(**values):
+            def change(world, item, phone, hold):
+                stored = json.loads(hold.candidates)
+                stored.update({key: value for key, value in values.items() if key in ("edited", "crowded")})
+                for each in stored["candidates"]:
+                    each.update({key: value for key, value in values.items() if key not in ("edited", "crowded")})
+                if "second" in values:
+                    stored["candidates"].append(dict(stored["candidates"][0], asset_id="second-asset"))
+                hold.candidates = json.dumps(stored)
+            return change
+
+        def unmapped(world, item, phone, hold):
+            world.opened.execute(delete(ManagedBackfillItem).where(ManagedBackfillItem.item_id == phone.id))
+
+        def unverified(world, item, phone, hold):
+            world.opened.execute(update(ManagedAssetVersion).values(state="missing"))
+
+        def another_asset(world, item, phone, hold):
+            stored = json.loads(hold.candidates)
+            stored["candidates"][0]["asset_id"] = "some-other-asset"
+            hold.candidates = json.dumps(stored)
+
+        def undone(world, item, phone, hold):
+            hold.status, hold.resolved_at = "upload", LATER
+
+        cases = {"a tier 3 decision": decision(tier=3), "an owner's decision": decision(decided_by="owner"), "a reversed decision": decision(reversed_at=NOW),
+                 "no phone original": decision(matched_item_id=None), "more pixels in the Takeout copy": candidates(more_pixels=True),
+                 "an edited copy": candidates(edited=True), "a trashed candidate": candidates(library="trashed"), "an external candidate": candidates(library="external"),
+                 "a crowded window": candidates(crowded=True), "two candidates": candidates(second=True), "a phone original not mapped": unmapped,
+                 "a phone version not verified": unverified, "another asset than the phone's": another_asset, "a hold already decided": undone}
+        for name, change in cases.items():
+            with self.subTest(name):
+                world, item, phone, _asset, hold = self.tier2_world()
+                change(world, item, phone, hold)
+                world.opened.commit()
+                world.opened.expire_all()
+                self.assertIsNone(resolution.tier2_asset(world.opened, world.jo(), world.opened.get(ManagedSameShotHold, hold.id)))
+                if name != "a hold already decided":
+                    self.left_alone(world, hold)
+
+    def changed_during_the_read(self, change):
+        world, item, phone, _asset, hold = self.tier2_world()
+        real = immich.ManagedReader.get_asset
+
+        def reading(reader, asset_id):
+            change(world, item, phone)
+            return real(reader, asset_id)
+        with mock.patch.object(immich.ManagedReader, "get_asset", reading):
+            done = self.bulk(world)
+        world.opened.expire_all()
+        self.assertEqual((done.resolved, world.opened.get(ManagedSameShotHold, hold.id).status), (0, "pending"))
+        self.assertEqual(world.opened.execute(select(ManagedAssetOrigin).where(ManagedAssetOrigin.source_key.startswith("same-shot:"))).first(), None)
+        self.assertEqual(world.opened.execute(select(Event.id).where(Event.type == "same_shot_resolved")).first(), None)
+
+    def test_a_decision_reversed_while_the_candidate_is_read_leaves_the_hold_pending(self):
+        def reverse(world, item, phone):
+            with world.engine.begin() as connection:
+                connection.execute(update(DedupeDecision).where(DedupeDecision.takeout_item_id == item.id).values(reversed_at=NOW))
+        self.changed_during_the_read(reverse)
+
+    def test_a_phone_mapping_that_changes_while_the_candidate_is_read_leaves_the_hold_pending(self):
+        def unmap(world, item, phone):
+            with world.engine.begin() as connection:
+                connection.execute(delete(ManagedBackfillItem).where(ManagedBackfillItem.item_id == phone.id))
+        self.changed_during_the_read(unmap)
+
+    def test_a_decision_that_becomes_the_owners_while_the_candidate_is_read_leaves_the_hold_pending(self):
+        def owner(world, item, phone):
+            with world.engine.begin() as connection:
+                connection.execute(update(DedupeDecision).where(DedupeDecision.takeout_item_id == item.id).values(decided_by="owner"))
+        self.changed_during_the_read(owner)
+
+    def test_a_candidate_whose_bytes_changed_or_an_unreachable_immich_leaves_the_hold_pending(self):
+        world, _, _, asset, hold = self.tier2_world()
+        world.by_id(asset).checksum = base64.b64encode(hashlib.sha1(b"other", usedforsecurity=False).digest()).decode()
+        self.left_alone(world, hold)
+        self.assertEqual(self.bulk(world).left >= 1, True)
+        world, _, _, asset, hold = self.tier2_world()
+        with mock.patch.object(immich.ManagedReader, "get_asset", side_effect=immich.ImmichFailed("down")):
+            self.left_alone(world, hold, expected_unavailable=1)
+
+    def test_an_import_hold_is_never_resolved_in_bulk(self):
+        world, _, _, _ = Held.held(self)
+        self.assertEqual(resolution.tier2(world.opened, world.settings, world.tools.immich, world.jo(), None, LATER), resolution.Bulk(0, 1, 0))
+        self.assertEqual(holds(world)[0].status, "pending")
+
+
 class CommandTests(unittest.TestCase):
     def setUp(self):
         self.engine = own_migrated_database(self)
@@ -407,6 +555,24 @@ class CommandTests(unittest.TestCase):
             code, out, err = self.same_shot("resolve", "--person", "jo", "--hold", "7", "--action", "upload")
         self.assertEqual((code, out), (1, ""))
         self.assertIn(f"same-shot upload: {resolution.NOT_PENDING}; nothing changed\n", err)
+
+    def test_tier2_needs_represented_and_no_hold_or_asset_and_a_hold_needs_no_tier2(self):
+        with db.session(self.engine) as opened:
+            from darkroom.storage.models import Person
+
+            opened.add(Person(name="Jo", slug="jo", originals_path="o", google_only_path="g", created=1.0))
+        wrong = {("--tier2", "--action", "upload"): resolution.TIER2_NEEDS_ACTION, ("--tier2", "--action", "undo"): resolution.TIER2_NEEDS_ACTION,
+                 ("--tier2", "--hold", "3", "--action", "represented"): resolution.HOLD_OR_TIER2,
+                 ("--action", "represented"): resolution.HOLD_OR_TIER2,
+                 ("--tier2", "--action", "represented", "--asset", "x"): resolution.TIER2_NO_HOLD}
+        for arguments, reason in wrong.items():
+            with self.subTest(arguments):
+                with mock.patch.object(run.same_shot_resolution, "tier2") as bulk:
+                    code, out, err = self.same_shot("resolve", "--person", "jo", *arguments)
+                self.assertEqual((code, out, err, bulk.call_count), (1, "", f"same-shot: {reason}; nothing changed\n", 0))
+        code, out, err = self.same_shot("resolve", "--person", "jo", "--tier2", "--action", "represented")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out, "same-shot tier 2: 0 marked already in Immich, 0 left for you, 0 not done because Immich could not be asked\n")
 
     def test_the_command_is_listed_and_the_table_check_names_the_migration(self):
         with mock.patch.object(run, "inspect") as inspected:

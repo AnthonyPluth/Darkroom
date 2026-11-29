@@ -3,18 +3,20 @@ import hashlib
 import json
 import unittest
 import uuid
+from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from unittest import mock
 
 from sqlalchemy import delete, select, update
 
-from darkroom.domain import backfill, managed_backfill_command, managed_metadata, managed_upload, pixel_folder, xmp
-from darkroom.domain.ingest import place
-from darkroom.providers import exiftool
+from darkroom.domain import backfill, managed_backfill_command, managed_metadata, managed_upload, pixel_folder, review, same_shot, same_shot_resolution as resolution, xmp
+from darkroom.domain.ingest import hold_apply, place
+from darkroom.providers import exiftool, immich
 from darkroom.server import jobs
+from darkroom.storage import db
 from darkroom.storage.models import (Alert, DedupeDecision, DuplicateRemoval, Export, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem,
                                      ManagedCompound, ManagedCompoundMember, ManagedImportIntent, ManagedImportReceipt, ManagedPixelSource, MediaItem,
-                                     Person, PixelCopy, TakeoutEntry)
+                                     ManagedSameShotHold, Person, PixelCopy, TakeoutEntry)
 from tests.fakes.immich import FakeAsset, extract
 from tests.fixtures.media import TINY_VIDEO
 from tests.import_world import NOW, tree
@@ -67,11 +69,18 @@ class BackfillWorld(ManagedWorld):
         self.opened.commit()
         held = self.google_only_item("IMG_5002.JPG")
         self.fake.add_asset(FakeAsset(str(uuid.uuid4()), OWNER, self.data(held), name="IMG_9002.JPG", exif=self.extracted(held)))
+        self.same_instant(self.google_only_item("IMG_6001.JPG"), name="IMG_6001.JPG", seconds=0.3)
         external = self.google_only_item("IMG_5004.JPG")
         self.fake.add_asset(FakeAsset(str(uuid.uuid4()), OWNER, self.data(external), name="IMG_5004.JPG", library_id=str(uuid.uuid4())))
         self.opened.execute(update(MediaItem).where(MediaItem.id == self.google_only_item("IMG_5003.JPG").id).values(export_id=None))
         self.opened.commit()
         return export
+
+    def same_instant(self, item, seconds=0.0, **changes):
+        taken = datetime.fromtimestamp(item.captured_utc + seconds, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        fields = {"name": "IMG_0001.JPG", "file_created_at": taken} | changes
+        owner = fields.pop("owner_id", OWNER)
+        return self.fake.add_asset(FakeAsset(str(uuid.uuid4()), owner, b"neighbour bytes " + uuid.uuid4().bytes, **fields))
 
     def item(self, path):
         self.opened.expire_all()
@@ -188,7 +197,7 @@ class BackfillTests(unittest.TestCase):
                                           "no_source_account": ["IMG_5003.JPG"]})
         self.assertEqual(summary.mapped, 5)
         mapped = {name: world.opened.get(ManagedImportReceipt, row.receipt_id) for row in world.opened.execute(select(ManagedBackfillItem)).scalars()
-                  if row.receipt_id is not None for name in world.names([row.item_id])}
+                  if row.outcome == "mapped" and row.receipt_id is not None for name in world.names([row.item_id])}
         self.assertEqual(sorted(mapped), ["IMG_5001.JPG", "IMG_5002.JPG", "IMG_5003.JPG", "IMG_5004.JPG"])
         self.assertEqual({name: row.upload_outcome for name, row in mapped.items()},
                          {"IMG_5001.JPG": "created", "IMG_5002.JPG": "duplicate", "IMG_5003.JPG": "created", "IMG_5004.JPG": "created"})
@@ -709,7 +718,7 @@ class BackfillTests(unittest.TestCase):
         world.opened.expire_all()
         self.assertEqual(world.opened.execute(select(ManagedBackfillItem.person_id, ManagedBackfillItem.outcome)).one(), (world.ids["jo"], "mapped"))
 
-    def test_an_edited_copy_is_listed_as_a_same_shot_and_not_uploaded_whatever_became_of_its_original(self):
+    def test_an_edited_copy_beside_a_different_byte_asset_is_held_as_edited_and_not_uploaded_whatever_became_of_its_original(self):
         for evidence in ("decision", "ledger", "library name"):
             for phone in (False, True):
                 with self.subTest(evidence=evidence, phone=phone):
@@ -730,8 +739,18 @@ class BackfillTests(unittest.TestCase):
                     if phone:
                         world.original("jo", "IMG_8001.JPG", world.scratch_jpeg("unrelated.jpg", colour=(1, 2, 3)))
                         world.index_all()
+                    world.same_instant(item, 0.2)
                     world.backfill()
                     self.assertEqual((world.report(), world.uploads()), ({"same_shot": [name]}, []))
+                    self.assertEqual(json.loads(world.opened.execute(select(ManagedSameShotHold.candidates)).scalar_one())["edited"], True)
+
+    def test_an_edited_copy_with_no_different_byte_asset_in_immich_is_uploaded_like_any_other(self):
+        world = BackfillWorld.ran(self, single_photo, 1)[0]
+        item = world.google_only_item("IMG_5001.JPG")
+        world.opened.execute(update(TakeoutEntry).where(TakeoutEntry.item_id == item.id).values(is_edited=True, edited_of="IMG_5000.JPG"))
+        world.opened.commit()
+        self.assertEqual(world.backfill().mapped, 1)
+        self.assertEqual((world.report(), len(world.uploads()), world.count(ManagedSameShotHold)), ({}, 1, 0))
 
     def test_a_photo_of_a_failed_or_expired_export_is_listed_and_backfilled_once_the_export_is_imported(self):
         for status in ("failed", "expired"):
@@ -803,6 +822,312 @@ class BackfillTests(unittest.TestCase):
         world.opened.commit()
         world.backfill()
         self.assertEqual((world.report(), world.uploads()), ({"changed": ["IMG_5001.JPG"]}, []))
+
+
+class SameShotBackfillTests(unittest.TestCase):
+    def held(self, **changes):
+        world = BackfillWorld.ran(self, single_photo, 1)[0]
+        item = world.google_only_item("IMG_5001.JPG")
+        found = world.same_instant(item, 0.3, **changes)
+        return world, item, found
+
+    def hold(self, world):
+        world.opened.expire_all()
+        return world.opened.execute(select(ManagedSameShotHold)).scalar_one()
+
+    def receipt(self, world):
+        world.opened.expire_all()
+        return world.opened.execute(select(ManagedImportReceipt)).scalar_one()
+
+    def decide(self, world, hold, action, asset=None, at=NOW + 150):
+        return resolution.act(world.opened, world.settings, world.tools.immich, world.jo(), hold.id, action, asset, None, at)
+
+    def test_an_item_beside_a_different_byte_asset_gets_a_receipt_and_a_hold_and_is_not_uploaded_or_deleted(self):
+        world, item, found = self.held()
+        before = world.library()
+        with no_leaks(self, KEY, SECRET, "IMG_5001", world.fake.url):
+            summary = world.backfill()
+        self.assertEqual((summary.mapped, dict(summary.exceptions)), (0, {"same_shot": 1}))
+        receipt, hold = self.receipt(world), self.hold(world)
+        self.assertEqual((receipt.state, receipt.send_attempts, receipt.metadata_hold, receipt.source_sha1), ("prepared", 0, "same_shot", item.sha1))
+        self.assertEqual((hold.status, hold.receipt_id, hold.owner_id, hold.person_id), ("pending", receipt.id, OWNER, world.ids["jo"]))
+        self.assertEqual([each["asset_id"] for each in json.loads(hold.candidates)["candidates"]], [found.id])
+        row = world.opened.execute(select(ManagedBackfillItem)).scalar_one()
+        self.assertEqual((row.outcome, row.reason, row.receipt_id, row.version_id), ("exception", "same_shot", receipt.id, None))
+        self.assertEqual((world.uploads(), [asset.id for asset in world.fake.state.assets], world.library()), ([], [found.id], before))
+
+    def test_running_again_while_the_hold_is_pending_checks_nothing_and_uploads_nothing_more(self):
+        world, _, _ = self.held()
+        world.backfill()
+        searches = len([call for call in world.fake.requests() if call == ("POST", "/api/search/metadata")])
+        for number in range(2):
+            world.backfill(at=NOW + 200 + number)
+        self.assertEqual((world.count(ManagedSameShotHold), world.count(ManagedImportReceipt), world.uploads()), (1, 1, []))
+        self.assertEqual(len([call for call in world.fake.requests() if call == ("POST", "/api/search/metadata")]), searches)
+
+    def test_an_asset_that_is_not_a_same_shot_does_not_hold_the_item(self):
+        far = {"seconds": 1.6}
+        cases = {"another person's asset": {"owner_id": str(uuid.uuid4())}, "more than a second away": far, "a video": {"kind": "VIDEO"},
+                 "a raw file": {"name": "IMG_5001.CR2"}, "a hidden motion video": {"visibility": "hidden"}}
+        for name, changes in cases.items():
+            with self.subTest(name):
+                world = BackfillWorld.ran(self, single_photo, 1)[0]
+                item = world.google_only_item("IMG_5001.JPG")
+                world.same_instant(item, changes.pop("seconds", 0.3), **changes)
+                self.assertEqual(world.backfill().mapped, 1)
+                self.assertEqual((world.report(), len(world.uploads()), world.count(ManagedSameShotHold)), ({}, 1, 0))
+
+    def test_a_check_that_cannot_be_made_holds_nothing_uploads_nothing_and_is_made_again(self):
+        world, _, _ = self.held()
+        with mock.patch.object(immich.ManagedReader, "taken_near", side_effect=immich.ImmichFailed("down")):
+            summary = world.backfill()
+        self.assertEqual((dict(summary.exceptions), world.count(ManagedSameShotHold), world.uploads()), ({"pending": 1}, 0, []))
+        self.assertEqual((self.receipt(world).state, self.receipt(world).send_attempts, self.receipt(world).metadata_hold), ("prepared", 0, None))
+        world.backfill(at=NOW + 200)
+        self.assertEqual((world.count(ManagedSameShotHold), world.uploads()), (1, []))
+
+    def test_upload_lets_the_next_run_send_the_item_once_and_a_later_run_sends_nothing(self):
+        world, item, found = self.held()
+        world.backfill()
+        hold = self.hold(world)
+        searches = len([call for call in world.fake.requests() if call == ("POST", "/api/search/metadata")])
+        self.decide(world, hold, "upload")
+        self.assertEqual(world.uploads(), [])
+        with no_leaks(self, KEY, SECRET, "IMG_5001", world.fake.url):
+            self.assertEqual(world.backfill(at=NOW + 200).mapped, 1)
+        for number in range(2):
+            self.assertEqual(world.backfill(at=NOW + 300 + number).mapped, 0)
+        self.assertEqual((len(world.uploads()), len(world.fake.state.assets), world.report()), (1, 2, {}))
+        self.assertEqual((self.receipt(world).state, self.receipt(world).upload_outcome), ("committed", "created"))
+        self.assertEqual((self.hold(world).status, found in world.fake.state.assets), ("upload", True))
+        self.assertEqual(len([call for call in world.fake.requests() if call == ("POST", "/api/search/metadata")]), searches)
+        self.assertEqual(world.opened.execute(select(ManagedBackfillItem.outcome, ManagedBackfillItem.item_id)).one(), ("mapped", item.id))
+
+    def test_a_crash_after_the_upload_of_a_released_item_resumes_from_the_receipt_without_a_second_upload(self):
+        world, _, _ = self.held()
+        world.backfill()
+        self.decide(world, self.hold(world), "upload")
+
+        def crash(*args, **kwargs):
+            raise Crash()
+        with mock.patch.object(managed_metadata, "verify_metadata", crash), self.assertRaises(Crash):
+            world.backfill(at=NOW + 200)
+        world.opened.rollback()
+        self.assertEqual(self.receipt(world).state, "bytes_verified")
+        world.backfill(at=NOW + 300)
+        self.assertEqual((self.receipt(world).state, len(world.uploads()), len(world.fake.state.assets)), ("committed", 1, 2))
+
+    def test_an_upload_decision_that_is_undone_before_the_run_sends_nothing(self):
+        world, _, _ = self.held()
+        world.backfill()
+        hold = self.hold(world)
+        self.decide(world, hold, "upload")
+        self.decide(world, hold, "undo", at=NOW + 160)
+        world.backfill(at=NOW + 200)
+        self.assertEqual((self.hold(world).status, world.uploads(), self.receipt(world).metadata_hold), ("pending", [], "same_shot"))
+
+    def test_already_in_immich_maps_the_item_to_the_candidates_version_with_a_takeout_origin_and_sends_nothing(self):
+        world, item, found = self.held()
+        world.backfill()
+        hold = self.hold(world)
+        copy = PixelCopy(pixel_id=world.pixel, item_id=item.id, person_id=world.ids["jo"], state="placed", sha1=item.sha1, bytes=item.bytes, queued_at=NOW, placed_at=NOW)
+        world.opened.add(copy)
+        world.opened.commit()
+        self.decide(world, hold, "represented", found.id)
+        before = world.library()
+        with no_leaks(self, KEY, SECRET, "IMG_5001", world.fake.url):
+            summary = world.backfill(at=NOW + 200)
+        self.assertEqual((summary.mapped, dict(summary.exceptions)), (1, {}))
+        version = world.opened.execute(select(ManagedAssetVersion)).scalar_one()
+        row = world.opened.execute(select(ManagedBackfillItem)).scalar_one()
+        self.assertEqual((row.outcome, row.reason, row.version_id, row.receipt_id), ("mapped", None, version.id, hold.receipt_id))
+        self.assertEqual((version.asset_id, version.state, version.sha1 == item.sha1), (found.id, "bytes_verified", False))
+        origin = world.opened.execute(select(ManagedAssetOrigin)).scalar_one()
+        self.assertEqual((origin.kind, origin.source_key, origin.version_id), ("takeout", f"same-shot:{hold.id}", version.id))
+        self.assertEqual((world.uploads(), self.receipt(world).state, world.library()), ([], "prepared", before))
+        for number in range(2):
+            self.assertEqual(world.backfill(at=NOW + 300 + number).mapped, 0)
+        world.opened.expire_all()
+        self.assertEqual((world.count(ManagedAssetOrigin), world.count(ManagedPixelSource), world.opened.get(PixelCopy, copy.id).state), (1, 0, "placed"))
+        self.assertEqual(world.opened.execute(select(ManagedBackfillItem.reason)).scalar_one(), None)
+
+    def test_an_unusable_version_behind_a_represented_hold_is_listed_and_not_mapped(self):
+        world, _, found = self.held()
+        world.backfill()
+        hold = self.hold(world)
+        self.decide(world, hold, "represented", found.id)
+        world.opened.execute(update(ManagedAssetVersion).values(state="missing"))
+        world.opened.commit()
+        summary = world.backfill(at=NOW + 200)
+        self.assertEqual((summary.mapped, dict(summary.exceptions), world.uploads()), (0, {"unusable": 1}, []))
+
+    def legacy(self, world, item):
+        world.opened.add(ManagedBackfillItem(person_id=world.ids["jo"], item_id=item.id, outcome="exception", reason="same_shot", checked_at=NOW, since=NOW))
+        world.opened.commit()
+
+    def test_an_exception_recorded_before_the_hold_existed_is_checked_on_the_next_run_and_held_when_a_candidate_exists(self):
+        world, item, found = self.held()
+        self.legacy(world, item)
+        summary = world.backfill()
+        self.assertEqual((summary.mapped, dict(summary.exceptions), world.uploads()), (0, {"same_shot": 1}, []))
+        row = world.opened.execute(select(ManagedBackfillItem)).scalar_one()
+        self.assertEqual((self.hold(world).status, row.receipt_id, [asset.id for asset in world.fake.state.assets]), ("pending", self.receipt(world).id, [found.id]))
+
+    def test_an_exception_recorded_before_the_hold_existed_is_uploaded_when_immich_holds_no_candidate(self):
+        world = BackfillWorld.ran(self, single_photo, 1)[0]
+        item = world.google_only_item("IMG_5001.JPG")
+        self.legacy(world, item)
+        self.assertEqual(world.backfill().mapped, 1)
+        self.assertEqual((len(world.uploads()), world.count(ManagedSameShotHold), world.report()), (1, 0, {}))
+
+    def test_a_pending_backfill_hold_blocks_reversing_and_reassigning_its_item_and_a_resolved_one_allows_the_reversal(self):
+        world, item, _ = self.held()
+        world.backfill()
+        decision = world.opened.execute(select(DedupeDecision).where(DedupeDecision.takeout_item_id == item.id)).scalars().first()
+        if decision is None:
+            export = world.opened.get(Export, item.export_id)
+            decision = DedupeDecision(export_id=export.id, account_id=export.account_id, person_id=world.ids["jo"], takeout_item_id=item.id, tier=5, reason="no match",
+                                      decided_by="auto", decided_at=NOW)
+            world.opened.add(decision)
+            world.opened.commit()
+        self.assertTrue(same_shot.pending_for_item(world.opened, item.id))
+        self.assertTrue(same_shot.pending_for_decision(world.opened, decision.id))
+        with self.assertRaises(review.WrongState) as raised:
+            review.reverse(world.opened, decision.id, NOW + 5)
+        self.assertEqual(str(raised.exception), same_shot.WAITS_FOR_REVERSAL)
+        with self.assertRaises(review.WrongState) as raised:
+            review.reassign(world.opened, world.photos, item.id, world.ids["sam"], NOW + 5, review.FileEffects())
+        self.assertEqual(str(raised.exception), same_shot.WAITS_FOR_REASSIGNMENT)
+        self.assertEqual((world.opened.get(MediaItem, item.id).person_id, world.opened.get(DedupeDecision, decision.id).reversed_at), (world.ids["jo"], None))
+        hold = self.hold(world)
+        hold.status, hold.resolved_at = "void", NOW + 6
+        world.opened.commit()
+        self.assertFalse(same_shot.pending_for_item(world.opened, item.id))
+        self.assertEqual(review.reverse(world.opened, decision.id, NOW + 7).reversed_at, NOW + 7)
+
+    def test_an_undo_between_the_read_and_the_mapping_leaves_the_item_pending_and_not_mapped(self):
+        world, _, found = self.held()
+        world.backfill()
+        hold = self.hold(world)
+        self.decide(world, hold, "represented", found.id)
+        real = backfill.Backfill.represented
+        calls = []
+
+        def stale(backfiller, *args):
+            result = real(backfiller, *args)
+            if not calls:
+                calls.append(1)
+                world.opened.commit()
+                with db.session(world.engine, writing=True) as other:
+                    resolution.undo(other, other.get(Person, world.ids["jo"]), hold.id, None, NOW + 160)
+            return result
+        with mock.patch.object(backfill.Backfill, "represented", stale):
+            summary = world.backfill(at=NOW + 200)
+        self.assertEqual(summary.mapped, 0)
+        row = world.opened.execute(select(ManagedBackfillItem)).scalar_one()
+        self.assertEqual((self.hold(world).status, row.outcome, row.reason, row.version_id, world.count(ManagedAssetOrigin), world.uploads()),
+                         ("pending", "exception", "same_shot", None, 0, []))
+        self.assertEqual(world.backfill(at=NOW + 300).mapped, 0)
+        self.assertEqual(world.uploads(), [])
+
+    def settle(self, world, found, number):
+        world.opened.expire_all()
+        row = world.opened.execute(select(ManagedBackfillItem)).scalar_one_or_none()
+        hold = world.opened.execute(select(ManagedSameShotHold)).scalar_one_or_none()
+        receipt = world.opened.execute(select(ManagedImportReceipt)).scalar_one()
+        origins = world.opened.execute(select(ManagedAssetOrigin).where(ManagedAssetOrigin.source_key.startswith("same-shot:"))).scalars().all()
+        self.assertIsNotNone(hold)
+        self.assertIsNotNone(row)
+        if hold.status == "pending":
+            self.assertEqual((row.outcome, row.reason, row.receipt_id, len(world.uploads()), origins), ("exception", "same_shot", receipt.id, 0, []))
+            self.assertEqual((receipt.metadata_hold, receipt.send_attempts), ("same_shot", 0))
+            return "pending"
+        for extra in range(2):
+            world.backfill(at=NOW + 900 + number * 10 + extra)
+        world.opened.expire_all()
+        row = world.opened.execute(select(ManagedBackfillItem)).scalar_one()
+        self.assertEqual((row.outcome, row.reason), ("mapped", None))
+        version = world.opened.get(ManagedAssetVersion, row.version_id)
+        receipt = world.opened.execute(select(ManagedImportReceipt)).scalar_one()
+        if hold.status == "upload":
+            self.assertEqual((len(world.uploads()), receipt.state, origins), (1, "committed", []))
+        else:
+            self.assertEqual((len(world.uploads()), version.asset_id, len(origins)), (0, found.id, 1))
+        return hold.status
+
+    def test_every_legal_sequence_of_ticks_decisions_undos_and_edits_ends_mapped_or_visibly_pending(self):
+        def tick(ctx):
+            ctx.world.backfill(at=ctx.next())
+
+        def decision(action):
+            def act(ctx):
+                try:
+                    self.decide(ctx.world, ctx.hold(), action, ctx.found.id if action == "represented" else None, at=ctx.next())
+                except resolution.Conflict:
+                    ctx.world.opened.rollback()
+                    ctx.refused += 1
+            return act
+
+        def reassign(ctx):
+            with self.assertRaises(review.WrongState):
+                review.reassign(ctx.world.opened, ctx.world.photos, ctx.item.id, ctx.world.ids["sam"], ctx.next(), review.FileEffects())
+            ctx.world.opened.rollback()
+
+        def gone(ctx):
+            ctx.world.fake.state.assets.remove(ctx.found)
+
+        def crash(ctx):
+            def boom(*args, **kwargs):
+                raise Crash()
+            with mock.patch.object(managed_metadata, "verify_metadata", boom), self.assertRaises(Crash):
+                ctx.world.backfill(at=ctx.next())
+            ctx.world.opened.rollback()
+
+        class Context:
+            def __init__(self, world, item, found):
+                self.world, self.item, self.found, self.at, self.refused = world, item, found, NOW + 150, 0
+
+            def next(self):
+                self.at += 10
+                return self.at
+
+            def hold(self):
+                self.world.opened.expire_all()
+                return self.world.opened.execute(select(ManagedSameShotHold)).scalar_one()
+        upload, represented, undo = decision("upload"), decision("represented"), decision("undo")
+        walks = {"tick then upload": [tick, upload], "tick then already in immich": [tick, represented], "upload then undo then represented": [tick, upload, undo, represented],
+                 "represented then undo then upload": [tick, represented, undo, upload], "represented, mapped, then an undo that is refused": [tick, represented, tick, undo],
+                 "upload, sent, then an undo that is refused": [tick, upload, tick, undo], "reassigning while pending then upload": [tick, reassign, tick, upload],
+                 "upload then undo and left pending": [tick, upload, undo], "represented then undo and left pending": [tick, represented, undo, tick],
+                 "the candidate disappearing keeps the hold": [tick, gone, tick, tick, upload], "a crash after the upload resumes": [tick, upload, crash],
+                 "repeated ticks while pending": [tick, tick, tick, represented]}
+        for number, (name, steps) in enumerate(walks.items()):
+            with self.subTest(name):
+                world, item, found = self.held()
+                context = Context(world, item, found)
+                for step in steps:
+                    step(context)
+                self.settle(world, found, number)
+
+    def test_a_legacy_exception_walks_to_a_hold_and_then_to_a_mapped_item(self):
+        for action in ("upload", "represented"):
+            with self.subTest(action):
+                world, item, found = self.held()
+                self.legacy(world, item)
+                world.backfill()
+                self.decide(world, self.hold(world), action, found.id if action == "represented" else None)
+                self.assertIn(self.settle(world, found, 0), ("upload", "represented"))
+
+    def test_a_released_hold_is_sent_by_the_hold_resolution_path_only_after_the_same_check_clears(self):
+        world, item, _ = self.held()
+        world.backfill()
+        hold = self.hold(world)
+        receipt = self.receipt(world)
+        intent = world.opened.get(ManagedImportIntent, receipt.intent_id)
+        source = hold_apply.Source(mock.Mock(), "IMG_5001.JPG", None, item=item)
+        with mock.patch.object(same_shot, "gate_item", return_value="held") as gate, mock.patch.object(managed_metadata, "complete_receipt") as sent:
+            self.assertFalse(hold_apply.send(world.opened, world.tools.immich, source, receipt, intent, NOW + 200, lambda: None))
+        self.assertEqual((gate.call_count, sent.call_count, hold.status), (1, 0, "pending"))
 
 
 def single_photo(builder):
