@@ -12,7 +12,7 @@ from unittest import mock
 from sqlalchemy import MetaData, delete, select, update
 
 import run
-from darkroom.domain import backfill, managed_parity, managed_parity_command, review
+from darkroom.domain import backfill, managed_ingest, managed_parity, managed_parity_command, review
 from darkroom.domain.ingest import finish_export
 from darkroom.providers import immich
 from darkroom.storage import db
@@ -427,6 +427,34 @@ def failing_on(call):
             raise immich.ImmichFailed("Immich could not be reached (made up)")
         return real(reader, asset_ids, deadline)
     return mock.patch.object(immich.ManagedReader, "custody_all", custody_all)
+
+
+class UnsentTests(unittest.TestCase):
+    def test_a_photo_held_before_it_had_a_receipt_is_an_exception(self):
+        world = ImportWorld(self)
+        with mock.patch.object(managed_ingest, "nameable", lambda name: "IMG_5002" not in name):
+            world.run_managed(three, parts=1)
+        self.assertEqual(len(world.receipt_rows()), 2)
+        done = world.parity()
+        self.assertEqual(done.code, managed_parity_command.NOT_COMPLETE)
+        self.assertIn(f"  exports: no_receipt: 1 ({managed_parity.EXCEPTIONS['no_receipt']})", done.lines)
+        self.assertIn("Mismatches (Darkroom believes the asset is in Immich, Immich disagrees): 0", done.lines)
+
+    def test_a_clean_import_has_none_and_a_deleted_receipt_brings_one_back(self):
+        world = ImportWorld.ran(self, three, 1)[0]
+        self.assertEqual(world.parity().code, managed_parity_command.COMPLETE)
+        world.opened.execute(delete(ManagedImportReceipt).where(ManagedImportReceipt.id == world.receipt_rows()[0].id))
+        world.opened.commit()
+        self.assertIn(f"  exports: no_receipt: 1 ({managed_parity.EXCEPTIONS['no_receipt']})", world.parity().lines)
+
+    def test_a_file_whose_contents_were_never_read_is_not_taken_for_parity(self):
+        world = clean_world(self)
+        world.opened.add(MediaItem(person_id=world.ids["jo"], source="takeout", path="jo/google-only/IMG_8.JPG", sha1="", bytes=3, indexed_at=1.0))
+        world.opened.add(MediaItem(person_id=world.ids["jo"], source="phone", path="jo/originals/immich/2024/IMG_9.JPG", sha1="", bytes=3, indexed_at=1.0))
+        world.opened.commit()
+        done = world.parity()
+        self.assertEqual(done.code, managed_parity_command.NOT_COMPLETE)
+        self.assertIn(f"  unmapped: unmapped_unhashed: 2 ({managed_parity.EXCEPTIONS['unmapped_unhashed']})", done.lines)
 
 
 class BatchFailureTests(unittest.TestCase):

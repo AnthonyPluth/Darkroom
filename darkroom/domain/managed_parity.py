@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Final
 
-from sqlalchemy import ColumnElement, and_, exists, func, or_, select
+from sqlalchemy import ColumnElement, String, and_, cast, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from darkroom.domain import backfill, managed_metadata, managed_upload, same_shot_resolution
@@ -52,6 +52,9 @@ EXCEPTIONS: Final[dict[str, str]] = {
     "review_pending": "a photo is in review: the owner has not chosen Keep both or Skip, so it is not in Immich and its inbox copy is held",
     "export_unfinished": "a managed Takeout export is not imported yet (it is still running, failed or expired), so its photos may not be in Immich",
     "entry_unsettled": "a photo of a managed Takeout export failed or is still waiting for its sidecar or the export, so it is not in Immich",
+    "no_receipt": ("a photo of a managed Takeout export that should go to Immich has no receipt, so nothing was sent: it was held before sending "
+                   "(an unreadable file, an empty file, a name Immich refuses or a Live Photo half) and exists only in the inbox"),
+    "unmapped_unhashed": "a file in google-only/ or originals/immich/ has not been read yet, so Darkroom cannot say whether Immich holds it",
     "unmapped_google_only": "a file in google-only/ has no mapping to Immich and no recorded reason",
     "unmapped_phone": "a phone original in originals/immich/ has no mapping to Immich and no recorded reason",
 }
@@ -355,9 +358,24 @@ def listed(opened: Session, person: Person) -> tuple[Listed, ...]:
                                    TakeoutEntry.outcome.in_(("failed", "waiting_sidecar", "waiting_export")))) or 0
     if entries:
         rows.append(Listed("exports", "entry_unsettled", entries, EXCEPTIONS["entry_unsettled"]))
+    root = TakeoutEntry
+    keyed = "takeout-entry:" + cast(root.id, String)
+    sent = exists(select(ManagedImportReceipt.id).where(ManagedImportReceipt.intent_id == ManagedImportIntent.id, ManagedImportReceipt.resource_key == keyed))
+    framed = exists(select(ManagedCompoundMember.id).where(ManagedCompoundMember.intent_id == ManagedImportIntent.id, ManagedCompoundMember.resource_key == keyed))
+    unsent = opened.scalar(select(func.count(root.id)).join(ManagedImportIntent, ManagedImportIntent.export_id == root.export_id)
+                           .join(DedupeDecision, DedupeDecision.id == root.decision_id)
+                           .where(ManagedImportIntent.person_id == person.id, ManagedImportIntent.kind == "import", root.kind == "media", root.outcome != "failed",
+                                  root.sha1.is_not(None), DedupeDecision.export_id == root.export_id, DedupeDecision.person_id == person.id, DedupeDecision.tier == 5,
+                                  DedupeDecision.decided_by == "auto", DedupeDecision.reversed_at.is_(None), DedupeDecision.takeout_item_id.is_(None),
+                                  ~sent, ~framed)) or 0
+    if unsent:
+        rows.append(Listed("exports", "no_receipt", unsent, EXCEPTIONS["no_receipt"]))
     unmapped = ~exists(select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == MediaItem.id))
     for code, where in (("unmapped_google_only", backfill.google_only(person)), ("unmapped_phone", phone_originals(person))):
         found = opened.scalar(select(func.count(MediaItem.id)).where(MediaItem.person_id == person.id, known_contents(), where, unmapped)) or 0
         if found:
             rows.append(Listed("unmapped", code, found, EXCEPTIONS[code]))
+    unhashed = opened.scalar(select(func.count(MediaItem.id)).where(MediaItem.person_id == person.id, ~known_contents(), or_(backfill.google_only(person), phone_originals(person)))) or 0
+    if unhashed:
+        rows.append(Listed("unmapped", "unmapped_unhashed", unhashed, EXCEPTIONS["unmapped_unhashed"]))
     return tuple(rows)
