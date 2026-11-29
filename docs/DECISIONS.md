@@ -223,3 +223,15 @@ The owner accepted the proposed defaults of `docs/design/recovery-point-gate.md`
 | Verification | No version is claimed verified. Only `v3.3.6` and `v3.4.1` ever had source inspection and `v3.4.1` alone a live run (#266); nothing was run against v3.4.2 or any other version, and the #266 live checks for the owner's version are still the owner's to do | #626 |
 | What the retention gate still takes | `--immich-version` must be a release tag written `vX.Y.Z` and is recorded as given | #626 |
 | Still checked | The key's `users/me` id is the person's own, `isAdmin` is a boolean, the exact grants for a non-admin key, the request allowlist and the per-asset owner check. Existing-asset enrichment's own version list (`ENRICH_VERSIONS`, a design, not code) is not touched | #626 |
+
+## A finish resumes at its first unfinished item (#647, 2026-11-29)
+
+**Owner request.** "can we make the import processes resumable? Right now they start over from the beginning on a restart". Asked which step started over, the owner confirmed the finish step of an export, and chose "Skip what's finished": on a restart pick up at the first unfinished sub-stage or item, never redo finished work, and never end with duplicates or half-written files. Hardening a crash in the middle of one item was not requested. The owner waived design sign-off (backend only). Recorded by the agent on the owner's behalf, quoting the request.
+
+| Item | Decision | Source |
+| --- | --- | --- |
+| What resumes | The finish of an export (`finish_export.stages`): an entry measured and saved is not measured again (`takeout_entries.measured_run_id`, the import run that measured it), the sidecar count carries on from its last committed chunk (`import_runs.sidecars_checked` with the running counts), and everything that was already per item (filling, deciding, uploads with a committed receipt) stays so | #647 |
+| What a restart may still repeat | Database-only work (the canonical picture, judging the undecided, canonicalise's single transaction), the measuring that placing a tier 4 or 5 item needs, one idempotent Immich rescan request per changed library | #647 |
+| Result | The decisions, files, items, run row and summary equal an uninterrupted finish's, checked by crashing after each kind of commit and resuming (`tests/test_finish_resume.py`, `tests/test_finish_export.py`'s `CrashTests`) | #647 |
+| Schema | Migration 0069 adds two nullable integer columns, no boolean | #647 |
+| Not taken | Crash-mid-item hardening, resuming part ingest or unpack differently, a durable state for the rescan | #647 |

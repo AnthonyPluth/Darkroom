@@ -483,6 +483,7 @@ class TakeoutEntry(Base):
     held_release_point_id: Mapped[int | None] = mapped_column(ForeignKey("recovery_points.id"))
     listed_at: Mapped[float] = mapped_column(Float, nullable=False)
     done_at: Mapped[float | None] = mapped_column(Float)
+    measured_run_id: Mapped[int | None] = mapped_column(Integer)
 
 
 class TakeoutSidecar(Base):
@@ -757,6 +758,7 @@ class ImportRun(Base):
     phase: Mapped[str | None] = mapped_column(String)
     phase_done: Mapped[int | None] = mapped_column(Integer)
     phase_total: Mapped[int | None] = mapped_column(Integer)
+    sidecars_checked: Mapped[int | None] = mapped_column(Integer)
 
 
 class BrowserJob(Base):

@@ -232,15 +232,24 @@ class Finish(part_ingest.Ingest):
         self.commit()
         self.measure_in_batches(held, restore=False)
 
+    def unmeasured(self, units: Sequence[Unit]) -> list[Unit]:
+        done = self.entry_ids(TakeoutEntry.measured_run_id == self.row.id)
+        remaining = [unit for unit in units if unit.root_id not in done]
+        self.phases.step(len(units) - len(remaining))
+        return remaining
+
     def measure_in_batches(self, units: Sequence[Unit], restore: bool) -> None:
         try:
-            for chunk in self.weighed_batches(units):
+            for chunk in self.weighed_batches(self.unmeasured(units)):
                 self.release_scratch()
                 rows = self.loaded(chunk)
                 by_id = {unit.root_id: unit for unit in chunk}
                 kept = {row.id: (row.outcome, row.done_at, row.metadata_pending) for row in rows}
                 self.stored.load(unit.sidecar_id for unit in chunk if unit.sidecar_id is not None)
-                self.measure([part_ingest.Target(row, by_id[row.id].sidecar_id) for row in rows])
+                found = self.measure([part_ingest.Target(row, by_id[row.id].sidecar_id) for row in rows])
+                for row in rows:
+                    if row.id in found:
+                        row.measured_run_id = self.row.id
                 if restore:
                     for row in rows:
                         row.outcome, row.done_at, row.metadata_pending = kept[row.id]
@@ -390,13 +399,23 @@ class Finish(part_ingest.Ingest):
             numbers.update({entry_id: number for entry_id, number in self.opened.execute(
                 select(TakeoutEntry.id, TakeoutEntry.part_number).where(TakeoutEntry.id.in_(known)))})
         wanted.sort(key=lambda entry_id: (numbers[entry_id], entry_id))
+        checked = self.row.sidecars_checked or 0
+        if checked > len(wanted):
+            checked = 0
         states: Counter[str] = Counter()
+        if checked:
+            states["unreadable"], states["repaired"] = self.row.sidecars_unreadable or 0, self.row.sidecars_repaired or 0
         self.phases.begin("sidecars", len(wanted))
+        self.phases.step(checked)
         try:
-            for ids in batched(wanted, ROWS_AT_A_TIME, strict=False):
+            for ids in batched(wanted[checked:], ROWS_AT_A_TIME, strict=False):
                 entries = {entry.id: entry for entry in self.entries_by_id(ids)}
                 for entry_id in ids:
                     states[self.sidecar_state(entries[entry_id])] += 1
+                checked += len(ids)
+                self.row.sidecars_unreadable, self.row.sidecars_repaired, self.row.sidecars_checked = states["unreadable"], states["repaired"], checked
+                self.commit()
+                self.lock()
                 self.phases.step(len(ids))
         finally:
             self.close_archive()
