@@ -5,7 +5,6 @@ from darkroom.domain import index
 from darkroom.providers import exiftool
 from darkroom.storage import paths
 from darkroom.storage.models import Person
-from tests.import_world import INDEXED
 
 
 def digest(path):
@@ -55,7 +54,11 @@ MEMO = Memo()
 def memoized(world):
     world.tools = dataclasses.replace(world.tools, read=MEMO.read, write=MEMO.write)
 
-    def index_all(at=INDEXED):
+    def index_all(at=None):
+        if at is None:
+            from tests.import_world import INDEXED
+
+            at = INDEXED
         for slug in world.people:
             index.index_person(world.opened, world.photos, world.opened.get(Person, world.ids[slug]), at, read=MEMO.read)
         world.opened.commit()
