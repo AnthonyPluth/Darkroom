@@ -8,7 +8,7 @@ from unittest import mock
 
 from sqlalchemy import delete, select, update
 
-from darkroom.domain import backfill, managed_metadata, managed_upload, pixel_folder, xmp
+from darkroom.domain import backfill, managed_backfill_command, managed_metadata, managed_upload, pixel_folder, xmp
 from darkroom.domain.ingest import place
 from darkroom.providers import exiftool
 from darkroom.server import jobs
@@ -128,6 +128,54 @@ class BackfillWorld(ManagedWorld):
 
 
 class BackfillTests(unittest.TestCase):
+    def test_an_exact_duplicate_in_this_persons_immich_is_mapped_and_never_uploaded(self):
+        world = BackfillWorld(self)
+        world.seeded()
+        world.backfill()
+        held = world.google_only_item("IMG_5002.JPG")
+        receipt = world.opened.execute(select(ManagedImportReceipt).where(ManagedImportReceipt.source_sha1 == held.sha1)).scalar_one()
+        self.assertEqual((receipt.upload_outcome, receipt.state), ("duplicate", "committed"))
+        self.assertEqual(len([asset for asset in world.fake.state.assets if sha1(asset.data) == held.sha1]), 1)
+        self.assertEqual(len(world.uploads()), 3)
+        lines = managed_backfill_command.status_lines(world.opened, world.jo(), NOW + 200)
+        self.assertIn("  of them already in Immich with the same bytes (not uploaded again): 1", lines)
+
+    def test_a_same_shot_with_other_bytes_stays_held_and_is_not_uploaded(self):
+        world = BackfillWorld(self)
+        world.seeded()
+        world.backfill()
+        shot = world.google_only_item("IMG_6001.JPG")
+        self.assertEqual(world.report()["same_shot"], ["IMG_6001.JPG"])
+        self.assertEqual([asset for asset in world.fake.state.assets if sha1(asset.data) == shot.sha1], [])
+
+    def test_missing_gps_is_skipped_only_when_the_person_asked_and_picked_up_when_it_is_turned_off(self):
+        world = BackfillWorld(self)
+        world.seeded()
+        without = world.google_only_item("IMG_5001.JPG")
+        world.opened.execute(update(MediaItem).where(MediaItem.id == without.id).values(lat=None, lon=None))
+        world.jo().managed_backfill_skip_gps = True
+        world.opened.commit()
+        world.backfill(at=NOW + 100)
+        skipped = world.report()["no_gps"]
+        self.assertIn("IMG_5001.JPG", skipped)
+        self.assertNotIn("IMG_5002.JPG", skipped + [name for names in world.report().values() for name in names])
+        self.assertEqual(world.opened.scalar(select(ManagedImportReceipt.id).where(ManagedImportReceipt.source_sha1 == without.sha1)), None)
+        self.assertIn("no_gps", backfill.REASONS)
+        world.jo().managed_backfill_skip_gps = None
+        world.opened.commit()
+        world.backfill(at=NOW + 200)
+        self.assertNotIn("no_gps", world.report())
+        self.assertEqual(world.opened.execute(select(ManagedBackfillItem.outcome).where(ManagedBackfillItem.item_id == without.id)).scalar_one(), "mapped")
+
+    def test_the_skip_option_off_uploads_a_photo_without_gps(self):
+        world = BackfillWorld(self)
+        world.seeded()
+        without = world.google_only_item("IMG_5001.JPG")
+        world.opened.execute(update(MediaItem).where(MediaItem.id == without.id).values(lat=None, lon=None))
+        world.opened.commit()
+        world.backfill()
+        self.assertNotIn("no_gps", world.report())
+
     def test_earlier_imports_in_google_only_are_uploaded_or_mapped_with_a_receipt_each_and_no_file_changes(self):
         world = BackfillWorld(self)
         export = world.seeded()
@@ -153,7 +201,7 @@ class BackfillTests(unittest.TestCase):
                 self.assertEqual((version.state, version.sha1, version.bytes, version.library_id), ("bytes_verified", item.sha1, item.bytes, None))
         external = [asset for asset in world.fake.state.assets if sha1(asset.data) == world.google_only_item("IMG_5004.JPG").sha1]
         self.assertEqual(sorted(asset.library_id is None for asset in external), [False, True])
-        self.assertEqual(len(world.uploads()), 4)
+        self.assertEqual(len(world.uploads()), 3)
         intents = world.opened.execute(select(ManagedImportIntent.kind, ManagedImportIntent.export_id).order_by(ManagedImportIntent.id)).all()
         self.assertEqual(sorted(intents, key=str), sorted([("backfill", export.id), ("backfill", None)], key=str))
         self.assertFalse(place.managed_import(world.opened, world.opened.get(Export, export.id)))

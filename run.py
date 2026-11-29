@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -16,7 +17,8 @@ from sqlalchemy.orm import Session
 from darkroom import config, monitoring, oidc
 from darkroom.providers import exiftool, immich, resend
 from darkroom.dates import local_today, utc_now
-from darkroom.domain import demo, immich_reconcile, index, legacy, managed_switch, managed_switch_command, retention_gate, same_shot_resolution, share_bind, share_check, video_times
+from darkroom.domain import demo, immich_reconcile, index, legacy, managed_backfill_command, managed_switch, managed_switch_command, retention_gate, same_shot_resolution, share_bind, share_check, video_times
+from darkroom.domain.managed_switch_command import Result
 from darkroom.domain.ingest import run as ingest_run
 from darkroom.domain.ingest import unpack
 from darkroom.server import auth, handler, jobs, wizard
@@ -300,9 +302,9 @@ def run_import_legacy(slug: str | None, folder: str | None) -> int:
     return code
 
 
-def run_managed_imports(slug: str | None, action: str | None) -> int:
+def run_person_switch(command: str, slug: str | None, action: str | None, status: Callable[..., Result], on: Callable[..., Result], off: Callable[..., Result]) -> int:
     if not slug or action not in ("on", "off", "status"):
-        print("managed-imports needs on, off or status, and --person", file=sys.stderr)
+        print(f"{command} needs on, off or status, and --person", file=sys.stderr)
         return 1
     from_environment = config.load()
     engine = db.make_engine(db.database_url(from_environment))
@@ -318,16 +320,27 @@ def run_managed_imports(slug: str | None, action: str | None) -> int:
             code = 1
         else:
             now = utc_now().timestamp()
-            if action == "status":
-                done = managed_switch_command.Result(True, tuple(managed_switch_command.status_lines(opened, settings, person, now)))
-            elif action == "on":
-                done = managed_switch_command.turn_on(opened, settings, person, now)
-            else:
-                done = managed_switch_command.turn_off(opened, settings, person, now)
+            done = {"status": status, "on": on, "off": off}[action](opened, settings, person, now)
             print("\n".join(done.lines), file=sys.stdout if done.ok else sys.stderr)
             code = 0 if done.ok else 1
     engine.dispose()
     return code
+
+
+def run_managed_imports(slug: str | None, action: str | None) -> int:
+    return run_person_switch("managed-imports", slug, action,
+                             lambda opened, settings, person, now: Result(True, tuple(managed_switch_command.status_lines(opened, settings, person, now))),
+                             managed_switch_command.turn_on, lambda opened, settings, person, now: managed_switch_command.turn_off(opened, settings, person, now))
+
+
+def run_managed_backfill(slug: str | None, action: str | None, skip_gps: bool | None = None) -> int:
+    if skip_gps is not None and action != "on":
+        print("managed-backfill: --skip-missing-gps and --keep-missing-gps go with on", file=sys.stderr)
+        return 1
+    return run_person_switch("managed-backfill", slug, action,
+                             lambda opened, settings, person, now: Result(True, tuple(managed_backfill_command.status_lines(opened, person, now))),
+                             lambda opened, settings, person, now: managed_backfill_command.turn_on(opened, settings, person, now, skip_gps=skip_gps),
+                             lambda opened, settings, person, now: managed_backfill_command.turn_off(opened, person, now))
 
 
 def run_reconcile_immich(slug: str | None) -> int:
@@ -840,7 +853,7 @@ def serve() -> int:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="run.py")
     parser.add_argument("command", choices=["serve", "check-config", "migrate", "jobs", "index", "import-takeout", "import-legacy", "reconcile-immich", "reread-video-times", "legacy-report", "revoke-sessions", "demo", "seal-secret", "bind-share", "reopen-setup", "retention", "recovery-point", "same-shot",
-                                            "copy-browser-state", "managed-imports"])
+                                            "copy-browser-state", "managed-imports", "managed-backfill"])
     parser.add_argument("name", nargs="?")
     parser.add_argument("--person")
     parser.add_argument("--dir")
@@ -854,6 +867,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--target")
     parser.add_argument("--set-aside", action="store_true")
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--skip-missing-gps", action="store_true")
+    parser.add_argument("--keep-missing-gps", action="store_true")
     if argv[:1] == ["retention"]:
         return retention(argv[1:])
     if argv[:1] == ["same-shot"]:
@@ -881,6 +896,11 @@ def main(argv: list[str]) -> int:
         return run_import_legacy(args.person, args.dir)
     if args.command == "managed-imports":
         return run_managed_imports(args.person, args.name)
+    if args.command == "managed-backfill":
+        if args.skip_missing_gps and args.keep_missing_gps:
+            print("managed-backfill: use --skip-missing-gps or --keep-missing-gps, not both", file=sys.stderr)
+            return 1
+        return run_managed_backfill(args.person, args.name, True if args.skip_missing_gps else False if args.keep_missing_gps else None)
     if args.command == "reconcile-immich":
         return run_reconcile_immich(args.person)
     if args.command == "reread-video-times":

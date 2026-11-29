@@ -34,7 +34,8 @@ SOURCE: Final = "media-item:"
 IMMICH_FOLDER: Final = "immich"
 NEAR_TIERS: Final = (2, 3, 4)
 RETRIED: Final = ("pending", "mismatch", "export_unfinished")
-REVISIT: Final = (*RETRIED, "live_photo")
+SKIPPED: Final = ("no_gps",)
+REVISIT: Final = (*RETRIED, "live_photo", *SKIPPED)
 CHUNK: Final = 1024 * 1024
 LIVE_SECONDS: Final = 1.0
 MOVED: Final = "moved"
@@ -51,6 +52,7 @@ REASONS: Final[dict[str, str]] = {
     "live_ambiguous": "the Live Photo's Takeout paths do not identify just one still and one video",
     "embedded_motion": "the still already contains motion video",
     "compound_conflict": "Immich already holds conflicting parts of the Live Photo",
+    "no_gps": "the photo has no location and this person asked the backfill to skip those; it stays in the old folder until that option is turned off",
     "same_shot": "the same shot as a phone original with other bytes, or an edited copy, left for the same-shot step (#554)",
     "export_unfinished": ("its Takeout export failed or expired before it was imported, so its companions may be unknown; retry a failed export's import "
                           "from the Exports page and it is backfilled once that import finishes; an expired export cannot finish, so its photos stay listed"),
@@ -590,12 +592,28 @@ class Backfill:
                 return "pending", None
             if receipt_id is None:
                 return "unreadable", None
+            if not self.map_exact_duplicate(receipt_id):
+                return "pending", None
 
             def original() -> immich.UploadSource:
                 handle.seek(0)
                 return immich.UploadSource(handle, item.bytes, item.sha1)
             return receipt_id, managed_metadata.complete_receipt(self.opened, self.reader, managed_metadata.Resource(receipt_id, original, name), self.now,
                                                                  self.tools.pause)
+
+    def map_exact_duplicate(self, receipt_id: int) -> bool:
+        row = managed_upload.fresh(self.opened, receipt_id)
+        intended = managed_metadata.intended_of(row.expected_metadata)
+        if row.state != "prepared" or intended is None or (intended.hold is not None and intended.hold in managed_metadata.HELD_BEFORE_UPLOAD):
+            return True
+        try:
+            found = managed_upload.recovered(self.reader, row)
+        except immich.ImmichFailed:
+            self.opened.rollback()
+            return False
+        if found is not None:
+            managed_upload.move(self.opened, row, ("prepared",), self.now, state="returned", asset_id=found, upload_outcome="duplicate")
+        return True
 
     def takeout_problem(self, item: MediaItem) -> str | None:
         name = PurePosixPath(item.path).name
@@ -650,13 +668,9 @@ class Backfill:
         self.convert_deferred()
         row = ManagedBackfillItem
         mine = and_(row.item_id == MediaItem.id, row.person_id == self.person.id)
-        unsettled = ~exists(select(row.id).where(mine, or_(row.reason.is_(None), row.reason.not_in(REVISIT))))
         retried = exists(select(row.id).where(mine, row.reason.in_(REVISIT)))
         checked = func.coalesce(select(row.checked_at).where(mine).scalar_subquery(), 0.0)
-        finished = ~exists(select(Export.id).where(Export.id == MediaItem.export_id, Export.status.not_in((IMPORTED, *ENDED))))
-        phones = and_(MediaItem.source == "phone", MediaItem.path.startswith(f"{self.person.slug}/originals/{IMMICH_FOLDER}/"))
-        waiting = self.opened.execute(select(MediaItem).where(MediaItem.person_id == self.person.id, known_contents(), or_(phones, google_only(self.person)), unsettled,
-                                                              finished).order_by(retried, checked, MediaItem.id).limit(limit)).scalars().all()
+        waiting = self.opened.execute(select(MediaItem).where(*left_to_do(self.person)).order_by(retried, checked, MediaItem.id).limit(limit)).scalars().all()
         pending = [item for item in waiting if item.source == "takeout"]
         exports = {item.export_id for item in pending if item.export_id is not None}
         status = dict(self.opened.execute(select(Export.id, Export.status).where(Export.id.in_(exports))).tuples().all()) if exports else {}
@@ -669,6 +683,7 @@ class Backfill:
         pairs = recorded.pairs | frozen.pairs
         paired_ids = {other for pair in pairs.values() for other in pair.items}
         near = same_shots(self.opened, self.person, [item for item in takeouts if item.id in paired_ids or item.id in pending_ids])
+        skipping = self.person.managed_backfill_skip_gps is True
         for item in waiting:
             if item.id in self.handled:
                 continue
@@ -683,11 +698,16 @@ class Backfill:
                 still, video = (sources.get(half) for half in pair.items)
                 if still is None or video is None:
                     self.exception(item, "live_partial")
+                elif skipping and item.id not in frozen.pairs and no_location(still):
+                    self.handled.update(pair.items)
+                    self.pair_exception((still, video), "no_gps")
                 elif item.id not in frozen.pairs and near.intersection(pair.items):
                     self.handled.update(pair.items)
                     self.pair_exception((still, video), "same_shot")
                 else:
                     self.takeout_pair(pair, (still, video), item.id in frozen.pairs)
+            elif skipping and item.id not in frozen.holds and no_location(item):
+                self.exception(item, "no_gps")
             elif item.id in halves or item.id in frozen.holds:
                 self.exception(item, recorded.holds.get(item.id, "live_photo"))
             elif item.id in near:
@@ -695,6 +715,19 @@ class Backfill:
             else:
                 self.takeout(item)
         return self.report
+
+
+def no_location(item: MediaItem) -> bool:
+    return item.lat is None or item.lon is None
+
+
+def left_to_do(person: Person) -> tuple[ColumnElement[bool], ...]:
+    row = ManagedBackfillItem
+    mine = and_(row.item_id == MediaItem.id, row.person_id == person.id)
+    unsettled = ~exists(select(row.id).where(mine, or_(row.reason.is_(None), row.reason.not_in(REVISIT))))
+    finished = ~exists(select(Export.id).where(Export.id == MediaItem.export_id, Export.status.not_in((IMPORTED, *ENDED))))
+    phones = and_(MediaItem.source == "phone", MediaItem.path.startswith(f"{person.slug}/originals/{IMMICH_FOLDER}/"))
+    return MediaItem.person_id == person.id, known_contents(), or_(phones, google_only(person)), unsettled, finished
 
 
 def google_only(person: Person) -> ColumnElement[bool]:
@@ -864,10 +897,10 @@ def alert_stuck(opened: Session, settings: config.Settings, person: Person, now:
 
 def alert(opened: Session, settings: config.Settings, person: Person, report: Summary, now: float, notifier: alerts.Notifier | None) -> None:
     alert_stuck(opened, settings, person, now, notifier)
-    lasting = sorted(reason for reason in report.exceptions if reason not in RETRIED)
+    lasting = sorted(reason for reason in report.exceptions if reason not in (*RETRIED, *SKIPPED))
     if not lasting:
         return
-    total = sum(count for reason, count in report.exceptions.items() if reason not in RETRIED)
+    total = sum(count for reason, count in report.exceptions.items() if reason not in (*RETRIED, *SKIPPED))
     listed = "; ".join(f"{report.exceptions[reason]}: {REASONS.get(reason, reason)}" for reason in lasting)
     db.write_lock(opened)
     managed_ingest.once(opened, settings, f"managed:backfill:{person.id}:{'+'.join(lasting)}", person.slug,

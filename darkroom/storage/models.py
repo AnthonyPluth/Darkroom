@@ -34,6 +34,7 @@ class Person(Base):
     managed_imports_since: Mapped[float | None] = mapped_column(Float)
     managed_switch_waiting: Mapped[str | None] = mapped_column(String)
     managed_backfill: Mapped[str | None] = mapped_column(String)
+    managed_backfill_skip_gps: Mapped[bool | None] = mapped_column(Boolean)
 
 
 class GoogleAccount(Base):
