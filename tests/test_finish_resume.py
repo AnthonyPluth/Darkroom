@@ -212,32 +212,33 @@ class ResumeTests(unittest.TestCase):
 
     def test_an_entry_whose_measurement_failed_is_not_marked_measured_and_the_others_carry_the_runs_mark(self):
         world, export = self.ready()
-        real = part_ingest.Ingest.fields_from
-        failing = [True]
+        real, marks = part_ingest.Ingest.fields_from, []
 
         def broken(self, target, opened_path, tags, decoded):
-            if failing[0] and target.entry.name.endswith("IMG_720.JPG"):
+            if target.entry.name.endswith("IMG_720.JPG"):
                 raise RuntimeError("the file could not be read")
             return real(self, target, opened_path, tags, decoded)
 
-        with mock.patch.object(part_ingest.Ingest, "fields_from", broken):
-            world.finish(export)
-        entry = world.entry("Photos from 2019/IMG_720.JPG")
-        self.assertEqual(entry.outcome, "failed")
-        self.assertIsNone(entry.measured_run_id)
-        marked = world.opened.execute(select(TakeoutEntry.measured_run_id).where(TakeoutEntry.measured_run_id.is_not(None))).scalars().all()
-        self.assertEqual(len(set(marked)), 1)
+        real_canonicalise = finish_export.Finish.canonicalise
 
-    def test_a_retry_of_an_imported_export_starts_with_no_entry_marked_measured(self):
+        def looking(self, canon):
+            self.opened.flush()
+            rows = self.opened.execute(select(TakeoutEntry.name, TakeoutEntry.measured_run_id).where(TakeoutEntry.measured_run_id.is_not(None))).all()
+            marks.extend(rows)
+            return real_canonicalise(self, canon)
+
+        with mock.patch.object(part_ingest.Ingest, "fields_from", broken), mock.patch.object(finish_export.Finish, "canonicalise", looking):
+            world.finish(export)
+        self.assertEqual(world.entry("Photos from 2019/IMG_720.JPG").outcome, "failed")
+        self.assertEqual(len(marks), 7)
+        self.assertEqual({run_id for _, run_id in marks}, {world.opened.execute(select(ImportRun.id)).scalar_one()})
+        self.assertNotIn("Photos from 2019/IMG_720.JPG", {name.removeprefix("Takeout/Google Photos/") for name, _ in marks})
+
+    def test_a_finished_finish_leaves_no_marker_and_no_cursor_behind(self):
         world, export = self.ready()
         world.finish(export)
-        first = world.opened.execute(select(ImportRun.id)).scalar_one()
-        marked = world.opened.execute(select(TakeoutEntry.id).where(TakeoutEntry.measured_run_id == first)).scalars().all()
-        self.assertEqual(len(marked), 8)
-        world.opened.add(ImportRun(export_id=export.id, started=1.0, status="queued"))
-        world.opened.flush()
-        latest = run.latest_run(world.opened, export.id)
-        self.assertEqual(world.opened.execute(select(TakeoutEntry.id).where(TakeoutEntry.measured_run_id == latest.id)).scalars().all(), [])
+        self.assertEqual(world.opened.execute(select(TakeoutEntry.id).where(TakeoutEntry.measured_run_id.is_not(None))).scalars().all(), [])
+        self.assertIsNone(world.opened.execute(select(ImportRun.sidecars_checked)).scalar_one())
 
 
 class UploadResumeTests(unittest.TestCase):

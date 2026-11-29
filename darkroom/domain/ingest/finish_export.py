@@ -384,6 +384,8 @@ class Finish(part_ingest.Ingest):
         self.row.paths_renamed, self.row.sidecars_differ = renamed, differ
         if differ:
             events.record(self.opened, self.now, "export_sidecar_choices_differ", f"export {self.export.id}", f"{differ} items")
+        for ids in batched(sorted(self.entry_ids(TakeoutEntry.measured_run_id.is_not(None))), FETCH_ROWS, strict=False):
+            self.opened.execute(update(TakeoutEntry).where(TakeoutEntry.id.in_(ids)).values(measured_run_id=None).execution_options(synchronize_session=False))
         self.export.stage = self.row.stage = "deduped"
         self.commit()
 
@@ -446,6 +448,7 @@ class Finish(part_ingest.Ingest):
         self.row.orphan_sidecars, self.row.unpaired_media = len(canon.report.orphan_sidecars), len(canon.report.unpaired_media)
         self.row.sidecars_unreadable, self.row.sidecars_repaired = self.sidecar_counts(canon)
         self.tally()
+        self.row.sidecars_checked = None
         self.export.stage = self.row.stage = "placed"
         self.commit()
 
