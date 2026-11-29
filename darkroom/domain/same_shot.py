@@ -25,6 +25,7 @@ ALERT_KIND: Final = "same_shot"
 VERIFIED_VERSION: Final = "bytes_verified"
 OWN_ORIGINS: Final = ("phone", "other")
 DECISION_PREFIX: Final = "same-shot:"
+BACKFILL_KEY: Final = "backfill:media-item:"
 WAITS_FOR_REVERSAL: Final = "this photo looks like one already in Immich and waits for the owner's decision, so its decision stays as it is"
 WAITS_FOR_REASSIGNMENT: Final = "this photo looks like one already in Immich and waits for the owner's decision, so it stays with its person"
 
@@ -228,13 +229,16 @@ def pending_for_receipt_keys(opened: Session, keys: Collection[str]) -> bool:
 
 def pending_for_decision(opened: Session, decision_id: int) -> bool:
     entries = opened.execute(select(TakeoutEntry.id).where(TakeoutEntry.decision_id == decision_id)).scalars().all()
-    return pending_for_receipt_keys(opened, [f"takeout-entry:{entry_id}" for entry_id in entries])
+    item_id = opened.execute(select(DedupeDecision.takeout_item_id).where(DedupeDecision.id == decision_id)).scalar_one_or_none()
+    keys = [f"takeout-entry:{entry_id}" for entry_id in entries] + ([] if item_id is None else [f"{BACKFILL_KEY}{item_id}"])
+    return pending_for_receipt_keys(opened, keys)
 
 
 def pending_for_item(opened: Session, item_id: int) -> bool:
     entries = opened.execute(select(TakeoutEntry.id).where(TakeoutEntry.item_id == item_id)).scalars().all()
     decisions = opened.execute(select(DedupeDecision.id).where(DedupeDecision.takeout_item_id == item_id)).scalars().all()
-    return pending_for_receipt_keys(opened, [f"takeout-entry:{entry_id}" for entry_id in entries]) or any(pending_for_decision(opened, each) for each in decisions)
+    keys = [f"takeout-entry:{entry_id}" for entry_id in entries] + [f"{BACKFILL_KEY}{item_id}"]
+    return pending_for_receipt_keys(opened, keys) or any(pending_for_decision(opened, each) for each in decisions)
 
 
 def pending_count(opened: Session, export: Export, person: Person) -> int:

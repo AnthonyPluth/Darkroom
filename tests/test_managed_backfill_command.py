@@ -282,7 +282,7 @@ class StatusTests(OffTests):
         self.assertIn(f"same_shot: 1 ({backfill.REASONS['same_shot']})", out)
         self.assertIn("Last backfill run: ", out)
         self.assertNotIn("never", out)
-        self.assertIn("Local items left to process: 2", out)
+        self.assertIn("Local items left to process: 3", out)
 
     def test_status_counts_pending_same_shot_holds_by_reason(self):
         with db.session(self.engine, writing=True) as opened:

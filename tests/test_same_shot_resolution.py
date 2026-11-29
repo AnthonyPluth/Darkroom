@@ -477,6 +477,38 @@ class BulkTests(unittest.TestCase):
                 if name != "a hold already decided":
                     self.left_alone(world, hold)
 
+    def changed_during_the_read(self, change):
+        world, item, phone, _asset, hold = self.tier2_world()
+        real = immich.ManagedReader.get_asset
+
+        def reading(reader, asset_id):
+            change(world, item, phone)
+            return real(reader, asset_id)
+        with mock.patch.object(immich.ManagedReader, "get_asset", reading):
+            done = self.bulk(world)
+        world.opened.expire_all()
+        self.assertEqual((done.resolved, world.opened.get(ManagedSameShotHold, hold.id).status), (0, "pending"))
+        self.assertEqual(world.opened.execute(select(ManagedAssetOrigin).where(ManagedAssetOrigin.source_key.startswith("same-shot:"))).first(), None)
+        self.assertEqual(world.opened.execute(select(Event.id).where(Event.type == "same_shot_resolved")).first(), None)
+
+    def test_a_decision_reversed_while_the_candidate_is_read_leaves_the_hold_pending(self):
+        def reverse(world, item, phone):
+            with world.engine.begin() as connection:
+                connection.execute(update(DedupeDecision).where(DedupeDecision.takeout_item_id == item.id).values(reversed_at=NOW))
+        self.changed_during_the_read(reverse)
+
+    def test_a_phone_mapping_that_changes_while_the_candidate_is_read_leaves_the_hold_pending(self):
+        def unmap(world, item, phone):
+            with world.engine.begin() as connection:
+                connection.execute(delete(ManagedBackfillItem).where(ManagedBackfillItem.item_id == phone.id))
+        self.changed_during_the_read(unmap)
+
+    def test_a_decision_that_becomes_the_owners_while_the_candidate_is_read_leaves_the_hold_pending(self):
+        def owner(world, item, phone):
+            with world.engine.begin() as connection:
+                connection.execute(update(DedupeDecision).where(DedupeDecision.takeout_item_id == item.id).values(decided_by="owner"))
+        self.changed_during_the_read(owner)
+
     def test_a_candidate_whose_bytes_changed_or_an_unreachable_immich_leaves_the_hold_pending(self):
         world, _, _, asset, hold = self.tier2_world()
         world.by_id(asset).checksum = base64.b64encode(hashlib.sha1(b"other", usedforsecurity=False).digest()).decode()

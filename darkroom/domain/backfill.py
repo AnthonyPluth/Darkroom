@@ -29,7 +29,7 @@ from darkroom.storage.paths import Photos
 ON: Final = "on"
 KIND: Final = "backfill"
 MANIFEST: Final = managed_manifest.MEDIA_ITEM
-KEY: Final = "backfill:media-item:"
+KEY: Final = same_shot.BACKFILL_KEY
 SOURCE: Final = "media-item:"
 IMMICH_FOLDER: Final = "immich"
 NEAR_TIERS: Final = (2, 3, 4)
@@ -758,7 +758,8 @@ def left_to_do(person: Person) -> tuple[ColumnElement[bool], ...]:
     row = ManagedBackfillItem
     mine = and_(row.item_id == MediaItem.id, row.person_id == person.id)
     released = exists(select(ManagedSameShotHold.id).where(ManagedSameShotHold.receipt_id == row.receipt_id, ManagedSameShotHold.status.in_(DECIDED)))
-    unsettled = ~exists(select(row.id).where(mine, or_(row.reason.is_(None), row.reason.not_in(REVISIT)), or_(row.reason.is_(None), row.reason != "same_shot", ~released)))
+    undecided = and_(row.receipt_id.is_not(None), ~released)
+    unsettled = ~exists(select(row.id).where(mine, or_(row.reason.is_(None), row.reason.not_in(REVISIT)), or_(row.reason.is_(None), row.reason != "same_shot", undecided)))
     finished = ~exists(select(Export.id).where(Export.id == MediaItem.export_id, Export.status.not_in((IMPORTED, *ENDED))))
     phones = and_(MediaItem.source == "phone", MediaItem.path.startswith(f"{person.slug}/originals/{IMMICH_FOLDER}/"))
     return MediaItem.person_id == person.id, known_contents(), or_(phones, google_only(person)), unsettled, finished

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta, timezone
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
 
@@ -29,11 +30,15 @@ NOT_MANAGED: Final = "that candidate was trashed, offline or in an external libr
 GONE: Final = "that asset is missing, trashed, offline, external or not this person's now, so it can't stand for the photo; upload is still possible"
 CHANGED: Final = "that asset holds other bytes than when the hold was made, so it can't stand for the photo; upload is still possible"
 DEPENDED: Final = "a Pixel copy or a backfill mapping already depends on this decision, so it can't be undone"
+BULK_CHANGED: Final = "this hold no longer meets the bulk conditions, so it is left for you"
 UNAVAILABLE: Final = "Immich could not be asked, so nothing changed; try again"
 TIER2_ACTION: Final = "represented"
 TIER2_NEEDS_ACTION: Final = "--tier2 applies only with --action represented"
 TIER2_NO_HOLD: Final = "--tier2 resolves every eligible hold, so it takes no --hold or --asset"
 HOLD_OR_TIER2: Final = "give either --hold or --tier2"
+
+
+Guard = Callable[[Session, Person, ManagedSameShotHold, str], bool]
 
 
 class Refused(ValueError):
@@ -163,7 +168,7 @@ def read_back(settings: config.Settings, client: immich.Client | None, person: P
 
 
 def represent(opened: Session, settings: config.Settings, client: immich.Client | None, person: Person, hold_id: int, asset_id: object, by: int | None,
-              now: float) -> ManagedSameShotHold:
+              now: float, guard: Guard | None = None) -> ManagedSameShotHold:
     if not isinstance(asset_id, str) or not asset_id:
         raise Refused(NEEDS_ASSET)
     hold = held_of(opened, person.id, hold_id)
@@ -186,6 +191,9 @@ def represent(opened: Session, settings: config.Settings, client: immich.Client 
     if hold.status != "pending" or not unsent_held(receipt) or current is None or current.immich_user_id != owner or hold.owner_id != owner:
         opened.rollback()
         raise Conflict(NOT_PENDING if hold.status != "pending" else NOT_HELD)
+    if guard is not None and not guard(opened, current, hold, found.id):
+        opened.rollback()
+        raise Conflict(BULK_CHANGED)
     snapshot = json.dumps({"origin": "takeout", "same_shot_hold": hold.id, "owner_decision": True}, sort_keys=True)
     try:
         version = backfill.version_of(opened, current, found.id, found.sha1, size, found.kind, found.live_video_id, snapshot, now)
@@ -249,14 +257,14 @@ def settle_alert(opened: Session, settings: config.Settings, hold: ManagedSameSh
 
 
 def act(opened: Session, settings: config.Settings, client: immich.Client | None, person: Person, hold_id: int, action: object, asset_id: object, by: int | None,
-        now: float, notifier: alerts.Notifier | None = None) -> ManagedSameShotHold:
+        now: float, notifier: alerts.Notifier | None = None, guard: Guard | None = None) -> ManagedSameShotHold:
     if not isinstance(action, str) or action not in ACTIONS:
         raise Refused(f"the action must be one of {', '.join(ACTIONS)}")
     if action != "represented" and asset_id is not None:
         raise Refused(NO_ASSET)
     held_of(opened, person.id, hold_id)
     if action == "represented":
-        hold = represent(opened, settings, client, person, hold_id, asset_id, by, now)
+        hold = represent(opened, settings, client, person, hold_id, asset_id, by, now, guard)
     elif action == "upload":
         hold = upload(opened, person, hold_id, by, now)
     else:
@@ -287,14 +295,15 @@ def tier2_asset(opened: Session, person: Person, hold: ManagedSameShotHold) -> s
     item = opened.get(MediaItem, item_id, populate_existing=True)
     if item is None or item.person_id != person.id or item.source != "takeout":
         return None
-    decisions = opened.scalars(select(DedupeDecision).where(DedupeDecision.takeout_item_id == item.id, DedupeDecision.reversed_at.is_(None))).all()
+    decisions = opened.scalars(select(DedupeDecision).where(DedupeDecision.takeout_item_id == item.id, DedupeDecision.reversed_at.is_(None))
+                              .execution_options(populate_existing=True)).all()
     if any(each.decided_by != "auto" for each in decisions):
         return None
     phones = [each.matched_item_id for each in decisions if each.tier == 2 and each.matched_item_id is not None]
     for phone_id in phones:
         phone = opened.get(MediaItem, phone_id, populate_existing=True)
         mapped = opened.execute(select(ManagedBackfillItem).where(ManagedBackfillItem.item_id == phone_id, ManagedBackfillItem.person_id == person.id,
-                                                                 ManagedBackfillItem.outcome == "mapped")).scalar_one_or_none()
+                                                                 ManagedBackfillItem.outcome == "mapped").execution_options(populate_existing=True)).scalar_one_or_none()
         version = None if mapped is None or mapped.version_id is None else opened.get(ManagedAssetVersion, mapped.version_id, populate_existing=True)
         if (phone is not None and phone.person_id == person.id and phone.source == "phone" and version is not None and version.asset_id == asset_id
                 and version.state == "bytes_verified" and version.owner_id == hold.owner_id and version.sha1 == phone.sha1):
@@ -307,13 +316,16 @@ def tier2(opened: Session, settings: config.Settings, client: immich.Client | No
     pending = opened.scalars(select(ManagedSameShotHold.id).where(ManagedSameShotHold.person_id == person.id, ManagedSameShotHold.status == "pending")
                              .order_by(ManagedSameShotHold.id)).all()
     resolved = left = unavailable = 0
+
+    def rechecked(locked: Session, current: Person, hold: ManagedSameShotHold, asset: str) -> bool:
+        return tier2_asset(locked, current, hold) == asset
     for hold_id in pending:
         asset_id = tier2_asset(opened, person, held_of(opened, person.id, hold_id))
         if asset_id is None:
             left += 1
             continue
         try:
-            act(opened, settings, client, person, hold_id, TIER2_ACTION, asset_id, by, now, notifier)
+            act(opened, settings, client, person, hold_id, TIER2_ACTION, asset_id, by, now, notifier, rechecked)
             resolved += 1
         except Unavailable:
             opened.rollback()

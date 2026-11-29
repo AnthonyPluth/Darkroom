@@ -9,7 +9,7 @@ from unittest import mock
 
 from sqlalchemy import delete, select, update
 
-from darkroom.domain import backfill, managed_backfill_command, managed_metadata, managed_upload, pixel_folder, same_shot, same_shot_resolution as resolution, xmp
+from darkroom.domain import backfill, managed_backfill_command, managed_metadata, managed_upload, pixel_folder, review, same_shot, same_shot_resolution as resolution, xmp
 from darkroom.domain.ingest import hold_apply, place
 from darkroom.providers import exiftool, immich
 from darkroom.server import jobs
@@ -959,6 +959,50 @@ class SameShotBackfillTests(unittest.TestCase):
         world.opened.commit()
         summary = world.backfill(at=NOW + 200)
         self.assertEqual((summary.mapped, dict(summary.exceptions), world.uploads()), (0, {"unusable": 1}, []))
+
+    def legacy(self, world, item):
+        world.opened.add(ManagedBackfillItem(person_id=world.ids["jo"], item_id=item.id, outcome="exception", reason="same_shot", checked_at=NOW, since=NOW))
+        world.opened.commit()
+
+    def test_an_exception_recorded_before_the_hold_existed_is_checked_on_the_next_run_and_held_when_a_candidate_exists(self):
+        world, item, found = self.held()
+        self.legacy(world, item)
+        summary = world.backfill()
+        self.assertEqual((summary.mapped, dict(summary.exceptions), world.uploads()), (0, {"same_shot": 1}, []))
+        row = world.opened.execute(select(ManagedBackfillItem)).scalar_one()
+        self.assertEqual((self.hold(world).status, row.receipt_id, [asset.id for asset in world.fake.state.assets]), ("pending", self.receipt(world).id, [found.id]))
+
+    def test_an_exception_recorded_before_the_hold_existed_is_uploaded_when_immich_holds_no_candidate(self):
+        world = BackfillWorld.ran(self, single_photo, 1)[0]
+        item = world.google_only_item("IMG_5001.JPG")
+        self.legacy(world, item)
+        self.assertEqual(world.backfill().mapped, 1)
+        self.assertEqual((len(world.uploads()), world.count(ManagedSameShotHold), world.report()), (1, 0, {}))
+
+    def test_a_pending_backfill_hold_blocks_reversing_and_reassigning_its_item_and_a_resolved_one_allows_the_reversal(self):
+        world, item, _ = self.held()
+        world.backfill()
+        decision = world.opened.execute(select(DedupeDecision).where(DedupeDecision.takeout_item_id == item.id)).scalars().first()
+        if decision is None:
+            export = world.opened.get(Export, item.export_id)
+            decision = DedupeDecision(export_id=export.id, account_id=export.account_id, person_id=world.ids["jo"], takeout_item_id=item.id, tier=5, reason="no match",
+                                      decided_by="auto", decided_at=NOW)
+            world.opened.add(decision)
+            world.opened.commit()
+        self.assertTrue(same_shot.pending_for_item(world.opened, item.id))
+        self.assertTrue(same_shot.pending_for_decision(world.opened, decision.id))
+        with self.assertRaises(review.WrongState) as raised:
+            review.reverse(world.opened, decision.id, NOW + 5)
+        self.assertEqual(str(raised.exception), same_shot.WAITS_FOR_REVERSAL)
+        with self.assertRaises(review.WrongState) as raised:
+            review.reassign(world.opened, world.photos, item.id, world.ids["sam"], NOW + 5, review.FileEffects())
+        self.assertEqual(str(raised.exception), same_shot.WAITS_FOR_REASSIGNMENT)
+        self.assertEqual((world.opened.get(MediaItem, item.id).person_id, world.opened.get(DedupeDecision, decision.id).reversed_at), (world.ids["jo"], None))
+        hold = self.hold(world)
+        hold.status, hold.resolved_at = "void", NOW + 6
+        world.opened.commit()
+        self.assertFalse(same_shot.pending_for_item(world.opened, item.id))
+        self.assertEqual(review.reverse(world.opened, decision.id, NOW + 7).reversed_at, NOW + 7)
 
     def test_a_released_hold_is_sent_by_the_hold_resolution_path_only_after_the_same_check_clears(self):
         world, item, _ = self.held()
