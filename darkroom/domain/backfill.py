@@ -808,7 +808,7 @@ def takeout_held(opened: Session, person: Person, item: MediaItem) -> bool:
     if not any(source.id == item.id for source in takeouts) or item.id in live_halves(opened, person, takeouts, [item]):
         return True
     frozen = backfill_live.frozen(opened, person.id, str(person.immich_user_id), [item.id])
-    return item.id in frozen.holds or item.id in same_shots(opened, person, [item])
+    return item.id in frozen.holds
 
 
 def receipt_query(intent: ManagedImportIntent, item: MediaItem) -> Select[int]:

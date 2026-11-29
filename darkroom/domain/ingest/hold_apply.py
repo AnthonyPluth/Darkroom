@@ -33,6 +33,7 @@ class Source:
     sidecar: str | None = field(repr=False)
     entry: TakeoutEntry | None = None
     item: MediaItem | None = None
+    edited: bool = False
 
 
 ImportSource = Callable[[ExitStack, ManagedImportReceipt, Export, Person], Source]
@@ -62,7 +63,7 @@ def backfill_source(opened: Session, photos: Photos, stack: ExitStack, receipt: 
     if backfill.takeout_held(opened, person, item):
         raise UnreadableSource
     handle = stack.enter_context(paths.open_library_file(photos, person.slug, item.path))
-    return Source(handle, Path(item.path).name, item.sidecar_json, item=item)
+    return Source(handle, Path(item.path).name, item.sidecar_json, item=item, edited=item.id in backfill.edited_copies(opened, [item], [backfill.candidate(opened, item)]))
 
 
 def source_of(opened: Session, photos: Photos, stack: ExitStack, receipt: ManagedImportReceipt, intent: ManagedImportIntent, person: Person,
@@ -95,7 +96,7 @@ def send(opened: Session, reader: immich.ManagedReader, source: Source, receipt:
     if source.entry is not None and same_shot.gate(opened, reader, intent, receipt.id, source.entry, source.filename, now) != "clear":
         return False
     if source.item is not None:
-        outcome = same_shot.gate_item(opened, reader, intent, receipt.id, source.item, source.filename, False, now)
+        outcome = same_shot.gate_item(opened, reader, intent, receipt.id, source.item, source.filename, source.edited, now)
         if outcome == "held":
             held_person = opened.get(Person, intent.person_id)
             if held_person is not None:
