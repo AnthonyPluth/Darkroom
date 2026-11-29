@@ -17,13 +17,17 @@ NAME = "IMG_1005.JPG"
 NEAR = {"offset": "+02:00", "make": "Apple", "model": "iPhone 11", "colour": (90, 90, 200)}
 
 
+def held_build(world):
+    def build(builder):
+        world.original("jo", NAME, world.scratch_jpeg("t4a.jpg", taken="2019:08:01 10:00:00", **NEAR))
+        builder.photo(NAME, data=world.scratch_jpeg("t4b.jpg", taken="2019:08:01 10:00:01", **NEAR), gps=None, part=0)
+
+    return build
+
+
 class HoldReleaseFixture(ReleaseFixture):
     def setUp(self):
-        def build(builder):
-            self.world.original("jo", NAME, self.world.scratch_jpeg("t4a.jpg", taken="2019:08:01 10:00:00", **NEAR))
-            builder.photo(NAME, data=self.world.scratch_jpeg("t4b.jpg", taken="2019:08:01 10:00:01", **NEAR), gps=None, part=0)
-
-        self.imported(build)
+        self.imported("held", held_build)
         self.review_id = self.world.opened.execute(select(ReviewItem.id)).scalar_one()
         self.entry = self.world.entry(f"Photos from 2019/{NAME}")
         self.assertEqual((self.entry.outcome, self.world.opened.get(ReviewItem, self.review_id).status), ("review", "pending"))
