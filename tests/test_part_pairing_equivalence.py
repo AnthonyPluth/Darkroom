@@ -211,9 +211,6 @@ class PartPairingEquivalenceTests(unittest.TestCase):
             self.assertEqual(released & WHOLE_EXPORT_TIER_2, set())
 
     def test_every_layout_in_every_arrival_order_with_every_batch_split_listing_index_and_hash_order_pairs_as_the_whole_export_does(self):
-        # Every layout, with and without a repeated path, in every one of the six arrival orders. The other four choices (batch split, listing before or
-        # after arrival, what the index knows, hash order) have 36 combinations; stepping through them by a stride that is coprime with 36 gives each
-        # of the 60 cases one of them and the 60 cases all 36.
         combinations = list(itertools.product(BATCHES, (False, True), INDEXES.values(), HASH_ORDERS))
         cases = list(itertools.product(LAYOUTS.items(), (False, True), itertools.permutations(PARTS)))
         seen = set()
@@ -225,8 +222,6 @@ class PartPairingEquivalenceTests(unittest.TestCase):
         self.assertEqual((len(cases), len(seen)), (len(LAYOUTS) * 2 * 6, len(combinations)))
 
     def test_a_subjects_files_spread_over_parts_in_every_way_pair_as_the_whole_export_does(self):
-        # Every spread of a subject over the three parts, in the two extreme arrival orders and in one more that goes round the others in turn. An order
-        # only relabels the parts, so the spreads times the two extremes already meet every kind of arrival; the third order stands in for the rest.
         indexes = list(INDEXES.values())
         others = [order for order in itertools.permutations(PARTS) if order not in (PARTS, PARTS[::-1])]
         checked, spreads, third_orders, used_indexes = 0, 0, set(), set()
