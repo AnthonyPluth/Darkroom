@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 
 from darkroom.domain import managed_backfill_command, managed_switch, managed_switch_command
 from darkroom.server.api import immich_controls
@@ -128,6 +129,16 @@ class SwitchTests(ControlsCase):
         status, reply = self.switch(person, on=False, confirmed=True)
         self.assertEqual((status, reply["person"]["switch"]["state"], reply["notes"]), (200, "stopped", [managed_switch_command.STOPPED_NOTE]))
         self.assertEqual(self.switch(person, on=True)[1]["person"]["switch"]["state"], "on")
+
+    def test_the_confirmation_check_reads_the_state_under_the_write_lock(self):
+        person = self.keyed()
+        self.switch(person, on=True)
+        order = []
+        real_lock, real_facts = immich_controls.db.write_lock, managed_switch_command.facts
+        with mock.patch.object(immich_controls.db, "write_lock", side_effect=lambda opened: (order.append("lock"), real_lock(opened))[1]), \
+                mock.patch.object(managed_switch_command, "facts", side_effect=lambda *args: (order.append("facts"), real_facts(*args))[1]):
+            self.assertEqual(self.switch(person, on=False)[0], 200)
+        self.assertEqual(order[:2], ["lock", "facts"])
 
     def test_a_bad_body_or_an_unknown_person_changes_nothing(self):
         person = self.keyed()
