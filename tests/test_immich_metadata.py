@@ -468,6 +468,46 @@ class ManagedMetadataTests(unittest.TestCase):
         self.assertEqual((self.row(item)[0], self.asset(data).trashed), ("returned", True))
         self.assert_only_reads_and_uploads()
 
+    def bytes_verified_with_a_differing_description(self, name):
+        data, tags = photo(name, "2019:07:04 14:30:15", "+02:00", ROME)
+        item = self.resource(f"part/{name}", data, intend(tags, xmp.GoogleMetadata(*ROME, SUMMER, DESCRIBED), "IMAGE"))
+        self.fake.state.extraction_delay = 600
+        self.complete(item)
+        asset = self.asset(data)
+        asset.ready_at, asset.exif["description"] = 0.0, None
+        self.assertEqual(self.complete(item).reason, managed_metadata.REASONS["mismatch"])
+        self.assertEqual(self.row(item)[:2], ("bytes_verified", "mismatch"))
+        return item, data, asset
+
+    def test_an_asset_that_stops_being_usable_at_the_metadata_step_is_held_unusable_with_the_kind_of_its_last_read(self):
+        changes = (("trashed", {"trashed": True}), ("offline", {"offline": True}), ("external", {"library_id": "lib-jo"}),
+                   ("other_owner", {"owner_id": "22222222-2222-4222-8222-222222222222"}), ("other_bytes", {"checksum": "AAAAAAAAAAAAAAAAAAAAAAAAAAA="}))
+        for kind, change in changes:
+            with self.subTest(kind):
+                item, data, asset = self.bytes_verified_with_a_differing_description(f"step-{kind}")
+                for name, value in change.items():
+                    setattr(asset, name, value)
+                self.fake.state.shared.add(asset.id)
+                self.assertEqual(self.complete(item).outcome, "unusable")
+                self.assertEqual((self.row(item)[:2], self.stored_facts(item)), (("bytes_verified", "unusable"), ("unusable", {"kind": kind})))
+        self.assert_only_reads_and_uploads()
+
+    def test_an_asset_that_cannot_be_read_at_the_metadata_step_stays_pending_and_is_never_verified_or_changed(self):
+        item, data, asset = self.bytes_verified_with_a_differing_description("step-failing")
+        before = self.row(item)
+        self.fake.state.intercept = lambda method, path, slug: 500 if method == "GET" and re.fullmatch(r"/api/assets/[0-9a-f-]{36}", path) else None
+        report = self.complete(item)
+        self.assertEqual((report.outcome, report.reason), ("pending", "Immich's extracted metadata could not be read"))
+        self.assertEqual(self.row(item), before)
+        self.fake.state.intercept = None
+        self.fake.mode("down")
+        self.assertEqual(self.complete(item).outcome, "pending")
+        self.assertEqual(self.row(item), before)
+        self.fake.mode("ok")
+        asset.trashed = True
+        self.assertEqual(self.complete(item).outcome, "unusable")
+        self.assertEqual((self.row(item)[0], asset.trashed), ("bytes_verified", True))
+
     def test_intended_metadata_that_is_unreadable_or_invents_nothing_to_check_is_never_sent(self):
         data, tags = photo("unread", "2019:07:04 14:30:15", "+02:00", ROME)
         held_offset = json.loads(snapshot(intend(tags, xmp.GoogleMetadata(*ROME, SUMMER, None), "IMAGE"))) | {"offset": None}
