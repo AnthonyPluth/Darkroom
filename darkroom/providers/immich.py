@@ -3,7 +3,9 @@ from __future__ import annotations
 import base64
 import binascii
 import contextlib
+import functools
 import hashlib
+import inspect
 import json
 import math
 import re
@@ -13,7 +15,7 @@ import urllib.error
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Any, BinaryIO, Literal
+from typing import Any, BinaryIO, Literal, cast
 from urllib.parse import quote, urlsplit
 from uuid import UUID, uuid4
 
@@ -717,6 +719,21 @@ class AccessPass:
             self.generation += 1
 
 
+def guarded[F: Callable[..., Any]](method: F) -> F:
+    if inspect.isgeneratorfunction(method):
+        @functools.wraps(method)
+        def chunks(self: Any, *args: Any, **kwargs: Any) -> Iterator[Any]:
+            with self.guard():
+                yield from method(self, *args, **kwargs)
+        return cast(F, chunks)
+
+    @functools.wraps(method)
+    def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        with self.guard():
+            return method(self, *args, **kwargs)
+    return cast(F, wrapper)
+
+
 @dataclass(frozen=True)
 class ManagedReader:
     client: Client = field(repr=False)
@@ -745,6 +762,7 @@ class ManagedReader:
         if not valid:
             raise ImmichFailed("the managed Immich address is not valid")
 
+    @guarded
     def is_administrator(self) -> bool:
         identity = self.client.call("GET", "/api/users/me", key=self.key)
         return isinstance(identity, dict) and identity.get("id") == self.owner_id and identity.get("isAdmin") is True
@@ -787,12 +805,14 @@ class ManagedReader:
                 or frozenset(permissions) not in accepted):
             raise ImmichFailed(refusal)
 
+    @guarded
     def custody(self, asset_id: str) -> dict[str, Any]:
         if not is_canonical_id(asset_id):
             raise ImmichFailed("not a managed asset id")
         self.check_access()
         return self._read_custody(asset_id)
 
+    @guarded
     def custody_all(self, asset_ids: Sequence[str], deadline: float | None = None) -> CustodyReads:
         if deadline is not None and time.monotonic() >= deadline:
             return CustodyReads({}, tuple(asset_ids), False)
@@ -819,46 +839,49 @@ class ManagedReader:
                 refused.append(asset_id)
         return CustodyReads(found, tuple(refused), deadline is None or time.monotonic() < deadline)
 
+    @guarded
     def _read_custody(self, asset_id: str) -> dict[str, Any]:
-        with self.guard():
-            found = self.client.call("GET", asset_path(asset_id), key=self.key)
-            if (not isinstance(found, dict) or found.get("id") != asset_id or found.get("ownerId") != self.owner_id
-                    or "libraryId" not in found or found["libraryId"] is not None
-                    or found.get("isTrashed") is not False or found.get("isOffline") is not False
-                    or found.get("type") not in ("IMAGE", "VIDEO")
-                    or (found.get("livePhotoVideoId") is not None and not is_canonical_id(found["livePhotoVideoId"]))):
-                raise NotCustody("the asset is not an available managed original of this person", custody_kind(found, asset_id, self.owner_id))
-            return found
+        found = self.client.call("GET", asset_path(asset_id), key=self.key)
+        if (not isinstance(found, dict) or found.get("id") != asset_id or found.get("ownerId") != self.owner_id
+                or "libraryId" not in found or found["libraryId"] is not None
+                or found.get("isTrashed") is not False or found.get("isOffline") is not False
+                or found.get("type") not in ("IMAGE", "VIDEO")
+                or (found.get("livePhotoVideoId") is not None and not is_canonical_id(found["livePhotoVideoId"]))):
+            raise NotCustody("the asset is not an available managed original of this person", custody_kind(found, asset_id, self.owner_id))
+        return found
 
+    @guarded
     def get_asset(self, asset_id: str) -> Asset:
         return asset_of(self.custody(asset_id))
 
+    @guarded
     def extracted(self, asset_id: str) -> tuple[Asset, Extracted | None]:
         found = self.custody(asset_id)
         return asset_of(found), extracted_of(found.get("exifInfo"))
 
+    @guarded
     def upload(self, body: MultipartUpload, sending: Callable[[], None]) -> UploadResult:
         if self.access != "import":
             raise ImmichFailed("only a managed import may upload")
         self.check_access()
         sending()
-        with self.guard():
-            return self.client.upload(self.key, body)
+        return self.client.upload(self.key, body)
 
+    @guarded
     def bulk_check(self, sha1: str) -> BulkMatch | None:
         if self.access != "import":
             raise ImmichFailed("only a managed import may check an upload")
         self.check_access()
-        with self.guard():
-            return self.client.bulk_check(self.key, sha1)
+        return self.client.bulk_check(self.key, sha1)
 
+    @guarded
     def managed_with_checksum(self, sha1: str) -> list[str]:
         self.check_access()
-        with self.guard():
-            found = self.client.search_checksum(self.key, sha1)
+        found = self.client.search_checksum(self.key, sha1)
         return sorted(asset.id for asset in found if asset.owner_id == self.owner_id
                       and asset.library_id is None and not asset.trashed and not asset.offline and asset.sha1 == sha1)
 
+    @guarded
     def taken_near(self, instant: float, seconds: float) -> NearShots:
         if (not isinstance(instant, int | float) or isinstance(instant, bool) or not math.isfinite(instant)
                 or not isinstance(seconds, int | float) or isinstance(seconds, bool) or not 0 <= seconds <= NEAR_MAX_SECONDS):
@@ -868,21 +891,21 @@ class ManagedReader:
         except (OverflowError, OSError, ValueError):
             raise ImmichFailed("not a capture time and window") from None
         self.check_access()
-        with self.guard():
-            shots = self.client.search_taken(self.key, after, before)
+        shots = self.client.search_taken(self.key, after, before)
         return NearShots(tuple(nearby for nearby in shots.found if nearby.asset.owner_id == self.owner_id), shots.crowded)
 
+    @guarded
     def verify_original(self, asset_id: str, sha1: str, size: int) -> None:
         if not isinstance(sha1, str) or not re.fullmatch(r"[a-f0-9]{40}", sha1) or type(size) is not int or size <= 0:
             raise ImmichFailed("not a recorded source")
         asset = self.get_asset(asset_id)
         if asset.sha1 != sha1:
             raise NotCustody("the asset holds other bytes than the source", "other_bytes")
-        with self.guard():
-            total = sum(len(chunk) for chunk in self.client.original_chunks(self.key, asset))
+        total = sum(len(chunk) for chunk in self.client.original_chunks(self.key, asset))
         if total != size:
             raise ChecksumMismatch("the downloaded original's size differs from the source")
 
+    @guarded
     def verify_stored(self, asset_id: str, sha1: str, size: int) -> None:
         if not isinstance(sha1, str) or not re.fullmatch(r"[a-f0-9]{40}", sha1) or type(size) is not int or size <= 0:
             raise ImmichFailed("not a recorded source")
@@ -895,14 +918,14 @@ class ManagedReader:
         if reported != size:
             raise ChecksumMismatch("the stored original's size differs from the source")
 
+    @guarded
     def original_chunks(self, asset_id: str, expected_sha1: str) -> Iterator[bytes]:
         if not re.fullmatch(r"[a-f0-9]{40}", expected_sha1):
             raise ImmichFailed("not an original checksum")
         asset = self.get_asset(asset_id)
         if asset.sha1 != expected_sha1:
             raise ChecksumMismatch("the managed original changed since it was recorded")
-        with self.guard():
-            yield from self.client.original_chunks(self.key, asset)
+        yield from self.client.original_chunks(self.key, asset)
 
 
 def description_to_fill(body: object) -> str:
@@ -924,9 +947,13 @@ class EnrichReader:
     def __post_init__(self) -> None:
         object.__setattr__(self, "reader", ManagedReader(self.client, self.key, self.owner_id, access="read", form="all"))
 
+    def guard(self) -> contextlib.AbstractContextManager[None]:
+        return self.reader.guard()
+
     def check_access(self) -> None:
         self.reader.check_access()
 
+    @guarded
     def fill(self, asset_id: str, body: dict[str, str], sending: Callable[[], None]) -> None:
         text = description_to_fill(body)
         if not is_canonical_id(asset_id):
@@ -943,8 +970,7 @@ class EnrichReader:
             raise NotMissing("the asset already has a description")
         sending()
         try:
-            with self.reader.guard():
-                self.client.update_asset(self.key, asset_id, {"description": text})
+            self.client.update_asset(self.key, asset_id, {"description": text})
         except ImmichFailed as failure:
             if failure.status == 403:
                 raise NotPermitted("the Immich key may not change this asset", 403) from None

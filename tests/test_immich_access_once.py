@@ -1,8 +1,10 @@
+import ast
 import dataclasses
 import hashlib
 import io
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from darkroom import tls
@@ -55,6 +57,94 @@ class World(unittest.TestCase):
 
     def checks(self):
         return self.seen(ME), self.seen(KEYS)
+
+
+EVERY_METHOD = {
+    "custody": lambda reader: reader.custody(ASSET),
+    "custody_all": lambda reader: reader.custody_all([ASSET]),
+    "_read_custody": lambda reader: reader._read_custody(ASSET),
+    "get_asset": lambda reader: reader.get_asset(ASSET),
+    "extracted": lambda reader: reader.extracted(ASSET),
+    "upload": lambda reader: reader.upload(upload_body(), lambda: None),
+    "bulk_check": lambda reader: reader.bulk_check(SHA1),
+    "managed_with_checksum": lambda reader: reader.managed_with_checksum(SHA1),
+    "taken_near": lambda reader: reader.taken_near(1_700_000_000.0, 1.0),
+    "verify_original": lambda reader: reader.verify_original(ASSET, SHA1, len(DATA)),
+    "verify_stored": lambda reader: reader.verify_stored(ASSET, SHA1, len(DATA)),
+    "original_chunks": lambda reader: list(reader.original_chunks(ASSET, SHA1)),
+    "is_administrator": lambda reader: reader.is_administrator(),
+}
+EVERY_EXCEPTION = (immich.ImmichFailed("failed"), immich.Unavailable("down"), immich.NotCustody("not custody", "other_bytes"), immich.NotVisible("hidden", 400),
+                   immich.ChecksumMismatch("mismatch"), immich.SizeNotReported("no size"), immich.NotPermitted("no", 403), immich.NotMissing("present"),
+                   immich.UploadUncertain("lost"), KeyError("key"), ValueError("value"), TypeError("type"), OSError("os"), RuntimeError("other"))
+PROVIDER = Path(__file__).resolve().parent.parent / "darkroom" / "providers" / "immich.py"
+NOT_CALLS = {"__post_init__", "identity", "guard", "check_access", "verify_access"}
+
+
+class EveryMethodDropsThePassTests(World):
+    def test_every_method_of_every_reader_is_wrapped_so_a_new_one_cannot_forget(self):
+        tree = ast.parse(PROVIDER.read_text())
+        for cls in (node for node in tree.body if isinstance(node, ast.ClassDef) and node.name in ("ManagedReader", "EnrichReader")):
+            for method in (node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name not in NOT_CALLS):
+                with self.subTest(method=f"{cls.name}.{method.name}"):
+                    self.assertIn("guarded", [getattr(d, "id", None) for d in method.decorator_list])
+        named = {node.name for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "ManagedReader" for node in node.body
+                 if isinstance(node, ast.FunctionDef) and node.name not in NOT_CALLS}
+        self.assertEqual(named, set(EVERY_METHOD))
+
+    def test_every_method_and_every_exception_from_its_end_drops_the_pass(self):
+        for name, call in EVERY_METHOD.items():
+            body = getattr(immich.ManagedReader, name).__wrapped__
+            for failure in EVERY_EXCEPTION:
+                with self.subTest(method=name, failure=type(failure).__name__):
+                    self.setUp()
+                    self.fake.state.permissions = tuple(sorted(IMPORT))
+                    reader = self.reader("import")
+                    reader.get_asset(ASSET)
+                    self.assertEqual(self.checks(), (1, 1))
+
+                    def ending(self, *args, body=body, failure=failure, **kwargs):
+                        result = body(self, *args, **kwargs)
+                        if hasattr(result, "__next__"):
+                            list(result)
+                        raise failure
+                    with mock.patch.object(immich.ManagedReader, name, immich.guarded(ending)), self.assertRaises(type(failure)):
+                        call(reader)
+                    self.fake.state.requests.clear()
+                    self.assertEqual(reader.get_asset(SECOND).id, SECOND)
+                    self.assertEqual(self.checks(), (1, 1))
+                    self.fake.state.requests.clear()
+                    with mock.patch.object(immich.ManagedReader, name, immich.guarded(ending)), self.assertRaises(type(failure)):
+                        call(reader)
+                    self.fake.state.permissions = (*sorted(IMPORT), "asset.update")
+                    self.fake.state.requests.clear()
+                    with self.assertRaisesRegex(immich.ImmichFailed, "approved import permissions"):
+                        reader.get_asset(SECOND)
+                    self.assertEqual(set(self.fake.requests()), {ME, KEYS})
+                    self.fake.stop()
+
+    def test_real_verification_failures_end_the_pass(self):
+        cases = (lambda r: r.verify_original(ASSET, SHA1, len(DATA) + 1), lambda r: r.verify_original(ASSET, "a" * 40, len(DATA)),
+                 lambda r: r.verify_stored(ASSET, SHA1, len(DATA) + 1), lambda r: r.verify_stored(ASSET, "a" * 40, len(DATA)))
+        for call in cases:
+            self.setUp()
+            reader = self.reader()
+            reader.get_asset(ASSET)
+            with self.assertRaises(immich.ImmichFailed):
+                call(reader)
+            self.fake.state.permissions = (*sorted(READ), "asset.update")
+            with self.assertRaisesRegex(immich.ImmichFailed, READ_REFUSAL):
+                reader.get_asset(SECOND)
+            self.fake.stop()
+        self.setUp()
+        self.fake.state.omit_size = True
+        reader = self.reader()
+        reader.get_asset(ASSET)
+        with self.assertRaises(immich.SizeNotReported):
+            reader.verify_stored(ASSET, SHA1, len(DATA))
+        self.fake.state.permissions = (*sorted(READ), "asset.update")
+        with self.assertRaisesRegex(immich.ImmichFailed, READ_REFUSAL):
+            reader.get_asset(SECOND)
 
 
 class OneCheckPerRunTests(World):
@@ -392,6 +482,15 @@ class EnrichPassTests(World):
             self.enricher.fill(SECOND, {"description": "four"}, lambda: None)
         self.assertEqual(self.checks(), (2, 2))
         self.assertEqual(len(self.fake.updates()), 2)
+
+    def test_a_fill_refused_after_its_reads_ends_the_pass(self):
+        self.enricher.fill(ASSET, {"description": "one"}, lambda: None)
+        with self.assertRaises(immich.NotMissing):
+            self.enricher.fill(ASSET, {"description": "again"}, lambda: None)
+        self.fake.state.permissions = ("asset.read",)
+        with self.assertRaisesRegex(immich.ImmichFailed, "exactly the all permission"):
+            self.enricher.fill(SECOND, {"description": "two"}, lambda: None)
+        self.assertEqual(self.checks(), (2, 2))
 
 
 class PixelRunPassTests(unittest.TestCase):
