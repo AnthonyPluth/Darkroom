@@ -1,0 +1,22 @@
+{
+  "name": "transfer-camera-grid",
+  "page": "transfer",
+  "steps": [
+    { "expect_text": { "selector": "h1", "text": "Move photos" } },
+    { "expect_text": { "selector": "main", "text": "Unknown camera" } },
+    { "screenshot": "cameras" },
+    { "click": "button:has-text('Example DemoPhone 1')" },
+    { "wait_for": "ul[aria-label='Photos']" },
+    { "expect_text": { "selector": "main", "text": "All 24 photos selected" } },
+    { "click": "label:has-text('IMG_4101.JPG') input[type=checkbox]" },
+    { "expect_text": { "selector": "main", "text": "23 of 24 photos selected" } },
+    { "select": { "selector": "#transfer-recipient", "index": 1 } },
+    { "expect_text": { "selector": "main", "text": "23 photos would move to Blair Example, leave your library and be kept in your Immich trash." } },
+    { "expect_text": { "selector": "main", "text": "Transfers arrive in the next change" } },
+    { "screenshot": "grid" },
+    { "click": "button:has-text('All cameras')" },
+    { "wait_for": "button:has-text('Unknown camera')" },
+    { "click": "button:has-text('Unknown camera')" },
+    { "expect_text": { "selector": "main", "text": "All 6 photos selected" } }
+  ]
+}

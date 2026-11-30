@@ -69,6 +69,7 @@ EVERY_METHOD = {
     "bulk_check": lambda reader: reader.bulk_check(SHA1),
     "managed_with_checksum": lambda reader: reader.managed_with_checksum(SHA1),
     "taken_near": lambda reader: reader.taken_near(1_700_000_000.0, 1.0),
+    "library_shots": lambda reader: reader.library_shots(),
     "verify_original": lambda reader: reader.verify_original(ASSET, SHA1, len(DATA)),
     "verify_stored": lambda reader: reader.verify_stored(ASSET, SHA1, len(DATA)),
     "original_chunks": lambda reader: list(reader.original_chunks(ASSET, SHA1)),
