@@ -351,6 +351,24 @@ class UseGoogleTimeApplyTests(unittest.TestCase):
         self.assertEqual(json.loads(receipt.hold_facts)["google_utc"], float(HANDSET_GOOGLE_TAKEN))
         self.assertEqual(holds.allowed("unknown_offset", holds.facts_of(receipt.hold_facts)), ["offset", "use_google", "skip"])
 
+    def test_a_photo_with_no_clock_in_the_file_is_sent_with_googles_instant_as_utc(self):
+        def build(builder):
+            builder.photo(NAME, gps=None, taken=HANDSET_GOOGLE_TAKEN, part=0)
+
+        world = ManagedWorld(self)
+        world.run_managed(build, parts=1)
+        receipt = world.opened.scalars(select(ManagedImportReceipt)).one()
+        self.assertEqual(receipt.metadata_hold, "unknown_offset")
+        facts = json.loads(receipt.hold_facts) | {"wall_clock": None, "file_utc": None}
+        receipt.hold_facts = json.dumps(facts)
+        world.opened.commit()
+        self.assertIn("use_google", holds.allowed("unknown_offset", facts))
+        self.use_google(world, receipt.id)
+        self.tick(world)
+        self.tick(world)
+        self.assertEqual(world.opened.get(ManagedImportReceipt, receipt.id).state, "committed")
+        self.assertIn(b'photoshop:DateCreated="2009-05-06T07:08:09+00:00"', world.fake.state.assets[0].sidecar)
+
     def test_the_import_tick_uploads_googles_instant_as_utc_ignoring_the_clock_and_never_touches_the_media(self):
         world, receipt_id = self.imports()
         before = world.files()

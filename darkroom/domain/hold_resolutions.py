@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime
-from typing import Final
+from typing import Final, cast
 
 from sqlalchemy import CursorResult, and_, exists, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -25,7 +25,6 @@ EASTMOST: Final = media.EASTMOST_OFFSET_MINUTES
 WESTMOST: Final = media.WESTMOST_OFFSET_MINUTES
 STEP: Final = 15
 EARLIEST: Final = datetime(1900, 1, 1)
-EARLIEST_INSTANT: Final = -2208988800.0
 DAY_SECONDS: Final = 24 * 3600.0
 LOCAL_TIME: Final = re.compile(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})")
 NOT_HELD: Final = "this photo is no longer held"
@@ -110,9 +109,9 @@ def wall_clock_of(receipt: ManagedImportReceipt) -> datetime | None:
         return None
 
 
-def google_instant(receipt: ManagedImportReceipt) -> float | None:
+def google_instant(receipt: ManagedImportReceipt, now: float) -> float | None:
     facts = holds.facts_of(receipt.hold_facts)
-    return None if facts is None else holds.number_of(facts.get("google_utc"))
+    return None if facts is None else holds.usable_google_instant(facts.get("google_utc"), now)
 
 
 def values_of(receipt: ManagedImportReceipt, action: str, offset_minutes: object, taken_local: object, now: float) -> tuple[int | None, str | None]:
@@ -121,8 +120,8 @@ def values_of(receipt: ManagedImportReceipt, action: str, offset_minutes: object
             raise Refused(NO_OFFSET)
         if taken_local is not None:
             raise Refused(NO_TIME)
-        instant = google_instant(receipt)
-        if instant is None or not EARLIEST_INSTANT <= instant <= now + DAY_SECONDS:
+        instant = google_instant(receipt, now)
+        if instant is None:
             raise Refused(NO_GOOGLE)
         if place_offset(receipt, instant) not in (None, GOOGLE_OFFSET):
             raise Refused(GOOGLE_PLACE)
@@ -172,7 +171,7 @@ def resolve(opened: Session, receipt_id: int, action: str, offset_minutes: objec
     hold = receipt.metadata_hold
     if hold is None or hold not in holds.ACTIONS or receipt.state == "committed":
         raise Conflict(NOT_HELD)
-    if action not in holds.allowed(hold, holds.facts_of(receipt.hold_facts)):
+    if action not in holds.allowed(hold, holds.facts_of(receipt.hold_facts), now):
         raise Refused(NOT_ALLOWED)
     if open_row(opened, receipt_id) is not None:
         raise Conflict(ALREADY)
@@ -338,13 +337,16 @@ def view(row: ManagedHoldResolution, receipt: ManagedImportReceipt) -> dict[str,
             "undone_at": row.undone_at, "can_undo": undoable(receipt, row)}
 
 
-def attach(opened: Session, found: list[dict[str, object]]) -> None:
+def attach(opened: Session, found: list[dict[str, object]], now: float) -> None:
     ids = [int(str(row["id"])) for row in found]
     resolution = ManagedHoldResolution
     candidates = (select(resolution).where(resolution.receipt_id.in_(ids), or_(resolution.state.in_(OPEN), resolution.result.in_(POST_UPLOAD_FAILURES)))
                   .order_by(resolution.id))
     rows = {row.receipt_id: row for row in opened.scalars(candidates)}
-    receipts = {receipt.id: receipt for receipt in opened.execute(select(ManagedImportReceipt).where(ManagedImportReceipt.id.in_(rows))).scalars()}
+    google = [int(str(row["id"])) for row in found if "use_google" in cast(list[str], row["actions"])]
+    receipts = {receipt.id: receipt for receipt in opened.execute(select(ManagedImportReceipt).where(ManagedImportReceipt.id.in_({*rows, *google}))).scalars()}
     for row in found:
         number = int(str(row["id"]))
+        if number in google and place_offset(receipts[number], cast(float, google_instant(receipts[number], now))) not in (None, GOOGLE_OFFSET):
+            row["actions"] = [action for action in cast(list[str], row["actions"]) if action != "use_google"]
         row["resolution"] = view(rows[number], receipts[number]) if number in rows else None

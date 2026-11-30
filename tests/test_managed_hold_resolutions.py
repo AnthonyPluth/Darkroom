@@ -545,26 +545,46 @@ class UseGoogleTimeTests(ResolutionWorld):
         with Session(self.engine) as opened:
             for number, facts in ((12, HANDSET_FACTS), (13, HANDSET_FACTS | {"place_known": True}), (14, HANDSET_FACTS | {"google_utc": None}),
                                   (15, HANDSET_FACTS | {"google_utc": 4_200_000_000.0}), (16, HANDSET_FACTS | {"wall_clock": None, "file_utc": 1_500_000_000.0}),
-                                  (17, DEMO_PLACE_AGREEING), (18, HANDSET_FACTS | {"google_utc": -3_000_000_000.0})):
+                                  (17, DEMO_PLACE_AGREEING), (18, HANDSET_FACTS | {"google_utc": -3_000_000_000.0}),
+                                  (19, HANDSET_FACTS | {"wall_clock": None}), (20, HANDSET_FACTS | {"wall_clock": None, "google_utc": None})):
                 self.receipt(opened, number, 1, f"takeout-entry:{number}", "unknown_offset", facts, "prepared")
             opened.commit()
-        for number in (12, 14, 15, 16, 17, 18):
+        for number in (12, 14, 15, 16, 17, 18, 19, 20):
             self.where(number, snapshot_at(None, "unknown_offset"))
         self.where(13, snapshot_at(VENICE, "unknown_offset"))
 
     def test_the_card_offers_it_only_for_an_unknown_offset_whose_clock_and_googles_instant_disagree(self):
-        offered = {row["id"]: "use_google" in row["actions"] for row in self.listed()["holds"]}
-        self.assertEqual({number: offered[number] for number in (1, 10, 12, 13, 14, 15, 16, 17, 18)},
-                         {1: False, 10: False, 12: True, 13: True, 14: False, 15: True, 16: True, 17: False, 18: True})
+        with mock.patch.object(holds_api, "now", return_value=NOW):
+            offered = {row["id"]: "use_google" in row["actions"] for row in self.listed()["holds"]}
+        self.assertEqual({number: offered[number] for number in (1, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20)},
+                         {1: False, 10: False, 12: True, 13: False, 14: False, 15: False, 16: True, 17: False, 18: False, 19: True, 20: False})
         self.assertEqual([number for number in (2, 3, 4, 5, 8, 9, 11) if offered.get(number)], [])
         self.assertEqual({hold: "use_google" in holds.allowed(hold, holds.facts_of(json.dumps(HANDSET_FACTS))) for hold in holds.ACTIONS},
                          {"unknown_offset": True, "no_instant": False, "unwritable": False, "not_enriched": False, "not_settled": False, "unusable": False})
         self.assertEqual(holds.allowed("unknown_offset", holds.facts_of(json.dumps(HANDSET_FACTS))), ["offset", "use_google", "skip"])
         self.assertEqual(holds.allowed("unknown_offset", None), ["offset", "skip"])
 
+    def test_everything_the_list_offers_is_accepted_and_nothing_else_is(self):
+        with mock.patch.object(holds_api, "now", return_value=NOW):
+            listed = {row["id"]: row for row in self.listed()["holds"]}
+        for number, row in listed.items():
+            with self.subTest(receipt=number):
+                with mock.patch.object(holds_api, "now", return_value=NOW):
+                    status, body = self.resolve(number, {"action": "use_google"})
+                self.assertEqual(status == 200, "use_google" in row["actions"], body)
+                if status == 200:
+                    self.undo(number)
+        self.assertEqual(sorted(number for number, row in listed.items() if "use_google" in row["actions"]), [12, 16, 19])
+
+    def test_a_google_instant_outside_the_accepted_range_is_refused_even_when_asked_directly(self):
+        receipt = Session(self.engine).get(ManagedImportReceipt, 15)
+        with self.assertRaises(hold_resolutions.Refused) as raised:
+            hold_resolutions.values_of(receipt, "use_google", None, None, NOW)
+        self.assertEqual(str(raised.exception), hold_resolutions.NO_GOOGLE)
+
     def test_every_hold_kind_answers_it_as_the_table_says(self):
-        cases = ((12, 200, None), (13, 422, hold_resolutions.GOOGLE_PLACE), (14, 422, hold_resolutions.NOT_ALLOWED), (15, 422, hold_resolutions.NO_GOOGLE),
-                 (16, 200, None), (17, 422, hold_resolutions.NOT_ALLOWED), (18, 422, hold_resolutions.NO_GOOGLE), (1, 422, hold_resolutions.NOT_ALLOWED),
+        cases = ((12, 200, None), (13, 422, hold_resolutions.GOOGLE_PLACE), (14, 422, hold_resolutions.NOT_ALLOWED), (15, 422, hold_resolutions.NOT_ALLOWED),
+                 (16, 200, None), (17, 422, hold_resolutions.NOT_ALLOWED), (18, 422, hold_resolutions.NOT_ALLOWED), (19, 200, None), (20, 422, hold_resolutions.NOT_ALLOWED), (1, 422, hold_resolutions.NOT_ALLOWED),
                  (8, 422, hold_resolutions.NOT_ALLOWED), (9, 422, hold_resolutions.NOT_ALLOWED), (2, 422, hold_resolutions.NOT_ALLOWED),
                  (3, 422, hold_resolutions.NOT_ALLOWED), (4, 422, hold_resolutions.NOT_ALLOWED), (6, 409, hold_resolutions.NOT_HELD),
                  (7, 409, hold_resolutions.NOT_HELD), (999, 404, holds_api.NO_HOLD))
@@ -575,7 +595,8 @@ class UseGoogleTimeTests(ResolutionWorld):
                 if reason is not None:
                     self.assertEqual(body, {"error": reason})
         self.assertEqual([(row[0], row[1], row[2], row[3], row[4], row[5]) for row in self.rows()],
-                         [(12, "unknown_offset", "use_google", None, None, "recorded"), (16, "unknown_offset", "use_google", None, None, "recorded")])
+                         [(12, "unknown_offset", "use_google", None, None, "recorded"), (16, "unknown_offset", "use_google", None, None, "recorded"),
+                          (19, "unknown_offset", "use_google", None, None, "recorded")])
 
     def test_it_is_an_owner_decision_recorded_like_the_others_and_changes_nothing_else(self):
         before = self.receipts()

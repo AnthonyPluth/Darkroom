@@ -115,19 +115,26 @@ class HoldsApiTests(HoldsWorld):
             ("a Google instant that is not a number", {"wall_clock": "2016-07-09T03:04:05", "google_utc": "1241593689"}, False),
             ("a Google instant that is a boolean", {"wall_clock": "2016-07-09T03:04:05", "google_utc": True}, False),
             ("a Google instant out of range", {"wall_clock": "2016-07-09T03:04:05", "google_utc": 1e300}, False),
+            ("a Google instant after tomorrow", {"wall_clock": "2016-07-09T03:04:05", "google_utc": 1_800_000_000.0 + 86401}, False),
+            ("a Google instant tomorrow", {"wall_clock": "2016-07-09T03:04:05", "google_utc": 1_800_000_000.0 + 86400}, True),
+            ("a Google instant before 1900", {"wall_clock": "2016-07-09T03:04:05", "google_utc": -2208988801.0}, False),
+            ("a Google instant at 1900", {"wall_clock": "2016-07-09T03:04:05", "google_utc": -2208988800.0}, True),
             ("a wall clock that is not a time", {"wall_clock": "not a time", "google_utc": google}, False),
             ("a file's UTC instant equal to Google's", {"wall_clock": None, "file_utc": google + 1, "google_utc": google}, False),
             ("a file's UTC instant far from Google's", {"wall_clock": None, "file_utc": google + 3600, "google_utc": google}, True),
-            ("no clock and no file instant", {"wall_clock": None, "file_utc": None, "google_utc": google}, False),
+            ("no clock in the file", {"wall_clock": None, "file_utc": None, "google_utc": google, "place_known": False}, True),
+            ("no clock key at all", {"google_utc": google}, True),
+            ("no clock and no Google instant", {"wall_clock": None, "file_utc": None, "google_utc": None}, False),
+            ("no clock and a Google instant that is not a number", {"wall_clock": None, "file_utc": None, "google_utc": "x"}, False),
             ("the place is known", CLOCK | {"wall_clock": "2016-07-09T03:04:05", "place_known": True}, True),
             ("the place is not known", CLOCK | {"wall_clock": "2016-07-09T03:04:05", "place_known": False}, True),
         )
         for name, facts, shown in cases:
             with self.subTest(name):
-                self.assertEqual(holds.clock_disagrees_with_google(facts), shown)
-                self.assertEqual("use_google" in holds.allowed("unknown_offset", facts), shown)
-                self.assertNotIn("use_google", holds.allowed("no_instant", facts))
-        self.assertFalse(holds.clock_disagrees_with_google(None))
+                self.assertEqual(holds.offers_google_time(facts, 1_800_000_000.0), shown)
+                self.assertEqual("use_google" in holds.allowed("unknown_offset", facts, 1_800_000_000.0), shown)
+                self.assertNotIn("use_google", holds.allowed("no_instant", facts, 1_800_000_000.0))
+        self.assertFalse(holds.offers_google_time(None, 1_800_000_000.0))
 
     def test_the_list_never_carries_a_coordinate_a_description_a_suggested_offset_or_a_key(self):
         with self.engine.begin() as connection:

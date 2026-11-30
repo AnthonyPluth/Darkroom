@@ -23,9 +23,10 @@ def list_holds(request: Request) -> Annotated[Response, contract.Holds]:
         person, after = whole(request, "person"), whole(request, "after")
     except BadQuery as error:
         return error_response(str(error), 400)
+    at = now()
     with db.session(engine_of(request)) as opened:
-        found, total = holds.listing(opened, person, source, after)
-        hold_resolutions.attach(opened, found)
+        found, total = holds.listing(opened, person, source, after, at)
+        hold_resolutions.attach(opened, found, at)
     return json_response({"holds": found, "total": total})
 
 
