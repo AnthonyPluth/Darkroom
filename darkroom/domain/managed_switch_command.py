@@ -12,6 +12,7 @@ from darkroom.storage import db
 from darkroom.storage.models import Person
 from darkroom.storage.paths import Photos
 
+LIVE_UNAVAILABLE: Final = "Immich could not be asked about this person's user and key: {reason}; nothing was changed"
 LIVE_REFUSED: Final = "Immich did not accept this person's user and key: {reason}; nothing was changed"
 CHANGED: Final = "this person's Immich user or key changed while it was being checked; nothing was changed, so it is checked again on the next import tick"
 SIDE_EFFECT: Final = "New iPhone photos are not copied to originals/immich or queued for the Pixels until the switch is on."
@@ -29,12 +30,28 @@ class Result:
     lines: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class Refusal:
+    code: str
+    text: str
+
+
 def live_check(settings: config.Settings, person: Person, client: immich.Client | None = None) -> str | None:
+    found = live_refusal(settings, person, client)
+    return None if found is None else found.text
+
+
+def live_refusal(settings: config.Settings, person: Person, client: immich.Client | None = None) -> Refusal | None:
     try:
         key = immich_reconcile.person_key(settings, person)
-        immich.ManagedReader(client or immich.Client.at(settings), key, person.immich_user_id or "", access="import").check_access()
     except (immich_reconcile.NotReady, immich.ImmichFailed) as error:
-        return LIVE_REFUSED.format(reason=error)
+        return Refusal("immich_unavailable", LIVE_REFUSED.format(reason=error))
+    try:
+        immich.ManagedReader(client or immich.Client.at(settings), key, person.immich_user_id or "", access="import").check_access()
+    except (immich.Unavailable, immich.NotConfigured) as error:
+        return Refusal("immich_unavailable", LIVE_UNAVAILABLE.format(reason=error))
+    except (immich_reconcile.NotReady, immich.ImmichFailed) as error:
+        return Refusal("key_refused", LIVE_REFUSED.format(reason=error))
     return None
 
 
@@ -100,7 +117,7 @@ def locked_credentials(opened: Session, person: Person) -> tuple[managed_switch.
 
 
 def recently_refused(person: Person, now: float) -> bool:
-    return person.managed_switch_waiting == "key_refused" and person.managed_imports_since is not None and now - person.managed_imports_since < RETRY_AFTER
+    return person.managed_switch_waiting in ("key_refused", "immich_unavailable") and person.managed_imports_since is not None and now - person.managed_imports_since < RETRY_AFTER
 
 
 def enable(opened: Session, settings: config.Settings, person: Person, now: float, client: immich.Client | None = None) -> Result:
@@ -119,22 +136,22 @@ def enable(opened: Session, settings: config.Settings, person: Person, now: floa
             return Result(False, (f"{person.slug}: {managed_switch.WAITING_REASONS[missing]}",))
         if recently_refused(person, now):
             opened.rollback()
-            return Result(False, (f"{person.slug}: {managed_switch.WAITING_REASONS['key_refused']}",))
+            return Result(False, (f"{person.slug}: {managed_switch.WAITING_REASONS[str(person.managed_switch_waiting)]}",))
         if validated == credentials:
             break
         opened.rollback()
         probe = Person(slug=person.slug, immich_user_id=credentials[0], immich_api_key_sealed=credentials[1])
-        refused = live_check(settings, probe, client)
+        refused = live_refusal(settings, probe, client)
         if refused is not None:
-            managed_switch.note_not_ready(opened, person.id, "key_refused", now)
-            return Result(False, (f"{person.slug}: {refused}",))
+            managed_switch.note_not_ready(opened, person.id, refused.code, now)
+            return Result(False, (f"{person.slug}: {refused.text}",))
         validated = credentials
     else:
         opened.rollback()
         return Result(False, (f"{person.slug}: {CHANGED}",))
-    refused = managed_switch.request(opened, settings, person, now)
-    if refused is not None:
-        return Result(False, (f"{person.slug}: {refused}",))
+    unmet = managed_switch.request(opened, settings, person, now)
+    if unmet is not None:
+        return Result(False, (f"{person.slug}: {unmet}",))
     opened.refresh(person)
     return Result(True, (f"{person.slug}: {ENABLED}",))
 

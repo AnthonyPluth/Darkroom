@@ -513,7 +513,7 @@ class ProviderTests(unittest.TestCase):
                              (404, {"message": text}), (403, {"message": text}), (500, {"message": text})):
             with self.subTest(status=status, body=body):
                 kind, seen = answer(status, body)
-                self.assertIs(kind, immich.ImmichFailed)
+                self.assertIs(kind, immich.Unavailable if status >= 500 else immich.ImmichFailed)
                 self.assertEqual(seen, status)
 
 

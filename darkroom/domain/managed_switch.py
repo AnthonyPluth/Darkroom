@@ -45,6 +45,8 @@ WAITING_REASONS: Final[dict[str, str]] = {
     "recovery": "an interrupted removal in this person's folders is being finished",
     "no_key": "this person's Immich user or key is missing; saving it lets their imports go to Immich",
     "key_refused": "Immich did not accept this person's user and key, so their imports keep the old way until it does",
+    "immich_unavailable": "Immich could not be reached or is not configured, so this person's imports keep the old way and it is tried again on the next import tick",
+    "bad_user": "this person's saved Immich user is not a valid Immich user id, so their imports cannot go to Immich until it is corrected",
     "pixel_source": "Pixel copies from Immich are not turned on (DARKROOM_PIXEL_IMMICH_SOURCE); turning them on lets the switch finish",
 }
 PAUSING_ALERT_AFTER: Final = alerts.DAY
@@ -223,8 +225,10 @@ def set_state(opened: Session, person: Person, target: State, now: float, event:
 
 
 def prerequisite_missing(settings: config.Settings, person: Person) -> str | None:
-    if not has_key(person):
+    if not person.immich_user_id or not person.immich_api_key_sealed:
         return "no_key"
+    if not immich.is_canonical_id(person.immich_user_id):
+        return "bad_user"
     if not settings.pixel_immich_source:
         return "pixel_source"
     return None
@@ -242,7 +246,7 @@ def request(opened: Session, settings: config.Settings, person: Person, now: flo
     missing = prerequisite_missing(settings, person)
     if missing is not None:
         opened.rollback()
-        return NO_KEY if missing == "no_key" else PIXEL_SOURCE_OFF
+        return PIXEL_SOURCE_OFF if missing == "pixel_source" else NO_KEY
     set_state(opened, person, "pausing", now, "managed_imports_set")
     opened.commit()
     return None

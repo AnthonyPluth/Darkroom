@@ -866,18 +866,20 @@ class MigrationTests(unittest.TestCase):
                 connection.execute(text("INSERT INTO people (id, name, slug, originals_path, google_only_path, created, managed_imports, managed_imports_since, managed_switch_waiting, "
                                         "managed_backfill) VALUES (:id, :slug, :slug, 'o', 'g', 1.0, :state, :since, :waiting, 'on')"),
                                    {"id": number, "slug": slug, "state": state, "since": since, "waiting": waiting})
-            for number, (key, kind, closed) in enumerate((("managed:stopped:1", "managed_stopped", None), ("managed:stopped:2", "managed_stopped", 3.0),
-                                                          ("managed:pausing:3", "managed_pausing", None)), 1):
-                connection.execute(text("INSERT INTO alerts (id, key, kind, subject, message, opened, sent_count, closed) VALUES (:id, :key, :kind, 'a', 'm', 2.0, 0, :closed)"),
-                                   {"id": number, "key": key, "kind": kind, "closed": closed})
+            for number, (key, kind, closed, sent) in enumerate((("managed:stopped:1", "managed_stopped", None, 1), ("managed:stopped:2", "managed_stopped", 3.0, 1),
+                                                                ("managed:pausing:3", "managed_pausing", None, 1), ("managed:stopped:4", "managed_stopped", None, 0)), 1):
+                connection.execute(text("INSERT INTO alerts (id, key, kind, subject, message, opened, sent_count, closed) VALUES (:id, :key, :kind, 'a', 'm', 2.0, :sent, :closed)"),
+                                   {"id": number, "key": key, "kind": kind, "closed": closed, "sent": sent})
         db.migrate(self.engine)
         with self.engine.begin() as connection:
             self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
             self.assertEqual(connection.exec_driver_sql("SELECT slug, managed_imports, managed_imports_since, managed_switch_waiting, managed_backfill FROM people ORDER BY id").all(),
                              [("a", "on", 5.0, None, "on"), ("b", "on", 6.0, None, "on"), ("c", "pausing", 7.0, "legacy", "on"), ("d", None, None, "no_key", "on"), ("e", "on", 8.0, None, "on")])
-            alerts = connection.exec_driver_sql("SELECT key, closed FROM alerts ORDER BY id").all()
+            alerts = connection.exec_driver_sql("SELECT key, closed, push_due FROM alerts ORDER BY id").all()
             self.assertIsNotNone(alerts[0][1])
-            self.assertEqual(alerts[1:], [("managed:stopped:2", 3.0), ("managed:pausing:3", None)])
+            self.assertEqual(alerts[0][2], alerts[0][1])
+            self.assertEqual(alerts[1:3], [("managed:stopped:2", 3.0, None), ("managed:pausing:3", None, None)])
+            self.assertEqual((alerts[3][0], alerts[3][1] is not None, alerts[3][2]), ("managed:stopped:4", True, None))
             config = db.alembic_config(self.engine)
             config.attributes["connection"] = connection
             command.downgrade(config, "0069")

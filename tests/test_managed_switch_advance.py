@@ -411,11 +411,11 @@ class TickTests(unittest.TestCase):
 
 class ReasonTests(unittest.TestCase):
     def test_every_reason_the_flip_can_give_has_a_fixed_sentence_without_a_name_or_a_path(self):
-        for reason in ("reconcile", "legacy", "account", "accounts_changed", "old_way_export", "recovery", "no_key", "key_refused", "pixel_source"):
+        for reason in ("reconcile", "legacy", "account", "accounts_changed", "old_way_export", "recovery", "no_key", "key_refused", "immich_unavailable", "bad_user", "pixel_source"):
             sentence = managed_switch.Waiting(reason).sentence
             self.assertTrue(sentence)
             self.assertNotIn("/", sentence)
-        self.assertEqual(set(managed_switch.WAITING_REASONS), {"reconcile", "legacy", "account", "accounts_changed", "old_way_export", "recovery", "no_key", "key_refused", "pixel_source"})
+        self.assertEqual(set(managed_switch.WAITING_REASONS), {"reconcile", "legacy", "account", "accounts_changed", "old_way_export", "recovery", "no_key", "key_refused", "immich_unavailable", "bad_user", "pixel_source"})
 
 
 if __name__ == "__main__":

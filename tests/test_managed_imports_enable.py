@@ -153,7 +153,45 @@ class EnableTests(CommandCase):
         self.keyed()
         self.fake.stop()
         done = self.enable()
-        self.assertEqual((done.ok, self.now(), self.waiting()), (False, None, "key_refused"))
+        self.assertEqual((done.ok, self.now(), self.waiting()), (False, None, "immich_unavailable"))
+
+    def test_an_immich_that_cannot_be_reached_is_not_a_refused_key_and_is_tried_again(self):
+        self.keyed()
+        self.fake.stop()
+        done = self.enable(at=100.0)
+        self.assertEqual((done.ok, self.now(), self.waiting()), (False, None, "immich_unavailable"))
+        self.assertIn("could not be asked", done.lines[0])
+        found = self.facts()
+        self.assertEqual((found.waiting.code, found.waiting.text), ("immich_unavailable", managed_switch.WAITING_REASONS["immich_unavailable"]))
+        self.assertNotIn("did not accept", found.waiting.text)
+        self.assertFalse(self.enable(at=100.0 + managed_switch_command.RETRY_AFTER - 1).ok)
+        self.assertEqual(self.waiting(), "immich_unavailable")
+
+    def test_an_immich_server_error_is_unavailable_and_a_401_is_a_refused_key(self):
+        self.keyed()
+        self.fake.mode("500")
+        self.enable(at=100.0)
+        self.assertEqual(self.waiting(), "immich_unavailable")
+        self.fake.mode("401")
+        self.enable(at=100.0 + managed_switch_command.RETRY_AFTER)
+        self.assertEqual(self.waiting(), "key_refused")
+
+    def test_a_missing_immich_url_or_secret_key_is_unavailable_not_a_refused_key(self):
+        self.keyed()
+        with mock.patch.dict(os.environ, {"IMMICH_URL": ""}):
+            self.assertFalse(self.enable(at=100.0).ok)
+        self.assertEqual(self.waiting(), "immich_unavailable")
+        self.state(None)
+        with mock.patch.dict(os.environ, {"DARKROOM_SECRET_KEY": "another-secret"}):
+            self.assertFalse(self.enable(at=1000.0).ok)
+        self.assertEqual(self.waiting(), "immich_unavailable")
+
+    def test_a_saved_immich_user_that_is_not_a_user_id_says_so_and_nothing_is_asked(self):
+        self.keyed(user="demo-user-jo")
+        before = len(self.fake.requests())
+        done = self.enable()
+        self.assertEqual((done.ok, self.now(), self.waiting(), len(self.fake.requests())), (False, None, "bad_user", before))
+        self.assertEqual(self.facts().waiting.code, "bad_user")
 
     def test_a_refused_key_is_not_asked_about_again_for_five_minutes_and_then_is(self):
         self.keyed()
@@ -168,7 +206,7 @@ class EnableTests(CommandCase):
 
     def test_a_key_replaced_while_it_is_checked_is_checked_again(self):
         self.keyed()
-        real = managed_switch_command.live_check
+        real = managed_switch_command.live_refusal
         replaced = []
 
         def check(settings, person, client=None):
@@ -178,7 +216,7 @@ class EnableTests(CommandCase):
                 self.keyed(key="another-key-canary")
             return found
 
-        with mock.patch.object(managed_switch_command, "live_check", side_effect=check):
+        with mock.patch.object(managed_switch_command, "live_refusal", side_effect=check):
             done = self.enable()
         self.assertEqual((done.ok, self.now(), self.waiting()), (False, None, "key_refused"))
         self.assertIn("Immich refused the person key", done.lines[0])
@@ -191,7 +229,7 @@ class EnableTests(CommandCase):
             count.append(1)
             self.keyed(key=f"another-key-canary-{len(count)}")
 
-        with mock.patch.object(managed_switch_command, "live_check", side_effect=check):
+        with mock.patch.object(managed_switch_command, "live_refusal", side_effect=check):
             done = self.enable()
         self.assertEqual((done.ok, self.now(), self.events()), (False, None, []))
         self.assertIn(managed_switch_command.CHANGED, done.lines[0])
