@@ -1,3 +1,4 @@
+import hashlib
 import json
 import unittest
 import uuid
@@ -7,12 +8,13 @@ from zipfile import ZipFile
 
 from sqlalchemy import select, update
 
-from darkroom.domain import backfill, backfill_live, hold_resolutions, managed_ingest, managed_metadata, managed_upload, review, same_shot_resolution as resolution, xmp
+from darkroom.domain import backfill, backfill_live, hold_resolutions, holds, managed_ingest, managed_metadata, managed_upload, review, same_shot_resolution as resolution, xmp
 from darkroom.domain.ingest import finish_export
 from darkroom.storage import db
 from darkroom.storage.models import (Event, ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution, ManagedImportIntent,
                                      ManagedImportReceipt, ManagedSameShotHold, ReviewItem, TakeoutEntry)
 from tests.fakes.immich import FakeAsset
+from tests.fixtures import media as fixtures
 from tests.import_world import DAY, NOW
 from tests.privacy import no_leaks
 from tests.test_backfill import MOMENT, BackfillWorld
@@ -313,3 +315,189 @@ class PreUploadResolutionTests(unittest.TestCase):
         self.assertEqual(held.hold, "unknown_offset")
         intended = managed_metadata.intend(tags, google, "VIDEO", owner=managed_metadata.OwnerValues(offset=-30))
         self.assertEqual(managed_metadata.taken_text(intended), "2021-11-01T18:48:17-00:30")
+
+
+HANDSET_CLOCK = {"taken": "2016:07:09 03:04:05"}
+HANDSET_GOOGLE_TAKEN = 1241593689
+HANDSET_GOOGLE_TEXT = "2009-05-06T07:08:09+00:00"
+
+
+def disagreeing_clock(world):
+    def build(builder):
+        builder.photo(NAME, data=world.scratch_jpeg("handset.jpg", colour=(70, 80, 90), **HANDSET_CLOCK), gps=None, taken=HANDSET_GOOGLE_TAKEN, part=0)
+    return build
+
+
+class UseGoogleTimeApplyTests(unittest.TestCase):
+    def imports(self):
+        world = ManagedWorld(self)
+        world.run_managed(disagreeing_clock(world), parts=1)
+        row = world.opened.scalars(select(ManagedImportReceipt)).one()
+        return world, row.id
+
+    def use_google(self, world, receipt_id, action="use_google"):
+        row = hold_resolutions.resolve(world.opened, receipt_id, action, None, None, None, NOW + 60)
+        world.opened.commit()
+        return row.id
+
+    def tick(self, world, now=NOW + 100):
+        finish_export.finish_ready(world.opened, world.settings, now, world.tools)
+        world.opened.expire_all()
+
+    def test_the_hand_set_clock_is_held_and_the_card_offers_googles_time(self):
+        world, receipt_id = self.imports()
+        receipt = world.opened.get(ManagedImportReceipt, receipt_id)
+        self.assertEqual(receipt.metadata_hold, "unknown_offset")
+        self.assertEqual(json.loads(receipt.hold_facts)["wall_clock"], "2016-07-09T03:04:05")
+        self.assertEqual(json.loads(receipt.hold_facts)["google_utc"], float(HANDSET_GOOGLE_TAKEN))
+        self.assertEqual(holds.allowed("unknown_offset", holds.facts_of(receipt.hold_facts)), ["offset", "use_google", "skip"])
+
+    def test_a_file_with_no_clock_is_offered_resolved_and_sent_with_googles_instant_as_utc_from_the_facts_ingest_really_writes(self):
+        for name, tags in (("no date at all", {}), ("only a ModifyDate", {"ModifyDate": "2016:04:24 12:01:08"})):
+            with self.subTest(name):
+                def build(builder, tags=tags):
+                    path = builder.root / "scratch-undated.jpg"
+                    fixtures.make_jpeg(path, size=(32, 24), colour=(builder.random.randrange(256), 9, 9))
+                    if tags:
+                        fixtures.set_tags(path, tags)
+                    data = path.read_bytes()
+                    path.unlink()
+                    builder.photo(NAME, data=data, gps=None, taken=HANDSET_GOOGLE_TAKEN, part=0)
+
+                world = ManagedWorld(self)
+                world.run_managed(build, parts=1)
+                receipt = world.opened.scalars(select(ManagedImportReceipt)).one()
+                facts = json.loads(receipt.hold_facts)
+                self.assertEqual((receipt.state, receipt.metadata_hold, facts["wall_clock"], facts["file_utc"], facts["google_utc"]),
+                                 ("prepared", "unknown_offset", None, None, float(HANDSET_GOOGLE_TAKEN)))
+                found, _ = holds.listing(world.opened, None, None, None, NOW)
+                hold_resolutions.attach(world.opened, found, NOW)
+                self.assertEqual(found[0]["actions"], ["offset", "use_google", "skip"])
+                self.use_google(world, receipt.id)
+                self.tick(world)
+                self.tick(world)
+                self.assertEqual(world.opened.get(ManagedImportReceipt, receipt.id).state, "committed")
+                self.assertIn(b'photoshop:DateCreated="2009-05-06T07:08:09+00:00"', world.fake.state.assets[0].sidecar)
+
+    def test_the_import_tick_uploads_googles_instant_as_utc_ignoring_the_clock_and_never_touches_the_media(self):
+        world, receipt_id = self.imports()
+        before = world.files()
+        resolution_id = self.use_google(world, receipt_id)
+        self.assertEqual(world.fake.state.assets, [])
+        with no_leaks(self, NAME, KEY, SECRET, world.fake.url):
+            self.tick(world)
+            self.tick(world)
+            self.tick(world, NOW + 200)
+        receipt = world.opened.get(ManagedImportReceipt, receipt_id)
+        row = world.opened.get(ManagedHoldResolution, resolution_id)
+        self.assertEqual((row.action, row.state, row.result, receipt.state, receipt.metadata_hold), ("use_google", "applied", "cleared", "committed", None))
+        intended = managed_metadata.intended_of(receipt.expected_metadata)
+        self.assertEqual((intended.taken_from, intended.offset, managed_metadata.taken_text(intended)), ("owner", 0, HANDSET_GOOGLE_TEXT))
+        self.assertEqual(dict(intended.sidecar)[xmp.CREATED], "2009:05:06 07:08:09+00:00")
+        self.assertEqual(len(world.fake.state.assets), 1)
+        asset = world.fake.state.assets[0]
+        self.assertIn(b'photoshop:DateCreated="2009-05-06T07:08:09+00:00"', asset.sidecar)
+        self.assertIn(b'exif:DateTimeOriginal="2009-05-06T07:08:09+00:00"', asset.sidecar)
+        self.assertNotIn(b"2016", asset.sidecar)
+        self.assertEqual(world.files(), before)
+        requests = [f"{method} {path}" for method, path in world.fake.requests()]
+        self.assertEqual(requests.count("POST /api/assets"), 1)
+        self.assertTrue(all(ALLOWED.fullmatch(request) for request in requests))
+        self.assertEqual(world.opened.scalars(select(Event.detail).where(Event.type == hold_resolutions.APPLIED_EVENT)).one(), "cleared")
+
+    def test_retrying_the_tick_after_it_was_applied_sends_nothing_twice(self):
+        world, receipt_id = self.imports()
+        self.use_google(world, receipt_id)
+        for step in range(4):
+            self.tick(world, NOW + 100 + step)
+        self.assertEqual(world.fake.requests().count(("POST", "/api/assets")), 1)
+        self.assertEqual(world.opened.get(ManagedImportReceipt, receipt_id).state, "committed")
+        with self.assertRaises(hold_resolutions.Conflict):
+            self.use_google(world, receipt_id)
+
+    def test_a_resolution_that_was_undone_before_the_tick_sends_nothing(self):
+        world, receipt_id = self.imports()
+        self.use_google(world, receipt_id)
+        hold_resolutions.undo(world.opened, receipt_id, None, NOW + 70)
+        world.opened.commit()
+        self.tick(world)
+        self.assertEqual(world.fake.state.assets, [])
+        self.assertEqual(world.opened.get(ManagedImportReceipt, receipt_id).metadata_hold, "unknown_offset")
+
+    def test_a_receipt_of_another_owner_is_not_sent(self):
+        world, receipt_id = self.imports()
+        resolution_id = self.use_google(world, receipt_id)
+        person = world.jo()
+        owner = person.immich_user_id
+        person.immich_user_id = "99999999-9999-4999-8999-999999999999"
+        world.opened.commit()
+        self.tick(world)
+        self.assertEqual(world.opened.get(ManagedHoldResolution, resolution_id).state, "recorded")
+        self.assertEqual(world.fake.state.assets, [])
+        person.immich_user_id = owner
+        world.opened.commit()
+        self.tick(world, NOW + 120)
+        self.assertEqual(world.opened.get(ManagedImportReceipt, receipt_id).state, "committed")
+
+    def test_a_google_instant_that_is_gone_when_the_tick_reads_it_is_never_replaced_by_the_clock(self):
+        world, receipt_id = self.imports()
+        resolution_id = self.use_google(world, receipt_id)
+        before = world.opened.get(ManagedImportReceipt, receipt_id).expected_metadata
+        with mock.patch.object(xmp.GoogleMetadata, "of", return_value=xmp.GoogleMetadata(None, None, None, None)):
+            self.tick(world)
+            self.assertIsNone(world.alert(f"managed:resolution-google:{resolution_id}"))
+            self.tick(world, NOW + 2 * DAY)
+        self.assertIsNotNone(world.alert(f"managed:resolution-google:{resolution_id}"))
+        self.assertEqual(world.opened.get(ManagedHoldResolution, resolution_id).state, "recorded")
+        self.assertEqual(world.opened.get(ManagedImportReceipt, receipt_id).expected_metadata, before)
+        self.assertEqual(world.fake.state.assets, [])
+
+    def test_a_backfill_copy_is_sent_with_googles_instant_and_its_file_is_untouched(self):
+        world = BackfillWorld(self)
+        world.run_managed(disagreeing_clock(world), parts=1)
+        world.backfill()
+        item = world.google_only_item(NAME)
+        copy = (world.root / item.path).read_bytes()
+        receipt = world.opened.scalars(select(ManagedImportReceipt)).one()
+        self.assertEqual(receipt.metadata_hold, "unknown_offset")
+        self.assertIn("use_google", holds.allowed("unknown_offset", holds.facts_of(receipt.hold_facts)))
+        resolution_id = self.use_google(world, receipt.id)
+        before = world.files()
+        self.tick(world)
+        self.assertEqual(world.opened.get(ManagedHoldResolution, resolution_id).state, "applied")
+        self.assertEqual(world.opened.get(ManagedImportReceipt, receipt.id).state, "committed")
+        asset = world.fake.state.assets[0]
+        self.assertEqual(asset.data, copy)
+        self.assertIn(b'photoshop:DateCreated="2009-05-06T07:08:09+00:00"', asset.sidecar)
+        self.assertEqual(world.files(), before)
+
+    def test_a_kept_pair_is_sent_with_googles_instant_and_its_hold_copy_is_untouched(self):
+        world = ManagedWorld.ran(self)[0]
+        review_id = world.opened.scalars(select(ReviewItem.id)).one()
+        review.resolve(world.opened, world.photos, review_id, "keep_both", NOW + 5, review.FileEffects())
+        kept = world.opened.get(ReviewItem, review_id)
+        receipt = world.opened.scalars(select(ManagedImportReceipt).where(ManagedImportReceipt.resource_key == f"review:{review_id}")).one()
+        path = world.root / kept.hold_path
+        handset = world.scratch_jpeg("kept-handset.jpg", colour=(70, 80, 90), **HANDSET_CLOCK)
+        path.write_bytes(handset)
+        sidecar = json.loads(kept.sidecar_json or "{}")
+        stamp = {"timestamp": str(HANDSET_GOOGLE_TAKEN), "formatted": "taken"}
+        kept.sidecar_json = json.dumps(sidecar | {"photoTakenTime": stamp}, sort_keys=True)
+        google = xmp.GoogleMetadata.of(kept.sidecar_json)
+        tags = world.tools.read([path])[path]
+        held = managed_metadata.intend(tags, google, "IMAGE")
+        self.assertEqual(held.hold, "unknown_offset")
+        digest = hashlib.sha1(path.read_bytes()).hexdigest()
+        receipt.source_sha1, receipt.expected_bytes, kept.hold_sha1 = digest, path.stat().st_size, digest
+        receipt.metadata_hold, receipt.expected_metadata, receipt.updated_at = held.hold, managed_metadata.snapshot(held), NOW + 5
+        receipt.hold_facts = managed_metadata.held_facts(tags, google, held)
+        world.opened.commit()
+        receipt_id = receipt.id
+        self.assertIn("use_google", holds.allowed("unknown_offset", holds.facts_of(receipt.hold_facts)))
+        resolution_id = self.use_google(world, receipt_id)
+        before = path.read_bytes()
+        self.tick(world, NOW + 200)
+        self.assertEqual(world.opened.get(ManagedHoldResolution, resolution_id).state, "applied")
+        self.assertEqual(world.opened.get(ManagedImportReceipt, receipt_id).state, "committed")
+        self.assertEqual(path.read_bytes(), before)
+        self.assertIn(b'photoshop:DateCreated="2009-05-06T07:08:09+00:00"', world.fake.state.assets[-1].sidecar)

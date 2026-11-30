@@ -694,6 +694,7 @@
         "frontend/src/components/HeldPhoto.svelte"
       ],
       "tests": [
+        "tests/test_every_route.py",
         "tests/test_managed_hold_resolutions.py"
       ]
     },
@@ -705,6 +706,7 @@
         "frontend/src/components/HeldPhoto.svelte"
       ],
       "tests": [
+        "tests/test_every_route.py",
         "tests/test_managed_hold_resolutions.py"
       ]
     },

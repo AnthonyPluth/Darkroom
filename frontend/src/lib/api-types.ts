@@ -289,7 +289,7 @@ export interface HoldResolution {
   id: number;
   receipt_id: number;
   hold: "unknown_offset" | "no_instant" | "unwritable" | "not_enriched" | "not_settled" | "unusable";
-  action: "offset" | "capture_time" | "drop_description" | "accept" | "record_offset" | "recheck" | "skip";
+  action: "offset" | "use_google" | "capture_time" | "drop_description" | "accept" | "record_offset" | "recheck" | "skip";
   offset_minutes: number | null;
   taken_local: string | null;
   state: "recorded" | "applied" | "undone" | "superseded";
@@ -302,7 +302,7 @@ export interface HoldResolution {
 }
 
 export interface HoldResolveBody {
-  action: "offset" | "capture_time" | "drop_description" | "accept" | "record_offset" | "recheck" | "skip";
+  action: "offset" | "use_google" | "capture_time" | "drop_description" | "accept" | "record_offset" | "recheck" | "skip";
   offset_minutes?: number;
   taken_local?: string;
 }

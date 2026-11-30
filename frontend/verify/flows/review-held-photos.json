@@ -11,6 +11,11 @@
     { "click": "article:has-text('IMG_1082.HEIC') button:has-text('Skip')" },
     { "expect_text": { "selector": "article:has-text('IMG_1082.HEIC')", "text": "Skipped. Darkroom is keeping the copy." } },
     { "click": "article:has-text('IMG_1082.HEIC') button:has-text('Undo')" },
-    { "wait_for": "article:has-text('IMG_1082.HEIC') button:has-text('Supply the offset')" }
+    { "wait_for": "article:has-text('IMG_1082.HEIC') button:has-text('Supply the offset')" },
+    { "expect_text": { "selector": "article:has-text('IMG_4101.JPG')", "text": "Google capture time" } },
+    { "click": "article:has-text('IMG_4101.JPG') button:has-text('Use Google’s time')" },
+    { "expect_text": { "selector": "article:has-text('IMG_4101.JPG')", "text": "Saved; it goes to Immich on the next import tick." } },
+    { "click": "article:has-text('IMG_4101.JPG') button:has-text('Undo')" },
+    { "wait_for": "article:has-text('IMG_4101.JPG') button:has-text('Use Google’s time')" }
   ]
 }

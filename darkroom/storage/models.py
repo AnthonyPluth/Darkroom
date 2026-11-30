@@ -319,7 +319,7 @@ class ManagedSameShotHold(Base):
 
 
 HOLD_ACTIONS = {
-    "unknown_offset": ("offset", "skip"),
+    "unknown_offset": ("offset", "use_google", "skip"),
     "no_instant": ("capture_time", "skip"),
     "unwritable": ("drop_description", "skip"),
     "not_enriched": ("accept", "record_offset", "recheck"),

@@ -646,7 +646,7 @@ class HoldResolution(TypedDict):
     id: int
     receipt_id: int
     hold: Literal["unknown_offset", "no_instant", "unwritable", "not_enriched", "not_settled", "unusable"]
-    action: Literal["offset", "capture_time", "drop_description", "accept", "record_offset", "recheck", "skip"]
+    action: Literal["offset", "use_google", "capture_time", "drop_description", "accept", "record_offset", "recheck", "skip"]
     offset_minutes: int | None
     taken_local: str | None
     state: Literal["recorded", "applied", "undone", "superseded"]
@@ -679,7 +679,7 @@ class Holds(TypedDict):
 
 
 class HoldResolveBody(TypedDict):
-    action: Literal["offset", "capture_time", "drop_description", "accept", "record_offset", "recheck", "skip"]
+    action: Literal["offset", "use_google", "capture_time", "drop_description", "accept", "record_offset", "recheck", "skip"]
     offset_minutes: NotRequired[int]
     taken_local: NotRequired[str]
 

@@ -1,16 +1,21 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from typing import Final
 
 from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.orm import Session
 
+from darkroom import dates
 from darkroom.domain import managed_ingest, review
+from darkroom.domain.ingest import metadata as ingest_metadata
 from darkroom.storage.models import HOLD_ACTIONS, DedupeDecision, ManagedImportIntent, ManagedImportReceipt, MediaItem, ReviewItem, TakeoutEntry
 
 SOURCES: Final = ("import", "kept", "backfill")
 LIST_LIMIT: Final = 100
+EARLIEST_INSTANT: Final = -2208988800.0
+DAY_SECONDS: Final = 24 * 3600.0
 FACT_KEYS: Final = ("wall_clock", "file_utc", "google_utc", "place_known", "description_length", "description_unwritable", "kind", "differs",
                     "immich_taken", "immich_offset", "intended_taken", "intended_offset")
 CAUSES: Final = {
@@ -70,9 +75,37 @@ def name_of(opened: Session, source: str, resource_key: str) -> str | None:
     return None if media_item is None else review.name_of(media_item.path)
 
 
-def allowed(hold: str, facts: dict[str, object] | None) -> list[str]:
+def number_of(value: object) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def usable_google_instant(value: object, now: float) -> float | None:
+    found = number_of(value)
+    return found if found is not None and EARLIEST_INSTANT <= found <= now + DAY_SECONDS else None
+
+
+def offers_google_time(facts: dict[str, object] | None, now: float) -> bool:
+    if facts is None:
+        return False
+    google = usable_google_instant(facts.get("google_utc"), now)
+    if google is None:
+        return False
+    wall = facts.get("wall_clock")
+    file_utc = number_of(facts.get("file_utc"))
+    try:
+        moment = datetime.fromtimestamp(google, UTC)
+        if isinstance(wall, str):
+            return ingest_metadata.zone_offset(wall, moment) is None
+    except (OverflowError, OSError, ValueError):
+        return False
+    return file_utc is None or abs(file_utc - google) > ingest_metadata.AGREEMENT_SECONDS
+
+
+def allowed(hold: str, facts: dict[str, object] | None, now: float | None = None) -> list[str]:
+    at = dates.utc_now().timestamp() if now is None else now
     differs = None if facts is None else facts.get("differs")
-    return [action for action in ACTIONS[hold] if action != "record_offset" or (isinstance(differs, list) and "offset" in differs)]
+    return [action for action in ACTIONS[hold] if (action != "record_offset" or (isinstance(differs, list) and "offset" in differs))
+            and (action != "use_google" or offers_google_time(facts, at))]
 
 
 def held(person_id: int | None, source: str | None) -> list[ColumnElement[bool]]:
@@ -84,7 +117,7 @@ def held(person_id: int | None, source: str | None) -> list[ColumnElement[bool]]
     return where
 
 
-def listing(opened: Session, person_id: int | None, source: str | None, after: int | None) -> tuple[list[dict[str, object]], int]:
+def listing(opened: Session, person_id: int | None, source: str | None, after: int | None, now: float | None = None) -> tuple[list[dict[str, object]], int]:
     base = select(ManagedImportReceipt, ManagedImportIntent).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
     where = held(person_id, source)
     total = int(opened.execute(select(func.count(ManagedImportReceipt.id)).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
@@ -99,5 +132,5 @@ def listing(opened: Session, person_id: int | None, source: str | None, after: i
         facts = facts_of(receipt.hold_facts)
         found.append({"id": receipt.id, "source": kind, "person_id": intent.person_id, "export_id": intent.export_id,
                       "name": name_of(opened, kind, receipt.resource_key), "hold": hold, "reason": NO_CLOCK_CAUSE if no_clock(hold, facts) else CAUSES[hold], "facts": facts,
-                      "actions": allowed(hold, facts), "bytes_verified_at": receipt.bytes_verified_at, "updated_at": receipt.updated_at})
+                      "actions": allowed(hold, facts, now), "bytes_verified_at": receipt.bytes_verified_at, "updated_at": receipt.updated_at})
     return found, total

@@ -480,7 +480,9 @@ class TableRuleTests(ResolutionWorld):
     def test_the_database_holds_the_design_s_rules_even_for_a_writer_that_skips_the_routes(self):
         refused = ({"hold": "other"}, {"action": "offset"}, {"action": "accept"}, {"hold": "unknown_offset", "action": "capture_time"},
                    {"action": "capture_time", "offset_minutes": 60}, {"action": "capture_time", "offset_minutes": 60, "taken_local": "2020-01-01"},
-                   {"hold": "unknown_offset", "action": "offset"}, {"hold": "unknown_offset", "action": "offset", "offset_minutes": 7},
+                   {"hold": "unknown_offset", "action": "offset"}, {"hold": "unknown_offset", "action": "use_google", "offset_minutes": 0},
+                   {"hold": "unknown_offset", "action": "use_google", "taken_local": "2020-01-01T00:00:00"}, {"hold": "no_instant", "action": "use_google"},
+                   {"hold": "unknown_offset", "action": "offset", "offset_minutes": 7},
                    {"hold": "unknown_offset", "action": "offset", "offset_minutes": 845}, {"hold": "unknown_offset", "action": "offset", "offset_minutes": -735},
                    {"action": "skip", "offset_minutes": 0}, {"action": "skip", "taken_local": "2020-01-01T00:00:00"}, {"state": "other"}, {"state": "applied"},
                    {"state": "applied", "applied_at": 2.0}, {"state": "undone"}, {"state": "recorded", "result": "cleared"}, {"state": "recorded", "applied_at": 2.0},
@@ -492,10 +494,11 @@ class TableRuleTests(ResolutionWorld):
         for values in ({"receipt_id": 1, "hold": "unknown_offset", "action": "offset", "offset_minutes": -720},
                        {"receipt_id": 2, "hold": "unknown_offset", "action": "offset", "offset_minutes": 840},
                        {"receipt_id": 9, "action": "capture_time", "offset_minutes": 345, "taken_local": "1900-01-01T00:00:00"},
-                       {"receipt_id": 10, "state": "applied", "applied_at": 2.0, "result": "rehold:unwritable"}, {"receipt_id": 11, "state": "undone", "undone_at": 2.0}):
+                       {"receipt_id": 10, "state": "applied", "applied_at": 2.0, "result": "rehold:unwritable"}, {"receipt_id": 11, "state": "undone", "undone_at": 2.0},
+                       {"receipt_id": 1, "hold": "unknown_offset", "action": "use_google", "state": "undone", "undone_at": 2.0}):
             with self.subTest(values=values):
                 self.insert(**values)
-        self.assertEqual(len(self.rows()), 5)
+        self.assertEqual(len(self.rows()), 6)
 
     def test_one_receipt_has_at_most_one_recorded_or_applied_resolution_and_the_rest_pile_up(self):
         self.insert()
@@ -522,10 +525,140 @@ class TableRuleTests(ResolutionWorld):
 
     def test_every_hold_the_list_can_show_has_the_actions_the_table_accepts(self):
         pairs = {(hold, action) for hold, actions in holds.ACTIONS.items() for action in actions}
-        self.assertEqual(len(pairs), 13)
+        self.assertEqual(len(pairs), 14)
         for number, (hold, action) in enumerate(sorted(pairs)):
             with self.subTest(hold=hold, action=action):
                 values = {"offset_minutes": 60} if action in ("offset", "capture_time", "record_offset") else {}
                 values |= {"taken_local": "2020-01-01T00:00:00"} if action == "capture_time" else {}
                 self.insert(hold=hold, action=action, receipt_id=1 + number % 3, state="undone", undone_at=1.0, **values)
-        self.assertEqual(len(self.rows()), 13)
+        self.assertEqual(len(self.rows()), 14)
+
+
+HANDSET_FACTS = {"wall_clock": "2016-07-09T03:04:05", "file_utc": None, "google_utc": 1241593689.0, "place_known": False, "description_length": None,
+              "description_unwritable": False}
+DEMO_PLACE_AGREEING = HANDSET_FACTS | {"wall_clock": "2016-07-09T03:04:05", "google_utc": 1468033445.0}
+
+
+class UseGoogleTimeTests(ResolutionWorld):
+    def setUp(self):
+        super().setUp()
+        with Session(self.engine) as opened:
+            for number, facts in ((12, HANDSET_FACTS), (13, HANDSET_FACTS | {"place_known": True}), (14, HANDSET_FACTS | {"google_utc": None}),
+                                  (15, HANDSET_FACTS | {"google_utc": 4_200_000_000.0}), (16, HANDSET_FACTS | {"wall_clock": None, "file_utc": 1_500_000_000.0}),
+                                  (17, DEMO_PLACE_AGREEING), (18, HANDSET_FACTS | {"google_utc": -3_000_000_000.0}),
+                                  (19, HANDSET_FACTS | {"wall_clock": None}), (20, HANDSET_FACTS | {"wall_clock": None, "google_utc": None})):
+                self.receipt(opened, number, 1, f"takeout-entry:{number}", "unknown_offset", facts, "prepared")
+            opened.commit()
+        for number in (12, 14, 15, 16, 17, 18, 19, 20):
+            self.where(number, snapshot_at(None, "unknown_offset"))
+        self.where(13, snapshot_at(VENICE, "unknown_offset"))
+
+    def test_the_card_offers_it_only_for_an_unknown_offset_whose_clock_and_googles_instant_disagree(self):
+        with mock.patch.object(holds_api, "now", return_value=NOW):
+            offered = {row["id"]: "use_google" in row["actions"] for row in self.listed()["holds"]}
+        self.assertEqual({number: offered[number] for number in (1, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20)},
+                         {1: False, 10: False, 12: True, 13: False, 14: False, 15: False, 16: True, 17: False, 18: False, 19: True, 20: False})
+        self.assertEqual([number for number in (2, 3, 4, 5, 8, 9, 11) if offered.get(number)], [])
+        self.assertEqual({hold: "use_google" in holds.allowed(hold, holds.facts_of(json.dumps(HANDSET_FACTS))) for hold in holds.ACTIONS},
+                         {"unknown_offset": True, "no_instant": False, "unwritable": False, "not_enriched": False, "not_settled": False, "unusable": False})
+        self.assertEqual(holds.allowed("unknown_offset", holds.facts_of(json.dumps(HANDSET_FACTS))), ["offset", "use_google", "skip"])
+        self.assertEqual(holds.allowed("unknown_offset", None), ["offset", "skip"])
+
+    def test_everything_the_list_offers_is_accepted_and_nothing_else_is(self):
+        with mock.patch.object(holds_api, "now", return_value=NOW):
+            listed = {row["id"]: row for row in self.listed()["holds"]}
+        for number, row in listed.items():
+            with self.subTest(receipt=number):
+                with mock.patch.object(holds_api, "now", return_value=NOW):
+                    status, body = self.resolve(number, {"action": "use_google"})
+                self.assertEqual(status == 200, "use_google" in row["actions"], body)
+                if status == 200:
+                    self.undo(number)
+        self.assertEqual(sorted(number for number, row in listed.items() if "use_google" in row["actions"]), [12, 16, 19])
+
+    def test_a_google_instant_outside_the_accepted_range_is_refused_even_when_asked_directly(self):
+        receipt = Session(self.engine).get(ManagedImportReceipt, 15)
+        with self.assertRaises(hold_resolutions.Refused) as raised:
+            hold_resolutions.values_of(receipt, "use_google", None, None, NOW)
+        self.assertEqual(str(raised.exception), hold_resolutions.NO_GOOGLE)
+
+    def test_every_hold_kind_answers_it_as_the_table_says(self):
+        cases = ((12, 200, None), (13, 422, hold_resolutions.GOOGLE_PLACE), (14, 422, hold_resolutions.NOT_ALLOWED), (15, 422, hold_resolutions.NOT_ALLOWED),
+                 (16, 200, None), (17, 422, hold_resolutions.NOT_ALLOWED), (18, 422, hold_resolutions.NOT_ALLOWED), (19, 200, None), (20, 422, hold_resolutions.NOT_ALLOWED), (1, 422, hold_resolutions.NOT_ALLOWED),
+                 (8, 422, hold_resolutions.NOT_ALLOWED), (9, 422, hold_resolutions.NOT_ALLOWED), (2, 422, hold_resolutions.NOT_ALLOWED),
+                 (3, 422, hold_resolutions.NOT_ALLOWED), (4, 422, hold_resolutions.NOT_ALLOWED), (6, 409, hold_resolutions.NOT_HELD),
+                 (7, 409, hold_resolutions.NOT_HELD), (999, 404, holds_api.NO_HOLD))
+        for number, status, reason in cases:
+            with self.subTest(receipt=number):
+                found, body = self.resolve(number, {"action": "use_google"})
+                self.assertEqual(found, status, body)
+                if reason is not None:
+                    self.assertEqual(body, {"error": reason})
+        self.assertEqual([(row[0], row[1], row[2], row[3], row[4], row[5]) for row in self.rows()],
+                         [(12, "unknown_offset", "use_google", None, None, "recorded"), (16, "unknown_offset", "use_google", None, None, "recorded"),
+                          (19, "unknown_offset", "use_google", None, None, "recorded")])
+
+    def test_it_is_an_owner_decision_recorded_like_the_others_and_changes_nothing_else(self):
+        before = self.receipts()
+        with mock.patch.object(holds_api, "now", return_value=NOW):
+            status, body = self.resolve(12, {"action": "use_google"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["resolution"], {"id": 1, "receipt_id": 12, "hold": "unknown_offset", "action": "use_google", "offset_minutes": None, "taken_local": None,
+                                              "state": "recorded", "result": None, "decided_by_person_id": None, "decided_at": NOW, "applied_at": None, "undone_at": None,
+                                              "can_undo": True})
+        self.assertEqual(self.receipts(), before)
+        self.assertEqual(self.events(), [("managed_hold_resolved", "receipt 12", "unknown_offset use_google")])
+        shown = {row["id"]: row for row in self.listed()["holds"]}[12]["resolution"]
+        self.assertEqual((shown["action"], shown["state"], shown["can_undo"]), ("use_google", "recorded", True))
+
+    def test_it_takes_no_offset_and_no_time_of_the_owners_and_is_refused_a_second_time_until_undone(self):
+        self.assertEqual(self.resolve(12, {"action": "use_google", "offset_minutes": 60}), (422, {"error": hold_resolutions.NO_OFFSET}))
+        self.assertEqual(self.resolve(12, {"action": "use_google", "taken_local": "2020-01-01T00:00:00"}), (422, {"error": hold_resolutions.NO_TIME}))
+        self.assertEqual(self.rows(), [])
+        self.assertEqual(self.resolve(12, {"action": "use_google"})[0], 200)
+        self.assertEqual(self.resolve(12, {"action": "use_google"}), (409, {"error": hold_resolutions.ALREADY}))
+        self.assertEqual(self.resolve(12, {"action": "skip"}), (409, {"error": hold_resolutions.ALREADY}))
+        self.assertEqual(self.undo(12)[0], 200)
+        self.assertEqual(self.resolve(12, {"action": "use_google"})[0], 200)
+        self.assertEqual([row[5] for row in self.rows()], ["undone", "recorded"])
+
+    def test_a_household_member_decides_it_and_is_named(self):
+        with Session(self.engine) as opened:
+            sam = opened.scalars(select(Person).where(Person.slug == "sam")).one()
+            sam.email = "sam@example.com"
+            opened.merge(User(sub="sam", email="sam@example.com", email_verified=True))
+            opened.commit()
+            sam_id = sam.id
+        with mock.patch.object(auth, "LOCAL_OWNER", Principal("session", "sam", "sam@example.com", "Sam", ())):
+            status, body = self.resolve(12, {"action": "use_google"})
+        self.assertEqual((status, body["resolution"]["decided_by_person_id"]), (200, sam_id))
+        self.assertEqual(self.events(), [("managed_hold_resolved", "receipt 12", f"unknown_offset use_google, by person {sam_id}")])
+
+    def test_it_uses_the_same_session_routes(self):
+        for path in ("/api/holds/12/resolve", "/api/holds/12/undo"):
+            self.assertEqual(routes.find("POST", path).auth, "session")
+
+    def test_nothing_it_names_reaches_a_reply_an_event_or_the_log(self):
+        replies = []
+        canaries = (ENTRY_NAME.rsplit("/", 1)[1], DESCRIPTION, COORDINATE, "12.3388123", "1241593689")
+        with no_leaks(self, *canaries, replies=replies):
+            for number in (12, 13, 14, 15, 1):
+                replies.append(json.dumps(self.resolve(number, {"action": "use_google"})[1]).encode())
+            replies.append(json.dumps(self.undo(12)[1]).encode())
+        with Session(self.engine) as opened:
+            texts = " ".join(f"{event.subject} {event.detail}" for event in opened.scalars(select(Event)))
+        self.assertFalse([word for word in canaries if word in texts])
+
+    def test_it_reaches_nobody_and_touches_no_file(self):
+        (self.photos / "originals").mkdir(parents=True, exist_ok=True)
+        (self.photos / "originals" / "IMG_0001.jpg").write_bytes(b"made-up bytes")
+
+        def digest():
+            return {str(path.relative_to(self.photos)): hashlib.sha1(path.read_bytes()).hexdigest() for path in sorted(self.photos.rglob("*")) if path.is_file()}
+
+        before = digest()
+        with mock.patch.object(tls, "urlopen", side_effect=AssertionError("a hold resolution reached out")):
+            self.assertEqual(self.resolve(12, {"action": "use_google"})[0], 200)
+            self.assertEqual(self.undo(12)[0], 200)
+        self.assertEqual(digest(), before)
+        self.assertEqual([path for path in self.photos.rglob("*") if path.suffix == ".xmp"], [])

@@ -15,6 +15,7 @@ export const holdLabels: Record<HoldView["hold"], string> = {
 
 export const actionLabels: Record<HoldAction, string> = {
   offset: "Supply the offset",
+  use_google: "Use Google’s time",
   capture_time: "Supply the capture time",
   drop_description: "Send without the description",
   accept: "Accept as it is in Immich",

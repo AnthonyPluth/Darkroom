@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime
-from typing import Final
+from typing import Final, cast
 
 from sqlalchemy import CursorResult, and_, exists, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -17,7 +17,7 @@ RESOLVED_EVENT: Final = "managed_hold_resolved"
 UNDONE_EVENT: Final = "managed_hold_undone"
 APPLIED_EVENT: Final = "managed_hold_applied"
 OPEN: Final = ("recorded", "applied")
-PRE_UPLOAD: Final = ("offset", "capture_time", "drop_description")
+PRE_UPLOAD: Final = ("offset", "use_google", "capture_time", "drop_description")
 POST_UPLOAD: Final = ("accept", "record_offset", "recheck")
 POST_UPLOAD_STATES: Final = ("returned", "bytes_verified", "metadata_verified")
 POST_UPLOAD_FAILURES: Final = ("still_differs", "still_unusable")
@@ -38,6 +38,9 @@ NO_OFFSET: Final = "this action takes no offset"
 NEEDS_TIME: Final = "a capture time is required, as YYYY-MM-DDTHH:MM:SS with its offset"
 BAD_TIME: Final = "the capture time must be a date and time as YYYY-MM-DDTHH:MM:SS, from 1900-01-01 to tomorrow, with no offset in the text"
 NO_TIME: Final = "this action takes no capture time"
+NO_GOOGLE: Final = "Google has no usable capture time for this photo"
+GOOGLE_PLACE: Final = "this photo's place was in a different time zone then, so Immich would not show Google's time as UTC"
+GOOGLE_OFFSET: Final = 0
 PLACE: Final = "this photo's place was in a different time zone then, so Immich would not show the offset you gave"
 UNREADABLE: Final = "the saved metadata of this photo can't be restored, so the resolution can't be undone"
 
@@ -106,7 +109,23 @@ def wall_clock_of(receipt: ManagedImportReceipt) -> datetime | None:
         return None
 
 
+def google_instant(receipt: ManagedImportReceipt, now: float) -> float | None:
+    facts = holds.facts_of(receipt.hold_facts)
+    return None if facts is None else holds.usable_google_instant(facts.get("google_utc"), now)
+
+
 def values_of(receipt: ManagedImportReceipt, action: str, offset_minutes: object, taken_local: object, now: float) -> tuple[int | None, str | None]:
+    if action == "use_google":
+        if offset_minutes is not None:
+            raise Refused(NO_OFFSET)
+        if taken_local is not None:
+            raise Refused(NO_TIME)
+        instant = google_instant(receipt, now)
+        if instant is None:
+            raise Refused(NO_GOOGLE)
+        if place_offset(receipt, instant) not in (None, GOOGLE_OFFSET):
+            raise Refused(GOOGLE_PLACE)
+        return None, None
     if action not in HOLD_RESOLUTION_OFFSET_ACTIONS:
         if offset_minutes is not None:
             raise Refused(NO_OFFSET)
@@ -152,7 +171,7 @@ def resolve(opened: Session, receipt_id: int, action: str, offset_minutes: objec
     hold = receipt.metadata_hold
     if hold is None or hold not in holds.ACTIONS or receipt.state == "committed":
         raise Conflict(NOT_HELD)
-    if action not in holds.allowed(hold, holds.facts_of(receipt.hold_facts)):
+    if action not in holds.allowed(hold, holds.facts_of(receipt.hold_facts), now):
         raise Refused(NOT_ALLOWED)
     if open_row(opened, receipt_id) is not None:
         raise Conflict(ALREADY)
@@ -236,6 +255,8 @@ def plan(row: ManagedHoldResolution, before: managed_metadata.Intended, tags: di
     wall = local_of(row.taken_local) if row.action == "capture_time" else None
     offset = row.offset_minutes if row.action != "drop_description" else (before.offset if before.taken_from == "owner" else None)
     instant = before.taken_utc if row.action == "drop_description" and before.taken_from == "owner" else None
+    if row.action == "use_google":
+        offset, instant = GOOGLE_OFFSET, google.taken_utc
     owner = managed_metadata.OwnerValues(offset, wall, instant, row.action == "drop_description")
     return managed_metadata.intend(tags, google, before.kind, owner=owner)
 
@@ -246,6 +267,8 @@ def apply(opened: Session, row: ManagedHoldResolution, receipt: ManagedImportRec
     previous = saved_receipt(receipt)
     before = managed_metadata.intended_of(receipt.expected_metadata)
     if before is None or before.role != "single" or before.hold != row.hold:
+        return False
+    if row.action == "use_google" and google.taken_utc is None:
         return False
     intended = plan(row, before, tags, google)
     if before.taken_utc is not None and before.taken_utc != intended.taken_utc:
@@ -314,13 +337,16 @@ def view(row: ManagedHoldResolution, receipt: ManagedImportReceipt) -> dict[str,
             "undone_at": row.undone_at, "can_undo": undoable(receipt, row)}
 
 
-def attach(opened: Session, found: list[dict[str, object]]) -> None:
+def attach(opened: Session, found: list[dict[str, object]], now: float) -> None:
     ids = [int(str(row["id"])) for row in found]
     resolution = ManagedHoldResolution
     candidates = (select(resolution).where(resolution.receipt_id.in_(ids), or_(resolution.state.in_(OPEN), resolution.result.in_(POST_UPLOAD_FAILURES)))
                   .order_by(resolution.id))
     rows = {row.receipt_id: row for row in opened.scalars(candidates)}
-    receipts = {receipt.id: receipt for receipt in opened.execute(select(ManagedImportReceipt).where(ManagedImportReceipt.id.in_(rows))).scalars()}
+    google = [int(str(row["id"])) for row in found if "use_google" in cast(list[str], row["actions"])]
+    receipts = {receipt.id: receipt for receipt in opened.execute(select(ManagedImportReceipt).where(ManagedImportReceipt.id.in_({*rows, *google}))).scalars()}
     for row in found:
         number = int(str(row["id"]))
+        if number in google and place_offset(receipts[number], cast(float, google_instant(receipts[number], now))) not in (None, GOOGLE_OFFSET):
+            row["actions"] = [action for action in cast(list[str], row["actions"]) if action != "use_google"]
         row["resolution"] = view(rows[number], receipts[number]) if number in rows else None

@@ -805,7 +805,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0062")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0070")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0071")
             for table, _, point, _ in columns:
                 self.assertIsNone(connection.exec_driver_sql(f"SELECT {point} FROM {table}").scalar_one())
             config.attributes["connection"] = connection
@@ -852,7 +852,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0063")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0070")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0071")
             config.attributes["connection"] = connection
             command.downgrade(config, "0063")
             self.assertEqual(connection.exec_driver_sql("SELECT status, hold_path FROM review_items").one(), ("pending", "_inbox/jo/review/export-1/a.jpg"))
@@ -985,6 +985,41 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
             with self.assertRaises(IntegrityError), connection.begin_nested():
                 connection.exec_driver_sql("UPDATE immich_assets SET status = 'cataloged' WHERE id = 1")
+        db.migrate(self.engine)
+
+    def test_0071_a_hold_resolution_may_use_googles_time_only_for_an_unknown_offset_and_is_kept_on_undo(self):
+        self.start_at("0070")
+        config = db.alembic_config(self.engine)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
+            connection.exec_driver_sql("INSERT INTO google_accounts (id, email, default_person_id, created) VALUES (1, 'a@x.test', 1, 1.0)")
+            connection.exec_driver_sql("INSERT INTO exports (id, account_id, kind) VALUES (1, 1, 'manual')")
+            connection.exec_driver_sql("INSERT INTO managed_import_intents (id, person_id, export_id, owner_id, resource_manifest, created_at) VALUES (1, 1, 1, 'owner', '{}', 1.0)")
+            connection.exec_driver_sql("INSERT INTO managed_import_receipts (id, intent_id, resource_key, compound_key, source_sha1, expected_bytes, expected_metadata, state, updated_at, "
+                                       f"metadata_hold) VALUES (1, 1, 'part/1', 'part/1', '{'a' * 40}', 5, '{{}}', 'prepared', 1.0, 'unknown_offset')")
+            connection.exec_driver_sql("INSERT INTO managed_hold_resolutions (receipt_id, hold, action, state, decided_at, undone_at) VALUES (1, 'unknown_offset', 'skip', 'undone', 1.0, 2.0)")
+            before = snapshot(connection, ("managed_hold_resolutions",), " ORDER BY id")
+        insert = "INSERT INTO managed_hold_resolutions (receipt_id, hold, action, state, decided_at) VALUES (1, '{hold}', '{action}', 'recorded', 1.0)"
+        with self.assertRaises(IntegrityError), self.engine.begin() as connection:
+            connection.exec_driver_sql(insert.format(hold="unknown_offset", action="use_google"))
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+            connection.exec_driver_sql(insert.format(hold="unknown_offset", action="use_google"))
+        for hold, action in (("no_instant", "use_google"), ("unusable", "use_google"), ("unknown_offset", "invented")):
+            with self.subTest(hold=hold, action=action), self.assertRaises(IntegrityError), self.engine.begin() as connection:
+                connection.exec_driver_sql(insert.format(hold=hold, action=action))
+        with self.assertRaisesRegex(RuntimeError, "use-Google's-time decisions are kept"), self.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0070")
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("DELETE FROM managed_hold_resolutions WHERE action = 'use_google'")
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0070")
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+        with self.assertRaises(IntegrityError), self.engine.begin() as connection:
+            connection.exec_driver_sql(insert.format(hold="unknown_offset", action="use_google"))
         db.migrate(self.engine)
 
     def test_0054_retention_attestations_hold_one_active_record_of_each_kind_in_its_shape_and_keep_them_on_undo(self):

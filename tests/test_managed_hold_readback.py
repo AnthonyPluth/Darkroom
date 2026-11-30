@@ -103,7 +103,7 @@ class PostUploadResolutionTests(unittest.TestCase):
         self.tick(world)
         row = self.receipt(world, asset)
         found, _ = holds.listing(world.opened, None, None, None)
-        hold_resolutions.attach(world.opened, found)
+        hold_resolutions.attach(world.opened, found, NOW)
         result = found[0]["resolution"]
         self.assertEqual((row.state, row.metadata_hold, result["id"], result["result"], result["can_undo"]),
                          ("bytes_verified", "not_enriched", first, "still_differs", False))
