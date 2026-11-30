@@ -6,11 +6,11 @@ from unittest import mock
 from sqlalchemy import select, update
 
 from darkroom.domain import same_shot_resolution as resolution
-from darkroom.domain import backfill, hold_resolutions, holds, managed_metadata, managed_upload
-from darkroom.domain import managed_ingest
+from darkroom.domain import backfill, hold_resolutions, holds, managed_metadata, managed_upload, review
+from darkroom.domain import managed_ingest, xmp
 from darkroom.domain.ingest import finish_export, hold_apply, offset_release
 from darkroom.providers import immich
-from darkroom.storage.models import Alert, Event, Export, ManagedBackfillItem, ManagedHoldResolution, ManagedImportReceipt, ManagedSameShotHold, Person
+from darkroom.storage.models import Alert, Event, Export, ManagedBackfillItem, ManagedHoldResolution, ManagedImportReceipt, ManagedSameShotHold, Person, ReviewItem
 from tests.fakes.immich import FakeAsset
 from tests.fixtures import media as fixtures
 from tests.import_world import NOW
@@ -555,3 +555,104 @@ class AlertSweepTests(unittest.TestCase):
         finish_export.finish_ready(world.opened, world.settings, NOW + 10, world.tools)
         world.opened.expire_all()
         self.assertEqual(world.opened.scalars(select(Alert.key).where(Alert.closed.is_(None))).all(), [])
+
+
+EDITED = "IMG_4101-edited.JPG"
+DISAGREEING = GOOGLE + 7 * 60
+
+
+def edited_pair(own_sidecar, google=GOOGLE):
+    def build(builder):
+        clock_photo(builder, google=google)
+        path = builder.root / "scratch-edit.jpg"
+        fixtures.make_jpeg(path, size=(32, 24), colour=(200, 9, 9))
+        fixtures.set_tags(path, {"CreateDate": CLOCK})
+        data = path.read_bytes()
+        path.unlink()
+        if own_sidecar:
+            builder.photo(EDITED, data=data, gps=None, taken=int(google))
+        else:
+            builder.add(EDITED, data, "Photos from 2019", 0, None, None, None, "")
+            builder.manifest.edited_of[EDITED] = NAME
+    return build
+
+
+def sidecar_of(world, name):
+    return next(asset.sidecar for asset in world.fake.state.assets if asset.name == name)
+
+
+class EditedCopyTests(unittest.TestCase):
+    def committed(self, world):
+        world.opened.expire_all()
+        return sorted((row.state, row.metadata_hold) for row in world.opened.scalars(select(ManagedImportReceipt)))
+
+    def test_an_edited_copy_whose_only_clock_is_a_create_date_is_uploaded_with_the_offset_googles_time_gives(self):
+        for own in (True, False):
+            with self.subTest(own_sidecar=own):
+                world = ManagedWorld(self)
+                world.run_managed(edited_pair(own), parts=1)
+                self.assertEqual(self.committed(world), [("committed", None), ("committed", None)])
+                for name in (NAME, EDITED):
+                    self.assertIn(b'exif:DateTimeOriginal="2016-04-24T12:01:08-05:00"', sidecar_of(world, name))
+                self.assertEqual(offset_release.held_due(world.opened), [])
+
+    def test_an_edited_copy_held_before_for_its_offset_is_released_and_uploaded_by_the_next_tick(self):
+        for own in (True, False):
+            with self.subTest(own_sidecar=own):
+                world = ManagedWorld(self)
+                with OLD_RULE:
+                    world.run_managed(edited_pair(own), parts=1)
+                self.assertEqual(self.committed(world), [("prepared", "unknown_offset")] * 2)
+                self.assertEqual(len(offset_release.held_due(world.opened)), 2)
+                finish_export.finish_ready(world.opened, world.settings, NOW + 100, world.tools)
+                self.assertEqual(self.committed(world), [("committed", None), ("committed", None)])
+                self.assertIn(b'exif:DateTimeOriginal="2016-04-24T12:01:08-05:00"', sidecar_of(world, EDITED))
+
+    def test_an_edited_copy_whose_create_date_and_google_do_not_agree_stays_held_for_review(self):
+        for own in (True, False):
+            with self.subTest(own_sidecar=own):
+                world = ManagedWorld(self)
+                world.run_managed(edited_pair(own, DISAGREEING), parts=1)
+                held = world.opened.scalars(select(ManagedImportReceipt.metadata_hold).order_by(ManagedImportReceipt.id)).all()
+                self.assertEqual(held, ["unknown_offset", "unknown_offset"])
+                self.assertEqual(offset_release.held_due(world.opened), [])
+
+    def test_a_backfilled_edited_copy_is_uploaded_with_the_derived_offset_and_one_held_before_is_released(self):
+        for own in (True, False):
+            with self.subTest(own_sidecar=own, held_before=False):
+                world = BackfillWorld(self)
+                world.run_managed(edited_pair(own), parts=1)
+                world.backfill()
+                self.assertEqual((world.report(), self.committed(world)), ({}, [("committed", None), ("committed", None)]))
+                self.assertIn(b'exif:DateTimeOriginal="2016-04-24T12:01:08-05:00"', sidecar_of(world, EDITED))
+            with self.subTest(own_sidecar=own, held_before=True):
+                world = BackfillWorld(self)
+                world.run_managed(edited_pair(own), parts=1)
+                with OLD_RULE:
+                    world.backfill()
+                self.assertEqual(world.report(), {"unknown_offset": [EDITED, NAME]})
+                finish_export.finish_ready(world.opened, world.settings, NOW + 150, world.tools)
+                world.opened.expire_all()
+                self.assertEqual(world.report(), {"pending": [EDITED, NAME]})
+                world.backfill(at=NOW + 200)
+                self.assertEqual((world.report(), self.committed(world)), ({}, [("committed", None), ("committed", None)]))
+                self.assertEqual(world.opened.scalars(select(Alert.key).where(Alert.closed.is_(None))).all(), [])
+
+    def test_keeping_both_of_an_edited_copy_whose_only_clock_is_a_create_date_works_when_googles_time_gives_its_offset_and_not_when_it_does_not(self):
+        google = datetime(2017, 7, 14, 7, 40, tzinfo=UTC)
+        for name, clock, allowed in (("agreeing", "2017:07:14 02:40:00", True), ("scan date", "2017:07:14 02:47:00", False)):
+            with self.subTest(name):
+                world = ManagedWorld(self)
+                world.run_managed()
+                held = world.opened.scalars(select(ReviewItem)).one()
+                self.assertEqual(xmp.GoogleMetadata.of(held.sidecar_json).taken_utc, google.timestamp())
+                def read(found, clock=clock):
+                    return {path: {"ExifIFD:CreateDate": clock} for path in found}
+                if allowed:
+                    review.resolve(world.opened, world.photos, held.id, "keep_both", NOW + 5, review.FileEffects(), read)
+                    receipt = world.opened.scalars(select(ManagedImportReceipt).where(ManagedImportReceipt.resource_key == f"review:{held.id}")).one()
+                    intended = managed_metadata.intended_of(receipt.expected_metadata)
+                    self.assertEqual((intended.taken_from, intended.offset, intended.hold), ("sidecar_offset", -300, None))
+                else:
+                    with self.assertRaisesRegex(review.WrongState, "offset"):
+                        review.resolve(world.opened, world.photos, held.id, "keep_both", NOW + 5, review.FileEffects(), read)
