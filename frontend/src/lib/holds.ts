@@ -87,8 +87,9 @@ export function holdFacts(row: HoldView): Fact[] {
   const facts = row.facts ?? {};
   if (row.hold === "unknown_offset") {
     const clock = wallClock(facts.wall_clock ?? null);
+    const noClock = clock === null && facts.file_utc == null && facts.google_utc != null && facts.place_known === false;
     return [
-      [clock === null && facts.file_utc != null ? "Photo time" : "Photo clock", clock ?? utcTime(facts.file_utc)],
+      noClock ? ["Photo clock", "No clock in the file"] : [clock === null && facts.file_utc != null ? "Photo time" : "Photo clock", clock ?? utcTime(facts.file_utc)],
       ["Google capture time", utcTime(facts.google_utc)],
       ["Place known", facts.place_known === undefined ? UNAVAILABLE : facts.place_known ? "Yes" : "No"],
     ];

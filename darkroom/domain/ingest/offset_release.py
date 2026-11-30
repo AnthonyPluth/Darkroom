@@ -102,6 +102,22 @@ def clear(opened: Session, receipt: ManagedImportReceipt, intent: ManagedImportI
     return True
 
 
+def refresh(opened: Session, receipt: ManagedImportReceipt, intent: ManagedImportIntent, person: Person, facts: str | None) -> None:
+    if facts is None or facts == receipt.hold_facts:
+        opened.rollback()
+        return
+    db.write_lock(opened)
+    table = ManagedImportReceipt
+    query = (update(table).where(table.id == receipt.id, table.state == "prepared", table.send_attempts == 0, table.send_lease_until.is_(None),
+                                 table.updated_at == receipt.updated_at, table.metadata_hold == HOLD, table.expected_metadata == receipt.expected_metadata,
+                                 table.hold_facts == receipt.hold_facts,
+                                 ~exists().where(ManagedHoldResolution.receipt_id == table.id, ManagedHoldResolution.state.in_(hold_resolutions.OPEN)),
+                                 hold_apply.owner_binding(receipt, intent, person))
+             .values(hold_facts=facts))
+    opened.connection().execute(query)
+    opened.commit()
+
+
 def context_of(opened: Session, receipt_id: int) -> tuple[ManagedImportReceipt, ManagedImportIntent, Person] | None:
     receipt = opened.get(ManagedImportReceipt, receipt_id, populate_existing=True)
     intent = None if receipt is None else opened.get(ManagedImportIntent, receipt.intent_id, populate_existing=True)
@@ -126,6 +142,9 @@ def release_one(opened: Session, settings: config.Settings, photos: Photos, rece
         tags = hold_apply.tags_of(source, receipt, tools.read)
         google = xmp.GoogleMetadata.of(source.sidecar)
         intended = managed_metadata.intend(tags, google, before.kind)
+        if intended.hold == HOLD:
+            refresh(opened, receipt, intent, person, managed_metadata.held_facts(tags, google, intended))
+            return
         if intended.hold is not None or intended.taken_utc is None or not clear(opened, receipt, intent, person, intended, tags, google, now):
             opened.rollback()
             return

@@ -1,3 +1,4 @@
+import json
 import unittest
 from datetime import UTC, datetime
 
@@ -14,7 +15,8 @@ OFFSET = {"ExifIFD:OffsetTimeOriginal": "-05:00"}
 HELD, DERIVED, FILE, SIDECAR = "unknown_offset", "sidecar_offset", "media", "sidecar"
 BORROWED, CREATE_WITH_OFFSET = "a sidecar borrowed from the still", "a CreateDate with the file's own offset"
 BORROWED_VIDEO, MODIFY_ONLY, NO_DATE = "a video borrowing its still's sidecar", "only a ModifyDate", "no date at all, Google's instant"
-RETRIED_AND_HELD_AGAIN = {BORROWED, BORROWED_VIDEO, CREATE_WITH_OFFSET, MODIFY_ONLY, NO_DATE}
+RETRIED_AND_HELD_AGAIN = {BORROWED, BORROWED_VIDEO, CREATE_WITH_OFFSET}
+NO_CLOCK = {MODIFY_ONLY, NO_DATE}
 
 
 def utc(text):
@@ -76,6 +78,15 @@ class EveryWayToUnknownOffsetTests(unittest.TestCase):
             with self.subTest(name):
                 intended, facts = facts_of(tags, found, kind, corrects)
                 self.assertEqual(intended.hold == HELD and offset_release.derivable(facts), name in RETRIED_AND_HELD_AGAIN)
+
+    def test_a_hold_for_a_file_with_no_clock_says_so_and_never_puts_googles_instant_in_the_clock(self):
+        for name, tags, found, kind, corrects, *_ in ROWS:
+            with self.subTest(name):
+                _, facts = facts_of(tags, found, kind, corrects)
+                if name in NO_CLOCK:
+                    self.assertEqual(json.loads(facts), {"wall_clock": None, "file_utc": None, "google_utc": utc(GOOGLE), "place_known": False,
+                                                         "description_length": None, "description_unwritable": False})
+                    self.assertFalse(offset_release.derivable(facts))
 
     def test_an_offset_the_owner_chose_decides_whatever_the_clock_and_googles_instant_say(self):
         clock = {"ExifIFD:CreateDate": CLOCK}

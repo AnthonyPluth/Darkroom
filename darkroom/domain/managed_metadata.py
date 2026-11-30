@@ -314,10 +314,8 @@ def held_facts(tags: dict[str, object], google: xmp.GoogleMetadata, intended: In
     own = {key: value for key, value in tags.items() if key.rsplit(":", 1)[-1] != NOT_A_CAPTURE_DATE}
     own_lat, own_lon, _ = media.location(own)
     utc, local, _, source = media.capture(own, own_lat, own_lon)
-    parsed = media.parse_local(dict(intended.sidecar).get(xmp.CREATED))
-    wall = local if local is not None else (None if parsed is None else parsed[0].isoformat(timespec="seconds"))
     unwritable = intended.hold == "unwritable"
-    return json.dumps({"wall_clock": wall, "file_utc": utc if source == "quicktime_utc" else None, "google_utc": google.taken_utc,
+    return json.dumps({"wall_clock": local, "file_utc": utc if source == "quicktime_utc" else None, "google_utc": google.taken_utc,
                        "place_known": intended.latitude is not None,
                        "description_length": len(intended.description) if unwritable and intended.description is not None else None,
                        "description_unwritable": unwritable}, sort_keys=True)
