@@ -85,7 +85,7 @@ class PostUploadResolutionTests(unittest.TestCase):
         resolution = self.record(world, first, "accept")
         asset.exif["description"] = "A newer Immich description"
         paths = self.tick(world)
-        self.assertIn(f"/api/assets/{asset.id}/original", paths)
+        self.assertNotIn(f"/api/assets/{asset.id}/original", paths)
         self.assertEqual(self.assert_committed(world, asset, resolution, "cleared", expected[0])["description"], "A newer Immich description")
         self.assertIsNone(world.alert(key).closed)
         recorded = self.record(world, second, "record_offset", -30)
@@ -235,13 +235,13 @@ class PostUploadResolutionTests(unittest.TestCase):
         backfilled.reason = "unknown_offset"
         world.opened.commit()
         self.record(world, receipt, "accept")
-        original = immich.ManagedReader.verify_original
+        original = immich.ManagedReader.verify_stored
 
         def different_bytes(*args):
             original(*args)
-            raise immich.ChecksumMismatch("the downloaded original changed")
+            raise immich.ChecksumMismatch("the stored original changed")
 
-        with mock.patch.object(immich.ManagedReader, "verify_original", new=different_bytes):
+        with mock.patch.object(immich.ManagedReader, "verify_stored", new=different_bytes):
             self.tick(world)
         self.assertEqual(world.opened.scalars(select(ManagedBackfillItem)).one().reason, "unusable")
         receipt = self.receipt(world, asset)

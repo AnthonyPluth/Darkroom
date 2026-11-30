@@ -101,6 +101,10 @@ class NotVisible(ImmichFailed):
     pass
 
 
+class SizeNotReported(ImmichFailed):
+    pass
+
+
 class NotCustody(ImmichFailed):
     def __init__(self, message: str, kind: str = "unavailable") -> None:
         super().__init__(message)
@@ -329,6 +333,11 @@ def extracted_of(info: object) -> Extracted | None:
         value = info.get(name)
         return float(value) if isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value) else None
     return Extracted(text("dateTimeOriginal"), text("timeZone"), degrees("latitude"), degrees("longitude"), text("description"))
+
+
+def stored_size(info: object) -> int | None:
+    size = info.get("fileSizeInByte") if isinstance(info, dict) else None
+    return size if type(size) is int and size > 0 else None
 
 
 def sha1_of_checksum(checksum: object) -> str:
@@ -818,6 +827,18 @@ class ManagedReader:
             raise NotCustody("the asset holds other bytes than the source", "other_bytes")
         if sum(len(chunk) for chunk in self.client.original_chunks(self.key, asset)) != size:
             raise ChecksumMismatch("the downloaded original's size differs from the source")
+
+    def verify_stored(self, asset_id: str, sha1: str, size: int) -> None:
+        if not isinstance(sha1, str) or not re.fullmatch(r"[a-f0-9]{40}", sha1) or type(size) is not int or size <= 0:
+            raise ImmichFailed("not a recorded source")
+        found = self.custody(asset_id)
+        if asset_of(found).sha1 != sha1:
+            raise NotCustody("the asset holds other bytes than the source", "other_bytes")
+        reported = stored_size(found.get("exifInfo"))
+        if reported is None:
+            raise SizeNotReported("Immich has not reported the stored file's size")
+        if reported != size:
+            raise ChecksumMismatch("the stored original's size differs from the source")
 
     def original_chunks(self, asset_id: str, expected_sha1: str) -> Iterator[bytes]:
         if not re.fullmatch(r"[a-f0-9]{40}", expected_sha1):

@@ -69,6 +69,7 @@ ROWS = (
     ("l6_missing", "L6 Refusal for a nonexistent Live Photo video ID", LIVE_OPT_IN),
     ("l6_other", "L6 Refusal for a Live Photo video owned by the other disposable user", LIVE_OPT_IN),
     ("raw", "RAW/JPEG pair", ""),
+    ("size", "Immich's `exifInfo.fileSizeInByte` after an upload: present, when it appears, and equal to the stored original's size for an image, a video and a Live Photo video", ""),
     ("edited", "Edited representations", "not run: needs an edit in Immich's editor and `asset.update`, which this harness refuses"),
     ("video", "Large video and async extraction delay", "not run: opt in with --large-video-mb"),
     ("quota", "Quota error", "not run: no IMMICH_LIVE_QUOTA_KEY"),
@@ -516,6 +517,8 @@ def single_account(run: Run, a: Account, large_video_mb: float) -> None:
         return "pass", "response discarded on purpose; bulk check and checksum search found the one asset, verified it, and the retry was a 200 duplicate of it"
     run.step("lost", lost)
 
+    sent: dict[str, tuple[str, bytes]] = {"image": (ids.get("exif", ""), exif_bytes)}
+
     def live() -> tuple[str, str]:
         video_bytes, still_bytes = avi(f"{run.run_id}-live", 0.05), jpeg(f"{run.run_id}-live-still")
         video = run.upload(a, "live-video", "avi", video_bytes)
@@ -525,6 +528,7 @@ def single_account(run: Run, a: Account, large_video_mb: float) -> None:
         still = run.upload(a, "live-still", "jpg", still_bytes, live=video.asset_id)
         found = run.verify(a, still.asset_id, still_bytes)
         video_found = run.verify(a, video.asset_id, video_bytes)
+        sent["Live Photo video"] = (video.asset_id, video_bytes)
         linked = found.get("livePhotoVideoId") == video.asset_id
         return ("pass" if linked else "fail"), f"video uploaded, then found again by checksum before the still; still `livePhotoVideoId` {'is' if linked else 'is not'} the video; video visibility `{video_found.get('visibility')}`"
     run.step("live", live)
@@ -537,6 +541,24 @@ def single_account(run: Run, a: Account, large_video_mb: float) -> None:
             raise Failed(f"expected two distinct IMAGE assets, got types {found_raw.get('type')}/{found_jpg.get('type')}")
         return "pass", f"two assets, bytes verified; types {found_raw.get('type')}/{found_jpg.get('type')}; stack {bool(found_raw.get('stack') or found_jpg.get('stack'))}"
     run.step("raw", raw)
+
+    def size() -> tuple[str, str]:
+        plain_bytes = avi(f"{run.run_id}-size", 0.05)
+        plain = run.upload(a, "size-video", "avi", plain_bytes)
+        at_once = isinstance((run.asset(a, plain.asset_id).get("exifInfo") or {}).get("fileSizeInByte"), int)
+        cases = {**sent, "video": (plain.asset_id, plain_bytes)}
+        if not all(asset_id for asset_id, _ in cases.values()) or set(cases) != {"image", "Live Photo video", "video"}:
+            raise Failed("the assets of the earlier steps are missing")
+        problems, shown = [], []
+        for label, (asset_id, data) in cases.items():
+            found, delay = run.wait(a, asset_id, lambda f: isinstance(f.get("exifInfo"), dict) and "fileSizeInByte" in f["exifInfo"])
+            value = found["exifInfo"]["fileSizeInByte"] if delay is not None else None
+            if type(value) is not int or value != len(data):
+                problems.append(label)
+            shown.append(f"{label}: `{value!r}` for {len(data)} bytes sent, {run.waited(delay)}")
+        detail = "; ".join(shown) + f"; the video was {'already' if at_once else 'not yet'} reporting its size on the first read after its upload"
+        return ("fail" if problems else "pass"), detail + (f"; wrong or missing for: {', '.join(problems)}" if problems else "")
+    run.step("size", size)
 
     if large_video_mb > 0:
         def video() -> tuple[str, str]:

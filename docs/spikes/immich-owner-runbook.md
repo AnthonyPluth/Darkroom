@@ -15,6 +15,7 @@
 | 3 | Edited representations | Not runnable with the harness (needs an edit in Immich's editor and `asset.update`, which it refuses) |
 | 4 | Existing-asset metadata enrichment (release gate of its own path) | Harness, `--enrich`, rows E1 to E18 of [the enrichment design](../design/existing-asset-enrichment.md#16-live-spike-rows-to-add-on-266); E7, E8, E11, E12 and E17 need the owner's hand, see [Row 4](#row-4-existing-asset-enrichment-e1-to-e18) |
 | 5 | Large video and async extraction delay | Harness, `--large-video-mb` |
+| 5a | `exifInfo.fileSizeInByte` after an upload (row `size`: present, when it appears, equal to the stored size for an image, a video and a Live Photo video) | Harness, always run, nothing extra in Immich |
 | 6 | Quota error | Harness, `IMMICH_LIVE_QUOTA_KEY` |
 | 7 | Revoked-key error | Harness, `IMMICH_LIVE_REVOKED_KEY` |
 | 8 | Restore of Immich and Darkroom | Owner's rehearsal, from the deployment docs |

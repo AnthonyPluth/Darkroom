@@ -73,6 +73,7 @@ class UploadTests(Held, unittest.TestCase):
         self.assertEqual(world.receipts(), {"IMG_5001.JPG": ("committed", "created", None)})
         self.assertEqual((len(self.posts(world)), len(world.fake.state.assets), self.searches(world)), (1, 2, seen))
         self.assertIn(found, world.fake.state.assets)
+        self.assertEqual(world.fake.downloads(), [])
         finish_export.finish_ready(world.opened, world.settings, LATER + 20, world.tools)
         self.assertEqual(len(self.posts(world)), 1)
 

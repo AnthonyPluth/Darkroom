@@ -67,7 +67,7 @@ class HarnessTests(unittest.TestCase):
         self.fake.state.quotas[USER_Q] = 10
         code, printed, text = self.run_harness(IMMICH_LIVE_KEY_B=KEY_B, IMMICH_LIVE_QUOTA_KEY=KEY_Q, IMMICH_LIVE_REVOKED_KEY=KEY_REVOKED)
         self.assertEqual(code, 0, printed + text)
-        for key in ("grants", "new", "extract", "dup_sidecar", "concurrent", "lost", "two_users", "binding", "live", "raw", "quota", "revoked", "no_delete"):
+        for key in ("grants", "new", "extract", "dup_sidecar", "concurrent", "lost", "two_users", "binding", "live", "raw", "size", "quota", "revoked", "no_delete"):
             self.assertEqual(self.row(text, key), "pass", key)
         for key in ("partner", "trashed", "offline", "edited", "e1", "e2", "e18", "video"):
             self.assertEqual(self.row(text, key), "not run", key)
@@ -167,6 +167,16 @@ class HarnessTests(unittest.TestCase):
         for key in ("extract", "video"):
             self.assertEqual(self.row(text, key), "fail", key)
         self.assertIn("timed out after 0.3 s", text)
+
+    def test_the_size_row_fails_when_immich_leaves_out_the_size_or_reports_another(self):
+        self.fake.state.omit_size = True
+        code, printed, text = self.run_harness()
+        self.assertEqual((code, self.row(text, "size")), (1, "fail"), printed)
+        self.assertIn("wrong or missing for: image, Live Photo video, video", text)
+        self.setUp()
+        code, printed, text = self.run_harness()
+        self.assertEqual((code, self.row(text, "size")), (0, "pass"), printed)
+        self.assertIn("`", text)
 
     def test_a_missing_field_fails_the_rows_that_need_it(self):
         self.fake.state.drop_fields = ("libraryId", "type", "livePhotoVideoId")

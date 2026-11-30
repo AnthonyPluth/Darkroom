@@ -99,7 +99,7 @@ class ManagedUploadTests(unittest.TestCase):
         self.assertEqual(report.outcome, "verified")
         self.assertEqual(self.row(receipt), ("bytes_verified", asset.id, "created", sha1(DATA), len(DATA), NOW))
         self.assertEqual((asset.owner_id, asset.library_id, asset.data), (OWNER, None, DATA))
-        self.assertIn(("GET", f"/api/assets/{asset.id}/original"), self.fake.requests())
+        self.assertEqual((self.fake.downloads(), self.fake.bytes_served()), ([], 0))
         self.assertEqual(self.sent(), 1)
         self.assert_only_reads_and_uploads()
         self.fake.state.requests.clear()
@@ -195,7 +195,7 @@ class ManagedUploadTests(unittest.TestCase):
 
     def test_a_failed_read_back_stays_returned_and_is_read_again_without_sending_again(self):
         receipt = self.receipt()
-        self.fake.state.intercept = lambda method, path, slug: 500 if path.endswith("/original") else None
+        self.fake.state.intercept = lambda method, path, slug: 500 if method == "GET" and re.fullmatch(r"/api/assets/[0-9a-f-]{36}", path) else None
         self.assertEqual(self.upload(receipt).outcome, "pending")
         (asset,) = self.fake.state.assets
         self.assertEqual(self.row(receipt), ("returned", asset.id, "created", None, None, None))
