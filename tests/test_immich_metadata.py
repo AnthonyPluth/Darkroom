@@ -484,7 +484,7 @@ class ManagedMetadataTests(unittest.TestCase):
                    ("other_owner", {"owner_id": "22222222-2222-4222-8222-222222222222"}), ("other_bytes", {"checksum": "AAAAAAAAAAAAAAAAAAAAAAAAAAA="}))
         for kind, change in changes:
             with self.subTest(kind):
-                item, data, asset = self.bytes_verified_with_a_differing_description(f"step-{kind}")
+                item, _data, asset = self.bytes_verified_with_a_differing_description(f"step-{kind}")
                 for name, value in change.items():
                     setattr(asset, name, value)
                 self.fake.state.shared.add(asset.id)
@@ -493,7 +493,7 @@ class ManagedMetadataTests(unittest.TestCase):
         self.assert_only_reads_and_uploads()
 
     def test_an_asset_that_cannot_be_read_at_the_metadata_step_stays_pending_and_is_never_verified_or_changed(self):
-        item, data, asset = self.bytes_verified_with_a_differing_description("step-failing")
+        item, _data, asset = self.bytes_verified_with_a_differing_description("step-failing")
         before = self.row(item)
         self.fake.state.intercept = lambda method, path, slug: 500 if method == "GET" and re.fullmatch(r"/api/assets/[0-9a-f-]{36}", path) else None
         report = self.complete(item)
