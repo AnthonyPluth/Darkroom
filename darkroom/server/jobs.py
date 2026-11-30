@@ -140,12 +140,15 @@ def pixel_readers(settings: Settings) -> pixel_folder.Readers | None:
     if not settings.pixel_immich_source:
         return None
 
+    passes: dict[int, immich.AccessPass] = {}
+
     def reader(person: Person) -> immich.ManagedReader:
         try:
             key = immich_reconcile.person_key(settings, person)
         except immich_reconcile.NotReady:
             raise immich.ImmichFailed("this person has no Immich user and key") from None
-        return immich.ManagedReader(immich.Client.at(settings), key, person.immich_user_id or "", access="read_or_import")
+        return immich.ManagedReader(immich.Client.at(settings), key, person.immich_user_id or "", access="read_or_import",
+                                    passes=passes.setdefault(person.id, immich.AccessPass()))
     return reader
 
 
