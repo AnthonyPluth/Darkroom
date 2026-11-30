@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -24,6 +25,7 @@ Job = Callable[[float], None]
 Describe = Callable[[], dict[str, int | str | bool]]
 SCHEDULER_POLL_SECONDS = 30.0
 STILL_RUNNING_SECONDS = 600.0
+SLOW_JOB_SECONDS = 5.0
 
 
 @dataclass
@@ -38,6 +40,7 @@ class Registered:
     started: float | None = None
     noted: float | None = None
     describe: Describe | None = None
+    reported: bool = False
 
 
 class Scheduler:
@@ -66,6 +69,7 @@ class Scheduler:
         return target.timestamp()
 
     def guarded(self, job: Registered, now: float) -> None:
+        began = time.monotonic()
         try:
             job.run(now)
         except OperationalError as error:
@@ -75,24 +79,35 @@ class Scheduler:
             monitoring.log("job postponed: the database was busy", job=job.name)
         except Exception as error:
             monitoring.log("job failed", job=job.name, error=type(error).__name__)
+        finally:
+            self.report(job, time.monotonic() - began)
+
+    def report(self, job: Registered, seconds: float) -> None:
+        first = not job.reported
+        job.reported = True
+        if first or seconds >= SLOW_JOB_SECONDS:
+            monitoring.log("job finished", job=job.name, seconds=round(seconds))
 
     def run_due(self, now: float) -> list[str]:
         ran = []
         for job in self.jobs.values():
             if now < job.next_due:
                 continue
-            if job.own_thread:
-                if job.worker is not None and job.worker.is_alive():
-                    self.still_running(job, now)
-                    continue
-                job.started, job.noted = now, None
-                job.worker = threading.Thread(target=self.guarded, args=(job, now), name=f"job-{job.name}", daemon=True)
-                job.worker.start()
-            else:
-                self.guarded(job, now)
+            if job.worker is not None and job.worker.is_alive():
+                self.still_running(job, now)
+                continue
+            job.started, job.noted = now, None
+            job.worker = threading.Thread(target=self.guarded, args=(job, now), name=f"job-{job.name}", daemon=True)
+            job.worker.start()
             job.next_due = now + job.interval if job.interval is not None else self.next_daily(job.hour or 0, now)
             ran.append(job.name)
         return ran
+
+    def wait(self, timeout: float = 30.0) -> None:
+        for job in list(self.jobs.values()):
+            worker = job.worker
+            if worker is not None:
+                worker.join(timeout)
 
     def still_running(self, job: Registered, now: float) -> None:
         if job.started is None or now - job.started < STILL_RUNNING_SECONDS:

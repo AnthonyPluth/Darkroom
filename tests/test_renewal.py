@@ -670,10 +670,12 @@ class RenewalLifecycleTests(RenewalCase):
         while clock < NOTICE_AT + DAY:
             clock += 12 * HOUR
             scheduler.run_due(clock)
+            scheduler.wait()
         self.assertEqual([job[1] for job in self.renew_jobs()], ["queued"])
         self.claim_renewal(clock)
         clock += browser_jobs.LEASE_SECONDS + 1
         scheduler.run_due(clock)
+        scheduler.wait()
         self.assertEqual([job[1] for job in self.renew_jobs()], ["failed"])
         self.assertEqual([alert[4] is None for alert in self.alerts_of("schedule_renewal_unconfirmed")], [True])
         with db.session(self.engine) as opened:
@@ -684,10 +686,12 @@ class RenewalLifecycleTests(RenewalCase):
         while clock < new_end - 22 * DAY:
             clock += 12 * HOUR
             scheduler.run_due(clock)
+            scheduler.wait()
         self.assertEqual(len(self.renew_jobs()), 1)
         while clock < new_end - 20 * DAY:
             clock += 12 * HOUR
             scheduler.run_due(clock)
+            scheduler.wait()
         self.assertEqual([job[1] for job in self.renew_jobs()], ["failed", "queued"])
         self.assertEqual([alert[4] is None for alert in self.alerts_of("schedule_ending")], [False, True])
         job_id = self.claim_renewal(clock)
@@ -1037,6 +1041,7 @@ class RenewalSchedulerTests(RenewalCase):
         ran = []
         for hour in range(0, 24 * 40, 6):
             ran += [name for name in scheduler.run_due(NOTICE_AT - 3 * DAY + hour * HOUR) if name == "schedules.watch"]
+            scheduler.wait()
         self.assertGreaterEqual(len(ran), 38)
         self.assertEqual(len(self.renew_jobs()), 1)
         self.assertEqual(len(self.alerts_of("schedule_ending")), 1)

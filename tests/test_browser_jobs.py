@@ -533,6 +533,7 @@ class BrowserJobTests(unittest.TestCase):
                 for second in range(int(killed_at) + 2, int(killed_at + budget) + 1):
                     if (second - started) % poll == 0:
                         scheduler.run_due(float(second))
+                        scheduler.wait()
                     if self.claimed(float(second)) == held:
                         resumed = float(second)
                         break

@@ -1,3 +1,4 @@
+import threading
 import unittest
 from datetime import UTC, datetime
 
@@ -20,8 +21,10 @@ class SchedulerTests(unittest.TestCase):
         runs = []
         scheduler.every("a", 600, runs.append, now=0)
         self.assertEqual(scheduler.run_due(0), ["a"])
+        scheduler.wait()
         self.assertEqual(scheduler.run_due(599), [])
         self.assertEqual(scheduler.run_due(600), ["a"])
+        scheduler.wait()
         self.assertEqual(runs, [0, 600])
 
     def test_first_after_delays_the_first_run(self):
@@ -40,34 +43,130 @@ class SchedulerTests(unittest.TestCase):
         scheduler.every("broken", 10, broken)
         scheduler.every("fine", 10, ran.append)
         self.assertEqual(scheduler.run_due(0), ["broken", "fine"])
+        scheduler.wait()
         self.assertEqual(ran, [0])
         self.assertEqual(scheduler.run_due(10), ["broken", "fine"])
+        scheduler.wait()
+        self.assertEqual(ran, [0, 10])
 
-    def test_a_job_with_its_own_thread_does_not_hold_up_the_others(self):
-        import threading
-
+    def test_a_slow_job_registered_first_does_not_delay_a_later_due_job(self):
         scheduler = jobs.Scheduler()
-        release, started, ran = threading.Event(), threading.Event(), []
+        release, started, quick_ran = threading.Event(), threading.Event(), threading.Event()
+        self.addCleanup(release.set)
 
         def slow(now):
             started.set()
-            release.wait(5)
-            ran.append(("slow", now))
+            release.wait(30)
 
-        scheduler.every("slow", 10, slow, own_thread=True)
-        scheduler.every("quick", 10, lambda now: ran.append(("quick", now)))
-        self.addCleanup(release.set)
+        scheduler.every("slow", 10, slow)
+        scheduler.every("quick", 10, lambda now: quick_ran.set())
         self.assertEqual(scheduler.run_due(0), ["slow", "quick"])
         self.assertTrue(started.wait(5))
-        self.assertEqual(ran, [("quick", 0)])
-        self.assertEqual(scheduler.run_due(10), ["quick"])
-        self.assertEqual(scheduler.run_due(20), ["quick"])
-        self.assertEqual(ran, [("quick", 0), ("quick", 10), ("quick", 20)])
+        self.assertTrue(quick_ran.wait(5))
+        self.assertTrue(scheduler.jobs["slow"].worker.is_alive())
         release.set()
-        scheduler.jobs["slow"].worker.join(5)
-        self.assertEqual(scheduler.run_due(30), ["slow", "quick"])
-        scheduler.jobs["slow"].worker.join(5)
-        self.assertEqual([entry for entry in ran if entry[0] == "slow"], [("slow", 0), ("slow", 30)])
+        scheduler.wait(5)
+
+    def test_every_job_runs_on_a_daemon_thread_named_for_it(self):
+        scheduler = jobs.Scheduler()
+        seen = []
+        scheduler.every("a", 10, lambda now: seen.append((threading.current_thread().name, threading.current_thread().daemon)))
+        scheduler.run_due(0)
+        scheduler.wait(5)
+        self.assertEqual(seen, [("job-a", True)])
+
+    def test_a_job_still_running_is_skipped_and_retried_on_the_next_poll(self):
+        scheduler = jobs.Scheduler()
+        release, started, ran = threading.Event(), threading.Event(), []
+        self.addCleanup(release.set)
+
+        def slow(now):
+            ran.append(now)
+            started.set()
+            release.wait(30)
+
+        scheduler.every("slow", 100, slow)
+        self.assertEqual(scheduler.run_due(0), ["slow"])
+        self.assertTrue(started.wait(5))
+        self.assertEqual(scheduler.run_due(100), [])
+        self.assertEqual(scheduler.jobs["slow"].next_due, 100)
+        self.assertEqual(scheduler.run_due(130), [])
+        release.set()
+        scheduler.wait(5)
+        self.assertEqual(scheduler.run_due(160), ["slow"])
+        scheduler.wait(5)
+        self.assertEqual(ran, [0, 160])
+        self.assertEqual(scheduler.jobs["slow"].next_due, 260)
+
+    def test_a_job_never_runs_twice_at_once(self):
+        scheduler = jobs.Scheduler()
+        release, started = threading.Event(), threading.Event()
+        lock, running, most = threading.Lock(), [0], [0]
+        self.addCleanup(release.set)
+
+        def work(now):
+            with lock:
+                running[0] += 1
+                most[0] = max(most[0], running[0])
+            started.set()
+            release.wait(30)
+            with lock:
+                running[0] -= 1
+
+        scheduler.every("work", 1, work)
+        scheduler.run_due(0)
+        self.assertTrue(started.wait(5))
+        for now in range(1, 6):
+            self.assertEqual(scheduler.run_due(now), [])
+        release.set()
+        scheduler.wait(5)
+        self.assertEqual(most[0], 1)
+
+    def test_a_failing_job_does_not_stop_a_job_running_beside_it(self):
+        from unittest import mock
+
+        scheduler = jobs.Scheduler()
+        release, ran = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def broken(now):
+            raise RuntimeError("boom")
+
+        scheduler.every("slow", 10, lambda now: release.wait(30))
+        scheduler.every("broken", 10, broken)
+        scheduler.every("fine", 10, lambda now: ran.set())
+        with mock.patch.object(jobs.monitoring, "log") as logged:
+            self.assertEqual(scheduler.run_due(0), ["slow", "broken", "fine"])
+            self.assertTrue(ran.wait(5))
+            scheduler.jobs["broken"].worker.join(5)
+        logged.assert_any_call("job failed", job="broken", error="RuntimeError")
+        release.set()
+        scheduler.wait(5)
+
+    def test_a_job_logs_how_long_it_took_the_first_time_and_after_that_only_when_slow(self):
+        from unittest import mock
+
+        scheduler = jobs.Scheduler()
+        scheduler.every("a", 10, lambda now: None)
+        with mock.patch.object(jobs.monitoring, "log") as logged, mock.patch.object(jobs.time, "monotonic", side_effect=[100.0, 100.4, 200.0, 201.0, 300.0, 307.6]):
+            for now in (0, 10, 20):
+                scheduler.run_due(now)
+                scheduler.wait(5)
+        self.assertEqual([call.kwargs for call in logged.call_args_list if call.args == ("job finished",)], [{"job": "a", "seconds": 0}, {"job": "a", "seconds": 8}])
+
+    def test_a_failed_job_still_logs_its_first_run_time(self):
+        from unittest import mock
+
+        scheduler = jobs.Scheduler()
+
+        def broken(now):
+            raise RuntimeError("boom")
+
+        scheduler.every("broken", 10, broken)
+        with mock.patch.object(jobs.monitoring, "log") as logged:
+            scheduler.run_due(0)
+            scheduler.wait(5)
+        logged.assert_called_with("job finished", job="broken", seconds=0)
 
     def test_a_job_that_cannot_get_the_write_lock_is_postponed_and_runs_again_on_the_next_tick(self):
         from unittest import mock
@@ -84,9 +183,11 @@ class SchedulerTests(unittest.TestCase):
         scheduler.every("locked", 10, locked_out)
         with mock.patch.object(jobs.monitoring, "log") as logged:
             self.assertEqual(scheduler.run_due(0), ["locked"])
+            scheduler.wait()
             self.assertEqual(scheduler.run_due(10), ["locked"])
+            scheduler.wait()
         self.assertEqual(calls, [0, 10])
-        logged.assert_called_with("job postponed: the database was busy", job="locked")
+        logged.assert_any_call("job postponed: the database was busy", job="locked")
 
     def test_a_job_with_its_own_thread_that_fails_is_logged_and_runs_again(self):
         from unittest import mock
@@ -105,7 +206,7 @@ class SchedulerTests(unittest.TestCase):
             scheduler.run_due(10)
             scheduler.jobs["broken"].worker.join(5)
         self.assertEqual(calls, [0, 10])
-        logged.assert_called_with("job failed", job="broken", error="RuntimeError")
+        logged.assert_any_call("job failed", job="broken", error="RuntimeError")
 
     def test_daily_at_runs_at_the_local_hour_each_day(self):
         scheduler = jobs.Scheduler("UTC")
@@ -113,8 +214,10 @@ class SchedulerTests(unittest.TestCase):
         scheduler.daily_at("nightly", 3, ran.append, now=at(1, 1))
         self.assertEqual(scheduler.run_due(at(1, 2, 59)), [])
         self.assertEqual(scheduler.run_due(at(1, 3)), ["nightly"])
+        scheduler.wait()
         self.assertEqual(scheduler.run_due(at(1, 23)), [])
         self.assertEqual(scheduler.run_due(at(2, 3)), ["nightly"])
+        scheduler.wait()
         self.assertEqual(len(ran), 2)
 
     def test_daily_at_after_the_hour_waits_for_tomorrow(self):
@@ -247,6 +350,7 @@ class BuildTests(unittest.TestCase):
             self.assertTrue(started.wait(5))
             self.assertIn("sessions.recheck", ran)
             self.assertIn("imports", ran)
+            scheduler.jobs["sessions.recheck"].worker.join(30)
             self.assertEqual(rechecked, [NOW])
             self.assertTrue(scheduler.jobs["imports"].worker.is_alive())
             self.assertNotEqual(world.reopen().get(Export, export_id).status, "imported")
