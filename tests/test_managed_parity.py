@@ -94,6 +94,19 @@ class CleanTests(unittest.TestCase):
         self.assertIn("Mismatches (Darkroom believes the asset is in Immich, Immich disagrees): 0", done.lines)
         self.assertIn("Exceptions (not mapped, or held for a decision): 0", done.lines)
 
+    def test_the_audit_still_downloads_every_original_that_an_upload_path_no_longer_downloads(self):
+        world = clean_world(self)
+        uploaded = {world.asset_of(name).id for name in ("IMG_5001.JPG", "IMG_5002.JPG")}
+        sizes = {asset.id: len(asset.data) for asset in world.fake.state.assets}
+        before = {path.split("/")[3] for _, path in world.fake.downloads()}
+        served = world.fake.bytes_served()
+        self.assertEqual(before & uploaded, set())
+        world.parity()
+        after = [path.split("/")[3] for _, path in world.fake.downloads()]
+        self.assertTrue(uploaded <= set(after))
+        self.assertEqual(world.fake.bytes_served() - served, sum(sizes[asset_id] for asset_id in after[len(before):]))
+        self.assertEqual(len(after) - len(before), 4)
+
     def test_a_takeout_live_photo_compound_is_at_parity(self):
         world = ParityWorld.prepared(self, "mapped", with_live_photo, 1, False)[0]
         done = world.parity()

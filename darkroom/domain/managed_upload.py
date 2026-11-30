@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
@@ -12,6 +13,9 @@ from darkroom.providers import immich
 from darkroom.storage import db
 from darkroom.storage.models import HOLD_ACTIONS, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt
 
+POLLS = 5
+POLL_SECONDS = 2.0
+NOT_EXTRACTED = "Immich has not extracted the metadata yet"
 MAX_SENDS = 3
 LEASE_SECONDS = 3600.0
 VERIFIED = ("bytes_verified", "metadata_verified", "committed")
@@ -21,6 +25,7 @@ UNAVAILABLE = "Immich's asset is not an available managed original of this perso
 Outcome = Literal["verified", "unusable", "pending", "held"]
 Preflight = Literal["go", "conflict"]
 Body = Callable[[], immich.MultipartUpload]
+Pause = Callable[[float], None]
 
 
 @dataclass(frozen=True)
@@ -100,27 +105,36 @@ def recovered(reader: immich.ManagedReader, row: ManagedImportReceipt) -> str | 
     return match.asset_id if match.asset_id in reader.managed_with_checksum(row.source_sha1) else None
 
 
-def returned(opened: Session, reader: immich.ManagedReader, row: ManagedImportReceipt, asset_id: str, outcome: str, now: float) -> Report:
+def returned(opened: Session, reader: immich.ManagedReader, row: ManagedImportReceipt, asset_id: str, outcome: str, now: float,
+             pause: Pause = time.sleep) -> Report:
     move(opened, row, ("outcome_unknown",), now, state="returned", asset_id=asset_id, upload_outcome=outcome, send_lease_until=None)
     row = fresh(opened, row.id)
     if row.asset_id != asset_id:
         return Report("pending", "the receipt already names another Immich asset")
-    return read_back(opened, reader, row, now)
+    return read_back(opened, reader, row, now, pause)
 
 
-def read_back(opened: Session, reader: immich.ManagedReader, row: ManagedImportReceipt, now: float) -> Report:
-    try:
-        reader.verify_original(str(row.asset_id), row.source_sha1, row.expected_bytes)
-    except (immich.NotCustody, immich.NotVisible) as error:
-        return hold_unusable(opened, row, ("returned",), now, kind_of(error))
-    except immich.ImmichFailed:
-        return Report("pending", "the original could not be read back and verified")
+def read_back(opened: Session, reader: immich.ManagedReader, row: ManagedImportReceipt, now: float, pause: Pause = time.sleep) -> Report:
+    for attempt in range(POLLS):
+        if attempt:
+            pause(POLL_SECONDS)
+        try:
+            reader.verify_stored(str(row.asset_id), row.source_sha1, row.expected_bytes)
+            break
+        except immich.SizeNotReported:
+            continue
+        except (immich.NotCustody, immich.NotVisible) as error:
+            return hold_unusable(opened, row, ("returned",), now, kind_of(error))
+        except immich.ImmichFailed:
+            return Report("pending", "Immich's checksum and size of the stored original could not be read and compared")
+    else:
+        return Report("pending", NOT_EXTRACTED)
     move(opened, row, ("returned",), now, state="bytes_verified", verified_sha1=row.source_sha1, verified_bytes=row.expected_bytes, bytes_verified_at=now)
     row = fresh(opened, row.id)
-    return Report("verified", "the unedited original matches the source") if row.state in VERIFIED else Report("pending", "the receipt moved")
+    return Report("verified", "Immich reports the source's checksum and size") if row.state in VERIFIED else Report("pending", "the receipt moved")
 
 
-def send(opened: Session, reader: immich.ManagedReader, row: ManagedImportReceipt, body: Body, now: float) -> Report | None:
+def send(opened: Session, reader: immich.ManagedReader, row: ManagedImportReceipt, body: Body, now: float, pause: Pause = time.sleep) -> Report | None:
     upload = body()
     if (upload.original.sha1, upload.original.size) != (row.source_sha1, row.expected_bytes):
         return Report("pending", "the upload body is not this receipt's source")
@@ -135,11 +149,11 @@ def send(opened: Session, reader: immich.ManagedReader, row: ManagedImportReceip
     except immich.ImmichFailed:
         release(opened, row, claimed, now)
         return Report("pending", "the upload was refused or could not be sent")
-    return returned(opened, reader, fresh(opened, row.id), result.asset_id, result.status, now)
+    return returned(opened, reader, fresh(opened, row.id), result.asset_id, result.status, now, pause)
 
 
 def upload_receipt(opened: Session, reader: immich.ManagedReader, receipt_id: int, body: Body, now: float, *,
-                   expected_metadata: str | None = None) -> Report:
+                   expected_metadata: str | None = None, pause: Pause = time.sleep) -> Report:
     row = fresh(opened, receipt_id)
     intent = opened.get(ManagedImportIntent, row.intent_id)
     owner = None if intent is None else intent.owner_id
@@ -152,9 +166,9 @@ def upload_receipt(opened: Session, reader: immich.ManagedReader, receipt_id: in
         if row.metadata_hold == SAME_SHOT_HOLD:
             return Report("held", "the photo waits for the owner's decision")
         if row.state in VERIFIED:
-            return Report("verified", "the unedited original matches the source")
+            return Report("verified", "Immich reports the source's checksum and size")
         if row.state == "returned":
-            return read_back(opened, reader, row, now)
+            return read_back(opened, reader, row, now, pause)
         if in_flight(row, now):
             return Report("pending", "another upload attempt for this receipt is in flight")
         if row.state == "outcome_unknown":
@@ -163,8 +177,8 @@ def upload_receipt(opened: Session, reader: immich.ManagedReader, receipt_id: in
             except immich.ImmichFailed:
                 return Report("pending", "the uncertain upload could not be checked by checksum")
             if found is not None:
-                return returned(opened, reader, row, found, "duplicate", now)
-        report = send(opened, reader, row, body, now)
+                return returned(opened, reader, row, found, "duplicate", now, pause)
+        report = send(opened, reader, row, body, now, pause)
         if report is not None:
             return report
         row = fresh(opened, receipt_id)

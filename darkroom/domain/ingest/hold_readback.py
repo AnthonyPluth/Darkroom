@@ -32,11 +32,17 @@ def inspect(reader: immich.ManagedReader, receipt: ManagedImportReceipt, intende
     if asset_id is None:
         return None
     check = action == "recheck"
+    seen: immich.Extracted | None = None
+    stored = False
     try:
-        reader.verify_original(asset_id, receipt.source_sha1, receipt.expected_bytes)
         for attempt in range(managed_metadata.POLLS if check else 1):
             if attempt:
                 pause(managed_metadata.POLL_SECONDS)
+            try:
+                reader.verify_stored(asset_id, receipt.source_sha1, receipt.expected_bytes)
+            except immich.SizeNotReported:
+                continue
+            stored = True
             asset, seen = reader.extracted(asset_id)
             if asset.sha1 != receipt.source_sha1:
                 return unusable("other_bytes")
@@ -48,6 +54,8 @@ def inspect(reader: immich.ManagedReader, receipt: ManagedImportReceipt, intende
         return unusable(managed_upload.kind_of(error))
     except immich.ChecksumMismatch:
         return unusable("other_bytes")
+    if not stored:
+        return None
     hold = receipt.metadata_hold
     if seen is None:
         return Result("still_differs", hold, receipt.hold_facts) if check and hold != managed_upload.UNUSABLE else None

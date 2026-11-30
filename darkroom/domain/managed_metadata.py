@@ -35,8 +35,8 @@ FILE_OR_GOOGLE_SOURCES = (None, "media", "sidecar", "sidecar_offset")
 SOURCES = (*FILE_OR_GOOGLE_SOURCES, "owner")
 HELD_BEFORE_UPLOAD = ("unknown_offset", "no_instant", "unwritable")
 KEYS = {"schema", "role", "kind", "taken_utc", "offset", "taken_from", "latitude", "longitude", "place_from", "description", "description_from", "sidecar", "hold"}
-POLLS = 5
-POLL_SECONDS = 2.0
+POLLS = managed_upload.POLLS
+POLL_SECONDS = managed_upload.POLL_SECONDS
 SAME_INSTANT_SECONDS = 1.0
 SAME_PLACE_DEGREES = 1e-5
 ZONE = re.compile(r"(?:UTC)?([+-])(\d{1,2})(?::?(\d{2}))?|UTC")
@@ -47,7 +47,7 @@ REASONS = {
     "mismatch": "Immich's extracted metadata differs from the intended metadata",
     "not_enriched": "not enriched: the existing Immich asset lacks metadata that only an approved enrichment path may add",
     "not_linked": "the Live Photo's still is not linked to its hidden video",
-    "not_extracted": "Immich has not extracted the metadata yet",
+    "not_extracted": managed_upload.NOT_EXTRACTED,
 }
 VERIFIED = Report("verified", "Immich shows the intended metadata")
 
@@ -369,7 +369,7 @@ def complete_receipt(opened: Session, reader: immich.ManagedReader, resource: Re
     def body() -> immich.MultipartUpload:
         return immich.MultipartUpload(resource.original(), resource.filename, taken, taken, sidecar_source(intended), live_video_id)
     try:
-        uploaded = managed_upload.upload_receipt(opened, reader, row.id, body, now, expected_metadata=row.expected_metadata)
+        uploaded = managed_upload.upload_receipt(opened, reader, row.id, body, now, expected_metadata=row.expected_metadata, pause=pause)
     except (immich.ImmichFailed, OSError):
         return Report("pending", "the upload could not be built from the source")
     if uploaded.outcome != "verified":

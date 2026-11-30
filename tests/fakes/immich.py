@@ -65,6 +65,7 @@ class FakeAsset:
     offline: bool = False
     sidecar: bytes | None = None
     file_created_at: str = "2026-01-01T00:00:00.000Z"
+    reported_size: int | None = None
 
     def extracted(self) -> bool:
         return self.exif is not None and time.monotonic() >= self.ready_at
@@ -80,9 +81,12 @@ class FakeAsset:
             "originalFileName": self.name, "visibility": self.visibility, "livePhotoVideoId": self.live_video_id,
             "isTrashed": self.trashed, "isOffline": self.offline, "updatedAt": self.updated_at, "fileCreatedAt": self.taken_at(),
         }
+        size = {"fileSizeInByte": self.reported_size if self.reported_size is not None else len(self.data)}
         if self.extracted():
-            found["exifInfo"] = self.exif
+            found["exifInfo"] = {**(self.exif or {}), **size}
             found["duration"] = 300 if self.kind == "VIDEO" else None
+        elif self.exif is None:
+            found["exifInfo"] = size
         return found
 
 
@@ -162,6 +166,8 @@ class State:
     upload_answer: dict[str, object] | None = None
     lose_updates: int = 0
     updates: list[tuple[str, dict[str, object]]] = field(default_factory=list)
+    omit_size: bool = False
+    served: list[tuple[str, int]] = field(default_factory=list)
 
 
 def library_json(person: FakePerson) -> dict[str, object]:
@@ -262,10 +268,15 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
             elif found is None:
                 self.reply(400, NOT_READABLE)
             elif len(parts) == 4:
-                self.reply(200, {k: v for k, v in found.json().items() if k not in state.drop_fields})
+                shown = {k: v for k, v in found.json().items() if k not in state.drop_fields}
+                if state.omit_size and isinstance(shown.get("exifInfo"), dict):
+                    shown["exifInfo"] = {k: v for k, v in shown["exifInfo"].items() if k != "fileSizeInByte"}
+                self.reply(200, shown)
             elif parts[4] == "metadata":
                 self.reply(200, [{"key": key, "value": {}} for key in found.metadata])
             elif parts[4] in ("original", "thumbnail"):
+                with state.lock:
+                    state.served.append((found.id, len(found.data)))
                 self.raw(found.data)
             else:
                 self.reply(404, {"message": "Not found"})
@@ -473,6 +484,13 @@ class FakeImmich:
     def requests(self) -> list[tuple[str, str]]:
         with self.state.lock:
             return list(self.state.requests)
+
+    def downloads(self) -> list[tuple[str, str]]:
+        return [request for request in self.requests() if request[1].endswith("/original")]
+
+    def bytes_served(self) -> int:
+        with self.state.lock:
+            return sum(size for _, size in self.state.served)
 
     def user_agents(self) -> list[str]:
         with self.state.lock:

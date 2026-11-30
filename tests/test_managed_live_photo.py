@@ -107,6 +107,7 @@ class KeepBothTests(unittest.TestCase):
                 self.assertEqual([asset.name for asset in world.fake.state.assets if asset.owner_id == OWNER], ["IMG_3001.MOV", "IMG_3001.HEIC"])
                 self.assertEqual([f"{m} {p}" for m, p in world.fake.requests() if not ALLOWED.fullmatch(f"{m} {p}")], [])
                 self.assertEqual(world.google_only(), set())
+                self.assertEqual((world.fake.downloads(), world.fake.bytes_served()), ([], 0))
 
     def test_two_reviewed_halves_wait_for_both_and_a_failed_transaction_keeps_the_second_pending(self):
         world = LiveWorld(self)

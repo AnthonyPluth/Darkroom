@@ -319,7 +319,7 @@ class UploadTests(unittest.TestCase):
         with mock.patch.object(managed_ingest.time, "sleep"):
             for at, alerted in ((NOW + 10, 0), (NOW + 5 + managed_ingest.SETTLE_SECONDS - 1, 0), (NOW + 5 + managed_ingest.SETTLE_SECONDS, 1), (NOW + 3 * DAY, 1)):
                 finish_export.finish_ready(world.opened, world.settings, at, world.tools)
-                self.assertEqual((len(world.opened.execute(kept).scalars().all()), world.receipts()[f"review:{held}"]), (alerted, ("bytes_verified", "created", None)))
+                self.assertEqual((len(world.opened.execute(kept).scalars().all()), world.receipts()[f"review:{held}"]), (alerted, ("returned", "created", None)))
 
     def test_a_kept_photo_whose_person_lost_their_key_waits_and_alerts_once_after_a_day(self):
         world = ManagedWorld.ran(self)[0]
