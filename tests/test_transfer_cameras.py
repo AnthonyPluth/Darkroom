@@ -378,9 +378,64 @@ class RouteTests(unittest.TestCase):
 
 
 class GroupingTests(unittest.TestCase):
-    def shot(self, number, make, model, day):
+    def shot(self, number, make, model, day, zone=None, clock="23:59:59"):
         asset = immich.Asset(asset_id(number), OWNER, None, f"{number:040x}", f"IMG_{number}.JPG", "IMAGE", "timeline", None, False, False)
-        return immich.Nearby(asset, datetime.fromisoformat(f"{day}T23:59:59+00:00").astimezone(UTC), make, model, None, None, None)
+        return immich.Nearby(asset, datetime.fromisoformat(f"{day}T{clock}+00:00").astimezone(UTC), make, model, None, None, None, zone)
+
+    def test_the_local_day_comes_from_the_zone_and_falls_back_to_utc_when_there_is_none(self):
+        cases = (
+            ("west of UTC, late evening there is the next day in UTC", "2016-03-06", "07:30:00", "UTC-8", "2016-03-05", True),
+            ("east of UTC, early morning there is the day after", "2016-03-05", "20:30:00", "UTC+5:30", "2016-03-06", True),
+            ("east of UTC just after local midnight", "2016-03-05", "15:30:00", "UTC+09:00", "2016-03-06", True),
+            ("west of UTC just after local midnight", "2016-03-06", "08:30:00", "UTC-0800", "2016-03-06", True),
+            ("plain UTC", "2016-03-05", "23:30:00", "UTC", "2016-03-05", True),
+            ("no zone: the UTC day, said to be approximate", "2016-03-05", "23:30:00", None, "2016-03-05", False),
+            ("a zone nobody knows", "2016-03-05", "23:30:00", "Nowhere/Land", "2016-03-05", False),
+            ("an offset out of range", "2016-03-05", "23:30:00", "UTC+15", "2016-03-05", False),
+            ("minutes out of range", "2016-03-05", "23:30:00", "UTC+5:75", "2016-03-05", False),
+            ("a name that is not a zone", "2016-03-05", "23:30:00", "../etc/passwd", "2016-03-05", False),
+            ("a named zone before the spring change", "2016-03-13", "09:30:00", "America/Los_Angeles", "2016-03-13", True),
+            ("a named zone just before midnight after the change", "2016-03-14", "06:59:00", "America/Los_Angeles", "2016-03-13", True),
+            ("a named zone just after midnight after the change", "2016-03-14", "07:30:00", "America/Los_Angeles", "2016-03-14", True),
+            ("the same instant in a fixed winter offset is still the day before", "2016-03-14", "07:30:00", "UTC-8", "2016-03-13", True),
+            ("a named zone in the autumn change", "2016-11-06", "07:30:00", "America/Los_Angeles", "2016-11-06", True),
+        )
+        for label, day, clock, zone, expected, exact in cases:
+            with self.subTest(label):
+                found = transfer_cameras.local_day(self.shot(1, "A", "B", day, zone, clock))
+                self.assertEqual((found[0].isoformat(), found[1]), (expected, exact))
+
+    def test_a_non_utc_evening_photo_is_in_its_own_days_range_and_not_the_next(self):
+        evening = self.shot(1, "A", "B", "2016-03-05", "UTC-5", "01:30:00")
+        camera = transfer_cameras.camera_id("A", "B")
+        self.assertEqual([photo.id for photo in transfer_cameras.photos_of([evening], camera, None, date(2016, 3, 4))], [asset_id(1)])
+        self.assertEqual(transfer_cameras.photos_of([evening], camera, date(2016, 3, 5), None), [])
+        self.assertEqual(transfer_cameras.day_of(evening), "2016-03-04")
+
+    def test_both_date_inputs_on_the_same_day_select_that_local_day_not_the_utc_day(self):
+        late = self.shot(1, "A", "B", "2016-03-06", "UTC-8", "07:30:00")
+        early = self.shot(2, "A", "B", "2016-03-05", "UTC+5:30", "20:30:00")
+        unzoned = self.shot(3, "A", "B", "2016-03-05", None, "23:30:00")
+        camera = transfer_cameras.camera_id("A", "B")
+        shots = [late, early, unzoned]
+        for day, expected in (("2016-03-05", [asset_id(1), asset_id(3)]), ("2016-03-06", [asset_id(2)]), ("2016-03-07", [])):
+            with self.subTest(day=day):
+                found = transfer_cameras.photos_of(shots, camera, date.fromisoformat(day), date.fromisoformat(day))
+                self.assertEqual([photo.id for photo in found], expected)
+
+    def test_sorting_stays_on_the_utc_instant_while_days_are_local(self):
+        west = self.shot(1, "A", "B", "2016-03-06", "UTC-8", "07:30:00")
+        east = self.shot(2, "A", "B", "2016-03-06", "UTC+9", "01:00:00")
+        found = transfer_cameras.photos_of([east, west], transfer_cameras.camera_id("A", "B"), None, None)
+        self.assertEqual([photo.id for photo in found], [asset_id(1), asset_id(2)])
+        self.assertEqual([photo.taken for photo in found], ["2016-03-06T07:30:00Z", "2016-03-06T01:00:00Z"])
+
+    def test_a_cameras_span_is_in_local_days_and_is_approximate_only_when_a_photo_has_no_zone(self):
+        zoned = [self.shot(1, "A", "B", "2016-03-06", "UTC-8", "07:30:00"), self.shot(2, "A", "B", "2016-03-05", "UTC+5:30", "20:30:00")]
+        (camera,) = transfer_cameras.group(zoned)
+        self.assertEqual((camera.first, camera.last, camera.approximate), ("2016-03-05", "2016-03-06", False))
+        (mixed,) = transfer_cameras.group([*zoned, self.shot(3, "A", "B", "2016-03-04", None, "23:30:00")])
+        self.assertEqual((mixed.first, mixed.last, mixed.approximate), ("2016-03-04", "2016-03-06", True))
 
     def test_a_late_evening_photo_belongs_to_its_own_day_for_the_range(self):
         shots = [self.shot(1, "A", "B", "2016-03-05")]
@@ -390,6 +445,96 @@ class GroupingTests(unittest.TestCase):
     def test_ties_in_the_count_are_ordered_by_label(self):
         shots = [self.shot(1, "B", "Two", "2016-03-05"), self.shot(2, "A", "One", "2016-03-05")]
         self.assertEqual([camera.label for camera in transfer_cameras.group(shots)], ["A One", "B Two"])
+
+
+class LibraryFilterTests(TransferCase):
+    def setUp(self):
+        super().setUp()
+        self.person_signed_in()
+
+    def tricky(self):
+        self.add(1)
+        self.add(2, owner=OTHER, name=SECRET_NAME, make="Stranger", model="Secret Cam")
+        self.add(3, library_id="lib-external", name="IMG_4103-external.JPG", make="Stranger", model="External Cam")
+        self.add(4, offline=True, name="IMG_4104-offline.JPG", make="Stranger", model="Offline Cam")
+        self.fake.state.shared.add(asset_id(2))
+        self.fake.state.search_shared = True
+
+    def assert_only_the_first(self):
+        listed = self.cameras()[1]
+        self.assertEqual([(camera["label"], camera["count"]) for camera in listed["cameras"]], [("Example DemoPhone 1", 1)])
+        for text in ("Secret Cam", "External Cam", "Offline Cam", SECRET_NAME):
+            self.assertNotIn(text, str(listed))
+        for hidden in (2, 3, 4):
+            self.assertEqual(self.thumb(asset_id(hidden))[0], 404, hidden)
+        self.assertEqual(self.thumb(asset_id(1))[0], 200)
+        known = {transfer_cameras.camera_id(make, model) for make, model in (("Stranger", "Secret Cam"), ("Stranger", "External Cam"), ("Stranger", "Offline Cam"))}
+        for camera in known:
+            self.assertEqual(self.call("GET", f"/api/transfer/cameras/{camera}/photos")[0], 404)
+
+    def test_another_owners_external_library_and_offline_assets_that_the_search_returns_are_not_listed_counted_or_thumbnailed(self):
+        self.tricky()
+        self.assertIn(asset_id(2), str(self.fake.state.shared))
+        self.assert_only_the_first()
+
+    def test_the_same_holds_for_an_administrators_key(self):
+        self.tricky()
+        self.fake.state.admins = ("jo",)
+        self.fake.state.key_permissions[KEY] = ("all",)
+        self.assert_only_the_first()
+
+    def test_a_trashed_asset_in_the_search_answer_is_not_listed_or_thumbnailed(self):
+        self.add(1)
+        trashed = self.add(5, make="Stranger", model="Trash Cam", trashed=True)
+        shots = immich.LibraryShots(tuple(immich.nearby_of(found.json()) for found in (self.fake.state.assets[0], trashed)), True)
+        self.assertTrue(shots.found[1].asset.trashed)
+        with mock.patch.object(immich.Client, "search_library", return_value=shots):
+            listed = self.cameras()[1]
+        self.assertEqual([(camera["label"], camera["count"]) for camera in listed["cameras"]], [("Example DemoPhone 1", 1)])
+        self.assertEqual(self.thumb(asset_id(5))[0], 404)
+
+    def test_the_grid_says_when_the_listing_was_cut_short(self):
+        for number in range(1, 4):
+            self.add(number)
+        camera = self.cameras()[1]["cameras"][0]["id"]
+        self.assertTrue(self.call("GET", f"/api/transfer/cameras/{camera}/photos")[1]["complete"])
+        with mock.patch.object(immich, "LIBRARY_PAGES", 1), mock.patch.object(immich, "LIBRARY_PAGE", 2):
+            body = self.call("GET", f"/api/transfer/cameras/{camera}/photos")[1]
+        self.assertEqual((body["complete"], body["total"]), (False, 2))
+
+
+class LocalDayThroughImmichTests(TransferCase):
+    def setUp(self):
+        super().setUp()
+        self.person_signed_in()
+
+    def zoned(self, number, taken, zone, **extra):
+        found = {**exif("Example", "DemoPhone 1", "2016-03-06"), "dateTimeOriginal": taken}
+        if zone:
+            found["timeZone"] = zone
+        return self.fake.add_asset(FakeAsset(asset_id(number), OWNER, jpeg(), f"IMG_{4100 + number}.JPG", exif=found, **extra))
+
+    def test_a_late_evening_photo_west_of_utc_is_on_its_local_day_in_the_summary_and_the_filter(self):
+        self.zoned(1, "2016-03-06T07:30:00.000Z", "UTC-8")
+        camera = self.cameras()[1]["cameras"][0]
+        self.assertEqual((camera["first"], camera["last"], camera["approximate"]), ("2016-03-05", "2016-03-05", False))
+        grid = f"/api/transfer/cameras/{camera['id']}/photos"
+        self.assertEqual(self.call("GET", f"{grid}?from=2016-03-05&to=2016-03-05")[1]["total"], 1)
+        self.assertEqual(self.call("GET", f"{grid}?from=2016-03-06&to=2016-03-06")[1]["total"], 0)
+        body = self.call("GET", grid)[1]
+        self.assertEqual((body["camera"]["first"], body["camera"]["approximate"], body["photos"][0]["taken"]), ("2016-03-05", False, "2016-03-06T07:30:00Z"))
+
+    def test_a_photo_with_no_zone_uses_its_utc_day_and_says_so(self):
+        self.zoned(1, "2016-03-06T07:30:00.000Z", None)
+        camera = self.cameras()[1]["cameras"][0]
+        self.assertEqual((camera["first"], camera["approximate"]), ("2016-03-06", True))
+        self.assertEqual(self.call("GET", f"/api/transfer/cameras/{camera['id']}/photos")[1]["camera"]["approximate"], True)
+
+    def test_a_photo_with_only_a_file_time_has_no_local_day_even_when_a_zone_is_listed(self):
+        self.fake.add_asset(FakeAsset(asset_id(2), OWNER, jpeg(), "IMG_4102.JPG", exif={"make": "Example", "model": "DemoPhone 1", "timeZone": "UTC-8"},
+                                      file_created_at="2016-03-06T07:30:00.000Z"))
+        camera = self.cameras()[1]["cameras"][0]
+        self.assertEqual((camera["first"], camera["approximate"]), ("2016-03-06", True))
 
 
 class DemoLibraryTests(unittest.TestCase):

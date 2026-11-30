@@ -4,7 +4,7 @@
   import { actGet } from "$lib/act";
   import { apiCall } from "$lib/contract";
   import { Loader, type Loaded } from "$lib/loader.svelte";
-  import { CONFIRM_BLOCKED, NOT_CARRIED, PARTIAL, PHOTOS_ONLY, photoCount, selectedIds, selectedSentence, spanLabel, summarySentence, thumbUrl, toggled } from "$lib/transfer";
+  import { CONFIRM_BLOCKED, NOT_CARRIED, PARTIAL, PHOTOS_ONLY, UTC_DAYS, photoCount, selectedIds, selectedSentence, spanLabel, summarySentence, thumbUrl, toggled } from "$lib/transfer";
   import LoadFailed from "../components/LoadFailed.svelte";
 
   let chosen = $state<string | null>(null);
@@ -84,6 +84,7 @@
                     <span class="text-ink-muted tabular-nums">{photoCount(camera.count)}</span>
                   </span>
                   <span class="text-sm text-ink-muted">{spanLabel(camera.first, camera.last)}</span>
+                  {#if camera.approximate}<span class="text-sm text-ink-muted">{UTC_DAYS}</span>{/if}
                   <span class="grid grid-cols-3 gap-2" aria-hidden="true">
                     {#each camera.samples as sample (sample)}
                       <img class="aspect-[4/3] w-full rounded-sm border border-line bg-raised object-cover" src={thumbUrl(sample)} alt="" loading="lazy" />
@@ -114,6 +115,8 @@
           <div class="flex flex-col gap-1">
             <h2 class="text-md font-semibold">{found.camera.label}</h2>
             <p class="text-sm text-ink-muted">{photoCount(found.camera.count)}, {spanLabel(found.camera.first, found.camera.last)}</p>
+            {#if found.camera.approximate}<p class="text-sm text-ink-muted">{UTC_DAYS}</p>{/if}
+            {#if !found.complete}<p class="text-sm text-warn">{PARTIAL}</p>{/if}
           </div>
           <div class="flex flex-col gap-3 md:flex-row md:items-end">
             <div class="flex flex-col gap-1 md:w-48">

@@ -12,15 +12,16 @@ const ID = (n: number) => `aaaaaaaa-aaaa-4aaa-8aaa-${String(n).padStart(12, "0")
 const ready: TransferCameras = {
   ready: true, code: null, reason: null, complete: true,
   cameras: [
-    { id: "c1", label: "Example DemoPhone 1", count: 3, samples: [ID(3), ID(2), ID(1)], first: "2016-03-05", last: "2016-05-05" },
-    { id: "unknown", label: "Unknown camera", count: 2, samples: [ID(6), ID(5)], first: "2016-11-20", last: "2016-11-21" },
+    { id: "c1", label: "Example DemoPhone 1", count: 3, samples: [ID(3), ID(2), ID(1)], first: "2016-03-05", last: "2016-05-05", approximate: false },
+    { id: "unknown", label: "Unknown camera", count: 2, samples: [ID(6), ID(5)], first: "2016-11-20", last: "2016-11-21", approximate: true },
   ],
   recipients: [{ id: 2, name: "Sam Example" }],
 };
 const grid: TransferPhotos = {
-  camera: { id: "c1", label: "Example DemoPhone 1", count: 3, first: "2016-03-05", last: "2016-05-05" },
+  camera: { id: "c1", label: "Example DemoPhone 1", count: 3, first: "2016-03-05", last: "2016-05-05", approximate: false },
   photos: [3, 2, 1].map((n) => ({ id: ID(n), name: `IMG_410${n}.JPG`, taken: `2016-0${n + 2}-05T10:30:00Z` })),
   total: 3,
+  complete: true,
   recipients: ready.recipients,
 };
 
@@ -43,6 +44,13 @@ describe("the camera list", () => {
     expect(sources.every((source) => source?.startsWith("/api/transfer/photos/") && source.endsWith("/thumb"))).toBe(true);
     expect(screen.getByText("Photos only for now: videos are not listed.")).toBeInTheDocument();
     expect(screen.queryByText(/only the first photos/)).toBeNull();
+  });
+
+  it("says which cards show UTC days because Immich gave no time zone", async () => {
+    show();
+    await screen.findByRole("button", { name: /Example DemoPhone 1/ });
+    expect(screen.getByRole("button", { name: /Unknown camera/ })).toHaveTextContent("because Immich has no time zone");
+    expect(screen.getByRole("button", { name: /Example DemoPhone 1/ })).not.toHaveTextContent("UTC");
   });
 
   it("says when the count is partial", async () => {
@@ -85,6 +93,23 @@ describe("the review grid", () => {
     expect(boxes.every((box) => (box as HTMLInputElement).checked)).toBe(true);
     expect(screen.getAllByRole("listitem").map((item) => item.textContent?.trim())).toEqual(["IMG_4103.JPG", "IMG_4102.JPG", "IMG_4101.JPG"]);
     expect(screen.getByText("All 3 photos selected")).toBeInTheDocument();
+  });
+
+  it("says on the grid when its days are UTC", async () => {
+    show({ "GET /api/transfer/cameras/c1/photos": { ...grid, camera: { ...grid.camera, approximate: true } } });
+    await userEvent.click(await screen.findByRole("button", { name: /Example DemoPhone 1/ }));
+    expect(await screen.findByText(/because Immich has no time zone/)).toBeInTheDocument();
+  });
+
+  it("says on the grid when the listing was cut short, and not otherwise", async () => {
+    show({ "GET /api/transfer/cameras/c1/photos": { ...grid, complete: false } });
+    await userEvent.click(await screen.findByRole("button", { name: /Example DemoPhone 1/ }));
+    expect(await screen.findByText(/only the first photos Darkroom could read/)).toBeInTheDocument();
+  });
+
+  it("says nothing about a cut-short listing when it was read whole", async () => {
+    await open();
+    expect(screen.queryByText(/only the first photos/)).toBeNull();
   });
 
   it("counts what is ticked and updates the summary as photos are unticked", async () => {

@@ -63,7 +63,7 @@ def list_cameras(request: Request) -> Annotated[Response, contract.TransferCamer
     except immich.ImmichFailed as failure:
         return failed(failure)
     listed: list[contract.TransferCamera] = [{"id": camera.id, "label": camera.label, "count": camera.count, "samples": list(camera.samples),
-                                                "first": camera.first, "last": camera.last} for camera in transfer_cameras.group(shots.found)]
+                                                "first": camera.first, "last": camera.last, "approximate": camera.approximate} for camera in transfer_cameras.group(shots.found)]
     return json_response({"ready": True, "code": None, "reason": None, "cameras": listed, "complete": shots.complete,
                           "recipients": [{"id": other.id, "name": other.name} for other in others]})
 
@@ -85,8 +85,9 @@ def camera_photos(request: Request) -> Annotated[Response, contract.TransferPhot
     if wanted not in known:
         return error_response(NO_CAMERA, 404)
     found = transfer_cameras.photos_of(shots.found, wanted, since, until)
-    return json_response({"camera": {"id": wanted, "label": known[wanted].label, "count": known[wanted].count, "first": known[wanted].first, "last": known[wanted].last},
-                          "photos": [{"id": photo.id, "name": photo.name, "taken": photo.taken} for photo in found], "total": len(found),
+    return json_response({"camera": {"id": wanted, "label": known[wanted].label, "count": known[wanted].count, "first": known[wanted].first, "last": known[wanted].last,
+                               "approximate": known[wanted].approximate},
+                          "photos": [{"id": photo.id, "name": photo.name, "taken": photo.taken} for photo in found], "total": len(found), "complete": shots.complete,
                           "recipients": [{"id": other.id, "name": other.name} for other in others]})
 
 

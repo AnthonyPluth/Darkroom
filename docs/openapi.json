@@ -4000,6 +4000,9 @@
       "TransferCamera": {
         "additionalProperties": false,
         "properties": {
+          "approximate": {
+            "type": "boolean"
+          },
           "count": {
             "type": "integer"
           },
@@ -4023,6 +4026,7 @@
           }
         },
         "required": [
+          "approximate",
           "count",
           "first",
           "id",
@@ -4035,6 +4039,9 @@
       "TransferCameraSummary": {
         "additionalProperties": false,
         "properties": {
+          "approximate": {
+            "type": "boolean"
+          },
           "count": {
             "type": "integer"
           },
@@ -4052,6 +4059,7 @@
           }
         },
         "required": [
+          "approximate",
           "count",
           "first",
           "id",
@@ -4142,6 +4150,9 @@
           "camera": {
             "$ref": "#/components/schemas/TransferCameraSummary"
           },
+          "complete": {
+            "type": "boolean"
+          },
           "photos": {
             "items": {
               "$ref": "#/components/schemas/TransferPhoto"
@@ -4160,6 +4171,7 @@
         },
         "required": [
           "camera",
+          "complete",
           "photos",
           "recipients",
           "total"

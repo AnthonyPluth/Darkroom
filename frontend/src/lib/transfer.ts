@@ -3,6 +3,7 @@ import { count } from "./format";
 export const CONFIRM_BLOCKED = "Transfers arrive in the next change, so this button does nothing yet.";
 export const NOT_CARRIED = "Albums, stacks, faces and favourites are not carried over.";
 export const PHOTOS_ONLY = "Photos only for now: videos are not listed.";
+export const UTC_DAYS = "Some of these dates are in UTC because Immich has no time zone for those photos.";
 export const PARTIAL = "Your library is large, so only the first photos Darkroom could read are counted here.";
 
 const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });

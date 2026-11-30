@@ -700,6 +700,7 @@ class TransferCamera(TypedDict):
     samples: list[str]
     first: str
     last: str
+    approximate: bool
 
 
 class TransferCameras(TypedDict):
@@ -717,6 +718,7 @@ class TransferCameraSummary(TypedDict):
     count: int
     first: str
     last: str
+    approximate: bool
 
 
 class TransferPhoto(TypedDict):
@@ -729,6 +731,7 @@ class TransferPhotos(TypedDict):
     camera: TransferCameraSummary
     photos: list[TransferPhoto]
     total: int
+    complete: bool
     recipients: list[TransferRecipient]
 
 

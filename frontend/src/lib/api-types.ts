@@ -773,6 +773,7 @@ export interface TransferCamera {
   samples: string[];
   first: string;
   last: string;
+  approximate: boolean;
 }
 
 export interface TransferCameraSummary {
@@ -781,6 +782,7 @@ export interface TransferCameraSummary {
   count: number;
   first: string;
   last: string;
+  approximate: boolean;
 }
 
 export interface TransferCameras {
@@ -802,6 +804,7 @@ export interface TransferPhotos {
   camera: TransferCameraSummary;
   photos: TransferPhoto[];
   total: number;
+  complete: boolean;
   recipients: TransferRecipient[];
 }
 

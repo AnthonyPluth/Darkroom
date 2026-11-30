@@ -601,11 +601,11 @@ def sign_in(opened: Session, settings: Settings, now: float) -> str:
     return oidc.demo_session(opened, settings, MEMBER, now)
 
 
-TRANSFER_CAMERAS: tuple[tuple[str | None, str | None, int, date], ...] = (
-    ("Example", "DemoPhone 1", 24, date(2016, 3, 5)),
-    ("Example", "DemoPhone 2", 12, date(2017, 6, 11)),
-    ("Example", "Compact C3", 9, date(2015, 10, 2)),
-    (None, None, 6, date(2016, 11, 20)),
+TRANSFER_CAMERAS: tuple[tuple[str | None, str | None, int, date, str | None], ...] = (
+    ("Example", "DemoPhone 1", 24, date(2016, 3, 5), "UTC-8"),
+    ("Example", "DemoPhone 2", 12, date(2017, 6, 11), "Europe/London"),
+    ("Example", "Compact C3", 9, date(2015, 10, 2), "UTC+9"),
+    (None, None, 6, date(2016, 11, 20), None),
 )
 FIRST_TRANSFER_NUMBER = 4101
 TRANSFER_SIZE = (320, 240)
@@ -614,12 +614,12 @@ TRANSFER_SIZE = (320, 240)
 def transfer_shots() -> tuple[immich.Nearby, ...]:
     found = []
     number = FIRST_TRANSFER_NUMBER
-    for make, model, count, start in TRANSFER_CAMERAS:
+    for make, model, count, start, zone in TRANSFER_CAMERAS:
         for position in range(count):
             moment = datetime.combine(start + timedelta(days=9 * position), time(10, 30), tzinfo=UTC)
             asset = immich.Asset(f"00000000-0000-4000-9000-{number:012d}", IMMICH_USERS["avery"], None, f"{number:040x}", f"IMG_{number}.JPG", "IMAGE", "timeline",
                                  None, False, False)
-            found.append(immich.Nearby(asset, moment, make, model, TRANSFER_SIZE[0], TRANSFER_SIZE[1], None))
+            found.append(immich.Nearby(asset, moment, make, model, TRANSFER_SIZE[0], TRANSFER_SIZE[1], None, zone))
             number += 1
     return tuple(found)
 

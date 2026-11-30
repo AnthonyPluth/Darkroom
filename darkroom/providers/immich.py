@@ -373,6 +373,7 @@ class Nearby:
     width: int | None
     height: int | None
     duration_ms: int | None
+    zone: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -410,7 +411,8 @@ def nearby_of(entry: object) -> Nearby:
     asset = asset_of(entry)
     info = entry.get("exifInfo")
     exif = info if isinstance(info, dict) else {}
-    taken = instant_of(exif.get("dateTimeOriginal")) or instant_of(entry.get("fileCreatedAt"))
+    captured = instant_of(exif.get("dateTimeOriginal"))
+    taken = captured or instant_of(entry.get("fileCreatedAt"))
     if taken is None:
         raise ImmichFailed("Immich sent an asset without a capture or file time")
 
@@ -421,7 +423,7 @@ def nearby_of(entry: object) -> Nearby:
     height = whole(exif.get("exifImageHeight"))
     if width is None or height is None:
         width, height = whole(entry.get("width")), whole(entry.get("height"))
-    return Nearby(asset, taken, text("make"), text("model"), width, height, whole(entry.get("duration")))
+    return Nearby(asset, taken, text("make"), text("model"), width, height, whole(entry.get("duration")), text("timeZone") if captured else None)
 
 
 def asset_path(asset_id: str) -> str:
