@@ -1,10 +1,12 @@
 import contextlib
 import io
+import json
 import re
 import time
 import unittest
 
 from darkroom import monitoring
+from darkroom.server import handler
 
 
 class ScrubTests(unittest.TestCase):
@@ -107,6 +109,45 @@ class LinearScrubTests(unittest.TestCase):
         self.assertLess(time.perf_counter() - started, 2.0)
         self.assertNotIn("CODE-CANARY-1", err.getvalue())
         self.assertNotIn("pw-canary", err.getvalue())
+
+
+class RequestLineTests(unittest.TestCase):
+    def logged(self, method, *args):
+        request = object.__new__(handler.Handler)
+        request.command = method
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            request.log_message("%s", *args)
+        return err.getvalue()
+
+    def test_successful_and_redirect_requests_log_nothing(self):
+        for status in ("200", "204", "302", "399"):
+            with self.subTest(status=status):
+                self.assertEqual(self.logged("POST", '"POST /private/path?code=CODE-CANARY-2 HTTP/1.1"', status, "-"), "")
+
+    def test_client_and_server_errors_log_one_line_with_method_and_status(self):
+        for status in ("400", "401", "404", "500"):
+            with self.subTest(status=status):
+                written = self.logged("GET", '"GET /private/path?code=CODE-CANARY-2 HTTP/1.1"', status, "-")
+                self.assertEqual(written.count("\n"), 1)
+                self.assertEqual(json.loads(written), {"event": "request", "method": "GET", "status": status})
+                self.assertNotIn("CODE-CANARY-2", written)
+                self.assertNotIn("/private/path", written)
+
+    def test_a_non_numeric_status_still_logs_one_scrubbed_line(self):
+        message = "Bad request syntax ('GET /?code=CODE-CANARY-1 https://u:pw-canary@h/x')"
+        written = self.logged("GET", 400, message)
+        self.assertEqual(written.count("\n"), 1)
+        self.assertEqual(json.loads(written)["method"], "GET")
+        self.assertIn("Bad request syntax", written)
+        self.assertNotIn("CODE-CANARY-1", written)
+        self.assertNotIn("pw-canary", written)
+
+    def test_a_call_without_a_status_logs_one_line(self):
+        request = object.__new__(handler.Handler)
+        request.command = "GET"
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            request.log_message("nothing")
+        self.assertEqual(json.loads(err.getvalue()), {"event": "request", "method": "GET", "status": ""})
 
 
 class LogTests(unittest.TestCase):
