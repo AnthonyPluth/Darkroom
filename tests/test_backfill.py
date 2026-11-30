@@ -155,6 +155,20 @@ class BackfillTests(unittest.TestCase):
         lines = managed_backfill_command.status_lines(world.opened, world.jo(), NOW + 200)
         self.assertIn("  of them already in Immich with the same bytes (not uploaded again): 1", lines)
 
+    def test_a_backfill_run_checks_the_key_once_instead_of_before_every_call(self):
+        counts = {}
+        for label, patched in (("once", False), ("every call", True)):
+            world = BackfillWorld.seeded_world(self)
+            with mock.patch.object(immich.AccessPass, "holds", return_value=False) if patched else mock.MagicMock():
+                summary = world.backfill()
+            requests = world.fake.requests()
+            counts[label] = (len(requests), requests.count(("GET", "/api/users/me")), requests.count(("GET", "/api/api-keys/me")), summary.mapped)
+        self.assertEqual(counts["once"][1:3], (1, 1))
+        self.assertEqual(counts["every call"][3], counts["once"][3])
+        checks = counts["every call"][1] + counts["every call"][2]
+        self.assertEqual(counts["every call"][0] - counts["once"][0], checks - 2)
+        self.assertLess(counts["once"][0], counts["every call"][0] * 0.5)
+
     def test_a_same_shot_with_other_bytes_stays_held_and_is_not_uploaded(self):
         world = BackfillWorld.seeded_world(self)
         world.backfill()

@@ -1,4 +1,5 @@
 import base64
+import dataclasses
 import hashlib
 import io
 import json
@@ -29,6 +30,10 @@ EXTERNAL = "44444444-4444-4444-8444-444444444444"
 OFFLINE = "55555555-5555-4555-8555-555555555555"
 
 
+def next_run(reader):
+    return dataclasses.replace(reader, passes=immich.AccessPass())
+
+
 def upload_body():
     return immich.MultipartUpload(immich.UploadSource(io.BytesIO(DATA), len(DATA), SHA1), "generated.jpg", TAKEN, TAKEN)
 
@@ -57,7 +62,7 @@ class ManagedAccessTests(unittest.TestCase):
             self.assertEqual(b"".join(self.reader.original_chunks(ASSET, SHA1)), DATA)
         self.assertTrue(all(call.kwargs["headers"]["x-api-key"] == PERSON_KEY for call in opened.call_args_list))
         self.assertTrue(opened.call_args_list[-1].args[0].endswith(f"/api/assets/{ASSET}/original?edited=false"))
-        self.assertEqual([path for _, path in self.fake.requests()].count("/api/users/me"), 2)
+        self.assertEqual([path for _, path in self.fake.requests()].count("/api/users/me"), 1)
 
     def test_a_reader_without_a_configured_admin_key_still_uses_the_explicit_person_key(self):
         reader = immich.ManagedReader(immich.Client(self.fake.url, ""), PERSON_KEY, OWNER)
@@ -159,7 +164,7 @@ class ManagedAccessTests(unittest.TestCase):
             else:
                 self.fake.state.permissions += ("asset.delete",)
             with self.subTest(change=change), self.assertRaises(immich.ImmichFailed):
-                list(self.reader.original_chunks(ASSET, SHA1))
+                list(next_run(self.reader).original_chunks(ASSET, SHA1))
             self.assertNotIn(("GET", f"/api/assets/{ASSET}"), self.fake.requests())
             self.assertNotIn(("GET", f"/api/assets/{ASSET}/original"), self.fake.requests())
 
@@ -243,12 +248,12 @@ class ManagedAccessTests(unittest.TestCase):
         for permissions in accepted:
             self.fake.state.permissions = permissions
             with self.subTest(permissions=permissions):
-                self.assertEqual(b"".join(reader.original_chunks(ASSET, SHA1)), DATA)
+                self.assertEqual(b"".join(next_run(reader).original_chunks(ASSET, SHA1)), DATA)
         for permissions in refused:
             self.fake.state.permissions = permissions
             self.fake.state.requests.clear()
             with self.subTest(permissions=permissions), self.assertRaisesRegex(immich.ImmichFailed, message):
-                list(reader.original_chunks(ASSET, SHA1))
+                list(next_run(reader).original_chunks(ASSET, SHA1))
             self.assertNotIn(("GET", f"/api/assets/{ASSET}"), self.fake.requests())
 
     def test_an_admin_user_is_accepted_on_both_paths_with_any_grants(self):
@@ -482,10 +487,10 @@ class ManagedAccessTests(unittest.TestCase):
         for extra in ("asset.delete", "asset.update", "all"):
             self.fake.state.permissions = (*IMPORT_GRANTS, extra)
             with self.subTest(extra=extra), self.assertRaises(immich.ImmichFailed):
-                list(reader.original_chunks(ASSET, SHA1))
+                list(next_run(reader).original_chunks(ASSET, SHA1))
         self.fake.state.permissions = tuple(IMPORT_GRANTS)
         self.fake.state.version = "v3.4.2"
-        self.assertEqual(reader.get_asset(ASSET).id, ASSET)
+        self.assertEqual(next_run(reader).get_asset(ASSET).id, ASSET)
 
     def test_secrets_do_not_escape_repr_network_errors_or_rejection_messages(self):
         canary = "private-response-body-canary"
