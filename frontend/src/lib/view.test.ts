@@ -3,7 +3,7 @@ import type { ImmichSwitchView } from "./api-types";
 import { seededStatus } from "../test/server";
 import { onDay } from "./format";
 import { downloadingExport, keptPartsExport, perPartExport, expiredExport, failedDownload, failedExport, failedItemsExport, olderFailedDownload, spentDownload, familyAccount, importedExport, joAccount, preparingExport, queuedConnect, waitingConnect } from "../test/server";
-import { backfillFacts, backfillSentence, givenUpNote, sentenceOf, switchChip, switchSentence, switchSince, switchWaiting, turnOffConfirmation, accountExports, alertChip, checkNowSentence, currentExport, earlierExports, exportChip, failedCaptures, failedDownloadSentence, freedSize, freedTotal, heldTotal, importedPerPart, importedTotal, importFailureWords, keptSentence, partImportState, retryDownloadSentence, retryImportNote, retryImportSentence, retryItemsNote, jobSentence, lastExportSentence, maybeRenewed, renewNow, scheduleLive, partChip, partsLabel, reviewCount, needsAttention, needsSentence, pixelSyncthing, sessionChip, syncthingCard } from "./view";
+import { backfillFacts, backfillSentence, givenUpNote, sentenceOf, switchChip, switchSentence, switchSince, switchWaiting, accountExports, alertChip, checkNowSentence, currentExport, earlierExports, exportChip, failedCaptures, failedDownloadSentence, freedSize, freedTotal, heldTotal, importedPerPart, importedTotal, importFailureWords, keptSentence, partImportState, retryDownloadSentence, retryImportNote, retryImportSentence, retryItemsNote, jobSentence, lastExportSentence, maybeRenewed, renewNow, scheduleLive, partChip, partsLabel, reviewCount, needsAttention, needsSentence, pixelSyncthing, sessionChip, syncthingCard } from "./view";
 
 describe("sessionChip", () => {
   it("names each session state with a tone", () => {
@@ -417,11 +417,11 @@ describe("a failed download", () => {
 });
 
 describe("the Immich controls' words", () => {
-  const quiet: ImmichSwitchView = { state: "off", since: null, key_saved: true, waiting: null, side_effect: null, given_up: [], stops_when_off: false };
+  const quiet: ImmichSwitchView = { state: "not_ready", since: null, key_saved: true, waiting: null, side_effect: null, given_up: [] };
 
   it("gives each state a chip and a sentence", () => {
-    expect(["off", "pausing", "on", "stopped", "unknown"].map((state) => switchChip(state as never).label)).toEqual(["Off", "Switching on", "On", "Stopped", "Unknown"]);
-    for (const state of ["off", "pausing", "on", "stopped", "unknown"] as const) expect(switchSentence(state).endsWith(".")).toBe(true);
+    expect(["not_ready", "pausing", "on", "unknown"].map((state) => switchChip(state as never).label)).toEqual(["Not ready", "Switching on", "On", "Unknown"]);
+    for (const state of ["not_ready", "pausing", "on", "unknown"] as const) expect(switchSentence(state).endsWith(".")).toBe(true);
   });
 
   it("ends a reason with a full stop and lists the exports waited for", () => {
@@ -434,18 +434,16 @@ describe("the Immich controls' words", () => {
   it("says how long a state has lasted, only when there is a state to last", () => {
     expect(switchSince({ ...quiet, state: "on", since: 100 }, 100 + 7200)).toBe("On for 2 hours.");
     expect(switchSince({ ...quiet, state: "pausing", since: 100 }, 160)).toBe("Waiting for 1 minute.");
-    expect(switchSince({ ...quiet, state: "stopped", since: 100 }, 160)).toBe("Stopped for 1 minute.");
-    expect(switchSince({ ...quiet, state: "off", since: 100 }, 160)).toBeNull();
+    expect(switchSince({ ...quiet, state: "not_ready", since: 100 }, 160)).toBeNull();
     expect(switchSince({ ...quiet, state: "on", since: null }, 160)).toBeNull();
   });
 
-  it("names the exports given up and what turning off would do", () => {
+  it("names the exports given up", () => {
     expect(givenUpNote([3, 5])).toContain("3, 5.");
-    expect(turnOffConfirmation("Jo").title).toBe("Stop Jo's managed imports?");
   });
 
   it("describes the backfill and its numbers", () => {
-    const base = { on: false, skip_missing_gps: false, mapped: 2, already_in_immich: 0, left: 5, exceptions: [], held: [], last_run: null };
+    const base = { on: false, mapped: 2, already_in_immich: 0, left: 5, exceptions: [], held: [], last_run: null };
     expect(backfillSentence(base)).toContain("is off");
     expect(backfillSentence({ ...base, on: true })).toContain("is on");
     expect(backfillFacts(base, 100)).toEqual([{ label: "Mapped to Immich", value: "2" }, { label: "Items left", value: "5" }, { label: "Last run", value: "Never" }]);

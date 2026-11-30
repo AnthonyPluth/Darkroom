@@ -15,7 +15,7 @@ from darkroom.storage import db, paths
 from darkroom.storage.models import DuplicateRemoval, Event, Export, ManagedImportIntent, Person
 from darkroom.storage.paths import Photos
 
-State = Literal["off", "pausing", "on", "stopped"]
+State = Literal["not_ready", "pausing", "on"]
 Outcome = Literal["run", "wait", "refuse"]
 Writer = Literal["legacy", "route", "ingest", "part_queue", "whole_import", "whole_registration", "review", "review_folder", "cleanup", "holds", "sweep", "part_free"]
 Mode = Literal["classic", "paused", "catalogue"]
@@ -25,8 +25,7 @@ FINISHED: Final = frozenset({"imported", "failed", "expired"})
 WAITS: Final[dict[State, str]] = {
     "pausing": "this person's Immich-managed imports are being switched on, so this waits until they are",
     "on": "this person's imports go to Immich, so this is kept",
-    "stopped": "this person's Immich-managed imports are stopped, so this waits until they are on again",
-    "off": "",
+    "not_ready": "",
 }
 UNKNOWN_STATE: Final = "this person's managed-imports setting is not one Darkroom knows, so this waits"
 REFUSED: Final = "this person's imports go to Immich, so nothing is written to their old folders"
@@ -34,7 +33,6 @@ PAUSING_REFUSED: Final = "this person's imports are being switched to Immich, so
 RECONCILE_PAUSED: Final = "the Immich reconcile is paused while this person's imports are being switched to Immich, so it only finishes removals it had begun"
 NO_USER_WAIT: Final = "this person's imports go to Immich but they have no Immich user saved, so this waits until one is"
 NO_USER_ALERT: Final = "Immich-managed imports of {slug} are on but they have no Immich user saved, so their new Takeout export {export} waits. Open Darkroom for details."
-STOPPED_ALERT: Final = "Immich-managed imports of {slug} are stopped, so their new Takeout export {export} waits until they are on again. Open Darkroom for details."
 NO_KEY: Final = "this person has no Immich user and key saved, so their imports can't go to Immich"
 PIXEL_SOURCE_OFF: Final = "Pixel copies from Immich are not turned on (DARKROOM_PIXEL_IMMICH_SOURCE), so this person's new iPhone photos could not reach their Pixels; nothing was changed"
 UNKNOWN_REQUEST: Final = "this person's managed-imports setting is not one Darkroom knows, so it is left as it is"
@@ -45,16 +43,19 @@ WAITING_REASONS: Final[dict[str, str]] = {
     "accounts_changed": "a Google account was linked to this person while the switch was being made; trying again",
     "old_way_export": "waiting for a Takeout export of this person that started the old way to be imported",
     "recovery": "an interrupted removal in this person's folders is being finished",
-    "no_key": "this person's Immich user or key is missing; saving it and asking again is needed",
+    "no_key": "this person's Immich user or key is missing; saving it lets their imports go to Immich",
+    "key_refused": "Immich did not accept this person's user and key, so their imports keep the old way until it does",
+    "immich_unavailable": "Immich could not be reached or is not configured, so this person's imports keep the old way and it is tried again on the next import tick",
+    "bad_user": "this person's saved Immich user is not a valid Immich user id, so their imports cannot go to Immich until it is corrected",
     "pixel_source": "Pixel copies from Immich are not turned on (DARKROOM_PIXEL_IMMICH_SOURCE); turning them on lets the switch finish",
 }
 PAUSING_ALERT_AFTER: Final = alerts.DAY
 
-ALWAYS: Row = {"off": "run", "pausing": "run", "on": "run", "stopped": "run"}
-OFF_ONLY: Row = {"off": "run", "pausing": "refuse", "on": "refuse", "stopped": "refuse"}
-KEPT: Row = {"off": "run", "pausing": "wait", "on": "wait", "stopped": "wait"}
-FRESH: Row = {"off": "run", "pausing": "wait", "on": "run", "stopped": "wait"}
-OLD: Row = {"off": "run", "pausing": "run", "on": "refuse", "stopped": "refuse"}
+ALWAYS: Row = {"not_ready": "run", "pausing": "run", "on": "run"}
+OFF_ONLY: Row = {"not_ready": "run", "pausing": "refuse", "on": "refuse"}
+KEPT: Row = {"not_ready": "run", "pausing": "wait", "on": "wait"}
+FRESH: Row = {"not_ready": "run", "pausing": "wait", "on": "run"}
+OLD: Row = {"not_ready": "run", "pausing": "run", "on": "refuse"}
 
 TABLE: Final[dict[tuple[Writer, run.Way | None], Row]] = {
     ("legacy", None): OFF_ONLY,
@@ -94,7 +95,7 @@ class Refused(RuntimeError):
 def state_of(person: Person) -> State | None:
     found = person.managed_imports
     if found is None:
-        return "off"
+        return "not_ready"
     return next((state for state in STATES if state == found), None)
 
 
@@ -151,9 +152,9 @@ def hold(opened: Session, photos: Photos | None, person: Person, writer: Writer,
 def reconcile_mode(opened: Session, person: Person) -> Mode:
     claim(opened, person)
     state = state_of(person)
-    if state == "off":
+    if state == "not_ready":
         return "classic"
-    return "catalogue" if state in ("on", "stopped") else "paused"
+    return "catalogue" if state == "on" else "paused"
 
 
 def note_reconcile_paused(opened: Session, person: Person, now: float) -> None:
@@ -161,10 +162,6 @@ def note_reconcile_paused(opened: Session, person: Person, now: float) -> None:
     before = opened.execute(last).scalar_one_or_none()
     if before is None or person.managed_imports_since is None or before < person.managed_imports_since:
         events.record(opened, now, "immich_reconcile_paused", person.slug, RECONCILE_PAUSED)
-
-
-def stopped_alert_key(export: Export) -> str:
-    return f"managed:stopped:{export.id}"
 
 
 def begin(opened: Session, settings: config.Settings, export: Export, person: Person, now: float) -> ManagedImportIntent | None:
@@ -177,10 +174,6 @@ def begin(opened: Session, settings: config.Settings, export: Export, person: Pe
         check(opened, photos, person, "route", export)
     except Paused:
         opened.rollback()
-        if state_of(person) == "stopped":
-            alerts.open_alert_committed(opened, settings, stopped_alert_key(export), "managed_stopped", person.slug,
-                                        alerts.Wording(alerts.TITLES["managed_stopped"], STOPPED_ALERT.format(slug=person.slug, export=export.id)), None, now,
-                                        about=alerts.person(person.id))
         raise
     if state_of(person) != "on" or run.way(opened, photos, export) != "fresh":
         opened.commit()
@@ -194,7 +187,6 @@ def begin(opened: Session, settings: config.Settings, export: Export, person: Pe
     intent = ManagedImportIntent(person_id=person.id, export_id=export.id, owner_id=str(person.immich_user_id), resource_manifest=managed_ingest.MANIFEST, created_at=now)
     opened.add(intent)
     events.record(opened, now, "managed_import_started", f"export {export.id}", person.slug)
-    alerts.close(opened, stopped_alert_key(export), now)
     alerts.close(opened, f"managed:no_user:{export.id}", now)
     opened.commit()
     monitoring.log("export imported to Immich-managed storage", export=export.id)
@@ -219,17 +211,12 @@ def has_key(person: Person) -> bool:
     return immich.is_canonical_id(person.immich_user_id) and bool(person.immich_api_key_sealed)
 
 
-def has_import_intent(opened: Session, person: Person) -> bool:
-    found = select(ManagedImportIntent.id).where(ManagedImportIntent.person_id == person.id, ManagedImportIntent.kind == "import").limit(1)
-    return opened.execute(found).first() is not None
-
-
 def pausing(opened: Session) -> list[Person]:
     return list(opened.execute(select(Person).where(Person.managed_imports == "pausing").order_by(Person.id)).scalars())
 
 
 def set_state(opened: Session, person: Person, target: State, now: float, event: str) -> None:
-    person.managed_imports = None if target == "off" else target
+    person.managed_imports = None if target == "not_ready" else target
     person.managed_imports_since = now
     person.managed_switch_waiting = None
     events.record(opened, now, event, person.slug, target)
@@ -237,32 +224,42 @@ def set_state(opened: Session, person: Person, target: State, now: float, event:
         alerts.close(opened, alert_key(person), now)
 
 
-def request(opened: Session, person: Person, want_on: bool, now: float, settings: config.Settings) -> str | None:
+def prerequisite_missing(settings: config.Settings, person: Person) -> str | None:
+    if not person.immich_user_id or not person.immich_api_key_sealed:
+        return "no_key"
+    if not immich.is_canonical_id(person.immich_user_id):
+        return "bad_user"
+    if not settings.pixel_immich_source:
+        return "pixel_source"
+    return None
+
+
+def request(opened: Session, settings: config.Settings, person: Person, now: float) -> str | None:
     claim(opened, person)
     state = state_of(person)
     if state is None:
         opened.rollback()
         return UNKNOWN_REQUEST
-    target: State
-    if want_on:
-        if state in ("pausing", "on"):
-            opened.rollback()
-            return None
-        if not has_key(person):
-            opened.rollback()
-            return NO_KEY
-        if not settings.pixel_immich_source:
-            opened.rollback()
-            return PIXEL_SOURCE_OFF
-        target = "on" if state == "stopped" else "pausing"
-    else:
-        if state in ("off", "stopped"):
-            opened.rollback()
-            return None
-        target = "stopped" if has_import_intent(opened, person) else "off"
-    set_state(opened, person, target, now, "managed_imports_set")
+    if state != "not_ready":
+        opened.rollback()
+        return None
+    missing = prerequisite_missing(settings, person)
+    if missing is not None:
+        opened.rollback()
+        return PIXEL_SOURCE_OFF if missing == "pixel_source" else NO_KEY
+    set_state(opened, person, "pausing", now, "managed_imports_set")
     opened.commit()
     return None
+
+
+def not_ready(opened: Session) -> list[Person]:
+    return list(opened.execute(select(Person).where(Person.managed_imports.is_(None)).order_by(Person.id)).scalars())
+
+
+def note_not_ready(opened: Session, person_id: int, reason: str, now: float) -> None:
+    db.write_lock(opened)
+    opened.execute(update(Person).where(Person.id == person_id, Person.managed_imports.is_(None)).values(managed_switch_waiting=reason, managed_imports_since=now))
+    opened.commit()
 
 
 def old_way_exports(opened: Session, photos: Photos, person: Person, accounts: set[int], *, given_up: bool = False) -> tuple[int, ...]:

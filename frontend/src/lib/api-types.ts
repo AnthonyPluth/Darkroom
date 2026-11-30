@@ -116,7 +116,7 @@ export interface Decisions {
 
 export interface DemoImmichBody {
   person: string;
-  state: "off" | "pausing" | "on" | "stopped";
+  state: "not_ready" | "pausing" | "on";
 }
 
 export interface DemoSyncthingBody {
@@ -329,7 +329,6 @@ export interface Holds {
 
 export interface ImmichBackfillView {
   on: boolean;
-  skip_missing_gps: boolean;
   mapped: number;
   already_in_immich: number;
   left: number;
@@ -365,13 +364,12 @@ export interface ImmichPersonView {
 }
 
 export interface ImmichSwitchView {
-  state: "off" | "pausing" | "on" | "stopped" | "unknown";
+  state: "not_ready" | "pausing" | "on" | "unknown";
   since: number | null;
   key_saved: boolean;
   waiting: ImmichWaiting | null;
   side_effect: string | null;
   given_up: number[];
-  stops_when_off: boolean;
 }
 
 export interface ImmichWaiting {
@@ -454,12 +452,6 @@ export interface LibrarySide {
 
 export interface ManagedBackfillBody {
   on: boolean;
-  skip_missing_gps?: boolean;
-}
-
-export interface ManagedImportsBody {
-  on: boolean;
-  confirmed?: boolean;
 }
 
 export interface Me {
@@ -816,7 +808,6 @@ export interface Endpoints {
   "PATCH /api/people/{id}": { body: PersonPatchBody; reply: PersonReply };
   "DELETE /api/people/{id}": { body: never; reply: Ok };
   "GET /api/immich/people": { body: never; reply: ImmichControls };
-  "POST /api/people/{id}/managed-imports": { body: ManagedImportsBody; reply: ImmichChanged };
   "POST /api/people/{id}/managed-backfill": { body: ManagedBackfillBody; reply: ImmichChanged };
   "GET /api/accounts": { body: never; reply: Accounts };
   "POST /api/accounts": { body: AccountCreateBody; reply: AccountReply };

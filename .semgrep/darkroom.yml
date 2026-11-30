@@ -745,6 +745,19 @@ rules:
     paths:
       include: ["/darkroom/", "/darkroom_browser/", "/run.py"]
 
+  - id: darkroom-retired-backfill-skip-gps-unused
+    message: >-
+      The backfill's skip-missing-GPS option is retired: since the owner's decision of 2026-11-29 a photo with no location is uploaded like any other
+      (docs/DECISIONS.md), and nothing reads or writes people.managed_backfill_skip_gps. The column stays only so that no migration has to drop it.
+    severity: ERROR
+    languages: [python]
+    pattern-either:
+      - pattern: $X.managed_backfill_skip_gps
+      - pattern: $F(..., managed_backfill_skip_gps=$V, ...)
+    paths:
+      include: ["/darkroom/", "/darkroom_browser/", "/run.py"]
+      exclude: ["/darkroom/storage/models.py", "/darkroom/storage/migrations/"]
+
   - id: darkroom-immich-upload-one-caller
     message: >-
       Immich's import routes (the upload and its bulk check) are sent only for a managed import receipt, by

@@ -284,16 +284,25 @@ If the code refuses a fill, it says so in one of these fixed sentences, naming n
 
 Before any of it is switched on, the owner runs the design's live-spike rows on a disposable user (section 16: at least E1, E2, E6, E9, E10, E11, E13 and E14) and records them on #266. The fake is the only server this has run against.
 
+## Immich-managed imports are always on
+
+There is no switch, no `POST /api/people/<id>/managed-imports` and no `run.py managed-imports` (owner decision of 2026-11-29, docs/DECISIONS.md). The import tick (`darkroom/server/jobs.py`'s `run_imports`) looks at every person whose `people.managed_imports` is empty ("not ready") before it imports anything:
+
+- With an Immich user, a sealed key, `DARKROOM_PIXEL_IMMICH_SOURCE` on and a key Immich accepts (an administrator's key is accepted with any grants), the person becomes `pausing` and, once nothing of the old way is running for them (`docs/design/per-person-switch.md`, section 2), `on`: their new Takeout exports go to Immich and no old-folder writer runs.
+- Without any of those, the person stays not ready and their new exports are imported the old way, into their folders on the photo share. Nothing is ever sent to Immich for a person without a valid binding. The People card gives the reason as the tick last recorded it: no Immich user or key saved, the saved user is not an Immich user id, Pixel copies from Immich not turned on, Immich did not accept the key, or Immich could not be reached or is not configured (the last two asked again after 5 minutes). An export that began the old way finishes the old way.
+- A person already `on` who loses their Immich user keeps the old folders closed: a new export waits and a `managed_no_user` alert opens, instead of being written to the old folders.
+- A person who was `stopped` before this change became `on` (migration 0070); one who was off with a valid binding becomes `on` on the next tick; nothing already imported or held changes.
+
 ## Immich backfill command
 
 `python run.py managed-backfill on|off|status --person <slug>` turns the Immich backfill (`darkroom/domain/backfill.py`) on or off for one person and shows how it is going. It runs no backfill and touches no file: the Immich reconcile job does the work on its next tick.
 
 - `on` refuses, changing nothing, unless the person has an Immich user and a sealed key and Immich accepts that key (an administrator's key is accepted, and the command says its permissions are not checked). It sets `people.managed_backfill`, records a `managed_backfill_set` event and prints what will happen. On a person already on it changes nothing.
-- `on --skip-missing-gps` makes the backfill skip a Takeout photo that has no location (`media_items.lat` or `lon` empty, the same test as the import summary's "missing GPS", where a location from Google's sidecar counts as present). Such a photo stays in the old folder, is not uploaded, and is listed in `status` under `no_gps`. `on --keep-missing-gps` turns the option off, and the next run picks those photos up. Phone originals already in Immich are not affected.
+- A photo with no location is backfilled like any other. The skip-missing-GPS option and its `--skip-missing-gps` and `--keep-missing-gps` flags were removed on 2026-11-29 (docs/DECISIONS.md); a photo an earlier run listed under `no_gps` is revisited and uploaded by the next run.
 - `off` clears the flag. A run already in flight finishes its batch; the state is kept, so `on` resumes from the receipts.
 - `status` prints the state, the mapped count, how many of those Immich already held with the same bytes (mapped, not uploaded again), the exceptions by reason, the last `managed_backfill_run` time, how many local items are left, and the same-shot photos waiting for a decision. It never prints a file name or path.
 
-Both commands are also on each person's "Immich" card on the People page (`GET /api/immich/people`, `POST /api/people/<id>/managed-imports` with `{"on": true|false, "confirmed": true}` and `POST /api/people/<id>/managed-backfill` with `{"on": true|false, "skip_missing_gps": true|false}`), with the same results and refusal texts; the card asks for confirmation before a turn off that would make the person `stopped`.
+The backfill is also on each person's "Immich" card on the People page (`GET /api/immich/people` and `POST /api/people/<id>/managed-backfill` with `{"on": true|false}`), with the same results and refusal texts. The card's "Managed imports" box only reports: there is no switch for it (next section).
 
 `python run.py same-shot list|resolve --person <slug>` shows and settles the photos held because Immich already holds a different-byte asset taken at the same second (`docs/design/same-shot-hold.md`). It deletes nothing in Immich, writes no file and never prints a file name, place or description.
 
@@ -301,7 +310,7 @@ Both commands are also on each person's "Immich" card on the People page (`GET /
 - `resolve --hold <id> --action upload` lets the photo be sent: a managed import's next tick or the backfill's next run sends it once, without checking again. `--action represented --asset <candidate id>` marks the photo as already in Immich: Darkroom reads the candidate again, records its version and a `takeout` origin, and sends nothing; for a backfill item the next run maps the item to that version. It never counts as proof of Google backup. `--action undo` puts either decision back to pending while nothing depends on it (a sent upload, a Pixel copy or a backfill mapping makes it refuse).
 - `resolve --tier2 --action represented` resolves, as **Already in Immich**, every pending backfill hold whose item has an automatic, unreversed tier 2 decision against a phone original that the backfill mapped to the hold's only candidate, where the Takeout copy has no more pixels and is not an edited copy. It prints how many it resolved, how many are left for you and how many it could not do because Immich could not be asked. It runs only when you run it, and each hold is read back and recorded as if you had resolved it alone.
 
-The backfill is independent of `managed-imports` (`docs/design/per-person-switch.md`, section 6): `status` shows the imports state beside it, and neither command changes the other.
+The backfill is independent of whether a person's managed imports are switched on yet (`docs/design/per-person-switch.md`, section 6): `status` shows the imports state beside it.
 
 ## Immich parity report
 

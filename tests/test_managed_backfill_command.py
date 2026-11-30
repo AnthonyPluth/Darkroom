@@ -156,7 +156,7 @@ class OnTests(CommandCase):
 
     def test_on_does_not_touch_the_managed_imports_switch_whatever_it_says(self):
         self.keyed()
-        for state in (None, "pausing", "on", "stopped"):
+        for state in (None, "pausing", "on"):
             with self.subTest(state=state), db.session(self.engine, writing=True) as opened:
                 person = opened.query(Person).one()
                 person.managed_imports, person.managed_imports_since, person.managed_backfill = state, 1.0, None
@@ -167,50 +167,24 @@ class OnTests(CommandCase):
             self.assertIn(f"({managed_backfill_command.imports_state(Person(managed_imports=state))})", out)
 
 
-class OptionTests(CommandCase):
-    def option(self):
+class RemovedOptionTests(CommandCase):
+    def test_the_skip_flags_are_gone_from_the_command_and_nothing_is_stored(self):
+        self.keyed()
+        for flag in ("--skip-missing-gps", "--keep-missing-gps"):
+            with self.subTest(flag=flag), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exited:
+                self.call("on", "--person", "jo", flag)
+            self.assertEqual(exited.exception.code, 2)
+        self.assertEqual((self.stored(), self.events()), (None, []))
+
+    def test_on_says_nothing_about_a_location_option_and_stores_none(self):
+        self.keyed()
+        code, out, err = self.call("on", "--person", "jo")
+        self.assertEqual((code, err, self.stored()), (0, "", backfill.ON))
+        self.assertNotIn("GPS", out)
+        self.assertNotIn("location", out)
         with db.session(self.engine) as opened:
-            return opened.query(Person).one().managed_backfill_skip_gps
-
-    def test_on_with_skip_missing_gps_stores_the_option_and_says_what_it_does(self):
-        self.keyed()
-        code, out, err = self.call("on", "--person", "jo", "--skip-missing-gps")
-        self.assertEqual((code, err, self.option(), self.stored()), (0, "", True, backfill.ON))
-        self.assertIn(managed_backfill_command.SKIP_ON, out)
-        self.assertIn("Skip photos with missing GPS: yes", out)
-        self.assertEqual(self.events(), [(managed_backfill_command.EVENT, "jo", "on"), (managed_backfill_command.EVENT, "jo", "skip_missing_gps on")])
-
-    def test_the_option_is_turned_off_with_keep_missing_gps_while_the_backfill_stays_on(self):
-        self.keyed()
-        self.call("on", "--person", "jo", "--skip-missing-gps")
-        code, out, _ = self.call("on", "--person", "jo", "--keep-missing-gps")
-        self.assertEqual((code, self.option(), self.stored()), (0, None, backfill.ON))
-        self.assertIn(managed_backfill_command.SKIP_OFF, out)
-        self.assertIn("Skip photos with missing GPS: no", out)
-        self.assertEqual(self.events()[-1], (managed_backfill_command.EVENT, "jo", "skip_missing_gps off"))
-
-    def test_the_same_option_again_changes_nothing(self):
-        self.keyed()
-        self.call("on", "--person", "jo", "--skip-missing-gps")
-        events = self.events()
-        code, out, _ = self.call("on", "--person", "jo", "--skip-missing-gps")
-        self.assertEqual((code, self.events()), (0, events))
-        self.assertIn("already on", out)
-
-    def test_a_refused_on_stores_no_option(self):
-        code, _, _ = self.call("on", "--person", "jo", "--skip-missing-gps")
-        self.assertEqual((code, self.option(), self.stored(), self.events()), (1, None, None, []))
-
-    def test_the_option_survives_off_and_conflicting_or_misplaced_flags_are_usage_errors(self):
-        self.keyed()
-        self.call("on", "--person", "jo", "--skip-missing-gps")
-        self.call("off", "--person", "jo")
-        self.assertEqual(self.option(), True)
-        for args in (("on", "--person", "jo", "--skip-missing-gps", "--keep-missing-gps"), ("status", "--person", "jo", "--skip-missing-gps"),
-                     ("off", "--person", "jo", "--keep-missing-gps")):
-            with self.subTest(args=args):
-                self.assertEqual(self.call(*args)[0], 1)
-        self.assertEqual(self.option(), True)
+            self.assertIsNone(opened.query(Person).one().managed_backfill_skip_gps)
+        self.assertEqual(self.events(), [(managed_backfill_command.EVENT, "jo", "on")])
 
 
 class OffTests(CommandCase):
@@ -302,10 +276,10 @@ class StatusTests(OffTests):
 
     def test_status_says_the_managed_imports_state_is_independent(self):
         with db.session(self.engine, writing=True) as opened:
-            opened.query(Person).one().managed_imports = "stopped"
+            opened.query(Person).one().managed_imports = "pausing"
         _, out, _ = self.call("status", "--person", "jo")
-        self.assertIn(managed_backfill_command.INDEPENDENT.format(state="stopped"), out)
-        self.assertEqual(managed_switch.state_of(Person(managed_imports="stopped")), "stopped")
+        self.assertIn(managed_backfill_command.INDEPENDENT.format(state="pausing"), out)
+        self.assertNotIn("GPS", out)
 
     def test_an_unknown_managed_imports_state_is_named_unknown(self):
         with mock.patch.object(managed_switch, "state_of", return_value=None):
@@ -333,11 +307,10 @@ class UsageTests(CommandCase):
         code, _, err = self.call("on", "--person", "nobody")
         self.assertEqual((code, err.strip()), (1, "no person called nobody"))
 
-    def test_managed_imports_still_reports_its_own_name_in_its_usage(self):
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            self.assertEqual(run.main(["managed-imports"]), 1)
-        self.assertIn("managed-imports needs", err.getvalue())
+    def test_the_managed_imports_command_is_gone(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exited:
+            run.main(["managed-imports", "status", "--person", "jo"])
+        self.assertEqual(exited.exception.code, 2)
 
     def test_nothing_private_is_printed_or_stored(self):
         self.keyed()

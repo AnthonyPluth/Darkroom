@@ -12,31 +12,31 @@ from darkroom.storage.models import Person
 from tests.shared import another_writer_holds_the_lock, impatient_engine, write_elsewhere
 from tests.test_managed_switch import WayWorld
 
-STATES = (None, "pausing", "on", "stopped")
+STATES = (None, "pausing", "on")
 RUN, WAIT, REFUSE = "run", "wait", "refuse"
 EXPECTED = {
-    ("legacy", None): (RUN, REFUSE, REFUSE, REFUSE),
-    ("route", "fresh"): (RUN, WAIT, RUN, WAIT),
-    ("route", "old"): (RUN, RUN, REFUSE, REFUSE),
-    ("route", "managed"): (RUN, RUN, RUN, RUN),
-    ("ingest", "fresh"): (RUN, WAIT, RUN, WAIT),
-    ("ingest", "old"): (RUN, RUN, REFUSE, REFUSE),
-    ("ingest", "managed"): (RUN, RUN, RUN, RUN),
-    ("part_queue", "fresh"): (RUN, RUN, RUN, RUN),
-    ("part_queue", "old"): (RUN, RUN, REFUSE, REFUSE),
-    ("part_queue", "managed"): (RUN, RUN, RUN, RUN),
-    ("whole_import", "fresh"): (RUN, REFUSE, REFUSE, REFUSE),
-    ("whole_import", "old"): (RUN, RUN, REFUSE, REFUSE),
-    ("whole_import", "managed"): (RUN, REFUSE, REFUSE, REFUSE),
-    ("whole_registration", None): (RUN, REFUSE, REFUSE, REFUSE),
-    ("review", "fresh"): (RUN, RUN, REFUSE, REFUSE),
-    ("review", "old"): (RUN, RUN, REFUSE, REFUSE),
-    ("review", "managed"): (RUN, RUN, RUN, RUN),
-    ("review_folder", None): (RUN, RUN, REFUSE, REFUSE),
-    ("cleanup", None): (RUN, WAIT, WAIT, WAIT),
-    ("holds", None): (RUN, WAIT, WAIT, WAIT),
-    ("sweep", None): (RUN, RUN, RUN, RUN),
-    ("part_free", None): (RUN, WAIT, WAIT, WAIT),
+    ("legacy", None): (RUN, REFUSE, REFUSE),
+    ("route", "fresh"): (RUN, WAIT, RUN),
+    ("route", "old"): (RUN, RUN, REFUSE),
+    ("route", "managed"): (RUN, RUN, RUN),
+    ("ingest", "fresh"): (RUN, WAIT, RUN),
+    ("ingest", "old"): (RUN, RUN, REFUSE),
+    ("ingest", "managed"): (RUN, RUN, RUN),
+    ("part_queue", "fresh"): (RUN, RUN, RUN),
+    ("part_queue", "old"): (RUN, RUN, REFUSE),
+    ("part_queue", "managed"): (RUN, RUN, RUN),
+    ("whole_import", "fresh"): (RUN, REFUSE, REFUSE),
+    ("whole_import", "old"): (RUN, RUN, REFUSE),
+    ("whole_import", "managed"): (RUN, REFUSE, REFUSE),
+    ("whole_registration", None): (RUN, REFUSE, REFUSE),
+    ("review", "fresh"): (RUN, RUN, REFUSE),
+    ("review", "old"): (RUN, RUN, REFUSE),
+    ("review", "managed"): (RUN, RUN, RUN),
+    ("review_folder", None): (RUN, RUN, REFUSE),
+    ("cleanup", None): (RUN, WAIT, WAIT),
+    ("holds", None): (RUN, WAIT, WAIT),
+    ("sweep", None): (RUN, RUN, RUN),
+    ("part_free", None): (RUN, WAIT, WAIT),
 }
 
 
@@ -130,14 +130,14 @@ class TableTests(unittest.TestCase):
 
     def test_each_reason_is_a_fixed_text_without_a_name_or_a_path(self):
         reasons = {}
-        for state, writer in (("pausing", "cleanup"), ("on", "cleanup"), ("stopped", "cleanup"), ("sideways", "sweep")):
+        for state, writer in (("pausing", "cleanup"), ("on", "cleanup"), ("sideways", "sweep")):
             self.world.set_state(None if state == "sideways" else state)
             with mock.patch.object(managed_switch, "state_of", **({"return_value": None} if state == "sideways" else {"wraps": managed_switch.state_of})):
                 with self.assertRaises(managed_switch.Paused) as raised:
                     self.world.hold(writer)
             reasons[state] = str(raised.exception)
             self.world.opened.rollback()
-        self.assertEqual(reasons, {"pausing": managed_switch.WAITS["pausing"], "on": managed_switch.WAITS["on"], "stopped": managed_switch.WAITS["stopped"],
+        self.assertEqual(reasons, {"pausing": managed_switch.WAITS["pausing"], "on": managed_switch.WAITS["on"],
                                    "sideways": managed_switch.UNKNOWN_STATE})
         self.world.set_state("on")
         with self.assertRaises(managed_switch.Refused) as refused:
@@ -170,8 +170,8 @@ class PartFreeTests(unittest.TestCase):
             with self.subTest(way=way):
                 self.assertEqual(self.world.result("part_free", self.world.made(way)), WAIT)
 
-    def test_an_old_way_export_is_kept_once_on_or_stopped_whatever_its_status(self):
-        for state in ("on", "stopped"):
+    def test_an_old_way_export_is_kept_once_on_whatever_its_status(self):
+        for state in ("on",):
             self.world.set_state(state)
             export = self.world.made("old")
             export.status = "downloaded"

@@ -28,7 +28,7 @@ from tests.test_legacy import MOMENT, LegacyWorld, listing
 from tests.test_managed_ingest import KEY, SECRET, ManagedWorld
 from tests.test_managed_switch import photo_in
 
-PAUSED = ("pausing", "on", "stopped")
+PAUSED = ("pausing", "on")
 SWITCHING = ("pausing",)
 
 
@@ -67,7 +67,7 @@ class ReconcilePausedTests(ReconcileWorld):
                 self.assertEqual((self.rows(), self.copies(), self.alerts(), self.jo.immich_reconciled_until), ({}, [], alerts, None))
                 self.assertEqual(self.world.opened.execute(select(Event).where(Event.type.in_(("immich_reconciled", "immich_reconcile_failed")))).all(), [])
 
-    def test_a_run_for_an_on_or_stopped_person_is_not_paused_but_catalogue_only(self):
+    def test_a_run_for_an_on_person_is_not_paused_but_catalogue_only(self):
         owner = "11111111-1111-4111-8111-111111111111"
         people = self.world.fake.state.people
         people[:] = [dataclasses.replace(person, user_id=owner) if person.slug == "jo" else person for person in people]
@@ -75,7 +75,7 @@ class ReconcilePausedTests(ReconcileWorld):
         self.jo.immich_user_id = owner
         self.world.opened.commit()
         self.photo(id="33333333-3333-4333-8333-333333333333").owner_id = owner
-        for state in ("on", "stopped"):
+        for state in ("on",):
             with self.subTest(state=state):
                 self.set_state(state)
                 self.assertEqual((self.run_it().paused, {row.status for row in self.rows().values()}), (False, {"cataloged"}))
@@ -292,19 +292,6 @@ class FreshExportWaitsTests(unittest.TestCase):
         world.ingest(export, 2)
         self.assertEqual((self.states(world), self.intents(world), len(world.google_only())), (["ingested", "ingested"], [], 1))
 
-    def test_a_stopped_persons_fresh_export_waits_with_one_alert_over_many_ticks(self):
-        world = ManagedWorld(self, state="stopped")
-        export = world.create(photo_in(1), parts=2)
-        before = tree(world.root)
-        with no_leaks(self, KEY, SECRET, "IMG_7001.JPG", world.fake.url, database=world.engine):
-            for _ in range(3):
-                self.assertEqual(part_ingest.run_queued(world.opened, world.settings, NOW), [])
-        self.assertEqual((self.states(world), self.intents(world), tree(world.root)), (["queued", "queued"], [], before))
-        self.assertEqual(self.alerts(world), [(f"managed:stopped:{export.id}", "managed_stopped", True)])
-        message = world.alert(f"managed:stopped:{export.id}").message
-        self.assertIn("Immich-managed imports of jo are stopped", message)
-        self.assertNotIn("IMG_7001", message)
-
     def test_an_on_person_without_a_canonical_immich_user_waits_and_nothing_is_placed_the_old_way(self):
         world = ManagedWorld(self)
         export = world.create(photo_in(1), parts=2)
@@ -325,27 +312,6 @@ class FreshExportWaitsTests(unittest.TestCase):
         self.assertEqual(len(self.intents(world)), 1)
         self.assertEqual(self.alerts(world), [(f"managed:no_user:{export.id}", "managed_no_user", False)])
 
-    def test_an_export_that_waited_for_a_stopped_switch_is_uploaded_once_it_is_on_and_the_alert_closes(self):
-        world = ManagedWorld(self, state="stopped")
-        export = world.create(world.scenario, parts=3)
-        self.assertEqual(part_ingest.run_queued(world.opened, world.settings, NOW), [])
-        self.set_state(world, "on", NOW + 60)
-        part_ingest.run_queued(world.opened, world.settings, NOW + 120)
-        self.assertEqual([(row.export_id, row.kind) for row in self.intents(world)], [(export.id, "import")])
-        self.assertEqual(self.alerts(world), [(f"managed:stopped:{export.id}", "managed_stopped", False)])
-
-    def test_an_export_with_an_intent_is_imported_while_stopped(self):
-        world = ManagedWorld(self)
-        export = world.create(world.scenario, parts=3)
-        world.ingest(export, 1)
-        self.set_state(world, "stopped")
-        world.ingest(export, 2)
-        world.ingest(export, 3)
-        world.finish(export)
-        self.assertEqual(world.status(export), ("imported", "done"))
-        self.assertEqual(len(self.intents(world)), 1)
-        self.assertTrue(world.assets())
-        self.assertEqual((world.google_only(), [key for key, _, _ in self.alerts(world) if key.startswith("managed:stopped")]), (set(), []))
 
 
 class CliTests(unittest.TestCase):

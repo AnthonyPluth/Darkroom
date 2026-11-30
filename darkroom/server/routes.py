@@ -37,7 +37,6 @@ ROUTES: tuple[Route, ...] = (
     Route("PATCH", "/api/people/{id}", people.update_person, "session"),
     Route("DELETE", "/api/people/{id}", people.delete_person, "session"),
     Route("GET", "/api/immich/people", immich_controls.list_controls, "session"),
-    Route("POST", "/api/people/{id}/managed-imports", immich_controls.set_managed_imports, "session"),
     Route("POST", "/api/people/{id}/managed-backfill", immich_controls.set_managed_backfill, "session"),
     Route("GET", "/api/accounts", accounts.list_accounts, "session"),
     Route("POST", "/api/accounts", accounts.create_account, "session"),

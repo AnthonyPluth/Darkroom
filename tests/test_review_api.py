@@ -105,7 +105,7 @@ class ResolveTests(ReviewCase):
         person.managed_imports = "pausing"
         opened.commit()
         self.assertEqual(self.call(*request)[0], 200)
-        person.managed_imports = "stopped"
+        person.managed_imports = "on"
         opened.commit()
         before = self.tree()
         self.assertEqual(self.call("POST", f"/api/review/{review_id}/undo"), (409, {"error": managed_switch.REFUSED}))

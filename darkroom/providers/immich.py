@@ -89,6 +89,10 @@ class NotConfigured(ImmichFailed):
     pass
 
 
+class Unavailable(ImmichFailed):
+    pass
+
+
 class ChecksumMismatch(ImmichFailed):
     pass
 
@@ -500,11 +504,11 @@ class Client:
                 raise ImmichFailed(f"Immich refused the {'person key' if key else 'admin key'} ({error.code})", error.code) from None
             if error.code == 400 and not_readable(denial):
                 raise NotVisible("Immich answered 400: not found or not readable with this key", 400) from None
-            raise ImmichFailed(f"Immich answered {error.code}", error.code) from None
+            raise (Unavailable if error.code >= 500 else ImmichFailed)(f"Immich answered {error.code}", error.code) from None
         except tls.Refused as error:
-            raise ImmichFailed(str(error)) from None
+            raise Unavailable(str(error)) from None
         except tls.CONNECTION_PROBLEMS as error:
-            raise ImmichFailed(f"Immich could not be reached ({type(error).__name__})") from None
+            raise Unavailable(f"Immich could not be reached ({type(error).__name__})") from None
         if len(raw) > MAX_REPLY:
             raise ImmichFailed("Immich's answer was too large")
         if not raw:

@@ -339,20 +339,18 @@ export type SwitchState = ImmichSwitchView["state"];
 
 export function switchChip(state: SwitchState): { tone: Tone; label: string } {
   switch (state) {
-    case "off": return { tone: "neutral", label: "Off" };
+    case "not_ready": return { tone: "neutral", label: "Not ready" };
     case "pausing": return { tone: "warn", label: "Switching on" };
     case "on": return { tone: "ok", label: "On" };
-    case "stopped": return { tone: "bad", label: "Stopped" };
     case "unknown": return { tone: "warn", label: "Unknown" };
   }
 }
 
 export function switchSentence(state: SwitchState): string {
   switch (state) {
-    case "off": return "New Takeout exports are imported the old way, into this person's folders on the photo share.";
+    case "not_ready": return "New Takeout exports are imported the old way, into this person's folders on the photo share, until Darkroom can send them to Immich.";
     case "pausing": return "Darkroom is switching this on. Some old-way work has to finish first, so nothing new is imported yet.";
     case "on": return "New Takeout exports go to Immich.";
-    case "stopped": return "Something already went to Immich, so new Takeout exports wait and the old folders stay closed until you turn this on again.";
     case "unknown": return "Darkroom does not know this setting, so it leaves it as it is.";
   }
 }
@@ -363,7 +361,7 @@ export function sentenceOf(text: string): string {
 }
 
 export function switchSince(view: ImmichSwitchView, now: number): string | null {
-  return view.since === null || view.state === "off" || view.state === "unknown" ? null : `${view.state === "pausing" ? "Waiting" : view.state === "on" ? "On" : "Stopped"} for ${lasted(now - view.since)}.`;
+  return view.since === null || view.state === "not_ready" || view.state === "unknown" ? null : `${view.state === "pausing" ? "Waiting" : "On"} for ${lasted(now - view.since)}.`;
 }
 
 export function switchWaiting(waiting: NonNullable<ImmichSwitchView["waiting"]>): string {
@@ -373,15 +371,6 @@ export function switchWaiting(waiting: NonNullable<ImmichSwitchView["waiting"]>)
 
 export function givenUpNote(ids: number[]): string {
   return `Failed or expired exports started the old way will not be retried after the switch: ${ids.join(", ")}.`;
-}
-
-export function turnOffConfirmation(name: string): { title: string; message: string; detail: string; confirm: string } {
-  return {
-    title: `Stop ${name}'s managed imports?`,
-    message: `Something already went to Immich for ${name}, so turning this off makes it stopped, not off.`,
-    detail: "New Takeout exports wait, the old folders stay closed and nothing is taken out of Immich, until you turn it on again.",
-    confirm: "Stop managed imports",
-  };
 }
 
 export function backfillSentence(view: ImmichBackfillView): string {
