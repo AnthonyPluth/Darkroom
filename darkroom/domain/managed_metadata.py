@@ -92,12 +92,30 @@ def agreed_offset(local: str | None, google: xmp.GoogleMetadata, corrects: bool)
         return None
 
 
+def derived_time(own: dict[str, object], place: tuple[float | None, float | None], google: xmp.GoogleMetadata,
+                 corrects: bool) -> tuple[float, int, str | None] | None:
+    own_lat, own_lon, _ = media.location(own)
+    utc, local, _, _ = media.capture(own, own_lat, own_lon)
+    if utc is not None or local is None or (derived := agreed_offset(local, google, corrects)) is None:
+        return None
+    agreed = media.utc_or_none(datetime.fromisoformat(local), derived)
+    if agreed is None:
+        return None
+    if place[0] is not None and place[1] is not None:
+        return (agreed + media.seconds_fraction(own), derived, None) if media.wall_clock_at(agreed, *place)[1] == derived else None
+    created = xmp.created_text(agreed, None, None, derived)
+    return None if created is None else (agreed + media.seconds_fraction(own), derived, created)
+
+
 def taken_of(own: dict[str, object], fields: dict[str, str], place: tuple[float | None, float | None], google: xmp.GoogleMetadata,
              corrects: bool) -> tuple[float | None, int | None, Source | None, Hold | None]:
     if xmp.CREATED in fields:
         parsed = media.parse_local(fields[xmp.CREATED])
         if parsed is None or parsed[1] is None:
-            return None, None, None, "unknown_offset"
+            if (found := derived_time(own, place, google, corrects)) is None or found[2] is None:
+                return None, None, None, "unknown_offset"
+            fields[xmp.CREATED] = found[2]
+            return found[0], found[1], "sidecar_offset", None
         utc = media.utc_or_none(parsed[0], parsed[1])
         return (None, None, None, "no_instant") if utc is None else (utc, parsed[1], "sidecar", None)
     own_lat, own_lon, _ = media.location(own)
@@ -106,14 +124,10 @@ def taken_of(own: dict[str, object], fields: dict[str, str], place: tuple[float 
         offset = media.wall_clock_at(utc, *place)[1]
     if source == "gps_lookup" and utc is not None and media.wall_clock_at(utc, *place)[1] != offset:
         return None, None, None, "unknown_offset"
-    if utc is None and (derived := agreed_offset(local, google, corrects)) is not None and local is not None:
-        agreed = media.utc_or_none(datetime.fromisoformat(local), derived)
-        located = place[0] is not None and place[1] is not None
-        created = None if agreed is None or located else xmp.created_text(agreed, None, None, derived)
-        if agreed is not None and (created is not None or (located and media.wall_clock_at(agreed, *place)[1] == derived)):
-            if created is not None:
-                fields[xmp.CREATED] = created
-            return agreed + media.seconds_fraction(own), derived, "sidecar_offset", None
+    if (found := derived_time(own, place, google, corrects)) is not None:
+        if found[2] is not None:
+            fields[xmp.CREATED] = found[2]
+        return found[0], found[1], "sidecar_offset", None
     if utc is None and local is None:
         return None, None, None, "no_instant"
     if utc is None or offset is None:
