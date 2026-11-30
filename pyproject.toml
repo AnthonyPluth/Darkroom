@@ -22,13 +22,13 @@ browser = ["playwright (>=1.65.2,<2.0)"]
 package-mode = false
 
 [tool.poetry.group.dev.dependencies]
-ruff = "0.17.5"
+ruff = "0.17.6"
 mypy = "2.4.1"
-coverage = "7.17.3"
+coverage = "7.17.5"
 unittest-parallel = "1.8.6"
 pip-audit = "2.10.1"
-zizmor = "1.32.0"
-import-linter = "2.16"
+zizmor = "1.33.1"
+import-linter = "2.17"
 
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]
