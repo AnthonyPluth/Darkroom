@@ -21,6 +21,7 @@ The boards are exported as read from the Design canvas: https://claude.ai/artifa
 | `06-review-holds-desktop.dc.html`, `06-review-holds-phone.dc.html` | Held photos on Review (#548, slice 6, draft for sign-off) |
 | `07-browser-desktop.dc.html`, `07-browser-phone.dc.html` | Remote browser |
 | `07-browser-several-waiting.md` | Remote browser: the copy when several accounts wait for a sign-in, naming the account whose window is on screen (text spec, signed off by the owner, AnthonyPluth, on 2026-11-20, #496) |
+| `09-transfer.md` | Move photos (#669, slice 1, read only): the camera list, the review grid and the confirm summary, a text spec of the screens as built (approved as shown by the owner on 2026-11-30, relayed by the coordinating session, recorded on #669 (https://github.com/AnthonyPluth/Darkroom/issues/669#issuecomment-7290074855)) |
 | `03-people-pairing-desktop.dc.html`, `03-people-pairing-phone.dc.html` | People: pairing a Pixel and its Syncthing column (signed off, #322) |
 | `02-status-syncthing-desktop.dc.html`, `02-status-syncthing-phone.dc.html` | Status: the Syncthing card, the Pixel row and the new alerts (signed off, #322); its last block, the About card's states (approved 2026-11-18, #421) |
 | `03-people-pairing-states-desktop.dc.html`, `03-people-pairing-states-phone.dc.html` | People and Status: three per-Pixel states #322 did not draw, and sharing a removed folder again (addendum, signed off), with row 2d drawn in the full-width redraw |
