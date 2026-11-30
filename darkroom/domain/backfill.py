@@ -34,8 +34,8 @@ SOURCE: Final = "media-item:"
 IMMICH_FOLDER: Final = "immich"
 NEAR_TIERS: Final = (2, 3, 4)
 RETRIED: Final = ("pending", "mismatch", "export_unfinished")
-SKIPPED: Final = ("no_gps",)
-REVISIT: Final = (*RETRIED, "live_photo", *SKIPPED)
+EARLIER_SKIPS: Final = ("no_gps",)
+REVISIT: Final = (*RETRIED, "live_photo", *EARLIER_SKIPS)
 DECIDED: Final = ("upload", "represented")
 CHUNK: Final = 1024 * 1024
 LIVE_SECONDS: Final = 1.0
@@ -54,7 +54,7 @@ REASONS: Final[dict[str, str]] = {
     "live_ambiguous": "the Live Photo's Takeout paths do not identify just one still and one video",
     "embedded_motion": "the still already contains motion video",
     "compound_conflict": "Immich already holds conflicting parts of the Live Photo",
-    "no_gps": "the photo has no location and this person asked the backfill to skip those; it stays in the old folder until that option is turned off",
+    "no_gps": "an earlier version skipped this photo because it has no location; the next backfill run uploads it like any other",
     "same_shot": ("looks like a photo Immich already holds with other bytes, so nothing was uploaded; decide it with `python run.py same-shot list` and `resolve`. "
                   "A Live Photo that looks like a phone original with other bytes is left out for now"),
     "export_unfinished": ("its Takeout export failed or expired before it was imported, so its companions may be unknown; retry a failed export's import "
@@ -749,7 +749,6 @@ class Backfill:
         pairs = recorded.pairs | frozen.pairs
         paired_ids = {other for pair in pairs.values() for other in pair.items}
         near = same_shots(self.opened, self.person, [item for item in takeouts if item.id in paired_ids])
-        skipping = self.person.managed_backfill_skip_gps is True
         for item in waiting:
             if item.id in self.handled:
                 continue
@@ -764,25 +763,16 @@ class Backfill:
                 still, video = (sources.get(half) for half in pair.items)
                 if still is None or video is None:
                     self.exception(item, "live_partial")
-                elif skipping and item.id not in frozen.pairs and no_location(still):
-                    self.handled.update(pair.items)
-                    self.pair_exception((still, video), "no_gps")
                 elif item.id not in frozen.pairs and near.intersection(pair.items):
                     self.handled.update(pair.items)
                     self.pair_exception((still, video), "same_shot")
                 else:
                     self.takeout_pair(pair, (still, video), item.id in frozen.pairs)
-            elif skipping and item.id not in frozen.holds and no_location(item):
-                self.exception(item, "no_gps")
             elif item.id in halves or item.id in frozen.holds:
                 self.exception(item, recorded.holds.get(item.id, "live_photo"))
             else:
                 self.takeout(item)
         return self.report
-
-
-def no_location(item: MediaItem) -> bool:
-    return item.lat is None or item.lon is None
 
 
 def left_to_do(person: Person) -> tuple[ColumnElement[bool], ...]:
@@ -963,10 +953,10 @@ def alert_stuck(opened: Session, settings: config.Settings, person: Person, now:
 
 def alert(opened: Session, settings: config.Settings, person: Person, report: Summary, now: float, notifier: alerts.Notifier | None) -> None:
     alert_stuck(opened, settings, person, now, notifier)
-    lasting = sorted(reason for reason in report.exceptions if reason not in (*RETRIED, *SKIPPED))
+    lasting = sorted(reason for reason in report.exceptions if reason not in RETRIED)
     if not lasting:
         return
-    total = sum(count for reason, count in report.exceptions.items() if reason not in (*RETRIED, *SKIPPED))
+    total = sum(count for reason, count in report.exceptions.items() if reason not in RETRIED)
     listed = "; ".join(f"{report.exceptions[reason]}: {REASONS.get(reason, reason)}" for reason in lasting)
     db.write_lock(opened)
     managed_ingest.once(opened, settings, f"managed:backfill:{person.id}:{'+'.join(lasting)}", person.slug,

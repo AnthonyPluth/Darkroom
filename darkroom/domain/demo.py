@@ -386,7 +386,7 @@ def seed_managed_holds(opened: Session, export: Export, intent: ManagedImportInt
 
 DEMO_SEALED_KEY = "demo-placeholder-not-a-sealed-key"
 IMMICH_USERS: dict[str, str] = {"avery": "00000000-0000-4000-8000-0000000000a1", "blair": "00000000-0000-4000-8000-0000000000b2", "casey": "00000000-0000-4000-8000-0000000000c3"}
-BACKFILL_EXCEPTIONS: tuple[tuple[str, int], ...] = (("no_gps", 2), ("missing", 1))
+BACKFILL_EXCEPTIONS: tuple[tuple[str, int], ...] = (("live_partial", 2), ("missing", 1))
 
 
 def seed_immich_controls(opened: Session, people: dict[str, Person], now: float) -> None:
@@ -394,9 +394,9 @@ def seed_immich_controls(opened: Session, people: dict[str, Person], now: float)
         person.immich_user_id = IMMICH_USERS[slug]
         person.immich_api_key_sealed = DEMO_SEALED_KEY
     people["blair"].managed_imports, people["blair"].managed_imports_since, people["blair"].managed_switch_waiting = "pausing", now - 26 * HOUR, "reconcile"
-    people["casey"].managed_imports, people["casey"].managed_imports_since = "stopped", now - 3 * DAY
+    people["casey"].managed_imports, people["casey"].managed_imports_since = "on", now - 3 * DAY
     avery = people["avery"]
-    avery.managed_backfill, avery.managed_backfill_skip_gps = "on", True
+    avery.managed_backfill = "on"
     items = list(opened.execute(select(MediaItem).where(MediaItem.person_id == avery.id).order_by(MediaItem.id)).scalars())
     mapped, *rest = items
     version = ManagedAssetVersion(person_id=avery.id, owner_id=IMMICH_USERS["avery"], asset_id="demo-asset", sha1="1" * 40, bytes=mapped.bytes, kind="IMAGE",
@@ -410,15 +410,15 @@ def seed_immich_controls(opened: Session, people: dict[str, Person], now: float)
     events.record(opened, now - 25 * 60, "managed_backfill_run", avery.slug, "mapped 1, exceptions 3")
 
 
-IMMICH_STATES: tuple[str, ...] = ("off", "pausing", "on", "stopped")
+IMMICH_STATES: tuple[str, ...] = ("not_ready", "pausing", "on")
 
 
 def immich_state(opened: Session, slug: str, state: str, now: float) -> bool:
     person = opened.execute(select(Person).where(Person.slug == slug)).scalar_one_or_none()
     if person is None:
         return False
-    person.managed_imports = None if state == "off" else state
-    person.managed_imports_since = None if state == "off" else now - 26 * HOUR
+    person.managed_imports = None if state == "not_ready" else state
+    person.managed_imports_since = None if state == "not_ready" else now - 26 * HOUR
     person.managed_switch_waiting = "reconcile" if state == "pausing" else None
     return True
 

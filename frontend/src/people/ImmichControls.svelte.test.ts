@@ -15,7 +15,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const IMPORTS = "POST /api/people/1/managed-imports";
 const BACKFILL = "POST /api/people/1/managed-backfill";
 
 function show(views: ImmichPersonView[], extra: Record<string, unknown> = {}) {
@@ -36,8 +35,9 @@ describe("the Immich section of a person", () => {
     expect(first.getByText("New Takeout exports go to Immich.")).toBeInTheDocument();
     expect(first.getByText("On for 2 hours.")).toBeInTheDocument();
     const second = await card("Sam Example");
-    expect(second.getByText("New Takeout exports are imported the old way, into this person's folders on the photo share.")).toBeInTheDocument();
-    expect(second.getByRole("button", { name: "Turn on managed imports for Sam Example" })).toBeInTheDocument();
+    expect(second.getByText("Not ready")).toBeInTheDocument();
+    expect(second.getByText("New Takeout exports are imported the old way, into this person's folders on the photo share, until Darkroom can send them to Immich.")).toBeInTheDocument();
+    expect(second.queryByRole("button", { name: /managed imports/ })).not.toBeInTheDocument();
   });
 
   it("says what a pausing switch waits for, the exports and the cost", async () => {
@@ -48,128 +48,49 @@ describe("the Immich section of a person", () => {
     expect(first.getByText("New iPhone photos wait.")).toBeInTheDocument();
     expect(first.getByText("Waiting for 2 minutes.")).toBeInTheDocument();
     expect(first.getByText(/will not be retried after the switch: 3\./)).toBeInTheDocument();
-    expect(first.getByRole("button", { name: "Turn off managed imports for Jo Example" })).toBeInTheDocument();
+    expect(first.queryByRole("button", { name: /managed imports/ })).not.toBeInTheDocument();
   });
 
-  it("says a stopped person is stopped, and a person without a key why Turn on will refuse", async () => {
-    show([immichFor(1, { state: "stopped", since: 1000 - 90_000 }), immichFor(2, { key_saved: false })]);
+  it("says why a person who is not ready is not, from what the server recorded", async () => {
+    show([immichFor(1, { waiting: { code: "no_key", text: "this person's Immich user or key is missing; saving it lets their imports go to Immich", exports: [] } }), immichFor(2, { waiting: { code: "key_refused", text: "Immich did not accept this person's user and key, so their imports keep the old way until it does", exports: [] }, given_up: [8] })]);
     const first = await card("Jo Example");
-    expect(first.getByText("Stopped")).toBeInTheDocument();
-    expect(first.getByText("Stopped for 1 day.")).toBeInTheDocument();
-    expect(first.getByRole("button", { name: "Turn on managed imports for Jo Example" })).toBeEnabled();
-    expect((await card("Sam Example")).getByText("No Immich user and key are saved for Sam Example, so this cannot be turned on yet.")).toBeInTheDocument();
+    expect(first.getByText("This person's Immich user or key is missing; saving it lets their imports go to Immich.")).toBeInTheDocument();
+    const second = await card("Sam Example");
+    expect(second.getByText("Immich did not accept this person's user and key, so their imports keep the old way until it does.")).toBeInTheDocument();
+    expect(second.getByText(/will not be retried after the switch: 8\./)).toBeInTheDocument();
   });
 
-  it("turns the switch on, shows the notes and reloads", async () => {
-    let state: ImmichPersonView = immichFor(1);
-    const server = show([immichFor(1), immichFor(2)], {
-      "GET /api/immich/people": () => ({ people: [state, immichFor(2)] }),
-      [IMPORTS]: () => {
-        state = immichFor(1, { state: "on", since: 999 });
-        return changed(state, ["Note from Immich."]);
-      },
-    });
-    await userEvent.click(await screen.findByRole("button", { name: "Turn on managed imports for Jo Example" }));
-    expect(await screen.findByText("Note from Immich.")).toBeInTheDocument();
-    expect(server.sent(IMPORTS)[0].body).toEqual({ on: true });
-    expect(await screen.findByRole("button", { name: "Turn off managed imports for Jo Example" })).toBeInTheDocument();
-  });
-
-  it("shows a refusal as the fixed text and changes nothing", async () => {
-    const text = "Immich did not accept this person's user and key: Immich refused the person key (401); nothing was changed";
-    show([immichFor(1), immichFor(2)], { [IMPORTS]: reply(409, { error: text }) });
-    await userEvent.click(await screen.findByRole("button", { name: "Turn on managed imports for Jo Example" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(text);
-    expect(screen.getByRole("button", { name: "Turn on managed imports for Jo Example" })).toBeEnabled();
-  });
-
-  it("turns off at once when nothing went to Immich", async () => {
-    const server = show([immichFor(1, { state: "on", since: 5 }), immichFor(2)], { [IMPORTS]: changed(immichFor(1)) });
-    await userEvent.click(await screen.findByRole("button", { name: "Turn off managed imports for Jo Example" }));
-    await waitFor(() => expect(server.sent(IMPORTS)).toHaveLength(1));
-    expect(server.sent(IMPORTS)[0].body).toEqual({ on: false, confirmed: false });
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  });
-
-  it("asks before turning off a person it would stop, and sends the confirmation", async () => {
-    const server = show([immichFor(1, { state: "on", since: 5, stops_when_off: true }), immichFor(2)], { [IMPORTS]: changed(immichFor(1, { state: "stopped", since: 6 }), ["Stopped note."]) });
-    await userEvent.click(await screen.findByRole("button", { name: "Turn off managed imports for Jo Example" }));
-    const dialog = await screen.findByRole("dialog", { name: "Stop Jo Example's managed imports?" });
-    expect(within(dialog).getByText(/makes it stopped, not off/)).toBeInTheDocument();
-    expect(server.sent(IMPORTS)).toHaveLength(0);
-    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(server.sent(IMPORTS)).toHaveLength(0);
-    await userEvent.click(await screen.findByRole("button", { name: "Turn off managed imports for Jo Example" }));
-    await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Stop managed imports" }));
-    expect(await screen.findByText("Stopped note.")).toBeInTheDocument();
-    expect(server.sent(IMPORTS)[0].body).toEqual({ on: false, confirmed: true });
-  });
-
-  it("shows the refusal inside the confirmation when the server refuses it", async () => {
-    show([immichFor(1, { state: "on", since: 5, stops_when_off: true }), immichFor(2)], { [IMPORTS]: reply(409, { error: "refused for a reason" }) });
-    await userEvent.click(await screen.findByRole("button", { name: "Turn off managed imports for Jo Example" }));
-    await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Stop managed imports" }));
-    expect(await within(await screen.findByRole("dialog")).findByRole("alert")).toHaveTextContent("refused for a reason");
+  it("has no control that turns managed imports on or off", async () => {
+    show([immichFor(1, { state: "on", since: 5 }), immichFor(2)]);
+    const first = await card("Jo Example");
+    expect(first.queryByRole("button", { name: /Turn (on|off) managed imports/ })).not.toBeInTheDocument();
+    expect(first.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(first.getByRole("button", { name: "Start backfill for Jo Example" })).toBeInTheDocument();
   });
 });
 
 describe("the backfill of a person", () => {
   it("shows the progress and the exceptions with their sentences", async () => {
-    show([immichFor(1, {}, { on: true, mapped: 12, already_in_immich: 5, left: 30, last_run: 1000 - 600, exceptions: [{ reason: "no_gps", text: "the photo has no location and this person asked the backfill to skip those", count: 3 }], held: [{ kind: "edited copy", count: 2 }, { kind: "not edited", count: 1 }] }), immichFor(2)]);
+    show([immichFor(1, {}, { on: true, mapped: 12, already_in_immich: 5, left: 30, last_run: 1000 - 600, exceptions: [{ reason: "no_gps", text: "an earlier version skipped this photo because it has no location; the next backfill run uploads it like any other", count: 3 }], held: [{ kind: "edited copy", count: 2 }, { kind: "not edited", count: 1 }] }), immichFor(2)]);
     const first = await card("Jo Example");
     expect(first.getByText("12 (5 already there, not uploaded again)")).toBeInTheDocument();
     expect(first.getByText("30")).toBeInTheDocument();
     expect(first.getByText("10 minutes ago")).toBeInTheDocument();
     expect(first.getByText("3 (edited copy: 2, not edited: 1)")).toBeInTheDocument();
-    expect(first.getByText("The photo has no location and this person asked the backfill to skip those.")).toBeInTheDocument();
+    expect(first.getByText("An earlier version skipped this photo because it has no location; the next backfill run uploads it like any other.")).toBeInTheDocument();
     expect(first.getByRole("button", { name: "Stop backfill for Jo Example" })).toBeInTheDocument();
     expect((await card("Sam Example")).getByText("None.")).toBeInTheDocument();
   });
 
-  it("starts with the chosen skip option and stops", async () => {
-    const server = show([immichFor(1), immichFor(2)], { [BACKFILL]: changed(immichFor(1, {}, { on: true, skip_missing_gps: true }), ["On note."]) });
+  it("starts the backfill with no option and has no skip control", async () => {
+    const server = show([immichFor(1), immichFor(2)], { [BACKFILL]: changed(immichFor(1, {}, { on: true }), ["On note."]) });
     const first = await card("Jo Example");
-    const toggle = first.getByRole("switch", { name: "Skip photos with missing GPS, Jo Example" });
-    expect(toggle).toHaveAttribute("aria-checked", "false");
-    await userEvent.click(toggle);
-    expect(toggle).toHaveAttribute("aria-checked", "true");
-    expect(server.sent(BACKFILL)).toHaveLength(0);
+    expect(first.queryByRole("switch")).not.toBeInTheDocument();
+    expect(first.queryByText(/Skip photos with missing GPS/)).not.toBeInTheDocument();
+    expect(first.queryByText(/stay in the old folder/)).not.toBeInTheDocument();
     await userEvent.click(first.getByRole("button", { name: "Start backfill for Jo Example" }));
     expect(await screen.findByText("On note.")).toBeInTheDocument();
-    expect(server.sent(BACKFILL)[0].body).toEqual({ on: true, skip_missing_gps: true });
-  });
-
-  it("changes the skip option at once while the backfill is on", async () => {
-    const server = show([immichFor(1, {}, { on: true }), immichFor(2)], { [BACKFILL]: changed(immichFor(1, {}, { on: true, skip_missing_gps: true })) });
-    await userEvent.click((await card("Jo Example")).getByRole("switch", { name: "Skip photos with missing GPS, Jo Example" }));
-    await waitFor(() => expect(server.sent(BACKFILL)).toHaveLength(1));
-    expect(server.sent(BACKFILL)[0].body).toEqual({ on: true, skip_missing_gps: true });
-  });
-
-  it("keeps the latest saved skip option after a start, a change while on and a stop", async () => {
-    let state: ImmichPersonView = immichFor(1);
-    const server = show([immichFor(1), immichFor(2)], {
-      "GET /api/immich/people": () => ({ people: [state, immichFor(2)] }),
-      [BACKFILL]: (body: unknown) => {
-        const sent = body as { on: boolean; skip_missing_gps?: boolean };
-        state = immichFor(1, {}, { on: sent.on, skip_missing_gps: sent.skip_missing_gps ?? state.backfill.skip_missing_gps });
-        return changed(state);
-      },
-    });
-    const first = await card("Jo Example");
-    const toggle = first.getByRole("switch", { name: "Skip photos with missing GPS, Jo Example" });
-    await userEvent.click(toggle);
-    await userEvent.click(first.getByRole("button", { name: "Start backfill for Jo Example" }));
-    await userEvent.click(await first.findByRole("button", { name: "Stop backfill for Jo Example" }));
-    await userEvent.click(await first.findByRole("button", { name: "Start backfill for Jo Example" }));
-    await userEvent.click(toggle);
-    await userEvent.click(await first.findByRole("button", { name: "Stop backfill for Jo Example" }));
-    await userEvent.click(await first.findByRole("button", { name: "Start backfill for Jo Example" }));
-    await waitFor(() => expect(server.sent(BACKFILL)).toHaveLength(6));
-    expect(server.sent(BACKFILL).map((call) => call.body)).toEqual([
-      { on: true, skip_missing_gps: true }, { on: false }, { on: true, skip_missing_gps: true }, { on: true, skip_missing_gps: false }, { on: false }, { on: true, skip_missing_gps: false },
-    ]);
+    expect(server.sent(BACKFILL)[0].body).toEqual({ on: true });
   });
 
   it("stops the backfill", async () => {

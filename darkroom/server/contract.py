@@ -98,7 +98,7 @@ class DemoSyncthingBody(TypedDict):
 
 class DemoImmichBody(TypedDict):
     person: str
-    state: Literal["off", "pausing", "on", "stopped"]
+    state: Literal["not_ready", "pausing", "on"]
 
 
 class PersonView(TypedDict):
@@ -144,13 +144,12 @@ class ImmichWaiting(TypedDict):
 
 
 class ImmichSwitchView(TypedDict):
-    state: Literal["off", "pausing", "on", "stopped", "unknown"]
+    state: Literal["not_ready", "pausing", "on", "unknown"]
     since: float | None
     key_saved: bool
     waiting: ImmichWaiting | None
     side_effect: str | None
     given_up: list[int]
-    stops_when_off: bool
 
 
 class ImmichException(TypedDict):
@@ -166,7 +165,6 @@ class ImmichHeld(TypedDict):
 
 class ImmichBackfillView(TypedDict):
     on: bool
-    skip_missing_gps: bool
     mapped: int
     already_in_immich: int
     left: int
@@ -190,14 +188,8 @@ class ImmichChanged(TypedDict):
     notes: list[str]
 
 
-class ManagedImportsBody(TypedDict):
-    on: bool
-    confirmed: NotRequired[bool]
-
-
 class ManagedBackfillBody(TypedDict):
     on: bool
-    skip_missing_gps: NotRequired[bool]
 
 
 class AccountView(TypedDict):

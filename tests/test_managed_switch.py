@@ -187,7 +187,7 @@ class RouteTests(unittest.TestCase):
         world = ManagedWorld(self, state=None)
         export = world.create(photo_in(0), parts=1, status="downloaded")
         world.ingest(export, 1)
-        world.jo().managed_imports = "stopped"
+        world.jo().managed_imports = "on"
         world.opened.commit()
         before = world.files()
         done = world.finish(export)

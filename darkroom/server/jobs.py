@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring, oidc
 from darkroom.config import Settings
-from darkroom.domain import alert_push, alerts, backfill, browser_jobs, downloads, events, exports, immich_reconcile, index, managed_switch, pixel_check, pixel_folder, renewal, retention_gate, share_check, syncthing_version, transport, transport_status
+from darkroom.domain import alert_push, alerts, backfill, browser_jobs, downloads, events, exports, immich_reconcile, index, managed_switch, managed_switch_command, pixel_check, pixel_folder, renewal, retention_gate, share_check, syncthing_version, transport, transport_status
 from darkroom.domain.ingest import cleanup, finish_export, heartbeat, part_free, part_ingest, run
 from darkroom.providers import immich, resend, syncthing
 from darkroom.providers.push_note import Pusher
@@ -340,6 +340,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
             waiting, queued = len(run.waiting_exports(opened)), len(part_ingest.queued_parts(opened))
             opened.commit()
             with beat.ticking(waiting=waiting, parts=queued):
+                managed_switch_command.enable_waiting(opened, current, at)
                 switching = managed_switch.pausing(opened)
                 if switching:
                     beat.step("managed switch")

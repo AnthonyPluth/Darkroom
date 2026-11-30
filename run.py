@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from darkroom import config, monitoring, oidc
 from darkroom.providers import exiftool, immich, resend
 from darkroom.dates import utc_now
-from darkroom.domain import demo, immich_reconcile, index, legacy, managed_backfill_command, managed_parity_command, managed_switch, managed_switch_command, retention_gate, same_shot_resolution, share_bind, share_check, video_times
+from darkroom.domain import demo, immich_reconcile, index, legacy, managed_backfill_command, managed_parity_command, managed_switch, retention_gate, same_shot_resolution, share_bind, share_check, video_times
 from darkroom.domain.managed_switch_command import Result
 from darkroom.domain.ingest import run as ingest_run
 from darkroom.domain.ingest import unpack
@@ -326,19 +326,10 @@ def run_person_switch(command: str, slug: str | None, action: str | None, status
     return code
 
 
-def run_managed_imports(slug: str | None, action: str | None) -> int:
-    return run_person_switch("managed-imports", slug, action,
-                             lambda opened, settings, person, now: Result(True, tuple(managed_switch_command.status_lines(opened, settings, person, now))),
-                             managed_switch_command.turn_on, lambda opened, settings, person, now: managed_switch_command.turn_off(opened, settings, person, now))
-
-
-def run_managed_backfill(slug: str | None, action: str | None, skip_gps: bool | None = None) -> int:
-    if skip_gps is not None and action != "on":
-        print("managed-backfill: --skip-missing-gps and --keep-missing-gps go with on", file=sys.stderr)
-        return 1
+def run_managed_backfill(slug: str | None, action: str | None) -> int:
     return run_person_switch("managed-backfill", slug, action,
                              lambda opened, settings, person, now: Result(True, tuple(managed_backfill_command.status_lines(opened, person, now))),
-                             lambda opened, settings, person, now: managed_backfill_command.turn_on(opened, settings, person, now, skip_gps=skip_gps),
+                             lambda opened, settings, person, now: managed_backfill_command.turn_on(opened, settings, person, now),
                              lambda opened, settings, person, now: managed_backfill_command.turn_off(opened, person, now))
 
 
@@ -786,7 +777,7 @@ def serve() -> int:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="run.py")
     parser.add_argument("command", choices=["serve", "check-config", "migrate", "jobs", "index", "import-takeout", "import-legacy", "reconcile-immich", "reread-video-times", "legacy-report", "revoke-sessions", "demo", "seal-secret", "bind-share", "reopen-setup", "retention", "same-shot",
-                                            "copy-browser-state", "managed-imports", "managed-backfill", "managed-parity"])
+                                            "copy-browser-state", "managed-backfill", "managed-parity"])
     parser.add_argument("name", nargs="?")
     parser.add_argument("--person")
     parser.add_argument("--dir")
@@ -800,8 +791,6 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--target")
     parser.add_argument("--set-aside", action="store_true")
     parser.add_argument("--apply", action="store_true")
-    parser.add_argument("--skip-missing-gps", action="store_true")
-    parser.add_argument("--keep-missing-gps", action="store_true")
     parser.add_argument("--after")
     if argv[:1] == ["retention"]:
         return retention(argv[1:])
@@ -826,13 +815,8 @@ def main(argv: list[str]) -> int:
         return run_import_takeout(args.person, args.dir, args.unpack_only, args.account)
     if args.command == "import-legacy":
         return run_import_legacy(args.person, args.dir)
-    if args.command == "managed-imports":
-        return run_managed_imports(args.person, args.name)
     if args.command == "managed-backfill":
-        if args.skip_missing_gps and args.keep_missing_gps:
-            print("managed-backfill: use --skip-missing-gps or --keep-missing-gps, not both", file=sys.stderr)
-            return 1
-        return run_managed_backfill(args.person, args.name, True if args.skip_missing_gps else False if args.keep_missing_gps else None)
+        return run_managed_backfill(args.person, args.name)
     if args.command == "managed-parity":
         return run_managed_parity(args.person, args.after)
     if args.command == "reconcile-immich":

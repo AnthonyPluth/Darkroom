@@ -20,11 +20,9 @@ UNKNOWN_REASON: Final = "a reason this version of Darkroom does not know"
 ON_NOTE: Final = ("The next Immich reconcile tick (the import tick) maps this person's local items that Immich already holds and uploads the rest. "
                   "This command ran nothing and touched no file.")
 OFF_NOTE: Final = "A run already in flight finishes its batch. Nothing is undone and the state is kept, so turning it on again resumes from the receipts."
-INDEPENDENT: Final = "The backfill does not depend on this person's Immich-managed imports switch: it runs by its own setting, whatever that is ({state})."
-SKIP_ON: Final = "Photos with no location (no latitude or longitude, from the file or from Google's sidecar) are skipped: they stay in the old folder, are not uploaded and are listed as no_gps."
-SKIP_OFF: Final = "Photos with no location are backfilled like any other; those skipped earlier are picked up by the next run."
+INDEPENDENT: Final = "The backfill does not depend on whether this person's Immich-managed imports are switched on yet ({state}): it runs by its own setting."
 ALREADY: Final = "The backfill was already {state}; nothing was changed."
-NOTES: Final = frozenset({ON_NOTE, OFF_NOTE, SKIP_ON, SKIP_OFF, ALREADY.format(state="on"), ALREADY.format(state="off"), managed_switch_command.ADMIN_KEY})
+NOTES: Final = frozenset({ON_NOTE, OFF_NOTE, ALREADY.format(state="on"), ALREADY.format(state="off"), managed_switch_command.ADMIN_KEY})
 
 
 def is_on(person: Person) -> bool:
@@ -53,7 +51,6 @@ class Progress:
     key_saved: bool
     mapped: int
     duplicates: int
-    skip_gps: bool
     exceptions: tuple[tuple[str, int, str], ...]
     last_run: float | None
     left: int
@@ -71,7 +68,7 @@ def progress(opened: Session, person: Person) -> Progress:
     left = opened.scalar(select(func.count(MediaItem.id)).where(*backfill.left_to_do(person))) or 0
     held = tuple(sorted(held_by_reason(opened, person).items()))
     exceptions = tuple((str(reason), count, backfill.REASONS.get(str(reason), UNKNOWN_REASON)) for reason, count in rows)
-    return Progress(is_on(person), imports_state(person), managed_switch.has_key(person), mapped, duplicates, person.managed_backfill_skip_gps is True, exceptions,
+    return Progress(is_on(person), imports_state(person), managed_switch.has_key(person), mapped, duplicates, exceptions,
                     last_run(opened, person), left, held)
 
 
@@ -81,8 +78,7 @@ def status_lines(opened: Session, person: Person, now: float) -> list[str]:
              f"Immich user and key: {'saved' if found.key_saved else 'missing'}",
              INDEPENDENT.format(state=found.imports_state),
              f"Mapped to Immich: {found.mapped}",
-             f"  of them already in Immich with the same bytes (not uploaded again): {found.duplicates}",
-             f"Skip photos with missing GPS: {'yes' if found.skip_gps else 'no'}"]
+             f"  of them already in Immich with the same bytes (not uploaded again): {found.duplicates}"]
     if found.exceptions:
         lines.append("Exceptions:")
         lines.extend(f"  {reason}: {count} ({text})" for reason, count, text in found.exceptions)
@@ -94,37 +90,21 @@ def status_lines(opened: Session, person: Person, now: float) -> list[str]:
     return lines
 
 
-def set_option(opened: Session, person: Person, skip_gps: bool | None, now: float) -> bool:
-    if skip_gps is None or (person.managed_backfill_skip_gps is True) == skip_gps:
-        opened.commit()
-        return False
-    person.managed_backfill_skip_gps = skip_gps or None
-    events.record(opened, now, EVENT, person.slug, f"skip_missing_gps {'on' if skip_gps else 'off'}")
-    opened.commit()
-    return True
-
-
-def option_note(person: Person, changed: bool) -> tuple[str, ...]:
-    if not changed:
-        return ()
-    return (SKIP_ON if person.managed_backfill_skip_gps is True else SKIP_OFF,)
-
-
 def locked(opened: Session, person: Person) -> tuple[bool, tuple[str | None, str | None]]:
     db.write_lock(opened)
     opened.refresh(person)
     return is_on(person), (person.immich_user_id, person.immich_api_key_sealed)
 
 
-def turn_on(opened: Session, settings: config.Settings, person: Person, now: float, client: immich.Client | None = None, skip_gps: bool | None = None) -> Result:
+def turn_on(opened: Session, settings: config.Settings, person: Person, now: float, client: immich.Client | None = None) -> Result:
     validated: tuple[str | None, str | None] | None = None
     probe = person
     for _ in range(managed_switch_command.CHECK_TRIES):
         already, credentials = locked(opened, person)
         if already:
-            changed = set_option(opened, person, skip_gps, now)
+            opened.commit()
             opened.refresh(person)
-            return Result(True, (*(() if changed else (ALREADY.format(state="on"),)), *status_lines(opened, person, now), *option_note(person, changed)))
+            return Result(True, (ALREADY.format(state="on"), *status_lines(opened, person, now)))
         if validated == credentials:
             break
         opened.rollback()
@@ -140,10 +120,9 @@ def turn_on(opened: Session, settings: config.Settings, person: Person, now: flo
         return Result(False, (f"{person.slug}: {managed_switch_command.CHANGED}",))
     person.managed_backfill = backfill.ON
     events.record(opened, now, EVENT, person.slug, "on")
-    changed = set_option(opened, person, skip_gps, now)
     opened.commit()
     opened.refresh(person)
-    return Result(True, (*status_lines(opened, person, now), *option_note(person, changed), ON_NOTE, *managed_switch_command.administrator_note(settings, probe, client)))
+    return Result(True, (*status_lines(opened, person, now), ON_NOTE, *managed_switch_command.administrator_note(settings, probe, client)))
 
 
 def turn_off(opened: Session, person: Person, now: float) -> Result:
