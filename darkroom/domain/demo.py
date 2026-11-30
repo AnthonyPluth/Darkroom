@@ -9,15 +9,15 @@ from fractions import Fraction
 from io import BytesIO
 from pathlib import Path
 
-from PIL import ExifTags, Image
+from PIL import ExifTags, Image, ImageDraw
 from pillow_heif import register_heif_opener
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from darkroom import oidc
 from darkroom.config import Settings, viewer_link
-from darkroom.domain import alerts, browser_jobs, events, index, media, pixel_check, renewal, share_check, transport, transport_status
-from darkroom.providers import syncthing
+from darkroom.domain import alerts, browser_jobs, events, index, media, pixel_check, renewal, share_check, thumbs, transport, transport_status
+from darkroom.providers import immich, syncthing
 from darkroom.storage import db
 from darkroom.storage.models import (Alert, BrowserJob, DedupeDecision, Export, ExportPart, GoogleAccount, ImportRun, ManagedAssetVersion, ManagedBackfillItem, ManagedImportIntent, ManagedImportReceipt, MediaItem,
                                      Person, Pixel, PixelPerson, PixelTransport, ReviewItem, TakeoutEntry)
@@ -599,3 +599,46 @@ def seed(opened: Session, photos: Photos, settings: Settings, today: date) -> Su
 
 def sign_in(opened: Session, settings: Settings, now: float) -> str:
     return oidc.demo_session(opened, settings, MEMBER, now)
+
+
+TRANSFER_CAMERAS: tuple[tuple[str | None, str | None, int, date], ...] = (
+    ("Example", "DemoPhone 1", 24, date(2016, 3, 5)),
+    ("Example", "DemoPhone 2", 12, date(2017, 6, 11)),
+    ("Example", "Compact C3", 9, date(2015, 10, 2)),
+    (None, None, 6, date(2016, 11, 20)),
+)
+FIRST_TRANSFER_NUMBER = 4101
+TRANSFER_SIZE = (320, 240)
+
+
+def transfer_shots() -> tuple[immich.Nearby, ...]:
+    found = []
+    number = FIRST_TRANSFER_NUMBER
+    for make, model, count, start in TRANSFER_CAMERAS:
+        for position in range(count):
+            moment = datetime.combine(start + timedelta(days=9 * position), time(10, 30), tzinfo=UTC)
+            asset = immich.Asset(f"00000000-0000-4000-9000-{number:012d}", IMMICH_USERS["avery"], None, f"{number:040x}", f"IMG_{number}.JPG", "IMAGE", "timeline",
+                                 None, False, False)
+            found.append(immich.Nearby(asset, moment, make, model, TRANSFER_SIZE[0], TRANSFER_SIZE[1], None))
+            number += 1
+    return tuple(found)
+
+
+def transfer_picture(number: int) -> bytes:
+    colour = ((number * 47) % 160 + 60, (number * 83) % 140 + 70, (number * 29) % 150 + 80)
+    image = Image.new("RGB", TRANSFER_SIZE, colour)
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((0, TRANSFER_SIZE[1] * 2 // 3, TRANSFER_SIZE[0], TRANSFER_SIZE[1]), fill=tuple(part // 2 for part in colour))
+    draw.ellipse((200 + number % 40, 30, 260 + number % 40, 90), fill=(235, 225, 190))
+    return thumbs.jpeg(image)
+
+
+class TransferSource:
+    def shots(self) -> immich.LibraryShots:
+        return immich.LibraryShots(transfer_shots(), True)
+
+    def thumbnail(self, asset_id: str) -> bytes:
+        for shot in transfer_shots():
+            if shot.asset.id == asset_id:
+                return transfer_picture(int(asset_id[-12:]))
+        raise LookupError("no such photo")

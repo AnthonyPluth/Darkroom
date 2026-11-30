@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from darkroom.server import auth, viewer, wizard
-from darkroom.server.api import accounts, browser, browser_internal, demo, exports, holds, immich_controls, imports, people, pixels, review, status
+from darkroom.server.api import accounts, browser, browser_internal, demo, exports, holds, immich_controls, imports, people, pixels, review, status, transfer
 from darkroom.server.api import wizard as setup
 from darkroom.server.common import Request, Response
 
@@ -75,6 +75,9 @@ ROUTES: tuple[Route, ...] = (
     Route("GET", "/api/holds", holds.list_holds, "session"),
     Route("POST", "/api/holds/{id}/resolve", holds.resolve_hold, "session"),
     Route("POST", "/api/holds/{id}/undo", holds.undo_hold, "session"),
+    Route("GET", "/api/transfer/cameras", transfer.list_cameras, "session"),
+    Route("GET", "/api/transfer/cameras/{camera}/photos", transfer.camera_photos, "session"),
+    Route("GET", "/api/transfer/photos/{asset}/thumb", transfer.photo_thumb, "session"),
     Route("GET", "/api/decisions", review.list_decisions, "session"),
     Route("POST", "/api/decisions/{id}/reverse", review.reverse, "session"),
     Route("GET", "/api/media", review.list_media, "session"),

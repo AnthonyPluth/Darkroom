@@ -23,6 +23,7 @@ REVIEW_AND_IMPORT_ROUTES = {
     "GET /api/review/{id}/thumb/{side}", "POST /api/review/{id}/resolve", "POST /api/review/{id}/undo", "GET /api/decisions",
     "POST /api/decisions/{id}/reverse", "GET /api/media", "POST /api/media/{id}/reassign",
 }
+TRANSFER_ROUTES = {"GET /api/transfer/cameras", "GET /api/transfer/cameras/{camera}/photos", "GET /api/transfer/photos/{asset}/thumb"}
 VIEWER_ROUTES = {"GET /viewer/{path*}"}
 UPGRADE = {"Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Key": "ZXZlcnktcm91dGUta2V5MQ==", "Sec-WebSocket-Version": "13"}
 SETUP_ROUTES = {
@@ -71,6 +72,13 @@ class EveryRouteTests(unittest.TestCase):
         for key in REVIEW_AND_IMPORT_ROUTES:
             with self.subTest(route=key):
                 self.assertEqual(found.get(key), "session")
+
+    def test_the_transfer_routes_are_session_routes_that_only_read(self):
+        found = {f"{route.method} {route.path}": route.auth for route in routes.ROUTES}
+        for key in TRANSFER_ROUTES:
+            with self.subTest(route=key):
+                self.assertEqual(found.get(key), "session")
+        self.assertEqual({key for key in found if "/api/transfer/" in key}, TRANSFER_ROUTES)
 
     def test_the_remote_browser_view_is_a_session_route(self):
         found = {f"{route.method} {route.path}": route.auth for route in routes.ROUTES}

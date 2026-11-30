@@ -688,6 +688,50 @@ class HoldReply(TypedDict):
     resolution: HoldResolution
 
 
+class TransferRecipient(TypedDict):
+    id: int
+    name: str
+
+
+class TransferCamera(TypedDict):
+    id: str
+    label: str
+    count: int
+    samples: list[str]
+    first: str
+    last: str
+
+
+class TransferCameras(TypedDict):
+    ready: bool
+    code: Literal["no_person", "no_key", "no_immich"] | None
+    reason: str | None
+    cameras: list[TransferCamera]
+    recipients: list[TransferRecipient]
+    complete: bool
+
+
+class TransferCameraSummary(TypedDict):
+    id: str
+    label: str
+    count: int
+    first: str
+    last: str
+
+
+class TransferPhoto(TypedDict):
+    id: str
+    name: str
+    taken: str
+
+
+class TransferPhotos(TypedDict):
+    camera: TransferCameraSummary
+    photos: list[TransferPhoto]
+    total: int
+    recipients: list[TransferRecipient]
+
+
 class ResolveBody(TypedDict):
     action: Literal["keep_both"]
 

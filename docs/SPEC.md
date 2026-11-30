@@ -290,6 +290,7 @@ Day to day you only hear from the service when it needs a sign-in or has finishe
 - **Exports:** schedule end date, last and next export, download progress per part.
 - **Imports:** counts added, skipped as duplicates, sent to review, and missing GPS; the summary line also names the items already imported by an earlier export.
 - **Review queue:** side-by-side thumbnails for likely re-encodes. Keep both, skip, or undo any past decision.
+- **Move photos (#669, slice 1, read only):** at `/transfer`, outside the main navigation until the owner decides where it is reached from. The signed-in person sees the cameras (EXIF make and model, with an "Unknown camera" group) found in their own Immich library with a count and sample thumbnails, then a grid of one camera's photos (all ticked, a date range, a receiving person who has an Immich key) and a summary of what a transfer will do. The confirm button is disabled ("Transfers arrive in the next change"); nothing is written to Immich or the database. Thumbnails come through a session-authenticated proxy that serves only the signed-in person's own photos, so no Immich key reaches the browser. The transfer itself is a later slice.
 - **Remote browser:** the noVNC view, embedded, for sign-ins.
 
 The web UI is dark mode only: one theme, with no light theme and no theme switch.

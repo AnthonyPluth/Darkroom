@@ -59,6 +59,8 @@ NEAR_PAGE = 100
 NEAR_PAGES = 10
 NEAR_PADDING = 1.0
 NEAR_MAX_SECONDS = 60.0
+LIBRARY_PAGE = 250
+LIBRARY_PAGES = 400
 
 
 def require_allowed_request(method: str, path: str, *, importing: bool = False, enriching: bool = False) -> None:
@@ -379,6 +381,12 @@ class NearShots:
     crowded: bool
 
 
+@dataclass(frozen=True)
+class LibraryShots:
+    found: tuple[Nearby, ...]
+    complete: bool
+
+
 def search_stamp(instant: float) -> str:
     return datetime.fromtimestamp(instant, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
@@ -666,6 +674,27 @@ class Client:
             cursor = following
         return NearShots((), True)
 
+    def search_library(self, key: str) -> LibraryShots:
+        found: dict[str, Nearby] = {}
+        cursor: str | None = None
+        for _ in range(LIBRARY_PAGES):
+            body: dict[str, object] = {"filter": {}, "withExif": True, "size": LIBRARY_PAGE, "orderBy": {"field": "fileCreatedAt", "direction": "asc"}}
+            if cursor is not None:
+                body["cursor"] = cursor
+            answer = self.call("POST", "/api/search/metadata", key=key, body=body)
+            page = answer.get("assets") if isinstance(answer, dict) else None
+            items = page.get("items") if isinstance(page, dict) else None
+            following = page.get("nextCursor") if isinstance(page, dict) else None
+            if (not isinstance(page, dict) or not isinstance(items, list) or len(items) > LIBRARY_PAGE
+                    or (following is not None and (not isinstance(following, str) or not following or following == cursor))):
+                raise ImmichFailed("Immich's library listing was not understood")
+            for nearby in map(nearby_of, items):
+                found.setdefault(nearby.asset.id, nearby)
+            if following is None:
+                return LibraryShots(tuple(found.values()), True)
+            cursor = following
+        return LibraryShots(tuple(found.values()), False)
+
     def original_chunks(self, key: str, asset: Asset) -> Iterator[bytes]:
         digest = hashlib.sha1(usedforsecurity=False)  # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
         total = 0
@@ -893,6 +922,13 @@ class ManagedReader:
         self.check_access()
         shots = self.client.search_taken(self.key, after, before)
         return NearShots(tuple(nearby for nearby in shots.found if nearby.asset.owner_id == self.owner_id), shots.crowded)
+
+    @guarded
+    def library_shots(self) -> LibraryShots:
+        self.check_access()
+        shots = self.client.search_library(self.key)
+        return LibraryShots(tuple(nearby for nearby in shots.found if nearby.asset.owner_id == self.owner_id and nearby.asset.library_id is None
+                                  and not nearby.asset.trashed and not nearby.asset.offline and nearby.asset.kind == "IMAGE"), shots.complete)
 
     @guarded
     def verify_original(self, asset_id: str, sha1: str, size: int) -> None:

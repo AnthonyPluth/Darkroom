@@ -709,6 +709,40 @@
       ]
     },
     {
+      "route": "GET /api/transfer/cameras",
+      "auth": "session",
+      "handler": "darkroom.server.api.transfer.list_cameras",
+      "frontend": [
+        "frontend/src/pages/Transfer.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_transfer_cameras.py"
+      ]
+    },
+    {
+      "route": "GET /api/transfer/cameras/{camera}/photos",
+      "auth": "session",
+      "handler": "darkroom.server.api.transfer.camera_photos",
+      "frontend": [
+        "frontend/src/pages/Transfer.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_transfer_cameras.py"
+      ]
+    },
+    {
+      "route": "GET /api/transfer/photos/{asset}/thumb",
+      "auth": "session",
+      "handler": "darkroom.server.api.transfer.photo_thumb",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_transfer_cameras.py"
+      ]
+    },
+    {
       "route": "GET /api/decisions",
       "auth": "session",
       "handler": "darkroom.server.api.review.list_decisions",

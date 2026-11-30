@@ -423,3 +423,16 @@ Everything else about what is deleted and how (paths, the one remover, XMP and o
 | Writes | An upload (and the enrichment update) still calls `self.check_access()` first in its own method, so it never goes out before a pass of that very reader instance; another reader's pass does not count | #536 |
 | What this accepts | A key changed in Immich during a run (a grant added, the key revoked) is noticed at the next failure or the next run, not at the next call. A revoked key fails its next call (401), which ends the pass | #536 |
 | Held by | `tests/test_immich_access_once.py` (one `/users/me` and one `/api-keys/me` for many calls; an over-broad key refused first with nothing else sent; every failure kind against every key state; keys, people, accesses and addresses never sharing a pass; uploads never without a pass; the Pixel tick), `tests/test_backfill.py`'s `test_a_backfill_run_checks_the_key_once_instead_of_before_every_call`, and `tests/test_immich_managed.py` (the refusal texts, each now on a reader of its own) | #536 |
+
+## Moving photos between people's Immich libraries, camera first (#669, 2026-11-30)
+
+**Owner decisions, asked in session (AskUserQuestion) and relayed by the coordinating session; they are recorded on [#669](https://github.com/AnthonyPluth/Darkroom/issues/669#issuecomment-7289206336) in a comment the coordinating session's agent posted, not in the owner's own text.** The owner's old single Pixel was backed up under the owner's Immich account and several people now have their own accounts.
+
+| Item | Decision | Source |
+| --- | --- | --- |
+| How a photo moves | "Upload to them, trash mine": upload to the receiving person's Immich library, verify, then move the source to Immich's trash (slice 2; the narrow exception to "Darkroom never deletes an Immich asset" is recorded with it) | #669 |
+| How photos are picked | "Camera first, then review grid": by camera make and model from Immich's EXIF, then a grid with every photo ticked to untick exceptions | #669 |
+| Go-ahead | "Approve, start building": in slices, the first being read only | #669 |
+| Slice 1 | Read only: camera list, review grid, thumbnail proxy, disabled confirm. The Immich allowlist gains no route: the list uses the existing metadata search and a thumbnail is made from the existing original download, for an id the signed-in person's own key can read as its own, unlibraried, untrashed image. Photos only; videos are not listed. A library of more than 100,000 photos is counted from its first 100,000 and says so | #669 |
+| Screens | Not yet signed off: the pull request stays a draft with `keep-draft` until the owner signs off the screens (promise 6) | #669 |
+| Held by | `tests/test_transfer_cameras.py`, `tests/test_every_route.py` and `frontend/src/pages/Transfer.svelte.test.ts` | #669 |
