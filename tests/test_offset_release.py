@@ -1,9 +1,12 @@
+import json
 import unittest
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from unittest import mock
 
 from sqlalchemy import select, update
+from sqlalchemy.orm import Session
 
 from darkroom.domain import same_shot_resolution as resolution
 from darkroom.domain import backfill, hold_resolutions, holds, managed_metadata, managed_upload, review
@@ -656,3 +659,133 @@ class EditedCopyTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(review.WrongState, "offset"):
                         review.resolve(world.opened, world.photos, held.id, "keep_both", NOW + 5, review.FileEffects(), read)
+
+
+UNDATED = "IMG_4102.JPG"
+GOOGLE_UNDATED = datetime(2016, 4, 24, 17, 1, 8, tzinfo=UTC).timestamp()
+
+
+def undated_photo(tags):
+    def build(builder):
+        path = builder.root / "scratch-undated.jpg"
+        fixtures.make_jpeg(path, size=(32, 24), colour=(builder.random.randrange(256), 9, 9))
+        if tags:
+            fixtures.set_tags(path, tags)
+        data = path.read_bytes()
+        path.unlink()
+        builder.photo(UNDATED, data=data, gps=None, taken=int(GOOGLE_UNDATED))
+    return build
+
+
+class NoClockTests(unittest.TestCase):
+    CASES = (("no date at all", {}), ("only a ModifyDate", {"ModifyDate": "2016:04:24 12:01:08"}))
+
+    def held(self, tags):
+        world = ManagedWorld(self)
+        world.run_managed(undated_photo(tags), parts=1)
+        receipt = world.opened.scalars(select(ManagedImportReceipt)).one()
+        self.assertEqual((receipt.state, receipt.metadata_hold), ("prepared", "unknown_offset"))
+        self.assertEqual(world.fake.state.assets, [])
+        return world, receipt.id
+
+    def facts(self, world, receipt_id):
+        world.opened.expire_all()
+        return json.loads(world.opened.get(ManagedImportReceipt, receipt_id).hold_facts)
+
+    def test_a_file_with_no_clock_stays_held_and_its_facts_say_it_has_no_clock(self):
+        for name, tags in self.CASES:
+            with self.subTest(name):
+                world, receipt_id = self.held(tags)
+                facts = self.facts(world, receipt_id)
+                self.assertEqual((facts["wall_clock"], facts["file_utc"], facts["google_utc"], facts["place_known"]), (None, None, GOOGLE_UNDATED, False))
+                self.assertEqual(offset_release.held_due(world.opened), [])
+
+    def test_a_file_with_no_clock_is_not_read_again_by_the_release_tick(self):
+        for name, tags in self.CASES:
+            with self.subTest(name):
+                world, receipt_id = self.held(tags)
+                reads = mock.Mock(side_effect=world.tools.read)
+                tools = replace(world.tools, read=reads)
+                finish_export.finish_ready(world.opened, world.settings, NOW + 100, tools)
+                finish_export.finish_ready(world.opened, world.settings, NOW + 200, tools)
+                self.assertEqual(reads.call_count, 0)
+                self.assertEqual(self.facts(world, receipt_id)["wall_clock"], None)
+                self.assertEqual(world.fake.state.assets, [])
+
+    def test_a_hold_saved_with_googles_instant_as_its_clock_is_refreshed_once_and_stays_held(self):
+        for name, tags in self.CASES:
+            with self.subTest(name):
+                world, receipt_id = self.held(tags)
+                old = {**self.facts(world, receipt_id), "wall_clock": "2016-04-24T17:01:08"}
+                world.opened.execute(update(ManagedImportReceipt).where(ManagedImportReceipt.id == receipt_id).values(hold_facts=json.dumps(old, sort_keys=True)))
+                world.opened.commit()
+                self.assertEqual(offset_release.held_due(world.opened), [receipt_id])
+                reads = mock.Mock(side_effect=world.tools.read)
+                tools = replace(world.tools, read=reads)
+                finish_export.finish_ready(world.opened, world.settings, NOW + 100, tools)
+                self.assertGreater(reads.call_count, 0)
+                self.assertEqual(self.facts(world, receipt_id)["wall_clock"], None)
+                self.assertEqual(offset_release.held_due(world.opened), [])
+                spent = reads.call_count
+                finish_export.finish_ready(world.opened, world.settings, NOW + 200, tools)
+                self.assertEqual(reads.call_count, spent)
+                receipt = world.opened.get(ManagedImportReceipt, receipt_id)
+                self.assertEqual((receipt.state, receipt.metadata_hold), ("prepared", "unknown_offset"))
+                self.assertEqual(world.fake.state.assets, [])
+
+    def stale(self, tags):
+        world, receipt_id = self.held(tags)
+        old = json.dumps({**self.facts(world, receipt_id), "wall_clock": "2016-04-24T17:01:08"}, sort_keys=True)
+        world.opened.execute(update(ManagedImportReceipt).where(ManagedImportReceipt.id == receipt_id).values(hold_facts=old))
+        world.opened.commit()
+        return world, receipt_id, old
+
+    def apply_with(self, world, during):
+        original = managed_metadata.intend
+
+        def intend_then_change(*args, **kwargs):
+            found = original(*args, **kwargs)
+            during()
+            world.opened.commit()
+            return found
+
+        with mock.patch.object(managed_metadata, "intend", intend_then_change):
+            offset_release.apply(world.opened, world.settings, world.photos, NOW + 100, world.tools,
+                                 lambda stack, receipt, export, person: finish_export.source_for_resolution(world.opened, world.settings, world.photos, stack, receipt, export, person))
+        world.opened.expire_all()
+
+    def elsewhere(self, world, receipt_id, values):
+        with Session(world.opened.get_bind()) as other:
+            other.execute(update(ManagedImportReceipt).where(ManagedImportReceipt.id == receipt_id).values(**values))
+            other.commit()
+
+    def test_a_refresh_writes_nothing_when_the_owner_chose_an_offset_while_the_file_was_read_and_the_choice_stays_pending(self):
+        for name, tags in self.CASES:
+            with self.subTest(name):
+                world, receipt_id, old = self.stale(tags)
+                self.apply_with(world, lambda world=world, receipt_id=receipt_id: hold_resolutions.resolve(world.opened, receipt_id, "offset", -300, None, None, NOW + 60))
+                receipt = world.opened.get(ManagedImportReceipt, receipt_id)
+                self.assertEqual((receipt.hold_facts, receipt.state, receipt.metadata_hold), (old, "prepared", "unknown_offset"))
+                resolution = world.opened.scalars(select(ManagedHoldResolution).where(ManagedHoldResolution.receipt_id == receipt_id)).one()
+                self.assertEqual(resolution.state, "recorded")
+                self.assertEqual(offset_release.held_due(world.opened), [])
+                finish_export.finish_ready(world.opened, world.settings, NOW + 200, world.tools)
+                world.opened.expire_all()
+                resolution = world.opened.scalars(select(ManagedHoldResolution).where(ManagedHoldResolution.receipt_id == receipt_id)).one()
+                self.assertNotEqual(resolution.state, "superseded")
+
+    def test_a_refresh_writes_nothing_when_the_receipt_changed_while_the_file_was_read(self):
+        changes = (("updated_at", {"updated_at": NOW + 50}), ("a send attempt", {"send_attempts": 1}), ("a lease", {"send_lease_until": NOW + 1000}))
+        for name, tags in self.CASES:
+            for change, values in changes:
+                with self.subTest(name, change=change):
+                    world, receipt_id, old = self.stale(tags)
+                    self.apply_with(world, lambda world=world, receipt_id=receipt_id, values=values: self.elsewhere(world, receipt_id, values))
+                    receipt = world.opened.get(ManagedImportReceipt, receipt_id)
+                    self.assertEqual((receipt.hold_facts, receipt.metadata_hold), (old, "unknown_offset"))
+
+    def test_a_clock_that_equals_googles_instant_is_still_released(self):
+        world = ManagedWorld(self)
+        world.run_managed(lambda builder: clock_photo(builder, google=GOOGLE_UNDATED - 5 * 3600), parts=1)
+        receipt = world.opened.scalars(select(ManagedImportReceipt)).one()
+        self.assertEqual((receipt.state, receipt.metadata_hold), ("committed", None))

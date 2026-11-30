@@ -1,6 +1,7 @@
 import json
 from unittest import mock
 
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from darkroom.domain import holds, managed_ingest, same_shot
@@ -78,6 +79,20 @@ class HoldsApiTests(HoldsWorld):
         found = routes.find("GET", "/api/holds")
         self.assertIsNotNone(found)
         self.assertEqual(found.auth, "session")
+
+    def test_a_hold_with_no_clock_in_the_file_has_a_reason_that_says_so(self):
+        none = {"wall_clock": None, "file_utc": None, "google_utc": 1614834367.0, "place_known": False}
+        for name, facts, hold, expected in (("no clock", none, "unknown_offset", True), ("a clock", CLOCK, "unknown_offset", False),
+                                           ("a file instant", none | {"file_utc": 1.0}, "unknown_offset", False), ("no Google instant", none | {"google_utc": None}, "unknown_offset", False),
+                                           ("a place", none | {"place_known": True}, "unknown_offset", False), ("a boolean for Google's instant", none | {"google_utc": True}, "unknown_offset", False),
+                                           ("another hold", none, "no_instant", False), ("no facts", None, "unknown_offset", False)):
+            with self.subTest(name):
+                self.assertEqual(holds.no_clock(hold, facts), expected)
+        with Session(self.engine) as opened:
+            opened.execute(update(ManagedImportReceipt).where(ManagedImportReceipt.id == 1).values(hold_facts=json.dumps(none)))
+            opened.commit()
+        by_id = {row["id"]: row for row in self.listed()["holds"]}
+        self.assertEqual((by_id[1]["reason"], by_id[2]["reason"]), (holds.NO_CLOCK_CAUSE, holds.CAUSES["not_enriched"]))
 
     def test_every_terminal_hold_of_every_source_is_listed_newest_first_and_nothing_else(self):
         body = self.listed()
