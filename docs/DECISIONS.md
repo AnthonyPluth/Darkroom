@@ -438,14 +438,14 @@ Everything else about what is deleted and how (paths, the one remover, XMP and o
 | Screens | The owner approved the camera list, the review grid and the confirm summary as shown, asked in session after seeing the screenshots and relayed by the coordinating session ([#669](https://github.com/AnthonyPluth/Darkroom/issues/669#issuecomment-7290074855)); the record is [docs/design/web/09-transfer.md](design/web/09-transfer.md). A navigation link to the page is a follow-up for a separate change | #669 |
 | Held by | `tests/test_transfer_cameras.py`, `tests/test_every_route.py` and `frontend/src/pages/Transfer.svelte.test.ts` | #669 |
 
-## Every scheduled job runs on its own thread (#671, 2026-11-30)
+## Every scheduled job runs on its own thread (#672, 2026-11-30)
 
 **An owner request relayed by the coordinating session through the conversation, not the owner's own text:** the Immich backfill did not start soon after a container restart.
 
 | Item | Decision | Source |
 | --- | --- | --- |
-| Cause | `Scheduler.run_due` ran every job that was not `own_thread` inline, in registration order, on one thread, so a slow job (session re-checks, export checks, the Syncthing gate and reconcile) delayed the loop reaching `immich.reconcile` | #671, owner request relayed |
-| Change | Every due job starts on its own daemon thread named `job-<name>`. A job whose last run is still alive is skipped and keeps its `next_due`, so the next poll retries it (as `own_thread` jobs already did). Errors, SQLite busy postponements, daily jobs, `run_one` and `stop()` are unchanged, as is the order of work inside each job (the reconcile still runs before the backfill) | #671, owner request relayed |
-| Logging | One `job finished` line with the job name and rounded seconds for each job's first run after startup and for any run of 5 seconds or more; no paths or secrets | #671, owner request relayed |
-| Risk | Jobs overlap, so SQLite reports "busy" more often; the existing postponement handles it and the job runs at its next tick | #671, owner request relayed |
-| Held by | `tests/test_jobs.py` | #671, owner request relayed |
+| Cause | `Scheduler.run_due` ran every job that was not `own_thread` inline, in registration order, on one thread, so a slow job (session re-checks, export checks, the Syncthing gate and reconcile) delayed the loop reaching `immich.reconcile` | #672, owner request relayed |
+| Change | Every due job starts on its own daemon thread named `job-<name>`. A job whose last run is still alive is skipped and keeps its `next_due`, so the next poll retries it (as `own_thread` jobs already did). Errors, SQLite busy postponements, daily jobs, `run_one` and `stop()` are unchanged, as is the order of work inside each job (the reconcile still runs before the backfill) | #672, owner request relayed |
+| Logging | One `job finished` line with the job name and rounded seconds for each job's first run after startup and for any run of 5 seconds or more; no paths or secrets | #672, owner request relayed |
+| Risk | Jobs overlap, so SQLite reports "busy" more often; the existing postponement handles it and the job runs at its next tick | #672, owner request relayed |
+| Held by | `tests/test_jobs.py` | #672, owner request relayed |
