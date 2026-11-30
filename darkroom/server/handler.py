@@ -167,7 +167,13 @@ class Handler(BaseHTTPRequestHandler):
         super().send_header(keyword, value)
 
     def log_message(self, format: str, *args: object) -> None:
-        monitoring.log("request", method=self.command, status=str(args[1]) if len(args) > 1 else "")
+        status = str(args[1]) if len(args) > 1 else ""
+        try:
+            if int(status) < 400:
+                return
+        except ValueError:
+            pass
+        monitoring.log("request", method=self.command, status=status)
 
 
 class Server(ThreadingHTTPServer):
