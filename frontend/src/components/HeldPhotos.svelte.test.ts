@@ -157,3 +157,48 @@ it("shows the outcome of a failed recheck and offers the current actions", async
   expect(screen.getByText("In Immich’s trash")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Check again" })).toBeEnabled();
 });
+
+const scan: HoldView = {
+  ...base, id: 8, name: "IMG_4101.JPG", actions: ["offset", "use_google", "skip"],
+  facts: { wall_clock: "2016-07-09T03:04:05", google_utc: 1241593689, place_known: false },
+};
+
+it("offers Use Google’s time beside the other two actions only where the server lists it", async () => {
+  show({ "GET /api/holds": { holds: [base, scan], total: 2 } });
+  const plain = await screen.findByRole("article", { name: base.name! });
+  const card = screen.getByRole("article", { name: scan.name! });
+  expect(within(plain).queryByRole("button", { name: "Use Google’s time" })).not.toBeInTheDocument();
+  expect(within(card).getAllByRole("button").map((button) => button.textContent)).toEqual(["Supply the offset", "Use Google’s time", "Skip"]);
+  expect(within(card).getByText("6 May 2009, 07:08:09 UTC")).toBeInTheDocument();
+  expect(within(card).getByRole("button", { name: "Use Google’s time" })).not.toHaveClass("btn-primary");
+});
+
+it("sends Use Google’s time with no offset or time of the owner’s, then can undo it", async () => {
+  let current: HoldView = scan;
+  const saved = resolution({ id: 11, receipt_id: scan.id, action: "use_google", offset_minutes: null });
+  const server = show({
+    "GET /api/holds": () => ({ holds: [current], total: 1 }),
+    "POST /api/holds/8/resolve": () => {
+      current = { ...scan, resolution: saved };
+      return { resolution: saved };
+    },
+    "POST /api/holds/8/undo": () => {
+      current = scan;
+      return { resolution: { ...saved, state: "undone", can_undo: false } };
+    },
+  });
+  await userEvent.click(await screen.findByRole("button", { name: "Use Google’s time" }));
+  expect(await screen.findByText("Saved; it goes to Immich on the next import tick.")).toBeInTheDocument();
+  expect(server.sent("POST /api/holds/8/resolve")[0].body).toEqual({ action: "use_google" });
+  expect(screen.queryByRole("button", { name: "Use Google’s time" })).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Undo" }));
+  expect(await screen.findByRole("button", { name: "Use Google’s time" })).toBeEnabled();
+  expect(server.sent("POST /api/holds/8/undo")).toHaveLength(1);
+});
+
+it("shows the server’s refusal of Use Google’s time and keeps the card", async () => {
+  show({ "GET /api/holds": { holds: [scan], total: 1 }, "POST /api/holds/8/resolve": reply(422, { error: "this hold can’t be resolved that way" }) });
+  await userEvent.click(await screen.findByRole("button", { name: "Use Google’s time" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("this hold can’t be resolved that way");
+  expect(screen.getByRole("button", { name: "Use Google’s time" })).toBeEnabled();
+});

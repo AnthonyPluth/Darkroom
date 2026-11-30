@@ -87,3 +87,17 @@ class EveryWayToUnknownOffsetTests(unittest.TestCase):
             with self.subTest(name):
                 intended = intend(tags, found, "IMAGE", owner=OwnerValues(offset=-300))
                 self.assertEqual((intended.hold, intended.taken_from, intended.offset), expected)
+
+    def test_using_googles_time_decides_the_instant_as_utc_for_every_held_row_with_a_google_instant_and_never_from_the_clock(self):
+        for name, tags, found, kind, corrects, hold, *_ in ROWS:
+            if hold != HELD or found.taken_utc is None:
+                continue
+            with self.subTest(name):
+                intended = intend(tags, found, kind, corrects=corrects, owner=OwnerValues(offset=0, instant=found.taken_utc))
+                self.assertEqual((intended.hold, intended.taken_from, intended.offset, intended.taken_utc), (None, "owner", 0, found.taken_utc))
+                self.assertTrue(dict(intended.sidecar)[xmp.CREATED].endswith("+00:00"))
+                self.assertEqual(managed_metadata.taken_text(intended), datetime.fromtimestamp(found.taken_utc, UTC).isoformat())
+
+    def test_using_googles_time_is_held_again_when_the_place_is_in_another_zone_at_that_instant(self):
+        intended = intend({"ExifIFD:DateTimeOriginal": CLOCK}, google(ROME_GOOGLE, ROME), "IMAGE", owner=OwnerValues(offset=0, instant=utc(ROME_GOOGLE)))
+        self.assertEqual((intended.hold, intended.taken_utc), (HELD, None))

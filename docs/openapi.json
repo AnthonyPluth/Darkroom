@@ -1482,6 +1482,7 @@
           "action": {
             "enum": [
               "offset",
+              "use_google",
               "capture_time",
               "drop_description",
               "accept",
@@ -1604,6 +1605,7 @@
           "action": {
             "enum": [
               "offset",
+              "use_google",
               "capture_time",
               "drop_description",
               "accept",

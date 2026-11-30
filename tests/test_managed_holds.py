@@ -100,6 +100,35 @@ class HoldsApiTests(HoldsWorld):
         self.assertEqual(holds.allowed("not_enriched", {"differs": "offset"}), ["accept", "recheck"])
         self.assertEqual({hold: holds.allowed(hold, None) for hold in ("no_instant", "unwritable")}, {"no_instant": ["capture_time", "skip"], "unwritable": ["drop_description", "skip"]})
 
+    def test_googles_time_is_offered_only_when_a_google_instant_exists_and_the_clock_does_not_agree_with_it(self):
+        google = 1614834367.0
+        cases = (
+            ("clock equals Google's instant", {"wall_clock": "2021-03-04T05:06:07", "google_utc": google}, False),
+            ("clock a whole zone from Google", {"wall_clock": "2021-03-04T10:06:07", "google_utc": google}, False),
+            ("clock a quarter hour from Google", {"wall_clock": "2021-03-04T05:21:07", "google_utc": google}, False),
+            ("clock a few seconds off a zone", {"wall_clock": "2021-03-04T10:06:30", "google_utc": google}, True),
+            ("clock 7 years from Google", {"wall_clock": "2016-07-09T03:04:05", "google_utc": 1241593689.0}, True),
+            ("clock a day from Google", {"wall_clock": "2021-03-05T05:06:07", "google_utc": google}, True),
+            ("clock beyond any zone from Google", {"wall_clock": "2021-03-05T01:06:07", "google_utc": google}, True),
+            ("no Google instant", {"wall_clock": "2016-07-09T03:04:05", "google_utc": None}, False),
+            ("no Google key", {"wall_clock": "2016-07-09T03:04:05"}, False),
+            ("a Google instant that is not a number", {"wall_clock": "2016-07-09T03:04:05", "google_utc": "1241593689"}, False),
+            ("a Google instant that is a boolean", {"wall_clock": "2016-07-09T03:04:05", "google_utc": True}, False),
+            ("a Google instant out of range", {"wall_clock": "2016-07-09T03:04:05", "google_utc": 1e300}, False),
+            ("a wall clock that is not a time", {"wall_clock": "not a time", "google_utc": google}, False),
+            ("a file's UTC instant equal to Google's", {"wall_clock": None, "file_utc": google + 1, "google_utc": google}, False),
+            ("a file's UTC instant far from Google's", {"wall_clock": None, "file_utc": google + 3600, "google_utc": google}, True),
+            ("no clock and no file instant", {"wall_clock": None, "file_utc": None, "google_utc": google}, False),
+            ("the place is known", CLOCK | {"wall_clock": "2016-07-09T03:04:05", "place_known": True}, True),
+            ("the place is not known", CLOCK | {"wall_clock": "2016-07-09T03:04:05", "place_known": False}, True),
+        )
+        for name, facts, shown in cases:
+            with self.subTest(name):
+                self.assertEqual(holds.clock_disagrees_with_google(facts), shown)
+                self.assertEqual("use_google" in holds.allowed("unknown_offset", facts), shown)
+                self.assertNotIn("use_google", holds.allowed("no_instant", facts))
+        self.assertFalse(holds.clock_disagrees_with_google(None))
+
     def test_the_list_never_carries_a_coordinate_a_description_a_suggested_offset_or_a_key(self):
         with self.engine.begin() as connection:
             connection.exec_driver_sql("UPDATE managed_import_receipts SET hold_facts = '{\"wall_clock\": \"2021-03-04T05:06:07\", \"latitude\": 45.4340123, "

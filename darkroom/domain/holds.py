@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from typing import Final
 
 from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.orm import Session
 
 from darkroom.domain import managed_ingest, review
+from darkroom.domain.ingest import metadata as ingest_metadata
 from darkroom.storage.models import HOLD_ACTIONS, DedupeDecision, ManagedImportIntent, ManagedImportReceipt, MediaItem, ReviewItem, TakeoutEntry
 
 SOURCES: Final = ("import", "kept", "backfill")
@@ -63,9 +65,31 @@ def name_of(opened: Session, source: str, resource_key: str) -> str | None:
     return None if media_item is None else review.name_of(media_item.path)
 
 
+def number_of(value: object) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def clock_disagrees_with_google(facts: dict[str, object] | None) -> bool:
+    if facts is None:
+        return False
+    google = number_of(facts.get("google_utc"))
+    if google is None:
+        return False
+    wall = facts.get("wall_clock")
+    try:
+        moment = datetime.fromtimestamp(google, UTC)
+        if isinstance(wall, str):
+            return ingest_metadata.zone_offset(wall, moment) is None
+    except (OverflowError, OSError, ValueError):
+        return False
+    file_utc = number_of(facts.get("file_utc"))
+    return file_utc is not None and abs(file_utc - google) > ingest_metadata.AGREEMENT_SECONDS
+
+
 def allowed(hold: str, facts: dict[str, object] | None) -> list[str]:
     differs = None if facts is None else facts.get("differs")
-    return [action for action in ACTIONS[hold] if action != "record_offset" or (isinstance(differs, list) and "offset" in differs)]
+    return [action for action in ACTIONS[hold] if (action != "record_offset" or (isinstance(differs, list) and "offset" in differs))
+            and (action != "use_google" or clock_disagrees_with_google(facts))]
 
 
 def held(person_id: int | None, source: str | None) -> list[ColumnElement[bool]]:

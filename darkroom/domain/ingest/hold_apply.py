@@ -205,7 +205,11 @@ def apply_one(opened: Session, settings: config.Settings, photos: Photos, row: M
     with ExitStack() as stack:
         source = source_of(opened, photos, stack, receipt, intent, person, import_source)
         tags = tags_of(source, receipt, tools.read)
-        if not hold_resolutions.apply(opened, row, receipt, tags, xmp.GoogleMetadata.of(source.sidecar), now):
+        google = xmp.GoogleMetadata.of(source.sidecar)
+        if not hold_resolutions.apply(opened, row, receipt, tags, google, now):
+            if row.action == "use_google" and google.taken_utc is None:
+                alert_waiting(opened, settings, row, receipt, now, tools, "google",
+                              "Darkroom could not find Google's capture time to apply the hold resolution. It keeps the copy and tries again.")
             return
         reader = managed_ingest.reader_of(settings, person, intent, tools.immich)
         if not send(opened, reader, source, receipt, intent, now, lambda: resolved(opened, receipt, intent, person, now)):
