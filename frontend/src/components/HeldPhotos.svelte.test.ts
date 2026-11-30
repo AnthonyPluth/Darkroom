@@ -47,6 +47,18 @@ it("shows the source and known facts with the count from the server", async () =
   expect(onCount).toHaveBeenLastCalledWith(1);
 });
 
+it("says there is no clock in the file, with a reason that agrees, and shows Google's time only as Google's", async () => {
+  const reason = "The photo has no clock of its own. Google gives a time for it but not which time zone it was taken in, and there is no place to settle it.";
+  show({ "GET /api/holds": { holds: [{ ...base, reason, facts: { wall_clock: null, file_utc: null, google_utc: 1789214602, place_known: false } }], total: 1 } });
+  const card = await screen.findByRole("article", { name: base.name! });
+  expect(within(card).getByText(reason)).toBeInTheDocument();
+  expect(within(card).getByText("No clock in the file")).toBeInTheDocument();
+  expect(within(card).getByText("Photo clock")).toBeInTheDocument();
+  const times = within(card).getAllByText(/ UTC$/);
+  expect(times).toHaveLength(1);
+  expect(times[0].previousElementSibling).toHaveTextContent("Google capture time");
+});
+
 it("validates a blank offset, sends the explicit signed value and reloads it", async () => {
   let current = base;
   const server = show({

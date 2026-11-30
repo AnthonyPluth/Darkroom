@@ -766,6 +766,53 @@ export interface SyncthingCard {
   pixels: PixelSyncthing[];
 }
 
+export interface TransferCamera {
+  id: string;
+  label: string;
+  count: number;
+  samples: string[];
+  first: string;
+  last: string;
+  approximate: boolean;
+}
+
+export interface TransferCameraSummary {
+  id: string;
+  label: string;
+  count: number;
+  first: string;
+  last: string;
+  approximate: boolean;
+}
+
+export interface TransferCameras {
+  ready: boolean;
+  code: "no_person" | "no_key" | "no_immich" | null;
+  reason: string | null;
+  cameras: TransferCamera[];
+  recipients: TransferRecipient[];
+  complete: boolean;
+}
+
+export interface TransferPhoto {
+  id: string;
+  name: string;
+  taken: string;
+}
+
+export interface TransferPhotos {
+  camera: TransferCameraSummary;
+  photos: TransferPhoto[];
+  total: number;
+  complete: boolean;
+  recipients: TransferRecipient[];
+}
+
+export interface TransferRecipient {
+  id: number;
+  name: string;
+}
+
 export interface Version {
   version: string;
   commit: string | null;
@@ -842,6 +889,8 @@ export interface Endpoints {
   "GET /api/holds": { body: never; reply: Holds };
   "POST /api/holds/{id}/resolve": { body: HoldResolveBody; reply: HoldReply };
   "POST /api/holds/{id}/undo": { body: never; reply: HoldReply };
+  "GET /api/transfer/cameras": { body: never; reply: TransferCameras };
+  "GET /api/transfer/cameras/{camera}/photos": { body: never; reply: TransferPhotos };
   "GET /api/decisions": { body: never; reply: Decisions };
   "POST /api/decisions/{id}/reverse": { body: never; reply: DecisionReply };
   "GET /api/media": { body: never; reply: MediaList };

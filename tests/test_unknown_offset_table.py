@@ -1,8 +1,9 @@
+import json
 import unittest
 from datetime import UTC, datetime
 
-from darkroom.domain import managed_metadata, xmp
-from darkroom.domain.ingest import offset_release
+from darkroom.domain import holds, managed_metadata, xmp
+from darkroom.domain.ingest import metadata as ingest_metadata, offset_release
 from darkroom.domain.managed_metadata import OwnerValues, intend
 
 ROME, ACCRA = (45.4340, 12.3388), (5.6037, -0.1870)
@@ -14,7 +15,8 @@ OFFSET = {"ExifIFD:OffsetTimeOriginal": "-05:00"}
 HELD, DERIVED, FILE, SIDECAR = "unknown_offset", "sidecar_offset", "media", "sidecar"
 BORROWED, CREATE_WITH_OFFSET = "a sidecar borrowed from the still", "a CreateDate with the file's own offset"
 BORROWED_VIDEO, MODIFY_ONLY, NO_DATE = "a video borrowing its still's sidecar", "only a ModifyDate", "no date at all, Google's instant"
-RETRIED_AND_HELD_AGAIN = {BORROWED, BORROWED_VIDEO, CREATE_WITH_OFFSET, MODIFY_ONLY, NO_DATE}
+RETRIED_AND_HELD_AGAIN = {BORROWED, BORROWED_VIDEO, CREATE_WITH_OFFSET}
+NO_CLOCK = {MODIFY_ONLY, NO_DATE}
 
 
 def utc(text):
@@ -77,6 +79,15 @@ class EveryWayToUnknownOffsetTests(unittest.TestCase):
                 intended, facts = facts_of(tags, found, kind, corrects)
                 self.assertEqual(intended.hold == HELD and offset_release.derivable(facts), name in RETRIED_AND_HELD_AGAIN)
 
+    def test_a_hold_for_a_file_with_no_clock_says_so_and_never_puts_googles_instant_in_the_clock(self):
+        for name, tags, found, kind, corrects, *_ in ROWS:
+            with self.subTest(name):
+                _, facts = facts_of(tags, found, kind, corrects)
+                if name in NO_CLOCK:
+                    self.assertEqual(json.loads(facts), {"wall_clock": None, "file_utc": None, "google_utc": utc(GOOGLE), "place_known": False,
+                                                         "description_length": None, "description_unwritable": False})
+                    self.assertFalse(offset_release.derivable(facts))
+
     def test_an_offset_the_owner_chose_decides_whatever_the_clock_and_googles_instant_say(self):
         clock = {"ExifIFD:CreateDate": CLOCK}
         for name, tags, found, expected in (
@@ -101,3 +112,18 @@ class EveryWayToUnknownOffsetTests(unittest.TestCase):
     def test_using_googles_time_is_held_again_when_the_place_is_in_another_zone_at_that_instant(self):
         intended = intend({"ExifIFD:DateTimeOriginal": CLOCK}, google(ROME_GOOGLE, ROME), "IMAGE", owner=OwnerValues(offset=0, instant=utc(ROME_GOOGLE)))
         self.assertEqual((intended.hold, intended.taken_utc), (HELD, None))
+
+    def test_googles_time_is_offered_for_exactly_the_held_rows_whose_facts_have_a_google_instant_and_no_agreeing_clock(self):
+        for name, tags, found, kind, corrects, hold, *_ in ROWS:
+            if hold != HELD:
+                continue
+            with self.subTest(name):
+                _, facts = facts_of(tags, found, kind, corrects)
+                parsed = json.loads(facts)
+                expected = found.taken_utc is not None and ((parsed["wall_clock"] is None and parsed["file_utc"] is None)
+                                                             or (parsed["wall_clock"] is not None and ingest_metadata.zone_offset(parsed["wall_clock"], datetime.fromtimestamp(found.taken_utc, UTC)) is None)
+                                                             or (parsed["file_utc"] is not None and abs(parsed["file_utc"] - found.taken_utc) > ingest_metadata.AGREEMENT_SECONDS))
+                self.assertEqual(holds.offers_google_time(parsed, found.taken_utc or 0.0), expected)
+                if name in NO_CLOCK:
+                    self.assertTrue(holds.offers_google_time(parsed, found.taken_utc), name)
+                self.assertEqual("use_google" in holds.allowed("unknown_offset", parsed, utc("2030-01-01T00:00:00")), expected)

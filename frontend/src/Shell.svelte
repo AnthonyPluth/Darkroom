@@ -11,6 +11,7 @@
   import Placeholder from "./pages/Placeholder.svelte";
   import Review from "./pages/Review.svelte";
   import Status from "./pages/Status.svelte";
+  import Transfer from "./pages/Transfer.svelte";
 
   let { me }: { me: Me } = $props();
   const page = $derived(pageFor(router.path));
@@ -82,6 +83,8 @@
         <Exports />
       {:else if page?.path === "/browser"}
         <Browser />
+      {:else if page?.path === "/transfer"}
+        <Transfer />
       {:else if page}
         <Placeholder title={page.label} />
       {:else}

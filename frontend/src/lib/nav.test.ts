@@ -10,6 +10,10 @@ describe("pages", () => {
   it("are the shell's six, Status first", () => {
     expect(PAGES.map((p) => p.label)).toEqual(["Status", "People", "Exports", "Imports", "Review", "Browser"]);
   });
+  it("route to the unlisted Move photos page without adding it to the tabs", () => {
+    expect(pageFor("/transfer")?.label).toBe("Move photos");
+    expect(PAGES.some((p) => p.path === "/transfer")).toBe(false);
+  });
   it("are found by path, with or without a trailing slash", () => {
     expect(pageFor("/")?.label).toBe("Status");
     expect(pageFor("/people/")?.label).toBe("People");

@@ -1,0 +1,19 @@
+# Move photos (slice 1 of #669, read only)
+
+The owner approved these screens as shown on 2026-11-30. The approval was asked in session (AskUserQuestion) after the owner saw the screenshots, and relayed by the coordinating session, not the owner's own text; it is recorded on [#669](https://github.com/AnthonyPluth/Darkroom/issues/669#issuecomment-7290074855). `frontend/src/pages/Transfer.svelte` is built to it.
+
+The page is at `/transfer` and is not in the main navigation or the phone tab bar. A navigation link is not part of this design and is a follow-up for a separate change.
+
+Images, all from `make verify` on demo data (made-up names, dates and `IMG_41xx.JPG` file names):
+
+- Camera list: `docs/screenshots/transfer-desktop.png` and `docs/screenshots/transfer-phone.png`.
+- Review grid and confirm summary: the `transfer-camera-grid` flow (`frontend/verify/flows/transfer-camera-grid.json`) writes `flow-transfer-camera-grid-grid-desktop.png` and `-grid-phone.png` to `artifacts/verify/`. Those are not committed, because only a page's images may be (`fleet checks`); the owner saw them in the pull request.
+
+Uses only the tokens and classes of the signed-off set (`card`, `btn`, `btn-primary`, `input`, `label`, the `ink`, `line`, `raised`, `warn` colours); no token was added or changed.
+
+## Screens
+
+1. **Camera list.** Heading "Move photos" with the sentence "Pick a camera in your Immich library, look through its photos, then choose who they would go to. Nothing is moved from here yet." Under the label "Cameras in your library", one card per camera, largest first: the camera's name (make and model, or "Unknown camera" for photos with neither), its photo count at the right, its first and last capture day, and three sample thumbnails. A card shows "Some of these dates are in UTC because Immich has no time zone for those photos." when a photo has no time zone. Below: "Photos only for now: videos are not listed." and, when the library listing was cut short, "Your library is large, so only the first photos Darkroom could read are counted here." Cards sit in one column at phone width, two at 768 px and three from 1280 px.
+2. **Review grid.** An "All cameras" button, then a card with the camera's name, "N photos, first to last day", a From and a To date input, and Tick all and Untick all. A line says "All N photos selected" or "K of N photos selected". Each photo is a 4:3 thumbnail with a checkbox at its top left (all ticked; an unticked photo is dimmed) and its file name below. Two columns at phone width, three from 480 px, five from 768 px, six from 1280 px. With no photo in the dates: "No photos from this camera fall in those dates."
+3. **Confirm summary.** A card "Who receives them" with a "Receiving person" choice ("Choose a person" first; or, when no one else has an Immich key, "No one else has an Immich key saved yet, so there is no one to move photos to."). The sentence "N photos would move to Name, leave your library and be kept in your Immich trash." (the person is "the person you choose" until one is chosen; "Tick at least one photo to see what a transfer would do." when none is ticked), then "Albums, stacks, faces and favourites are not carried over." The primary button "Move N photos" is disabled, with "Transfers arrive in the next change, so this button does nothing yet." beside it (below it at phone width).
+4. **Not ready and failures.** A card "Not ready yet" with the reason when the sign-in matches no person, the person has no Immich key or Darkroom has no Immich address; a failed load shows the message with Try again.

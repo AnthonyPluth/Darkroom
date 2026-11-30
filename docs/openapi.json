@@ -3999,6 +3999,203 @@
         ],
         "type": "object"
       },
+      "TransferCamera": {
+        "additionalProperties": false,
+        "properties": {
+          "approximate": {
+            "type": "boolean"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "first": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "last": {
+            "type": "string"
+          },
+          "samples": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "approximate",
+          "count",
+          "first",
+          "id",
+          "label",
+          "last",
+          "samples"
+        ],
+        "type": "object"
+      },
+      "TransferCameraSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "approximate": {
+            "type": "boolean"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "first": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "last": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "approximate",
+          "count",
+          "first",
+          "id",
+          "label",
+          "last"
+        ],
+        "type": "object"
+      },
+      "TransferCameras": {
+        "additionalProperties": false,
+        "properties": {
+          "cameras": {
+            "items": {
+              "$ref": "#/components/schemas/TransferCamera"
+            },
+            "type": "array"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "enum": [
+                  "no_person",
+                  "no_key",
+                  "no_immich"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "complete": {
+            "type": "boolean"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recipients": {
+            "items": {
+              "$ref": "#/components/schemas/TransferRecipient"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "cameras",
+          "code",
+          "complete",
+          "ready",
+          "reason",
+          "recipients"
+        ],
+        "type": "object"
+      },
+      "TransferPhoto": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "taken": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "taken"
+        ],
+        "type": "object"
+      },
+      "TransferPhotos": {
+        "additionalProperties": false,
+        "properties": {
+          "camera": {
+            "$ref": "#/components/schemas/TransferCameraSummary"
+          },
+          "complete": {
+            "type": "boolean"
+          },
+          "photos": {
+            "items": {
+              "$ref": "#/components/schemas/TransferPhoto"
+            },
+            "type": "array"
+          },
+          "recipients": {
+            "items": {
+              "$ref": "#/components/schemas/TransferRecipient"
+            },
+            "type": "array"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "camera",
+          "complete",
+          "photos",
+          "recipients",
+          "total"
+        ],
+        "type": "object"
+      },
+      "TransferRecipient": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
       "Version": {
         "additionalProperties": false,
         "properties": {
@@ -5513,6 +5710,62 @@
                 }
               }
             },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/transfer/cameras": {
+      "get": {
+        "operationId": "list_cameras",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferCameras"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/transfer/cameras/{camera}/photos": {
+      "get": {
+        "operationId": "camera_photos",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferPhotos"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/transfer/photos/{asset}/thumb": {
+      "get": {
+        "operationId": "photo_thumb",
+        "responses": {
+          "2XX": {
             "description": "OK"
           },
           "default": {

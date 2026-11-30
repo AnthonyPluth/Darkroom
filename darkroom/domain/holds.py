@@ -27,6 +27,7 @@ CAUSES: Final = {
     "not_settled": "Immich read the photo, but for a day it showed different metadata than Darkroom sent.",
     "unusable": "Immich's copy is in the trash, offline, in an external library or someone else's, so Darkroom can't count it.",
 }
+NO_CLOCK_CAUSE: Final = "The photo has no clock of its own. Google gives a time for it but not which time zone it was taken in, and there is no place to settle it."
 ACTIONS: Final = HOLD_ACTIONS
 
 
@@ -46,6 +47,12 @@ def facts_of(raw: str | None) -> dict[str, object] | None:
     if not isinstance(found, dict):
         return None
     return {key: found[key] for key in FACT_KEYS if key in found}
+
+
+def no_clock(hold: str, facts: dict[str, object] | None) -> bool:
+    google = None if facts is None else facts.get("google_utc")
+    return (hold == "unknown_offset" and facts is not None and "wall_clock" in facts and facts["wall_clock"] is None and facts.get("file_utc") is None
+            and isinstance(google, int | float) and not isinstance(google, bool) and facts.get("place_known") is False)
 
 
 def number_after(resource_key: str, prefix: str) -> int | None:
@@ -124,6 +131,6 @@ def listing(opened: Session, person_id: int | None, source: str | None, after: i
             continue
         facts = facts_of(receipt.hold_facts)
         found.append({"id": receipt.id, "source": kind, "person_id": intent.person_id, "export_id": intent.export_id,
-                      "name": name_of(opened, kind, receipt.resource_key), "hold": hold, "reason": CAUSES[hold], "facts": facts,
+                      "name": name_of(opened, kind, receipt.resource_key), "hold": hold, "reason": NO_CLOCK_CAUSE if no_clock(hold, facts) else CAUSES[hold], "facts": facts,
                       "actions": allowed(hold, facts, now), "bytes_verified_at": receipt.bytes_verified_at, "updated_at": receipt.updated_at})
     return found, total

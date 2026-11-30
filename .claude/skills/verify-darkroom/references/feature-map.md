@@ -200,6 +200,21 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Expects to see:** `Remote browser`, `Exit full screen`, `Full screen`.
 - **Drive it:** `tools/control flow browser-fullscreen`; or `poetry run python tools/verify.py run --flow browser-fullscreen`.
 
+## Move photos (`transfer`)
+
+- **Reach it:** the navigation's Move photos, at `/transfer`; control `tools/control goto transfer`.
+- **Drive it:** `tools/control goto transfer`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="transfer"`.
+
+### Flows on Move photos
+
+#### `transfer-camera-grid`
+
+- **Starts at:** `transfer`.
+- **Widths:** phone, desktop.
+- **Touches:** `button:has-text('Example DemoPhone 1')`, `label:has-text('IMG_4101.JPG') input[type=checkbox]`, `button:has-text('All cameras')`, `button:has-text('Unknown camera')`.
+- **Expects to see:** `Move photos`, `Unknown camera`, `All 24 photos selected`, `23 of 24 photos selected`, `23 photos would move to Blair Example, leave your library and be kept in your Immich trash.`, `Transfers arrive in the next change`, `All 6 photos selected`.
+- **Drive it:** `tools/control flow transfer-camera-grid`; or `poetry run python tools/verify.py run --flow transfer-camera-grid`.
+
 ## setup-welcome (`setup-welcome`)
 
 - **Reach it:** `/setup`; control `tools/control goto setup-welcome`.

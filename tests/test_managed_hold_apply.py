@@ -14,6 +14,7 @@ from darkroom.storage import db
 from darkroom.storage.models import (Event, ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution, ManagedImportIntent,
                                      ManagedImportReceipt, ManagedSameShotHold, ReviewItem, TakeoutEntry)
 from tests.fakes.immich import FakeAsset
+from tests.fixtures import media as fixtures
 from tests.import_world import DAY, NOW
 from tests.privacy import no_leaks
 from tests.test_backfill import MOMENT, BackfillWorld
@@ -351,23 +352,32 @@ class UseGoogleTimeApplyTests(unittest.TestCase):
         self.assertEqual(json.loads(receipt.hold_facts)["google_utc"], float(HANDSET_GOOGLE_TAKEN))
         self.assertEqual(holds.allowed("unknown_offset", holds.facts_of(receipt.hold_facts)), ["offset", "use_google", "skip"])
 
-    def test_a_photo_with_no_clock_in_the_file_is_sent_with_googles_instant_as_utc(self):
-        def build(builder):
-            builder.photo(NAME, gps=None, taken=HANDSET_GOOGLE_TAKEN, part=0)
+    def test_a_file_with_no_clock_is_offered_resolved_and_sent_with_googles_instant_as_utc_from_the_facts_ingest_really_writes(self):
+        for name, tags in (("no date at all", {}), ("only a ModifyDate", {"ModifyDate": "2016:04:24 12:01:08"})):
+            with self.subTest(name):
+                def build(builder, tags=tags):
+                    path = builder.root / "scratch-undated.jpg"
+                    fixtures.make_jpeg(path, size=(32, 24), colour=(builder.random.randrange(256), 9, 9))
+                    if tags:
+                        fixtures.set_tags(path, tags)
+                    data = path.read_bytes()
+                    path.unlink()
+                    builder.photo(NAME, data=data, gps=None, taken=HANDSET_GOOGLE_TAKEN, part=0)
 
-        world = ManagedWorld(self)
-        world.run_managed(build, parts=1)
-        receipt = world.opened.scalars(select(ManagedImportReceipt)).one()
-        self.assertEqual(receipt.metadata_hold, "unknown_offset")
-        facts = json.loads(receipt.hold_facts) | {"wall_clock": None, "file_utc": None}
-        receipt.hold_facts = json.dumps(facts)
-        world.opened.commit()
-        self.assertIn("use_google", holds.allowed("unknown_offset", facts))
-        self.use_google(world, receipt.id)
-        self.tick(world)
-        self.tick(world)
-        self.assertEqual(world.opened.get(ManagedImportReceipt, receipt.id).state, "committed")
-        self.assertIn(b'photoshop:DateCreated="2009-05-06T07:08:09+00:00"', world.fake.state.assets[0].sidecar)
+                world = ManagedWorld(self)
+                world.run_managed(build, parts=1)
+                receipt = world.opened.scalars(select(ManagedImportReceipt)).one()
+                facts = json.loads(receipt.hold_facts)
+                self.assertEqual((receipt.state, receipt.metadata_hold, facts["wall_clock"], facts["file_utc"], facts["google_utc"]),
+                                 ("prepared", "unknown_offset", None, None, float(HANDSET_GOOGLE_TAKEN)))
+                found, _ = holds.listing(world.opened, None, None, None, NOW)
+                hold_resolutions.attach(world.opened, found, NOW)
+                self.assertEqual(found[0]["actions"], ["offset", "use_google", "skip"])
+                self.use_google(world, receipt.id)
+                self.tick(world)
+                self.tick(world)
+                self.assertEqual(world.opened.get(ManagedImportReceipt, receipt.id).state, "committed")
+                self.assertIn(b'photoshop:DateCreated="2009-05-06T07:08:09+00:00"', world.fake.state.assets[0].sidecar)
 
     def test_the_import_tick_uploads_googles_instant_as_utc_ignoring_the_clock_and_never_touches_the_media(self):
         world, receipt_id = self.imports()
