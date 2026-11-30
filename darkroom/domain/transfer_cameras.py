@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import hashlib
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, timedelta, timezone, tzinfo
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from datetime import UTC, date, timedelta
 
+from darkroom.domain import managed_metadata
 from darkroom.providers.immich import Nearby
 
 UNKNOWN_LABEL = "Unknown camera"
@@ -52,32 +51,14 @@ def camera_id(make: str | None, model: str | None) -> str:
     return hashlib.sha256(f"{made}\0{modelled}".encode()).hexdigest()[:16]
 
 
-FIXED_ZONE = re.compile(r"UTC(?:([+-])(\d{1,2})(?::?(\d{2}))?)?")
-
-
-def zone_of(name: str | None) -> tzinfo | None:
-    if name is None:
-        return None
-    fixed = FIXED_ZONE.fullmatch(name.strip())
-    if fixed is not None:
-        if fixed.group(1) is None:
-            return UTC
-        hours, minutes = int(fixed.group(2)), int(fixed.group(3) or 0)
-        if hours > 14 or minutes > 59:
-            return None
-        sign = -1 if fixed.group(1) == "-" else 1
-        return timezone(sign * timedelta(hours=hours, minutes=minutes))
-    try:
-        return ZoneInfo(name.strip())
-    except (ZoneInfoNotFoundError, ValueError, OSError):
-        return None
-
-
 def local_day(shot: Nearby) -> tuple[date, bool]:
-    zone = zone_of(shot.zone)
-    if zone is None:
-        return shot.taken.astimezone(UTC).date(), False
-    return shot.taken.astimezone(zone).date(), True
+    try:
+        minutes = managed_metadata.zone_offset(shot.zone, shot.taken.timestamp()) if shot.zone else None
+        if minutes is not None:
+            return (shot.taken + timedelta(minutes=minutes)).date(), True
+    except (OverflowError, OSError, ValueError):
+        pass
+    return shot.taken.astimezone(UTC).date(), False
 
 
 def day_of(shot: Nearby) -> str:

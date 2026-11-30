@@ -398,6 +398,9 @@ class GroupingTests(unittest.TestCase):
             ("a named zone just before midnight after the change", "2016-03-14", "06:59:00", "America/Los_Angeles", "2016-03-13", True),
             ("a named zone just after midnight after the change", "2016-03-14", "07:30:00", "America/Los_Angeles", "2016-03-14", True),
             ("the same instant in a fixed winter offset is still the day before", "2016-03-14", "07:30:00", "UTC-8", "2016-03-13", True),
+            ("the earliest instant west of UTC overflows: the UTC day, approximate", "0001-01-01", "00:00:00", "UTC-8", "0001-01-01", False),
+            ("the latest instant east of UTC overflows: the UTC day, approximate", "9999-12-31", "23:30:00", "UTC+1", "9999-12-31", False),
+            ("the earliest instant in a named zone west of UTC overflows", "0001-01-01", "00:00:00", "America/Los_Angeles", "0001-01-01", False),
             ("a named zone in the autumn change", "2016-11-06", "07:30:00", "America/Los_Angeles", "2016-11-06", True),
         )
         for label, day, clock, zone, expected, exact in cases:
@@ -523,6 +526,18 @@ class LocalDayThroughImmichTests(TransferCase):
         self.assertEqual(self.call("GET", f"{grid}?from=2016-03-06&to=2016-03-06")[1]["total"], 0)
         body = self.call("GET", grid)[1]
         self.assertEqual((body["camera"]["first"], body["camera"]["approximate"], body["photos"][0]["taken"]), ("2016-03-05", False, "2016-03-06T07:30:00Z"))
+
+    def test_one_photo_with_an_extreme_capture_time_does_not_break_the_list_or_the_grid(self):
+        self.zoned(1, "2016-03-06T07:30:00.000Z", "UTC-8")
+        self.zoned(2, "0001-01-01T00:00:00.000Z", "UTC-8")
+        self.zoned(3, "9999-12-31T23:30:00.000Z", "UTC+1")
+        status, body = self.cameras()
+        self.assertEqual(status, 200)
+        (camera,) = body["cameras"]
+        self.assertEqual((camera["count"], camera["first"], camera["last"], camera["approximate"]), (3, "0001-01-01", "9999-12-31", True))
+        status, grid = self.call("GET", f"/api/transfer/cameras/{camera['id']}/photos?from=2016-03-05&to=2016-03-05")
+        self.assertEqual((status, [photo["id"] for photo in grid["photos"]]), (200, [asset_id(1)]))
+        self.assertEqual(self.call("GET", f"/api/transfer/cameras/{camera['id']}/photos")[1]["total"], 3)
 
     def test_a_photo_with_no_zone_uses_its_utc_day_and_says_so(self):
         self.zoned(1, "2016-03-06T07:30:00.000Z", None)
