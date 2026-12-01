@@ -7,7 +7,7 @@ from darkroom.domain import review, transfer_cameras, transfer_library
 from darkroom.providers import immich
 from darkroom.server import contract
 from darkroom.server.api.review import who
-from darkroom.server.common import Request, Response, engine_of, error_response, first_query, json_response
+from darkroom.server.common import Request, Response, engine_of, error_response, first_query, header, json_response
 from darkroom.storage import db
 from darkroom.storage.models import Person
 
@@ -18,6 +18,12 @@ THUMB_HEADERS = {"Cache-Control": "private, max-age=3600", "X-Content-Type-Optio
 
 class BadDay(ValueError):
     pass
+
+
+def tags_of(raw: str | None) -> frozenset[str]:
+    if raw is None:
+        return frozenset()
+    return frozenset(part.strip().removeprefix("W/").strip('"') for part in raw.split(","))
 
 
 def own_person(request: Request) -> tuple[Person, list[transfer_library.Recipient]] | None:
@@ -97,11 +103,14 @@ def photo_thumb(request: Request) -> Response:
         return error_response(NO_PHOTO, 404)
     try:
         source, _ = source_of(request)
-        data = source.thumbnail(wanted)
+        found = source.thumbnail(wanted, tags_of(header(request, "If-None-Match")))
     except transfer_library.NotReady as waiting:
         return error_response(str(waiting), 409)
     except LookupError:
         return error_response(NO_PHOTO, 404)
     except immich.ImmichFailed as failure:
         return failed(failure)
-    return Response(200, data, "image/jpeg", THUMB_HEADERS)
+    headers = THUMB_HEADERS if found.etag is None else {**THUMB_HEADERS, "ETag": f'"{found.etag}"'}
+    if found.data is None:
+        return Response(304, b"", "image/jpeg", headers)
+    return Response(200, found.data, "image/jpeg", headers)

@@ -463,3 +463,13 @@ Everything else about what is deleted and how (paths, the one remover, XMP and o
 | Logging | One `job finished` line with the job name and rounded seconds for each job's first run after startup and for any run of 5 seconds or more; no paths or secrets | #672, owner request relayed |
 | Risk | Jobs overlap, so SQLite reports "busy" more often; the existing postponement handles it and the job runs at its next tick | #672, owner request relayed |
 | Held by | `tests/test_jobs.py` | #672, owner request relayed |
+
+## Transfer slice 1 caches the library listing and the thumbnails (2026-12-01)
+
+| Item | Decision | Source |
+| --- | --- | --- |
+| Cause | Each camera list or grid load re-listed the whole Immich library (up to 400 pages of 250) and each thumbnail downloaded the whole original (up to 64 MiB) with no cache | #670 second review advisory, owner request relayed |
+| Listing | A per-person in-process cache for 120 seconds, keyed by person and Immich owner, at most 32 entries, dropped when the person's key or owner changes; `transfer_library.invalidate_library` is the hook a later transfer change calls | #670 second review advisory, owner request relayed |
+| Thumbnails | Derived data under `<data dir>/cache/transfer-thumbs/<person>/<asset>-<sha1>.jpg`, written through a temporary file and a rename, capped at 256 MiB with the oldest removed first, a corrupt or partial file ignored and rebuilt; `ETag` is the checksum and a matching `If-None-Match` gets a 304; at most 3 originals download at once | #670 second review advisory, owner request relayed |
+| Unchanged | The custody check (own asset, not external, not trashed, not offline, image) runs on every request before a cached picture or a 304 is given; Darkroom sends Immich no new call and the allowlist is as before | #670 second review advisory, owner request relayed |
+| Held by | `tests/test_transfer_caches.py` | #670 second review advisory, owner request relayed |
