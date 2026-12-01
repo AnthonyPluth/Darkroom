@@ -49,7 +49,8 @@ class ConfigTests(unittest.TestCase):
         for value in ("", "0", "unexpected", "1"):
             with self.subTest(value=value), mock.patch.dict(os.environ, {"DARKROOM_MANAGED_RELEASE_VERIFIED": value}, clear=True):
                 self.assertEqual(config.load(), unset)
-        self.assertNotIn("DARKROOM_MANAGED_RELEASE_VERIFIED", (ROOT / ".env.example").read_text())
+        self.assertEqual(re.findall(r"^.*DARKROOM_MANAGED_RELEASE_VERIFIED.*$", (ROOT / ".env.example").read_text(), re.MULTILINE).count("# DARKROOM_MANAGED_RELEASE_VERIFIED="), 1)
+        self.assertFalse(re.search(r"^DARKROOM_MANAGED_RELEASE_VERIFIED=", (ROOT / ".env.example").read_text(), re.MULTILINE))
 
     def test_the_browser_root_is_unset_unless_given_and_must_be_absolute(self):
         with mock.patch.dict(os.environ, {}, clear=True):

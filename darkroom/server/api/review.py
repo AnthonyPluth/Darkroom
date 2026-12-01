@@ -19,7 +19,7 @@ NO_REVIEW = "no such review item"
 NO_DECISION = "no such dedupe decision"
 NO_MEDIA = "no such photo"
 NO_THUMB = "no such picture"
-THUMB_HEADERS = {"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline"}
+THUMB_HEADERS = {"X-Content-Type-Options": "nosniff", "Content-Disposition": "inline"}
 
 
 class BadQuery(ValueError):

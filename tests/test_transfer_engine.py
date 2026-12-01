@@ -1,6 +1,7 @@
 import dataclasses
 import hashlib
 import tempfile
+import types
 import unittest
 import uuid
 from pathlib import Path
@@ -9,7 +10,7 @@ from unittest import mock
 from sqlalchemy import insert, select, update
 from sqlalchemy.orm import Session
 
-from darkroom.domain import backfill, holds, immich_reconcile, managed_metadata, transfer_engine, transfer_ledger
+from darkroom.domain import backfill, holds, immich_reconcile, managed_metadata, transfer_engine, transfer_ledger, transfer_library
 from darkroom.providers import immich
 from darkroom.server import jobs
 from darkroom.storage import secretbox
@@ -754,6 +755,80 @@ class BindingTests(Reaching):
         engine = transfer_engine.Engine(self.opened, self.settings, engine_readers, self.person("jo"), self.person("sam"), NOW + 1000, NO_PAUSE)
         self.assertEqual(engine.bound(), transfer_engine.SAME_OWNER)
 
+    def rebind_target_to_a_third_user(self):
+        kim = "33333333-3333-4333-8333-333333333333"
+        with self.engine.begin() as connection:
+            connection.execute(insert(Person).values(id=3, name="Kim", slug="kim", originals_path="kim/originals", google_only_path="kim/google-only", created=1.0,
+                                                      immich_user_id=kim, immich_api_key_sealed=secretbox.seal("kim-key-canary", SECRET)))
+            connection.execute(update(Person).where(Person.slug == "sam").values(immich_user_id=kim, immich_api_key_sealed=secretbox.seal("kim-key-canary", SECRET)))
+
+    def test_an_engine_whose_people_were_rebound_to_a_third_user_moves_nothing_at_any_step(self):
+        for state in ("planned", "verified", "trash_requested"):
+            with self.subTest(state=state):
+                self.setUp()
+                source = self.photo()
+                if state == "planned":
+                    self.plan(source)
+                else:
+                    self.reach(state, source)
+                engine = transfer_engine.Engine(self.opened, self.settings, self.readers(), self.person("jo"), self.person("sam"), NOW + 1000, NO_PAUSE)
+                self.rebind_target_to_a_third_user()
+                requests = len(self.fake.requests())
+                self.assertEqual(engine.bound(), transfer_engine.BOUND_CHANGED)
+                self.assertEqual(engine.advance(self.items()[0].id), state)
+                self.assertEqual((self.items()[0].state, self.items()[0].reason), (state, transfer_engine.BOUND_CHANGED))
+                self.assertEqual((self.deletes(), self.fake.state.trashes, len(self.fake.requests())), ([], [], requests))
+                self.assertFalse(source.trashed)
+
+    def test_the_next_run_goes_on_with_the_settings_as_they_are_then(self):
+        source = self.photo()
+        self.plan(source)
+        engine = transfer_engine.Engine(self.opened, self.settings, self.readers(), self.person("jo"), self.person("sam"), NOW + 1000, NO_PAUSE)
+        self.rebind_target_to_a_third_user()
+        self.assertEqual(engine.bound(), transfer_engine.BOUND_CHANGED)
+        self.fake.state.people.append(FakePerson("kim", "33333333-3333-4333-8333-333333333333", "lib-kim", "kim-key-canary"))
+        self.finish(at=NOW + 2000)
+        self.assertEqual(self.states(), ["trashed"])
+        self.assertEqual(len(self.owned("33333333-3333-4333-8333-333333333333")), 1)
+
+    def test_a_copy_receipt_that_names_the_original_is_refused_before_anything_is_read_from_the_copy(self):
+        source = self.photo()
+        self.plan(source)
+        engine = transfer_engine.Engine(self.opened, self.settings, self.readers(), self.person("jo"), self.person("sam"), NOW, NO_PAUSE)
+        item = engine.item(self.items()[0].id)
+        still, _ = engine.custody(item)
+        row = types.SimpleNamespace(source_sha1=sha1(source.data), state="committed", asset_id=source.id)
+        requests = len(self.fake.requests())
+        engine.confirm(item, still, None, [row])
+        self.assertEqual((self.items()[0].state, self.items()[0].reason), ("planned", transfer_engine.COPY_IS_ORIGINAL))
+        self.assertEqual((len(self.fake.requests()), self.deletes()), (requests, []))
+
+    def test_two_people_without_an_immich_user_keep_their_own_reason_and_are_not_called_the_same_user(self):
+        source = self.photo()
+        self.plan(source)
+        with self.engine.begin() as connection:
+            connection.execute(update(Person).values(immich_user_id=None, immich_api_key_sealed=None))
+        self.tick(2, at=NOW + 1000)
+        self.assertEqual(self.states(), ["planned"])
+        self.assertNotEqual(self.items()[0].reason, transfer_engine.SAME_OWNER)
+
+    def test_a_trashed_transfer_drops_the_library_listings_of_both_people(self):
+        self.addCleanup(transfer_library.LISTINGS.invalidate)
+        source = self.photo()
+        self.plan(source)
+
+        def listed():
+            owner = self.readers().source
+            return transfer_library.LISTINGS.get(1, OWNER, JO_KEY, owner.library_shots)
+
+        self.assertEqual([found.asset.id for found in listed().found], [source.id])
+        self.assertEqual([found.asset.id for found in listed().found], [source.id])
+        before = len(self.fake.requests())
+        self.finish()
+        self.assertEqual(self.states(), ["trashed"])
+        self.assertEqual([found.asset.id for found in listed().found], [])
+        self.assertGreater(len(self.fake.requests()), before)
+
     def test_an_upload_that_answers_with_the_source_asset_is_never_a_copy(self):
         source = self.photo()
         self.plan(source)
@@ -1148,6 +1223,15 @@ class JobTests(TransferWorld):
         requests = len(self.fake.requests())
         scheduler.run_one("transfers.tick", NOW)
         self.assertEqual((len(self.fake.requests()), self.states()), (requests, ["planned"]))
+
+
+    def test_a_tick_drops_listings_that_have_expired(self):
+        cache = transfer_library.ListingCache(ttl=120.0, clock=lambda: NOW)
+        cache.entries[(1, OWNER)] = transfer_library.ListingEntry(NOW - 500, "x", immich.LibraryShots((), True))
+        scheduler = jobs.build(dataclasses.replace(self.settings, immich_url=""), self.engine)
+        with mock.patch.object(transfer_library, "LISTINGS", cache):
+            scheduler.run_one("transfers.tick", NOW)
+        self.assertEqual(len(cache.entries), 0)
 
 
 class MatchTests(unittest.TestCase):
