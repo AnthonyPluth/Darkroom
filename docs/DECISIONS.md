@@ -534,3 +534,18 @@ Everything else about what is deleted and how (paths, the one remover, XMP and o
 | Thumbnails | Derived data under `<data dir>/cache/transfer-thumbs/<person>/<asset>-<sha1>.jpg`, written through a temporary file and a rename, capped at 256 MiB with the oldest removed first, a corrupt or partial file ignored and rebuilt; `ETag` is the checksum, the reply is `Cache-Control: private, no-cache` (a route's own value replaces the handler's `no-store`) so a browser asks again and the key and custody check run before every 304, and a matching `If-None-Match` gets a 304; at most 3 originals download at once | #670 second review advisory, owner request relayed |
 | Unchanged | The custody check (own asset, not external, not trashed, not offline, image) runs on every request before a cached picture or a 304 is given; Darkroom sends Immich no new call and the allowlist is as before | #670 second review advisory, owner request relayed |
 | Held by | `tests/test_transfer_caches.py` | #670 second review advisory, owner request relayed |
+
+## Same-shot photos in the web app (proposed, 2026-12-01)
+
+Proposed, awaiting the owner's sign-off. The owner asked, in their words: "Could we try to eliminate the need for users to use the cli to reconcile? For example, I have this on the status page ... it would be great if I could decide this in the UI" (relayed by the coordinating session).
+
+| Item | Proposal | Source |
+| --- | --- | --- |
+| What | A page at `/same-shot` lists the signed-in person's pending same-shot holds beside Immich's candidates and decides them with the same domain functions as `python run.py same-shot` (`same_shot_resolution.listing`, `act`, `tier2`): five session routes, `GET /api/same-shot`, the two picture routes, `POST /api/same-shot/{id}/resolve` and `POST /api/same-shot/bulk` | Owner request relayed; `docs/design/same-shot-hold.md` section 5 (slice 5) |
+| Scope | Only the signed-in person's own holds, by the sign-in email; the command still takes any person | Owner request relayed |
+| Thumbnails | The Immich pictures are made from the original read with the approved `asset.download` grant, as Move photos does; `asset.view` is not needed, so SSH-6's grant question is not triggered. Darkroom's picture comes from the file Darkroom holds | #669 slice 1 |
+| What does not change | No action deletes, trashes, restores, updates or replaces an Immich asset, or writes under `originals/` or `google-only/`; Already in Immich is still not Google proof; the command keeps working | Promise 2 |
+| Copy | The backfill's `same_shot` text no longer names the command | Owner request relayed |
+| Status | Not merged until the owner signs off the screens in `docs/design/web/10-same-shot.md` (promise 6) | AGENTS.md |
+| Held by | `tests/test_same_shot_api.py`, `tests/test_every_route.py`, `frontend/src/pages/SameShot.svelte.test.ts` | |
+

@@ -121,6 +121,8 @@ The `takeout` origin from **Already in Immich** follows section 7 of the managed
 
 ### Where the owner acts
 
+A web screen is proposed in [web/10-same-shot.md](web/10-same-shot.md), awaiting the owner's sign-off; it shows the Immich pictures from the approved `asset.download` read, so it needs no `asset.view` grant, and it shares the command's code.
+
 There is no web screen until a design for one is signed off (promise 6; `AGENTS.md`, "No design ships without sign-off"). Until then, the owner uses a command that `run.py` adds, in the same way as `managed-imports` and the opt-in command (#544):
 
 ```

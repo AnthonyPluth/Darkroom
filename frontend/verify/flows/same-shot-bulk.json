@@ -1,0 +1,14 @@
+{
+  "name": "same-shot-bulk",
+  "page": "same-shot",
+  "steps": [
+    { "expect_text": { "selector": "main", "text": "This photo is the same photo you already sent to Immich from your phone" } },
+    { "click": "button:has-text('Mark them as already in Immich')" },
+    { "expect_text": { "selector": "main", "text": "Mark these photos as already in Immich?" } },
+    { "screenshot": "confirm" },
+    { "click": "button:has-text('Yes, mark them')" },
+    { "expect_text": { "selector": "main", "text": "Marked 1 photo as already in Immich. 5 photos left for you." } },
+    { "screenshot": "done" },
+    { "demo_post": { "path": "/api/demo/same-shot", "body": { "state": "reset" } } }
+  ]
+}

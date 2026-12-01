@@ -14,6 +14,10 @@ describe("pages", () => {
     expect(pageFor("/transfer")?.label).toBe("Move photos");
     expect(PAGES.some((p) => p.path === "/transfer")).toBe(false);
   });
+  it("route to the unlisted Same-shot photos page without adding it to the tabs", () => {
+    expect(pageFor("/same-shot")?.label).toBe("Same-shot photos");
+    expect(PAGES.some((p) => p.path === "/same-shot")).toBe(false);
+  });
   it("are found by path, with or without a trailing slash", () => {
     expect(pageFor("/")?.label).toBe("Status");
     expect(pageFor("/people/")?.label).toBe("People");

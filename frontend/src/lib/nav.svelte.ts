@@ -9,7 +9,7 @@ export const PAGES: readonly Page[] = [
   { path: "/browser", label: "Browser" },
 ];
 
-export const UNLISTED: readonly Page[] = [{ path: "/transfer", label: "Move photos" }];
+export const UNLISTED: readonly Page[] = [{ path: "/transfer", label: "Move photos" }, { path: "/same-shot", label: "Same-shot photos" }];
 
 export const SETUP_PATH = "/setup";
 

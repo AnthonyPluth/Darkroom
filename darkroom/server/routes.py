@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from darkroom.server import auth, viewer, wizard
-from darkroom.server.api import accounts, browser, browser_internal, demo, exports, holds, immich_controls, imports, people, pixels, review, status, transfer
+from darkroom.server.api import accounts, browser, browser_internal, demo, exports, holds, immich_controls, imports, people, pixels, review, same_shot, status, transfer
 from darkroom.server.api import wizard as setup
 from darkroom.server.common import Request, Response
 
@@ -32,6 +32,7 @@ ROUTES: tuple[Route, ...] = (
     Route("GET", "/api/events", status.recent_events, "session"),
     Route("POST", "/api/demo/syncthing", demo.syncthing_state, "session"),
     Route("POST", "/api/demo/immich", demo.immich_state, "session"),
+    Route("POST", "/api/demo/same-shot", demo.same_shot_state, "session"),
     Route("GET", "/api/people", people.list_people, "session"),
     Route("POST", "/api/people", people.create_person, "session"),
     Route("PATCH", "/api/people/{id}", people.update_person, "session"),
@@ -75,6 +76,11 @@ ROUTES: tuple[Route, ...] = (
     Route("GET", "/api/holds", holds.list_holds, "session"),
     Route("POST", "/api/holds/{id}/resolve", holds.resolve_hold, "session"),
     Route("POST", "/api/holds/{id}/undo", holds.undo_hold, "session"),
+    Route("GET", "/api/same-shot", same_shot.list_same_shot, "session"),
+    Route("GET", "/api/same-shot/{id}/photo/thumb", same_shot.same_shot_photo_thumb, "session"),
+    Route("GET", "/api/same-shot/{id}/candidates/{asset}/thumb", same_shot.same_shot_candidate_thumb, "session"),
+    Route("POST", "/api/same-shot/{id}/resolve", same_shot.resolve_same_shot, "session"),
+    Route("POST", "/api/same-shot/bulk", same_shot.bulk_same_shot, "session"),
     Route("GET", "/api/transfer/cameras", transfer.list_cameras, "session"),
     Route("GET", "/api/transfer/cameras/{camera}/photos", transfer.camera_photos, "session"),
     Route("GET", "/api/transfer/photos/{asset}/thumb", transfer.photo_thumb, "session"),

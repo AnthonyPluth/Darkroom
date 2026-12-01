@@ -603,6 +603,22 @@
         ],
         "type": "object"
       },
+      "DemoSameShotBody": {
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "enum": [
+              "reset",
+              "asset_gone",
+              "asset_back"
+            ]
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
       "DemoSyncthingBody": {
         "additionalProperties": false,
         "properties": {
@@ -3684,6 +3700,232 @@
         ],
         "type": "object"
       },
+      "SameShotBody": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "upload",
+              "represented",
+              "undo"
+            ]
+          },
+          "asset_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "SameShotBulkBody": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "SameShotBulkReply": {
+        "additionalProperties": false,
+        "properties": {
+          "left": {
+            "type": "integer"
+          },
+          "resolved": {
+            "type": "integer"
+          },
+          "unavailable": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "left",
+          "resolved",
+          "unavailable"
+        ],
+        "type": "object"
+      },
+      "SameShotCandidate": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_id": {
+            "type": "string"
+          },
+          "camera": {
+            "type": "boolean"
+          },
+          "kind": {
+            "enum": [
+              "IMAGE",
+              "VIDEO"
+            ]
+          },
+          "library": {
+            "enum": [
+              "managed",
+              "external",
+              "offline",
+              "trashed"
+            ]
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "more_pixels": {
+            "type": "boolean"
+          },
+          "size": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "asset_id",
+          "camera",
+          "kind",
+          "library",
+          "locked",
+          "more_pixels",
+          "size"
+        ],
+        "type": "object"
+      },
+      "SameShotDecided": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "upload",
+              "represented"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ],
+        "type": "object"
+      },
+      "SameShotList": {
+        "additionalProperties": false,
+        "properties": {
+          "bulk": {
+            "type": "integer"
+          },
+          "holds": {
+            "items": {
+              "$ref": "#/components/schemas/SameShotView"
+            },
+            "type": "array"
+          },
+          "immich_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "bulk",
+          "holds",
+          "immich_url",
+          "ready",
+          "reason",
+          "total"
+        ],
+        "type": "object"
+      },
+      "SameShotReply": {
+        "additionalProperties": false,
+        "properties": {
+          "hold": {
+            "$ref": "#/components/schemas/SameShotDecided"
+          }
+        },
+        "required": [
+          "hold"
+        ],
+        "type": "object"
+      },
+      "SameShotView": {
+        "additionalProperties": false,
+        "properties": {
+          "bulk": {
+            "type": "boolean"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/SameShotCandidate"
+            },
+            "type": "array"
+          },
+          "crowded": {
+            "type": "boolean"
+          },
+          "edited": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "import",
+                  "backfill"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "taken": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "bulk",
+          "candidates",
+          "crowded",
+          "edited",
+          "id",
+          "source",
+          "taken"
+        ],
+        "type": "object"
+      },
       "ScheduleCheckedBody": {
         "additionalProperties": false,
         "properties": {
@@ -4681,6 +4923,37 @@
         "x-auth": "session"
       }
     },
+    "/api/demo/same-shot": {
+      "post": {
+        "operationId": "same_shot_state",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DemoSameShotBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
     "/api/demo/syncthing": {
       "post": {
         "operationId": "syncthing_state",
@@ -5478,6 +5751,117 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ReviewReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/same-shot": {
+      "get": {
+        "operationId": "list_same_shot",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SameShotList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/same-shot/bulk": {
+      "post": {
+        "operationId": "bulk_same_shot",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SameShotBulkBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SameShotBulkReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/same-shot/{id}/candidates/{asset}/thumb": {
+      "get": {
+        "operationId": "same_shot_candidate_thumb",
+        "responses": {
+          "2XX": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/same-shot/{id}/photo/thumb": {
+      "get": {
+        "operationId": "same_shot_photo_thumb",
+        "responses": {
+          "2XX": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/same-shot/{id}/resolve": {
+      "post": {
+        "operationId": "resolve_same_shot",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SameShotBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SameShotReply"
                 }
               }
             },
