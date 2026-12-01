@@ -619,6 +619,18 @@
         ],
         "type": "object"
       },
+      "DemoTransfersBody": {
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "const": "seeded"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
       "DoneBody": {
         "additionalProperties": false,
         "properties": {
@@ -4126,6 +4138,121 @@
         ],
         "type": "object"
       },
+      "TransferCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "held": {
+            "type": "integer"
+          },
+          "planned": {
+            "type": "integer"
+          },
+          "refused": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "trash_requested": {
+            "type": "integer"
+          },
+          "trashed": {
+            "type": "integer"
+          },
+          "verified": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "held",
+          "planned",
+          "refused",
+          "total",
+          "trash_requested",
+          "trashed",
+          "verified"
+        ],
+        "type": "object"
+      },
+      "TransferDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TransferItemView"
+            },
+            "type": "array"
+          },
+          "transfer": {
+            "$ref": "#/components/schemas/TransferSummary"
+          }
+        },
+        "required": [
+          "items",
+          "transfer"
+        ],
+        "type": "object"
+      },
+      "TransferItemView": {
+        "additionalProperties": false,
+        "properties": {
+          "held": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "live": {
+            "type": "boolean"
+          },
+          "photo": {
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "enum": [
+              "planned",
+              "verified",
+              "trash_requested",
+              "trashed",
+              "refused"
+            ]
+          }
+        },
+        "required": [
+          "held",
+          "id",
+          "live",
+          "photo",
+          "reason",
+          "state"
+        ],
+        "type": "object"
+      },
+      "TransferList": {
+        "additionalProperties": false,
+        "properties": {
+          "transfers": {
+            "items": {
+              "$ref": "#/components/schemas/TransferSummary"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "transfers"
+        ],
+        "type": "object"
+      },
       "TransferPhoto": {
         "additionalProperties": false,
         "properties": {
@@ -4193,6 +4320,91 @@
         "required": [
           "id",
           "name"
+        ],
+        "type": "object"
+      },
+      "TransferStartBody": {
+        "additionalProperties": false,
+        "properties": {
+          "photos": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "recipient": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "photos",
+          "recipient"
+        ],
+        "type": "object"
+      },
+      "TransferStarted": {
+        "additionalProperties": false,
+        "properties": {
+          "planned": {
+            "type": "integer"
+          },
+          "refused": {
+            "type": "integer"
+          },
+          "reopened": {
+            "type": "integer"
+          },
+          "skipped": {
+            "type": "integer"
+          },
+          "transfer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TransferSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "planned",
+          "refused",
+          "reopened",
+          "skipped",
+          "transfer"
+        ],
+        "type": "object"
+      },
+      "TransferSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/TransferCounts"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "recipient": {
+            "type": "string"
+          },
+          "started": {
+            "type": "number"
+          },
+          "state": {
+            "enum": [
+              "active",
+              "finished"
+            ]
+          }
+        },
+        "required": [
+          "counts",
+          "id",
+          "recipient",
+          "started",
+          "state"
         ],
         "type": "object"
       },
@@ -4689,6 +4901,37 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/DemoSyncthingBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/demo/transfers": {
+      "post": {
+        "operationId": "transfers_state",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DemoTransfersBody"
               }
             }
           },
@@ -5766,6 +6009,77 @@
         "operationId": "photo_thumb",
         "responses": {
           "2XX": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/transfer/transfers": {
+      "get": {
+        "operationId": "list_transfers",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      },
+      "post": {
+        "operationId": "start_transfer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferStartBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferStarted"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/transfer/transfers/{transfer}": {
+      "get": {
+        "operationId": "transfer_one",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferDetail"
+                }
+              }
+            },
             "description": "OK"
           },
           "default": {

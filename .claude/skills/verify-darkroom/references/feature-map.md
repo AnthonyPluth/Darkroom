@@ -212,8 +212,33 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Starts at:** `transfer`.
 - **Widths:** phone, desktop.
 - **Touches:** `button:has-text('Example DemoPhone 1')`, `label:has-text('IMG_4101.JPG') input[type=checkbox]`, `button:has-text('All cameras')`, `button:has-text('Unknown camera')`.
-- **Expects to see:** `Move photos`, `Unknown camera`, `All 24 photos selected`, `23 of 24 photos selected`, `23 photos would move to Blair Example, leave your library and be kept in your Immich trash.`, `Transfers arrive in the next change`, `All 6 photos selected`.
+- **Expects to see:** `Move photos`, `Unknown camera`, `All 24 photos selected`, `23 of 24 photos selected`, `23 photos would move to Blair Example, leave your library and be kept in your Immich trash.`, `Move 23 photos`, `All 6 photos selected`.
 - **Drive it:** `tools/control flow transfer-camera-grid`; or `poetry run python tools/verify.py run --flow transfer-camera-grid`.
+
+#### `transfer-key`
+
+- **Starts at:** `transfer`.
+- **Widths:** phone, desktop.
+- **Touches:** `button:has-text('Example DemoPhone 2')`, `button:has-text('Move 12 photos')`, `[role=dialog] button:has-text('Move 12 photos')`.
+- **Expects to see:** `Your Immich key can't move photos yet`, `Nothing was moved. Your photos are all still in your library.`.
+- **Console errors it expects:** `409`.
+- **Drive it:** `tools/control flow transfer-key`; or `poetry run python tools/verify.py run --flow transfer-key`.
+
+#### `transfer-move`
+
+- **Starts at:** `transfer`.
+- **Widths:** phone, desktop.
+- **Touches:** `button:has-text('Example DemoPhone 1')`, `button:has-text('Untick all')`, `label:has-text('IMG_4101.JPG') input[type=checkbox]`, `label:has-text('IMG_4102.JPG') input[type=checkbox]`, `label:has-text('IMG_4103.JPG') input[type=checkbox]`, `label:has-text('IMG_4104.JPG') input[type=checkbox]`, `button:has-text('Move 4 photos')`, `[role=dialog] button:has-text('Move 4 photos')`.
+- **Expects to see:** `4 of 24 photos selected`, `4 photos would move to Blair Example`, `Move 4 photos to Blair Example?`, `4 photos move to Blair Example, leave your library and are kept in your Immich trash.`, `Moving to Blair Example`, `Waiting to copy`.
+- **Drive it:** `tools/control flow transfer-move`; or `poetry run python tools/verify.py run --flow transfer-move`.
+
+#### `transfer-progress`
+
+- **Starts at:** `transfer`.
+- **Widths:** phone, desktop.
+- **Touches:** `button:has-text('8 photos to Blair Example')`, `button:has-text('All cameras')`, `button:has-text('4 photos to Casey Example')`.
+- **Expects to see:** `8 photos to Blair Example`, `Moving to Blair Example`, `Failed`, `Moving out of your library`, `Moved to Casey Example`.
+- **Drive it:** `tools/control flow transfer-progress`; or `poetry run python tools/verify.py run --flow transfer-progress`.
 
 ## setup-welcome (`setup-welcome`)
 

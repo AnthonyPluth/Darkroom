@@ -326,6 +326,14 @@ class DemoImmichRouteTests(ApiCase):
             self.assertIsNone(opened.get(Person, person["id"]).managed_imports)
 
 
+class DemoTransfersRouteTests(ApiCase):
+    def test_a_server_that_is_not_a_demo_answers_404_and_changes_nothing(self):
+        person = self.person("Jo")
+        self.assertEqual(self.call("POST", "/api/demo/transfers", {"state": "seeded"}), (404, {"error": "not found"}))
+        with db.session(self.engine) as opened:
+            self.assertIsNone(opened.get(Person, person["id"]).managed_imports)
+
+
 class DemoSyncthingSwitchTests(unittest.TestCase):
     def test_a_demo_server_switches_the_state_and_refuses_one_it_does_not_know(self):
         with tempfile.TemporaryDirectory() as folder:

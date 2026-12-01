@@ -476,6 +476,22 @@ Everything else about what is deleted and how (paths, the one remover, XMP and o
 | Parity | A source covered by a `trash_requested` or `trashed` ledger row is skipped by the receipt, version and compound parity paths; the receipts stay; parity stays strict for everything else | #669 |
 | Held by | `tests/test_transfer_engine.py`, `tests/test_managed_parity.py`'s `TransferredTests`, `tests/test_transfer_skips.py`, `tests/test_immich_managed.py`, `tests/test_migrations.py`'s `test_0072_…`, `tests/test_jobs.py`, and Semgrep's `darkroom-immich-trash-*` rules | #669 |
 
+## Starting a transfer and watching it: routes and screens (#669 slice 2b, 2026-12-01)
+
+The owner's decisions are those of slice 2a above (upload to the receiver then trash the source, camera first then the review grid, any signed-in person moving their own library, Live Photos included, the existing key). This slice adds no new decision about deleting; it makes the engine reachable. The screens are not final until the owner signs them off (promise 6): the copy below is as built for the screenshots.
+
+| Item | Decision | Source |
+| --- | --- | --- |
+| Routes | `POST /api/transfer/transfers` (body: `recipient`, the receiving person's id, and `photos`, at most 1000 canonical asset ids), `GET /api/transfer/transfers` (the signed-in person's last 20) and `GET /api/transfer/transfers/{transfer}` (each photo's state and reason). All are `session` routes and read only the signed-in person's own rows: another person's transfer is a 404 | #669 |
+| What a start does | `transfer_view.start` is the one caller of `transfer_engine.plan`: it checks the receiver is another person with an Immich key, then plans. It sends nothing to the receiver's library and trashes nothing; the `transfers.tick` job (the one caller of `run_all`) does the copying, checking and trashing | #669 |
+| Refusals | A key that is not an administrator's (or has more than its grants) is a 409 with code `not_admin` and the fixed message of slice 2a, and plans nothing; any other refusal (no photos, a receiver who is not eligible, the same Immich user) is a 409 with code `refused` or `not_ready`; Immich down is 503 and any other Immich failure 502; a photo that is not the signed-in person's, or does not exist, becomes a `refused` item with a fixed reason and is never copied or trashed | #669 |
+| Per photo | Each item shows `planned`, `verified`, `trash_requested`, `trashed` or `refused` (shown as Failed) and its reason; an item that is not finished and has a reason is shown as Waiting (a Pixel copy still depends on it, or a retry is backing off) | #669 |
+| Screens | The camera list gains "Recent moves"; the move button opens a confirmation and then a progress page that asks again every 5 seconds until the move finishes; when the key is not an administrator's the page shows "Your Immich key can't move photos yet" with the fixed message, and nothing moved. "Move photos" is in the navigation, in the rail and the phone tab bar | #669 |
+| Trash retention | The confirmation says Immich empties its trash on its own schedule and Darkroom never empties it, and states no number of days: the retention is not verified (row E19) | #669 |
+| Demo | A demo server plans the made-up demo photos without Immich and refuses the receiver Casey as if the key were not an administrator's, so the prompt can be shown; it seeds two moves (one running with every state, one finished); `POST /api/demo/transfers` with `{"state": "seeded"}` puts the moves back as seeded. A transfer is never run in a demo | #669 |
+| What is not verified | The trash call against a real Immich is still UNVERIFIED (row E19 of `docs/spikes/immich-owner-runbook.md`); only the fake Immich tests it | #669 |
+| Held by | `tests/test_transfer_start.py`, `tests/test_every_route.py`, `frontend/src/pages/Transfer.svelte.test.ts` and the `transfer-move`, `transfer-key` and `transfer-progress` flows | #669 |
+
 ## Every scheduled job runs on its own thread (#672, 2026-11-30)
 
 **An owner request relayed by the coordinating session through the conversation, not the owner's own text:** the Immich backfill did not start soon after a container restart.

@@ -370,7 +370,7 @@ class ThumbnailTests(TransferCase):
 
 class RouteTests(unittest.TestCase):
     def test_every_transfer_route_is_a_get_session_route(self):
-        found = {f"{route.method} {route.path}": route.auth for route in routes.ROUTES if "/transfer/" in route.path}
+        found = {f"{route.method} {route.path}": route.auth for route in routes.ROUTES if "/transfer/" in route.path and "/transfer/transfers" not in route.path}
         self.assertEqual(found, {"GET /api/transfer/cameras": "session", "GET /api/transfer/cameras/{camera}/photos": "session",
                                  "GET /api/transfer/photos/{asset}/thumb": "session"})
 

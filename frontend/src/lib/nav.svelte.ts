@@ -7,9 +7,8 @@ export const PAGES: readonly Page[] = [
   { path: "/imports", label: "Imports" },
   { path: "/review", label: "Review" },
   { path: "/browser", label: "Browser" },
+  { path: "/transfer", label: "Move photos" },
 ];
-
-export const UNLISTED: readonly Page[] = [{ path: "/transfer", label: "Move photos" }];
 
 export const SETUP_PATH = "/setup";
 
@@ -19,7 +18,7 @@ export function onSetupPage(path: string): boolean {
 
 export function pageFor(path: string): Page | null {
   const trimmed = path.length > 1 ? path.replace(/\/+$/, "") : path;
-  return [...PAGES, ...UNLISTED].find((page) => page.path === trimmed) ?? null;
+  return PAGES.find((page) => page.path === trimmed) ?? null;
 }
 
 class Router {

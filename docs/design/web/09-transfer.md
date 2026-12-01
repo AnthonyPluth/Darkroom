@@ -21,3 +21,17 @@ Uses only the tokens and classes of the signed-off set (`card`, `btn`, `btn-prim
 ## Slice 2a (the engine, no screen)
 
 The transfer itself is built behind no route and no screen (#669 slice 2a): `darkroom/domain/transfer_engine.py` and the `transfers.tick` job, recorded in [DECISIONS.md](../../DECISIONS.md). The confirm button above stays disabled. The screens slice 2b adds (the confirm button made live, a progress and result page, the failure list, the key-not-an-administrator message and the trash retention days) need the owner's sign-off first (promise 6).
+
+## Slice 2b (the move made live, awaiting sign-off)
+
+Not yet approved by the owner (promise 6): the screens below are built for the screenshots of #669 slice 2b and are not final until the owner signs them off. The copy is as built; `frontend/src/lib/transfer.ts` holds it. The camera list, review grid and confirm card of slice 1 are kept, with these changes:
+
+- The introduction no longer says nothing is moved. The move button, "Move N photos", is enabled once photos are ticked (at most 1000) and a person is chosen; otherwise it is disabled with the reason beside it.
+- The button opens a confirmation, "Move N photos to Name?", with the sentence "N photos move to Name, leave your library and are kept in your Immich trash.", the not-carried line, how it goes and the trash note.
+- A progress page ("Moving to Name", "Moved to Name"): a bar, the trash note, and each photo's thumbnail with its state (Waiting to copy, Copied and checked, Moving out of your library, Moved, Waiting with its reason, Failed with its reason). It asks again every 5 seconds until the move finishes.
+- "Recent moves" on the camera list opens a move's page.
+- When the person's key is not an administrator's, a card "Your Immich key can't move photos yet" shows the fixed message and "Nothing was moved. Your photos are all still in your library."
+- "Move photos" is a link in the navigation.
+
+Images (`make verify`, demo data): the `transfer-move`, `transfer-key` and `transfer-progress` flows write `flow-transfer-<flow>-<name>-desktop.png` and `-phone.png` to `artifacts/verify/` (not committed); the page's images are `docs/screenshots/transfer-desktop.png` and `-phone.png`.
+

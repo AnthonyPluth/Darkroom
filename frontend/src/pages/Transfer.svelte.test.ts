@@ -2,7 +2,7 @@
 import { render, screen, waitFor, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { TransferCameras, TransferPhotos } from "$lib/api-types";
+import type { TransferCameras, TransferDetail, TransferList, TransferPhotos, TransferSummary } from "$lib/api-types";
 import { reply, serve } from "../test/server";
 import Transfer from "./Transfer.svelte";
 
@@ -129,9 +129,26 @@ describe("the review grid", () => {
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Receiving person" }), "Sam Example");
     expect(screen.getByText("3 photos would move to Sam Example, leave your library and be kept in your Immich trash.")).toBeInTheDocument();
     expect(screen.getByText("Albums, stacks, faces and favourites are not carried over.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Move 3 photos" })).toBeEnabled();
+  });
+
+  it("keeps the move button off, with the reason, until a person and a photo are chosen", async () => {
+    await open();
     const confirm = screen.getByRole("button", { name: "Move 3 photos" });
     expect(confirm).toBeDisabled();
-    expect(confirm).toHaveAccessibleDescription("Transfers arrive in the next change, so this button does nothing yet.");
+    expect(confirm).toHaveAccessibleDescription("Choose who receives them to continue.");
+    await userEvent.click(screen.getByRole("button", { name: "Untick all" }));
+    expect(screen.getByRole("button", { name: "Move 0 photos" })).toHaveAccessibleDescription("Tick at least one photo to continue.");
+  });
+
+  it("keeps the move button off when more photos are ticked than one move takes", async () => {
+    const many: TransferPhotos = { ...grid, photos: Array.from({ length: 1001 }, (_, n) => ({ id: ID(n + 1), name: `IMG_${n}.JPG`, taken: "2016-03-05T10:30:00Z" })), total: 1001 };
+    show({ "GET /api/transfer/cameras/c1/photos": many });
+    await userEvent.click(await screen.findByRole("button", { name: /Example DemoPhone 1/ }));
+    await screen.findByRole("list", { name: "Photos" });
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Receiving person" }), "Sam Example");
+    expect(screen.getByRole("button", { name: "Move 1001 photos" })).toBeDisabled();
+    expect(screen.getByText("A move takes at most 1000 photos at once. Untick some photos or narrow the dates.")).toBeInTheDocument();
   });
 
   it("asks again with the dates when they change, and ticks everything that comes back", async () => {
@@ -172,5 +189,162 @@ describe("the review grid", () => {
     await userEvent.click(screen.getByRole("button", { name: "All cameras" }));
     expect(await screen.findByRole("button", { name: /Unknown camera/ })).toBeInTheDocument();
     expect(within(document.body).queryByRole("list", { name: "Photos" })).toBeNull();
+  });
+});
+
+
+const counts = (over: Partial<TransferSummary["counts"]> = {}): TransferSummary["counts"] => ({ planned: 0, verified: 0, trash_requested: 0, trashed: 0, refused: 0, held: 0, total: 3, ...over });
+const summary = (over: Partial<TransferSummary> = {}): TransferSummary => ({ id: 7, recipient: "Sam Example", state: "active", started: 1_800_000_000, counts: counts({ planned: 3 }), ...over });
+const detail = (state: TransferSummary["state"], items: TransferDetail["items"], over: Partial<TransferSummary["counts"]> = {}, recipient = "Sam Example"): TransferDetail => ({
+  transfer: summary({ state, recipient, counts: counts(over) }),
+  items,
+});
+const item = (n: number, state: TransferDetail["items"][number]["state"], reason: string | null = null, held = false, live = false) => ({ id: n, photo: ID(n), live, state, reason, held });
+
+describe("moving photos", () => {
+  async function ready() {
+    const routes = { "POST /api/transfer/transfers": { transfer: summary(), planned: 3, reopened: 0, refused: 0, skipped: 0 }, "GET /api/transfer/transfers/7": detail("active", [item(1, "planned")], { planned: 3 }) };
+    const server = show(routes);
+    await userEvent.click(await screen.findByRole("button", { name: /Example DemoPhone 1/ }));
+    await screen.findByRole("list", { name: "Photos" });
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Receiving person" }), "Sam Example");
+    return server;
+  }
+
+  it("asks again in a dialog that says what happens, and sends nothing until it is confirmed", async () => {
+    const server = await ready();
+    await userEvent.click(screen.getByRole("button", { name: "Move 3 photos" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Move 3 photos to Sam Example?")).toBeInTheDocument();
+    expect(within(dialog).getAllByText("3 photos move to Sam Example, leave your library and are kept in your Immich trash.").length).toBeGreaterThan(0);
+    expect(within(dialog).getByText(/copies each photo into their library and checks the copy first/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Darkroom never empties it/)).toBeInTheDocument();
+    expect(server.sent("POST /api/transfer/transfers")).toHaveLength(0);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(server.sent("POST /api/transfer/transfers")).toHaveLength(0);
+  });
+
+  it("sends the receiver and only the ticked photos, then shows the progress page", async () => {
+    const server = await ready();
+    await userEvent.click(screen.getByRole("checkbox", { name: "IMG_4102.JPG" }));
+    await userEvent.click(screen.getByRole("button", { name: "Move 2 photos" }));
+    await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Move 2 photos" }));
+    expect(await screen.findByRole("region", { name: "Progress" })).toHaveTextContent("Moving to Sam Example");
+    expect(server.sent("POST /api/transfer/transfers")[0].body).toEqual({ recipient: 2, photos: [ID(3), ID(1)] });
+    expect(screen.getByText("Waiting to copy")).toBeInTheDocument();
+  });
+
+  it("shows the prompt, and moves nothing, when the key is not an administrator's", async () => {
+    const message = "Darkroom can move a photo to Immich's trash only when the person's Immich user is an administrator: make the person's Immich user an administrator, or move these photos in Immich itself";
+    const server = show({ "POST /api/transfer/transfers": () => reply(409, { error: message, code: "not_admin" }) });
+    await userEvent.click(await screen.findByRole("button", { name: /Example DemoPhone 1/ }));
+    await screen.findByRole("list", { name: "Photos" });
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Receiving person" }), "Sam Example");
+    await userEvent.click(screen.getByRole("button", { name: "Move 3 photos" }));
+    await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Move 3 photos" }));
+    const prompt = await screen.findByRole("region", { name: "Key cannot move photos" });
+    expect(prompt).toHaveTextContent("Your Immich key can't move photos yet");
+    expect(prompt).toHaveTextContent(message);
+    expect(prompt).toHaveTextContent("Nothing was moved. Your photos are all still in your library.");
+    expect(screen.queryByRole("region", { name: "Progress" })).toBeNull();
+    expect(server.sent("POST /api/transfer/transfers")).toHaveLength(1);
+  });
+
+  it("shows another refusal in the dialog and keeps the page as it was", async () => {
+    show({ "POST /api/transfer/transfers": () => reply(409, { error: "choose a person who has an Immich key saved in Darkroom", code: "refused" }) });
+    await userEvent.click(await screen.findByRole("button", { name: /Example DemoPhone 1/ }));
+    await screen.findByRole("list", { name: "Photos" });
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Receiving person" }), "Sam Example");
+    await userEvent.click(screen.getByRole("button", { name: "Move 3 photos" }));
+    await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Move 3 photos" }));
+    expect(await screen.findByText("choose a person who has an Immich key saved in Darkroom")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Key cannot move photos" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Progress" })).toBeNull();
+  });
+
+  it("says nothing new was started when every photo was already planned or moved", async () => {
+    show({ "POST /api/transfer/transfers": { transfer: null, planned: 0, reopened: 0, refused: 0, skipped: 3 } });
+    await userEvent.click(await screen.findByRole("button", { name: /Example DemoPhone 1/ }));
+    await screen.findByRole("list", { name: "Photos" });
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Receiving person" }), "Sam Example");
+    await userEvent.click(screen.getByRole("button", { name: "Move 3 photos" }));
+    await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Move 3 photos" }));
+    expect(await screen.findByText("Nothing new to move: those photos are already being moved or were moved.")).toBeInTheDocument();
+  });
+});
+
+describe("recent moves and the progress page", () => {
+  const recent: TransferList = { transfers: [summary({ id: 7, counts: counts({ trashed: 2, refused: 1 }) }), summary({ id: 6, recipient: "Kit Example", state: "finished", counts: counts({ trashed: 3 }) })] };
+
+  it("lists recent moves on the camera list and opens one", async () => {
+    show({ "GET /api/transfer/transfers": recent, "GET /api/transfer/transfers/7": detail("active", [item(1, "trashed")], { trashed: 2, refused: 1 }) });
+    const list = await screen.findByRole("region", { name: "Recent moves" });
+    expect(within(list).getAllByRole("button")).toHaveLength(2);
+    expect(within(list).getByRole("button", { name: /3 photos to Sam Example/ })).toHaveTextContent("2 of 3 moved, 1 failed");
+    await userEvent.click(within(list).getByRole("button", { name: /3 photos to Sam Example/ }));
+    expect(await screen.findByRole("region", { name: "Progress" })).toBeInTheDocument();
+  });
+
+  it("shows no recent moves section when there are none", async () => {
+    show({ "GET /api/transfer/transfers": { transfers: [] } });
+    await screen.findByRole("button", { name: /Example DemoPhone 1/ });
+    expect(screen.queryByRole("region", { name: "Recent moves" })).toBeNull();
+  });
+
+  it("shows each photo's state and reason, from waiting to failed, and what stays in the library", async () => {
+    show({
+      "GET /api/transfer/transfers": recent,
+      "GET /api/transfer/transfers/7": detail("active", [
+        item(1, "trashed"), item(2, "trash_requested"), item(3, "verified", "a Pixel still holds a copy that is checked against this photo in Immich", true), item(4, "planned", null, false, true),
+        item(5, "refused", "the photo's date changed in Immich after it was copied, so nothing was moved out of the library"),
+      ], { trashed: 1, trash_requested: 1, verified: 1, planned: 1, refused: 1, held: 1, total: 5 }),
+    });
+    await userEvent.click(await screen.findByRole("button", { name: /3 photos to Sam Example/ }));
+    const photos = await screen.findByRole("region", { name: "Photos in this move" });
+    for (const label of ["Moved", "Moving out of your library", "Waiting", "Waiting to copy", "Failed"]) expect(within(photos).getByText(label)).toBeInTheDocument();
+    expect(within(photos).getByText("Live Photo")).toBeInTheDocument();
+    expect(within(photos).getByText(/a Pixel still holds a copy/)).toBeInTheDocument();
+    expect(within(photos).getByText(/nothing was moved out of the library/)).toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: "Photos moved" })).toHaveAttribute("aria-valuenow", "40");
+    expect(screen.getByText("A photo that failed stays in your library. Pick it again to try again.")).toBeInTheDocument();
+  });
+
+  it("says a finished move finished and stops asking for news", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const server = show({ "GET /api/transfer/transfers": recent, "GET /api/transfer/transfers/6": detail("finished", [item(1, "trashed")], { trashed: 3 }, "Kit Example") });
+      await userEvent.click(await screen.findByRole("button", { name: /3 photos to Kit Example/ }));
+      expect(await screen.findByText("Moved to Kit Example")).toBeInTheDocument();
+      expect(screen.getByRole("progressbar", { name: "Photos moved" })).toHaveAttribute("aria-valuenow", "100");
+      expect(screen.queryByText(/A photo that failed stays/)).toBeNull();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(server.sent("GET /api/transfer/transfers/6")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks again while a move is running", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const server = show({ "GET /api/transfer/transfers": recent, "GET /api/transfer/transfers/7": detail("active", [item(1, "planned")], { planned: 3 }) });
+      await userEvent.click(await screen.findByRole("button", { name: /3 photos to Sam Example/ }));
+      await screen.findByRole("region", { name: "Progress" });
+      await vi.advanceTimersByTimeAsync(11_000);
+      expect(server.sent("GET /api/transfer/transfers/7").length).toBeGreaterThan(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows a move that cannot load with a way to try again and goes back to the cameras", async () => {
+    let attempts = 0;
+    show({ "GET /api/transfer/transfers": recent, "GET /api/transfer/transfers/7": () => (++attempts === 1 ? reply(503, { error: "Immich could not be reached" }) : detail("active", [item(1, "planned")], { planned: 3 })) });
+    await userEvent.click(await screen.findByRole("button", { name: /3 photos to Sam Example/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Immich could not be reached");
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByRole("region", { name: "Progress" });
+    await userEvent.click(screen.getByRole("button", { name: "All cameras" }));
+    expect(await screen.findByRole("button", { name: /Example DemoPhone 1/ })).toBeInTheDocument();
   });
 });

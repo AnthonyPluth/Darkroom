@@ -43,3 +43,18 @@ def immich_state(request: Annotated[Request, contract.DemoImmichBody]) -> Annota
         if not demo.immich_state(opened, slug, state, now()):
             return error_response("no such person", 404)
     return json_response({"ok": True})
+
+
+def transfers_state(request: Annotated[Request, contract.DemoTransfersBody]) -> Annotated[Response, contract.Ok]:
+    if not demo_allowed(request.settings):
+        return error_response(NOT_DEMO, 404)
+    try:
+        body = validate.json_object(request.body, limit=MAX_BODY)
+        state = validate.text(body, "state", limit=40)
+    except validate.Invalid as error:
+        return error_response(str(error), 400)
+    if state != "seeded":
+        return error_response("state must be seeded", 400)
+    with db.session(engine_of(request), writing=True) as opened:
+        demo.reset_transfers(opened)
+    return json_response({"ok": True})
