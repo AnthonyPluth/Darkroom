@@ -14,6 +14,11 @@ describe("pages", () => {
     expect(pageFor("/transfer")?.label).toBe("Move photos");
     expect(PAGES.some((p) => p.path === "/transfer")).toBe(true);
   });
+  it("keep the Immich check out of the seven but find it by its address", () => {
+    expect(PAGES.some((p) => p.path === "/immich-check")).toBe(false);
+    expect(pageFor("/immich-check")?.label).toBe("Immich check");
+    expect(pageFor("/immich-check/")?.label).toBe("Immich check");
+  });
   it("are found by path, with or without a trailing slash", () => {
     expect(pageFor("/")?.label).toBe("Status");
     expect(pageFor("/people/")?.label).toBe("People");

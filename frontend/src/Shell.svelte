@@ -4,6 +4,7 @@
   import { followLink, pageFor, PAGES, router } from "$lib/nav.svelte";
   import { pending, refreshPending } from "$lib/pending.svelte";
   import { displayName } from "$lib/session.svelte";
+  import ImmichCheck from "./pages/ImmichCheck.svelte";
   import Imports from "./pages/Imports.svelte";
   import Browser from "./pages/Browser.svelte";
   import Exports from "./pages/Exports.svelte";
@@ -85,6 +86,8 @@
         <Browser />
       {:else if page?.path === "/transfer"}
         <Transfer />
+      {:else if page?.path === "/immich-check"}
+        <ImmichCheck />
       {:else if page}
         <Placeholder title={page.label} />
       {:else}

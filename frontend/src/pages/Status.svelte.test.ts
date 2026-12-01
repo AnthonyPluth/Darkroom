@@ -24,6 +24,16 @@ function show(routes: Parameters<typeof serve>[0]) {
   return server;
 }
 
+describe("the Status page's way to the Immich check", () => {
+  it("links to the page and goes there without a reload", async () => {
+    show({ "GET /api/status": emptyStatus, "GET /api/events": { events: [] } });
+    const card = await screen.findByRole("region", { name: "Immich check" });
+    expect(card).toHaveTextContent("See how the photos in your Immich library compare with Darkroom's records.");
+    await userEvent.click(within(card).getByRole("link", { name: "Open Immich check" }));
+    expect(router.path).toBe("/immich-check");
+  });
+});
+
 describe("the Status page with no data", () => {
   it("says so and offers to add the first person", async () => {
     show({ "GET /api/status": emptyStatus, "GET /api/events": { events: [] } });

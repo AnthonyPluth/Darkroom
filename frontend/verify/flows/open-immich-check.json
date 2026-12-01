@@ -1,0 +1,11 @@
+{
+  "name": "open-immich-check",
+  "page": "status",
+  "steps": [
+    { "expect_text": { "selector": "h1", "text": "Status" } },
+    { "click": "a[href='/immich-check'] >> visible=true" },
+    { "expect_text": { "selector": "h1", "text": "Immich check" } },
+    { "expect_text": { "selector": "[aria-label='Waiting or held']", "text": "Not in Immich yet" } },
+    { "screenshot": "immich-check" }
+  ]
+}

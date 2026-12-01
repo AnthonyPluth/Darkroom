@@ -579,3 +579,18 @@ The owner's decisions are those of slice 2a above (upload to the receiver then t
 | Zones the form can no longer enter | A zone with a minute part: UTC−09:30, −03:30, +03:30, +04:30, +05:30, +05:45, +06:30, +08:45, +09:30, +10:30, +12:45 and +13:45; such a photo is skipped, or its offset is recorded outside the page | Report of this change |
 | Unchanged | `POST /api/holds/{id}/resolve` still takes `offset_minutes` as a multiple of 15 from -720 to 840 (older clients, `hold_resolutions.offset_of`), the automatic offset release, and every other hold action | Owner request relayed |
 | Held by | `frontend/src/components/HeldPhotos.svelte.test.ts` (the pre-filled values, nothing sent until Save, the refusals), with `tests/test_managed_hold_resolutions.py` for the API | Owner request relayed |
+
+## The Immich parity report as a page (follow-up to #652, proposed, awaiting sign-off)
+
+| Item | Decision | Source |
+| --- | --- | --- |
+| Request | Stop needing the command line for `python run.py managed-parity`: show the same report as a read-only page | Owner request relayed by the coordinating session, not the owner's own text |
+| Status | Proposed, awaiting the owner's sign-off on the page (promise 6, `docs/design/web/11-immich-check.md`) and on the answers to the questions in the pull request | This change |
+| One implementation | `GET /api/parity` and the command both call `managed_parity_command.facts` over `managed_parity.run` and `managed_parity.listed`; `managed_parity_view.py` only turns the result into plain sentences. The command's output is unchanged | This change |
+| Scope | The signed-in person's own photos only (the session's email names one person, as on Move photos); the command takes any person by `--person` on the server. The route has no person parameter, and a query naming another person changes nothing | This change |
+| Quick check | A request never downloads an original and never reads more than 200 records (`managed_parity_view.WEB_LIMIT`, in batches of 100): the page says "Showing the first 200 records" when the library is bigger and never says parity. Only the command reads every record and every original back | This change |
+| Cached | One answer per person for 60 seconds, one comparison at a time per person (concurrent requests wait for it), a refusal or an error never stored; "Check again" inside the minute shows the same answer. A demo server does not cache | This change |
+| Read-only | Immich read routes only, no database write, no file written. Checked by `tests/test_parity_api.py` (only GETs, no download, equal tables before and after, no file name or checksum in a reply, another person's rows never read) | This change |
+| Failures | No person for the sign-in, no key, or Immich refusing the key: a plain card (200). Immich unreachable: 503 with its message and Try again. Immich stopping partway: "Incomplete", never a match | This change |
+| Held by | `tests/test_parity_api.py`, `tests/test_every_route.py`, `tests/test_managed_parity.py` (unchanged), `frontend/src/pages/ImmichCheck.svelte.test.ts` | This change |
+

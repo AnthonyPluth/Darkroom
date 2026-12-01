@@ -23,6 +23,14 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 ### Flows on Status
 
+#### `open-immich-check`
+
+- **Starts at:** `status`.
+- **Widths:** phone, desktop.
+- **Touches:** `a[href='/immich-check'] >> visible=true`.
+- **Expects to see:** `Status`, `Immich check`, `Not in Immich yet`.
+- **Drive it:** `tools/control flow open-immich-check`; or `poetry run python tools/verify.py run --flow open-immich-check`.
+
 #### `open-people`
 
 - **Starts at:** `status`.
@@ -239,6 +247,21 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Touches:** `button:has-text('8 photos to Blair Example')`, `button:has-text('All cameras')`, `button:has-text('4 photos to Casey Example')`.
 - **Expects to see:** `8 photos to Blair Example`, `Moving to Blair Example`, `Failed`, `Moving out of your library`, `Moved to Casey Example`.
 - **Drive it:** `tools/control flow transfer-progress`; or `poetry run python tools/verify.py run --flow transfer-progress`.
+
+## Immich check (`immich-check`)
+
+- **Reach it:** the navigation's Immich check, at `/immich-check`; control `tools/control goto immich-check`.
+- **Drive it:** `tools/control goto immich-check`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="immich-check"`.
+
+### Flows on Immich check
+
+#### `immich-check`
+
+- **Starts at:** `immich-check`; goes to: `/immich-check`.
+- **Widths:** phone, desktop.
+- **Touches:** `a[href='/review'] >> visible=true`, `button:has-text('Check again')`.
+- **Expects to see:** `Immich check`, `1`, `Immich has no such photo that you can read`, `The time zone is not known`, `Review`, `Immich stopped answering partway through`, `no Immich user and key saved, so there is nothing to compare`.
+- **Drive it:** `tools/control flow immich-check`; or `poetry run python tools/verify.py run --flow immich-check`.
 
 ## setup-welcome (`setup-welcome`)
 

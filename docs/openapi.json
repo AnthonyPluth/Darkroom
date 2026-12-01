@@ -603,6 +603,22 @@
         ],
         "type": "object"
       },
+      "DemoParityBody": {
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "enum": [
+              "disagreements",
+              "stopped",
+              "no_key"
+            ]
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
       "DemoSyncthingBody": {
         "additionalProperties": false,
         "properties": {
@@ -2754,6 +2770,191 @@
         ],
         "type": "object"
       },
+      "ParityLine": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "link": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ParityLink"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "count",
+          "link",
+          "text"
+        ],
+        "type": "object"
+      },
+      "ParityLink": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "path"
+        ],
+        "type": "object"
+      },
+      "ParityReport": {
+        "additionalProperties": false,
+        "properties": {
+          "at_parity": {
+            "type": "integer"
+          },
+          "backfill_on": {
+            "type": "boolean"
+          },
+          "capped": {
+            "type": "boolean"
+          },
+          "checked": {
+            "type": "integer"
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "code": {
+            "anyOf": [
+              {
+                "enum": [
+                  "no_person",
+                  "no_key",
+                  "refused"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "compounds": {
+            "type": "integer"
+          },
+          "exception_total": {
+            "type": "integer"
+          },
+          "imports_state": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "mismatch_total": {
+            "type": "integer"
+          },
+          "mismatches": {
+            "items": {
+              "$ref": "#/components/schemas/ParityLine"
+            },
+            "type": "array"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "receipts": {
+            "type": "integer"
+          },
+          "sections": {
+            "items": {
+              "$ref": "#/components/schemas/ParitySection"
+            },
+            "type": "array"
+          },
+          "stopped": {
+            "type": "boolean"
+          },
+          "versions": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "at_parity",
+          "backfill_on",
+          "capped",
+          "checked",
+          "checked_at",
+          "code",
+          "compounds",
+          "exception_total",
+          "imports_state",
+          "limit",
+          "mismatch_total",
+          "mismatches",
+          "ready",
+          "reason",
+          "receipts",
+          "sections",
+          "stopped",
+          "versions"
+        ],
+        "type": "object"
+      },
+      "ParitySection": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "group": {
+            "type": "string"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/ParityLine"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "count",
+          "group",
+          "lines",
+          "title"
+        ],
+        "type": "object"
+      },
       "PartBody": {
         "additionalProperties": false,
         "properties": {
@@ -4893,6 +5094,37 @@
         "x-auth": "session"
       }
     },
+    "/api/demo/parity": {
+      "post": {
+        "operationId": "parity_state",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DemoParityBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
     "/api/demo/syncthing": {
       "post": {
         "operationId": "syncthing_state",
@@ -5320,6 +5552,27 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/WaitingDevices"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/parity": {
+      "get": {
+        "operationId": "report",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ParityReport"
                 }
               }
             },

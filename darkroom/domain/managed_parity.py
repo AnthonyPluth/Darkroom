@@ -92,6 +92,17 @@ class Report:
     read_back: bool = True
     read_back_done: int = 0
     stopped: Cursor | None = None
+    capped: Cursor | None = None
+    limit: int | None = None
+
+    def full(self) -> bool:
+        return self.limit is not None and sum(self.checked.values()) >= self.limit
+
+    def cap(self, group: str, last: int) -> bool:
+        if not self.full():
+            return False
+        self.capped = Cursor(group, last)
+        return True
 
     def mismatch(self, code: str, token: str) -> None:
         self.mismatches[code] += 1
@@ -244,6 +255,8 @@ def check_receipts(opened: Session, person: Person, reader: immich.ManagedReader
             .order_by(ManagedImportReceipt.id).limit(BATCH)).all()
         if not rows:
             return True
+        if report.cap("r", last):
+            return False
         versions = {(row.owner_id, row.asset_id, row.sha1): row for row in opened.scalars(
             select(ManagedAssetVersion).where(ManagedAssetVersion.person_id == person.id, ManagedAssetVersion.asset_id.in_([str(row.asset_id) for row in rows])))}
         claims = [Claim(f"r{row.id}", str(row.asset_id), row.owner_id, row.source_sha1, row.expected_bytes, versions.get((row.owner_id, row.asset_id, row.source_sha1)), None,
@@ -268,6 +281,8 @@ def check_versions(opened: Session, person: Person, reader: immich.ManagedReader
                                                                 ~by_receipt, ~transfer_ledger.covers_asset(person.id, ManagedAssetVersion.asset_id), ManagedAssetVersion.id > last).order_by(ManagedAssetVersion.id).limit(BATCH)).all()
         if not rows:
             return True
+        if report.cap("v", last):
+            return False
         origins = dict(opened.execute(select(ManagedAssetOrigin.version_id, func.count(ManagedAssetOrigin.id))
                                       .where(ManagedAssetOrigin.version_id.in_([row.id for row in rows])).group_by(ManagedAssetOrigin.version_id)).all())
         claims = [Claim(f"v{row.id}", row.asset_id, row.owner_id, row.sha1, row.bytes or 0, row, origins.get(row.id, 0)) for row in rows]
@@ -291,6 +306,8 @@ def check_compounds(opened: Session, person: Person, reader: immich.ManagedReade
                               .where(ManagedImportIntent.person_id == person.id, ManagedCompound.id > last).order_by(ManagedCompound.id).limit(BATCH)).all()
         if not rows:
             return True
+        if report.cap("c", last):
+            return False
         for compound_id, intent_id, compound_key, hold, committed_at in rows:
             moved = opened.execute(select(ManagedImportReceipt.id).where(ManagedImportReceipt.intent_id == intent_id, ManagedImportReceipt.compound_key == compound_key,
                                                                          transfer_ledger.covers_asset(person.id, ManagedImportReceipt.asset_id)).limit(1)).first()
@@ -330,8 +347,8 @@ def compound_fault(opened: Session, reader: immich.ManagedReader, compound_id: i
     return link_fault(reader, seen, video.asset_id)
 
 
-def run(opened: Session, person: Person, reader: immich.ManagedReader, start: Cursor | None = None, read_back: bool = True) -> Report:
-    report = Report(read_back=read_back)
+def run(opened: Session, person: Person, reader: immich.ManagedReader, start: Cursor | None = None, read_back: bool = True, limit: int | None = None) -> Report:
+    report = Report(read_back=read_back, limit=limit)
     steps: dict[str, Callable[[Session, Person, immich.ManagedReader, Report, int], bool]] = {"r": check_receipts, "v": check_versions, "c": check_compounds}
     for group in ORDER:
         after = 0 if start is None else start.passed(group)

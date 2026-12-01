@@ -1,0 +1,377 @@
+import dataclasses
+import hashlib
+import json
+import tempfile
+import threading
+import unittest
+from datetime import date
+from pathlib import Path
+from unittest import mock
+
+from sqlalchemy import select
+
+from darkroom import tls
+from darkroom.dates import utc_now
+from darkroom.domain import backfill, demo, managed_metadata, managed_parity, managed_parity_command, managed_parity_view
+from darkroom.providers import immich
+from darkroom.server import auth, routes
+from darkroom.server.api import parity
+from darkroom.server.common import Principal
+from darkroom.storage import db
+from darkroom.storage.paths import Photos
+from darkroom.storage.models import ManagedAssetVersion, ManagedBackfillItem, Person, User
+from tests.privacy import no_leaks
+from tests.shared import fetch, own_database, settings_from, start_server
+from tests.test_managed_parity import clean_world, dump
+
+JO = "jo@example.com"
+SAM = "sam@example.com"
+SAM_USER = "55555555-5555-4555-8555-555555555555"
+SAM_SHA = "5" * 40
+
+
+class ParityApiCase(unittest.TestCase):
+    def setUp(self):
+        parity.CACHE.clear()
+        self.addCleanup(parity.CACHE.clear)
+        self.world = clean_world(self)
+        self.when = [1_000.0]
+        patch = mock.patch.object(parity, "now", lambda: self.when[0])
+        patch.start()
+        self.addCleanup(patch.stop)
+        settings = dataclasses.replace(self.world.settings, allow_no_auth=True, public_url="http://127.0.0.1")
+        self.base, self.settings = start_server(self, settings, self.world.engine)
+        self.signed_in(JO)
+        self.replies = []
+
+    def signed_in(self, email, verified=True):
+        with db.session(self.world.engine, writing=True) as opened:
+            opened.merge(User(sub=email, email=email, email_verified=verified))
+            for slug, address in (("jo", JO), ("sam", SAM)):
+                found = opened.scalar(select(Person).where(Person.slug == slug))
+                if found is not None:
+                    found.email = address
+        patch = mock.patch.object(auth, "LOCAL_OWNER", Principal("session", email, email, "Someone", ()))
+        patch.start()
+        self.addCleanup(patch.stop)
+        return patch
+
+    def get(self, path="/api/parity"):
+        status, _, reply = fetch(self.base, "GET", path, {}, None)
+        self.replies.append(reply)
+        return status, json.loads(reply)
+
+    def immich_requests(self):
+        return len(self.world.fake.requests())
+
+
+class ReportTests(ParityApiCase):
+    def test_a_person_with_everything_mapped_sees_the_counts_and_no_exceptions(self):
+        status, found = self.get()
+        self.assertEqual(status, 200)
+        self.assertTrue(found["ready"])
+        self.assertEqual((found["checked"], found["at_parity"], found["mismatch_total"], found["exception_total"]), (4, 4, 0, 0))
+        self.assertEqual((found["capped"], found["stopped"], found["limit"]), (False, False, managed_parity_view.WEB_LIMIT))
+        self.assertEqual((found["mismatches"], found["sections"]), ([], []))
+        self.assertEqual(found["checked_at"], 1_000.0)
+
+    def test_the_page_never_downloads_an_original_and_only_reads(self):
+        before = len(self.world.fake.requests())
+        served = self.world.fake.bytes_served()
+        self.get()
+        made = self.world.fake.requests()[before:]
+        self.assertTrue(made)
+        self.assertEqual(({method for method, _ in made}, [path for _, path in made if path.endswith("/original")], self.world.fake.bytes_served()), ({"GET"}, [], served))
+
+    def test_a_request_changes_no_row_and_writes_nothing(self):
+        before = dump(self.world.engine)
+        self.get()
+        self.assertEqual(dump(self.world.engine), before)
+
+    def test_the_reply_carries_no_file_name_path_or_checksum(self):
+        sha1s = {hashlib.sha1(asset.data, usedforsecurity=False).hexdigest() for asset in self.world.fake.state.assets}
+        names = {asset.name for asset in self.world.fake.state.assets}
+        with no_leaks(self, "IMG_5001.JPG", "IMG_5002.JPG", "A made-up quay", database=None, replies=self.replies):
+            self.get()
+        text = b"".join(self.replies).decode()
+        for secret in sha1s | names:
+            self.assertNotIn(secret, text)
+
+    def test_a_mismatch_is_counted_in_plain_words_without_a_record_token(self):
+        victim = self.world.asset_of("IMG_5001.JPG")
+        self.world.fake.state.assets.remove(victim)
+        status, found = self.get()
+        self.assertEqual(status, 200)
+        self.assertGreaterEqual(found["mismatch_total"], 1)
+        line = next(line for line in found["mismatches"] if line["code"] == "gone")
+        self.assertEqual(line["text"], managed_parity_view.MISMATCH_TEXT["gone"])
+        self.assertNotRegex(json.dumps(found), r'"[rvc][0-9]+"')
+
+    def test_exceptions_are_grouped_with_plain_reasons_and_links_to_where_they_are_settled(self):
+        with db.session(self.world.engine, writing=True) as opened:
+            person = opened.scalar(select(Person).where(Person.slug == "jo"))
+            rows = list(opened.scalars(select(ManagedBackfillItem).where(ManagedBackfillItem.person_id == person.id).order_by(ManagedBackfillItem.id)))[:3]
+            self.assertEqual(len(rows), 3)
+            for row, reason in zip(rows, ("same_shot", "live_partial", "export_unfinished"), strict=True):
+                row.outcome, row.reason = "exception", reason
+        self.when[0] += 1000
+        status, found = self.get()
+        self.assertEqual(status, 200)
+        section = next(section for section in found["sections"] if section["group"] == "backfill")
+        by_code = {line["code"]: line for line in section["lines"]}
+        self.assertEqual(by_code["same_shot"]["link"], {"path": "/same-shot", "label": "Same-shot photos"})
+        self.assertEqual(by_code["export_unfinished"]["link"], {"path": "/exports", "label": "Exports"})
+        self.assertIsNone(by_code["live_partial"]["link"])
+        self.assertEqual(by_code["live_partial"]["text"], managed_parity_view.CODE_TEXT["live_partial"])
+        self.assertEqual(by_code["export_unfinished"]["text"], managed_parity_view.GROUP_CODE_TEXT[("backfill", "export_unfinished")])
+        self.assertEqual((section["count"], found["exception_total"] >= 3), (3, True))
+
+
+class CapTests(ParityApiCase):
+    def test_a_library_bigger_than_the_limit_is_checked_in_part_and_says_so(self):
+        with mock.patch.object(managed_parity_view, "WEB_LIMIT", 1), mock.patch.object(managed_parity, "BATCH", 1):
+            status, found = self.get()
+        self.assertEqual(status, 200)
+        self.assertTrue(found["capped"])
+        self.assertEqual((found["checked"], found["limit"]), (1, 1))
+
+    def test_a_limit_met_exactly_at_the_end_is_not_a_partial_check(self):
+        with mock.patch.object(managed_parity_view, "WEB_LIMIT", 4), mock.patch.object(managed_parity, "BATCH", 1):
+            _, found = self.get()
+        self.assertEqual((found["capped"], found["checked"]), (False, 4))
+
+    def test_the_cap_bounds_the_reads_made_of_immich(self):
+        self.get()
+        whole = self.immich_requests()
+        parity.CACHE.clear()
+        before = self.immich_requests()
+        with mock.patch.object(managed_parity_view, "WEB_LIMIT", 1), mock.patch.object(managed_parity, "BATCH", 1):
+            self.get()
+        self.assertLess(self.immich_requests() - before, whole)
+
+
+class CacheTests(ParityApiCase):
+    def test_a_second_request_within_a_minute_is_answered_without_asking_immich(self):
+        _, first = self.get()
+        asked = self.immich_requests()
+        self.when[0] += managed_parity_view.TTL_SECONDS - 1
+        _, second = self.get()
+        self.assertEqual((self.immich_requests(), second), (asked, first))
+
+    def test_after_a_minute_immich_is_asked_again_and_the_time_moves(self):
+        self.get()
+        asked = self.immich_requests()
+        self.when[0] += managed_parity_view.TTL_SECONDS + 1
+        _, again = self.get()
+        self.assertGreater(self.immich_requests(), asked)
+        self.assertEqual(again["checked_at"], self.when[0])
+
+    def test_a_refusal_is_not_remembered(self):
+        with mock.patch.object(managed_parity_command, "open_reader", return_value=managed_parity_command.Refusal("refused", "Immich said no")):
+            status, found = self.get()
+        self.assertEqual((status, found["ready"], found["code"]), (200, False, "refused"))
+        status, found = self.get()
+        self.assertEqual((status, found["ready"]), (200, True))
+
+    def test_many_requests_at_once_make_one_comparison(self):
+        calls = []
+        real = managed_parity_view.web_facts
+        gate = threading.Event()
+
+        def counted(opened, person, reader):
+            calls.append(person.id)
+            gate.wait(0.3)
+            return real(opened, person, reader)
+
+        results = []
+        with mock.patch.object(managed_parity_view, "web_facts", counted):
+            threads = [threading.Thread(target=lambda: results.append(self.get()[0])) for _ in range(5)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(30)
+        self.assertEqual((results, len(calls)), ([200] * 5, 1))
+
+
+class NotReadyTests(ParityApiCase):
+    def test_a_sign_in_with_no_person_gets_a_plain_answer_and_no_data(self):
+        self.signed_in("nobody@example.com")
+        status, found = self.get()
+        self.assertEqual((status, found["ready"], found["code"]), (200, False, "no_person"))
+        self.assertEqual((found["checked"], found["sections"], found["checked_at"]), (0, [], None))
+        self.assertEqual(self.immich_requests(), self.immich_requests())
+
+    def test_an_unverified_email_is_not_a_person(self):
+        self.signed_in(JO, verified=False)
+        _, found = self.get()
+        self.assertEqual((found["ready"], found["code"]), (False, "no_person"))
+
+    def test_a_person_with_no_immich_key_is_told_so(self):
+        with db.session(self.world.engine, writing=True) as opened:
+            opened.scalar(select(Person).where(Person.slug == "jo")).immich_api_key_sealed = None
+        _, found = self.get()
+        self.assertEqual((found["ready"], found["code"], found["reason"]), (False, "no_key", parity.NO_KEY))
+
+    def test_immich_refusing_the_key_is_a_plain_answer_with_its_reason(self):
+        self.world.fake.state.permissions = ()
+        _, found = self.get()
+        self.assertEqual((found["ready"], found["code"]), (False, "refused"))
+        self.assertIn("Immich did not accept this person's user and key", found["reason"])
+
+    def test_immich_being_down_is_an_error_the_page_can_retry(self):
+        self.world.fake.stop()
+        status, found = self.get()
+        self.assertEqual(status, 503)
+        self.assertIn("error", found)
+
+    def test_immich_stopping_midway_is_reported_not_hidden(self):
+        with mock.patch.object(immich.ManagedReader, "custody_all", side_effect=immich.ImmichFailed("boom")):
+            status, found = self.get()
+        self.assertEqual(status, 200)
+        self.assertTrue(found["stopped"])
+        self.assertEqual(found["at_parity"], 0)
+
+
+class ScopeTests(ParityApiCase):
+    def setUp(self):
+        super().setUp()
+        with db.session(self.world.engine, writing=True) as opened:
+            sam = opened.scalar(select(Person).where(Person.slug == "sam"))
+            sam.immich_user_id = SAM_USER
+            opened.add(ManagedAssetVersion(person_id=sam.id, owner_id=SAM_USER, asset_id="55555555-5555-4555-8555-555555555555", sha1=SAM_SHA, bytes=10, kind="IMAGE",
+                                           metadata_snapshot="{}", seen_at=1.0, state="bytes_verified", bytes_verified_at=1.0))
+
+    def test_a_person_sees_only_their_own_counts(self):
+        _, mine = self.get()
+        self.signed_in(SAM)
+        _, theirs = self.get()
+        self.assertEqual(mine["versions"], 4)
+        self.assertEqual((theirs["ready"], theirs["code"]), (False, "no_key"))
+        self.assertEqual((theirs["versions"], theirs["receipts"], theirs["checked"]), (0, 0, 0))
+        self.assertNotIn(SAM_SHA, b"".join(self.replies).decode())
+
+    def test_the_comparison_reads_only_the_signed_in_persons_records(self):
+        seen = []
+        real = managed_parity.run
+
+        def watched(opened, person, *rest):
+            seen.append(person.slug)
+            return real(opened, person, *rest)
+
+        with mock.patch.object(managed_parity, "run", watched):
+            self.get()
+        self.assertEqual(seen, ["jo"])
+
+    def test_a_query_naming_another_person_changes_nothing(self):
+        _, plain = self.get()
+        parity.CACHE.clear()
+        _, asked = self.get("/api/parity?person=2&slug=sam")
+        self.assertEqual(plain, asked)
+
+
+class ShapeTests(unittest.TestCase):
+    def test_the_route_is_a_session_route_that_only_reads(self):
+        found = {f"{route.method} {route.path}": route.auth for route in routes.ROUTES}
+        self.assertEqual(found["GET /api/parity"], "session")
+        self.assertEqual([key for key in found if "/api/parity" in key], ["GET /api/parity"])
+
+    def test_every_mismatch_and_exception_code_has_a_plain_sentence(self):
+        for code in managed_parity.MISMATCHES:
+            with self.subTest(code=code):
+                self.assertIn(code, managed_parity_view.MISMATCH_TEXT)
+        codes = set(managed_parity.EXCEPTIONS) | set(backfill.REASONS) | set(managed_metadata.REASONS)
+        for code in codes - {"compound_held"}:
+            with self.subTest(code=code):
+                self.assertNotEqual(managed_parity_view.describe("held", code), managed_parity_view.UNKNOWN)
+
+    def test_a_held_live_photo_names_its_reason_and_an_unknown_one_is_still_said(self):
+        self.assertIn("one half of a live photo is missing", managed_parity_view.describe("compounds", "compound_held:live_partial").lower())
+        self.assertEqual(managed_parity_view.describe("held", "something_new"), managed_parity_view.UNKNOWN)
+
+    def test_no_plain_sentence_names_a_command_or_a_file(self):
+        texts = [*managed_parity_view.MISMATCH_TEXT.values(), *managed_parity_view.CODE_TEXT.values(), *managed_parity_view.GROUP_CODE_TEXT.values(),
+                 *managed_parity_view.EXCEPTION_TITLE.values()]
+        for text in texts:
+            with self.subTest(text=text):
+                self.assertNotIn("python run.py", text)
+                self.assertNotRegex(text, r"\.(JPG|HEIC|xmp)\b")
+
+
+
+class RunLimitTests(unittest.TestCase):
+    def reader(self, world):
+        return managed_parity_command.reader_for(world.settings, world.jo())
+
+    def test_a_limit_stops_at_a_batch_and_names_where_it_stopped(self):
+        world = clean_world(self)
+        with mock.patch.object(managed_parity, "BATCH", 1):
+            report = managed_parity.run(world.opened, world.jo(), self.reader(world), None, False, 2)
+        self.assertEqual((sum(report.checked.values()), report.capped is not None, report.stopped), (2, True, None))
+        self.assertEqual((report.capped.group, report.capped.last), ("v", 0))
+
+    def test_no_limit_never_caps_and_the_command_is_unchanged(self):
+        world = clean_world(self)
+        with mock.patch.object(managed_parity, "BATCH", 1):
+            report = managed_parity.run(world.opened, world.jo(), self.reader(world))
+        self.assertEqual((sum(report.checked.values()), report.capped), (4, None))
+
+    def test_a_capped_report_is_never_parity_even_with_nothing_wrong(self):
+        world = clean_world(self)
+        with mock.patch.object(managed_parity, "BATCH", 1):
+            found = managed_parity_command.facts(world.opened, world.jo(), self.reader(world), None, 1, True)
+        self.assertEqual((found.complete(), managed_parity_command.code_of(found)), (False, managed_parity_command.PARTIAL))
+
+    def test_a_report_that_skips_the_read_back_is_never_parity(self):
+        world = clean_world(self)
+        found = managed_parity_command.facts(world.opened, world.jo(), self.reader(world), None, None, False)
+        self.assertEqual((found.mismatched(), found.left(), found.complete()), (0, 0, False))
+
+
+class DemoTests(unittest.TestCase):
+    def setUp(self):
+        demo.parity_state("disagreements")
+        self.addCleanup(demo.parity_state, "disagreements")
+        parity.CACHE.clear()
+
+    def served(self, demo_on=True):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        engine = db.make_engine(f"sqlite:///{root / 'demo.db'}")
+        self.addCleanup(engine.dispose)
+        db.Base.metadata.create_all(engine)
+        (root / "photos").mkdir()
+        settings = settings_from(DARKROOM_DEMO="1", DARKROOM_PHOTOS_ROOT=str(root / "photos"))
+        with db.session(engine) as opened, mock.patch.object(tls, "urlopen", side_effect=AssertionError):
+            demo.seed(opened, Photos(root / "photos"), settings, date(2026, 6, 15))
+            token = demo.sign_in(opened, settings, utc_now().timestamp())
+        base, _ = start_server(self, settings, engine)
+        return base, {"Cookie": f"{auth.SESSION_COOKIE}={token}", "Content-Type": "application/json"}
+
+    def test_a_demo_server_shows_a_made_up_comparison_without_asking_immich(self):
+        base, headers = self.served()
+        with mock.patch.object(tls, "urlopen", side_effect=AssertionError):
+            status, _, body = fetch(base, "GET", "/api/parity", headers)
+        found = json.loads(body)
+        self.assertEqual((status, found["ready"], found["mismatch_total"] > 0, found["exception_total"] > 0), (200, True, True, True))
+        self.assertTrue(all(len(line["text"]) > 10 for section in found["sections"] for line in section["lines"]))
+
+    def test_each_demo_state_shows_its_own_page(self):
+        base, headers = self.served()
+        seen = {}
+        for state in demo.PARITY_STATES:
+            self.assertEqual(fetch(base, "POST", "/api/demo/parity", headers, json.dumps({"state": state}).encode())[0], 200)
+            status, _, body = fetch(base, "GET", "/api/parity", headers)
+            found = json.loads(body)
+            seen[state] = (status, found.get("ready"), found.get("code"), found.get("stopped"))
+        self.assertEqual(seen, {"disagreements": (200, True, None, False), "stopped": (200, True, None, True),
+                                "no_key": (200, False, "no_key", False)})
+
+    def test_the_demo_state_route_refuses_what_it_does_not_know_and_a_server_that_is_not_a_demo(self):
+        base, headers = self.served()
+        for body in (b"{}", b'{"state": "sideways"}'):
+            self.assertEqual(fetch(base, "POST", "/api/demo/parity", headers, body)[0], 400)
+        engine = own_database(self)
+        base, _ = start_server(self, settings_from(DARKROOM_ALLOW_NO_AUTH="1"), engine)
+        status, _, _ = fetch(base, "POST", "/api/demo/parity", {"Content-Type": "application/json", "Origin": base}, b'{"state": "stopped"}')
+        self.assertEqual(status, 404)

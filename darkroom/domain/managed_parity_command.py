@@ -27,6 +27,13 @@ UNITS: Final = (("r", "Committed receipts (sent or mapped by an import or the ba
 
 
 @dataclass(frozen=True)
+class Refusal:
+    code: str
+    text: str
+    failure: immich.ImmichFailed | None = None
+
+
+@dataclass(frozen=True)
 class Outcome:
     code: int
     lines: tuple[str, ...]
@@ -51,7 +58,8 @@ class Facts:
         return sum(row.count for row in self.listed)
 
     def complete(self) -> bool:
-        return self.started_after is None and self.report.stopped is None and self.report.read_back and not self.mismatched() and not self.left()
+        return (self.started_after is None and self.report.stopped is None and self.report.capped is None and self.report.read_back and not self.mismatched()
+                and not self.left())
 
 
 def counts(opened: Session, person: Person) -> tuple[int, int, int]:
@@ -68,8 +76,20 @@ def reader_for(settings: config.Settings, person: Person, client: immich.Client 
     return immich.ManagedReader(client or immich.Client.at(settings), key, str(person.immich_user_id), access="read_or_import")
 
 
-def facts(opened: Session, person: Person, reader: immich.ManagedReader, started_after: managed_parity.Cursor | None = None) -> Facts:
-    report = managed_parity.run(opened, person, reader, started_after)
+def open_reader(settings: config.Settings, person: Person, client: immich.Client | None = None) -> immich.ManagedReader | Refusal:
+    if not immich.is_canonical_id(person.immich_user_id) or not managed_switch.has_key(person):
+        return Refusal("no_key", NO_KEY)
+    try:
+        reader = reader_for(settings, person, client)
+        reader.check_access()
+    except (immich_reconcile.NotReady, immich.ImmichFailed) as refusal:
+        return Refusal("refused", REFUSED.format(reason=refusal), refusal if isinstance(refusal, immich.ImmichFailed) else None)
+    return reader
+
+
+def facts(opened: Session, person: Person, reader: immich.ManagedReader, started_after: managed_parity.Cursor | None = None, limit: int | None = None,
+          read_back: bool = True) -> Facts:
+    report = managed_parity.run(opened, person, reader, started_after, read_back, limit)
     return Facts(managed_backfill_command.is_on(person), managed_backfill_command.imports_state(person), report, managed_parity.listed(opened, person), started_after,
                  *counts(opened, person))
 
@@ -80,13 +100,9 @@ def compare(opened: Session, settings: config.Settings, person: Person, after: s
         cursor = managed_parity.Cursor.parse(after)
         if cursor is None:
             return Outcome(NOT_RUN, (f"{person.slug}: {BAD_AFTER}",), True)
-    if not immich.is_canonical_id(person.immich_user_id) or not managed_switch.has_key(person):
-        return Outcome(NOT_RUN, (f"{person.slug}: {NO_KEY}",), True)
-    try:
-        reader = reader_for(settings, person, client)
-        reader.check_access()
-    except (immich_reconcile.NotReady, immich.ImmichFailed) as refusal:
-        return Outcome(NOT_RUN, (f"{person.slug}: {REFUSED.format(reason=refusal)}",), True)
+    reader = open_reader(settings, person, client)
+    if isinstance(reader, Refusal):
+        return Outcome(NOT_RUN, (f"{person.slug}: {reader.text}",), True)
     found = facts(opened, person, reader, cursor)
     return Outcome(code_of(found), tuple(status_lines(person, found)))
 
@@ -94,7 +110,7 @@ def compare(opened: Session, settings: config.Settings, person: Person, after: s
 def code_of(found: Facts) -> int:
     if found.report.stopped is not None:
         return NOT_RUN
-    if found.started_after is not None:
+    if found.started_after is not None or found.report.capped is not None:
         return PARTIAL
     return COMPLETE if found.complete() else NOT_COMPLETE
 
