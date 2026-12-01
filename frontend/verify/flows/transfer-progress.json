@@ -1,0 +1,54 @@
+{
+  "name": "transfer-progress",
+  "page": "transfer",
+  "steps": [
+    {
+      "expect_text": {
+        "selector": "section[aria-label='Recent moves']",
+        "text": "8 photos to Blair Example"
+      }
+    },
+    {
+      "screenshot": "recent"
+    },
+    {
+      "click": "button:has-text('8 photos to Blair Example')"
+    },
+    {
+      "expect_text": {
+        "selector": "section[aria-label='Progress']",
+        "text": "Moving to Blair Example"
+      }
+    },
+    {
+      "expect_text": {
+        "selector": "section[aria-label='Photos in this move']",
+        "text": "Failed"
+      }
+    },
+    {
+      "expect_text": {
+        "selector": "section[aria-label='Photos in this move']",
+        "text": "Moving out of your library"
+      }
+    },
+    {
+      "screenshot": "running"
+    },
+    {
+      "click": "button:has-text('All cameras')"
+    },
+    {
+      "click": "button:has-text('4 photos to Casey Example')"
+    },
+    {
+      "expect_text": {
+        "selector": "section[aria-label='Progress']",
+        "text": "Moved to Casey Example"
+      }
+    },
+    {
+      "screenshot": "finished"
+    }
+  ]
+}

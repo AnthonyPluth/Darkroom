@@ -162,6 +162,17 @@
       ]
     },
     {
+      "route": "POST /api/demo/transfers",
+      "auth": "session",
+      "handler": "darkroom.server.api.demo.transfers_state",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_status_api.py",
+        "tests/test_transfer_start.py"
+      ]
+    },
+    {
       "route": "GET /api/people",
       "auth": "session",
       "handler": "darkroom.server.api.people.list_people",
@@ -703,7 +714,8 @@
       "auth": "session",
       "handler": "darkroom.server.api.holds.undo_hold",
       "frontend": [
-        "frontend/src/components/HeldPhoto.svelte"
+        "frontend/src/components/HeldPhoto.svelte",
+        "frontend/src/components/HeldPhotos.svelte"
       ],
       "tests": [
         "tests/test_every_route.py",
@@ -720,7 +732,8 @@
       "tests": [
         "tests/test_every_route.py",
         "tests/test_transfer_caches.py",
-        "tests/test_transfer_cameras.py"
+        "tests/test_transfer_cameras.py",
+        "tests/test_transfer_start.py"
       ]
     },
     {
@@ -744,6 +757,41 @@
       "tests": [
         "tests/test_every_route.py",
         "tests/test_transfer_cameras.py"
+      ]
+    },
+    {
+      "route": "GET /api/transfer/transfers",
+      "auth": "session",
+      "handler": "darkroom.server.api.transfer.list_transfers",
+      "frontend": [
+        "frontend/src/pages/Transfer.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_transfer_start.py"
+      ]
+    },
+    {
+      "route": "POST /api/transfer/transfers",
+      "auth": "session",
+      "handler": "darkroom.server.api.transfer.start_transfer",
+      "frontend": [
+        "frontend/src/pages/Transfer.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_transfer_start.py"
+      ]
+    },
+    {
+      "route": "GET /api/transfer/transfers/{transfer}",
+      "auth": "session",
+      "handler": "darkroom.server.api.transfer.transfer_one",
+      "frontend": [
+        "frontend/src/components/MoveProgress.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py"
       ]
     },
     {

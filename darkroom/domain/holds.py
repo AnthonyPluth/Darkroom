@@ -4,13 +4,13 @@ import json
 from datetime import UTC, datetime
 from typing import Final
 
-from sqlalchemy import ColumnElement, func, select
+from sqlalchemy import ColumnElement, exists, func, select
 from sqlalchemy.orm import Session
 
 from darkroom import dates
 from darkroom.domain import managed_ingest, managed_metadata, review
 from darkroom.domain.ingest import metadata as ingest_metadata
-from darkroom.storage.models import HOLD_ACTIONS, DedupeDecision, ManagedImportIntent, ManagedImportReceipt, MediaItem, ReviewItem, TakeoutEntry
+from darkroom.storage.models import HOLD_ACTIONS, HOLD_RESOLUTION_OFFSET_ACTIONS, DedupeDecision, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, MediaItem, ReviewItem, TakeoutEntry
 
 SOURCES: Final = ("import", "kept", "backfill")
 LIST_LIMIT: Final = 100
@@ -101,8 +101,13 @@ def allowed(hold: str, facts: dict[str, object] | None, now: float | None = None
             and (action != "use_google" or offers_google_time(facts, at))]
 
 
+OPEN_RESOLUTION_STATES: Final = ("recorded", "applied")
+
+
 def held(person_id: int | None, source: str | None) -> list[ColumnElement[bool]]:
-    where: list[ColumnElement[bool]] = [ManagedImportReceipt.metadata_hold.in_(tuple(ACTIONS)), ManagedImportReceipt.state != "committed", ManagedImportIntent.kind != "transfer"]
+    where: list[ColumnElement[bool]] = [ManagedImportReceipt.metadata_hold.in_(tuple(ACTIONS)), ManagedImportReceipt.state != "committed", ManagedImportIntent.kind != "transfer",
+                                  ~exists().where(ManagedHoldResolution.receipt_id == ManagedImportReceipt.id, ManagedHoldResolution.state.in_(OPEN_RESOLUTION_STATES),
+                                                  ManagedHoldResolution.action.in_(HOLD_RESOLUTION_OFFSET_ACTIONS))]
     if person_id is not None:
         where.append(ManagedImportIntent.person_id == person_id)
     if source is not None:
