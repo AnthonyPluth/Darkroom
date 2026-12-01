@@ -374,21 +374,51 @@ def cleanup_detail(opened: Session, export_id: int) -> str | None:
     return next((reason for reason in REFUSAL_ORDER[1:] if reasons[reason]), None)
 
 
-def release_status(opened: Session) -> list[str]:
-    counts: Counter[str] = Counter()
-    for export_id in waiting_exports(opened):
-        counts.update(export_refusals(opened, export_id))
-    waiting = [f"  {reason}: {counts[reason]}" for reason in (*REFUSAL_ORDER, RELEASE_PENDING, HOLD_COPY) if counts[reason]]
+REPORT_ORDER: Final = (*REFUSAL_ORDER, RELEASE_PENDING, HOLD_COPY)
+
+
+@dataclass(frozen=True)
+class WaitingExport:
+    export_id: int
+    created_at: float | None
+    counts: tuple[tuple[str, int], ...]
+
+
+def ordered(counts: Counter[str]) -> tuple[tuple[str, int], ...]:
+    return tuple((reason, counts[reason]) for reason in REPORT_ORDER if counts[reason])
+
+
+def waiting_report(opened: Session, person_id: int | None = None) -> list[WaitingExport]:
+    found: list[WaitingExport] = []
+    for export_id in waiting_exports(opened, person_id):
+        counts = ordered(export_refusals(opened, export_id))
+        if counts:
+            found.append(WaitingExport(export_id, opened.get_one(Export, export_id).created_at, counts))
+    return found
+
+
+def report_totals(report: Iterable[WaitingExport]) -> tuple[tuple[str, int], ...]:
+    totals: Counter[str] = Counter()
+    for item in report:
+        totals.update(dict(item.counts))
+    return ordered(totals)
+
+
+def release_status(opened: Session, person_id: int | None = None) -> list[str]:
+    waiting = [f"  {reason}: {count}" for reason, count in report_totals(waiting_report(opened, person_id))]
     return ["Managed files waiting:", *(waiting or ["  none"])]
 
 
-def waiting_exports(opened: Session) -> list[int]:
+def waiting_exports(opened: Session, person_id: int | None = None) -> list[int]:
     done = select(ImportRun.export_id).where(ImportRun.status == "done").distinct()
     managed = select(ManagedImportIntent.export_id).where(ManagedImportIntent.kind == "import")
     has_files = (remaining_parts().where(ExportPart.export_id == Export.id).exists()
                  | remaining_held_copies().where(TakeoutEntry.export_id == Export.id).exists()
                  | review_holds().where(DedupeDecision.export_id == Export.id).exists())
-    return list(opened.execute(select(Export.id).where(Export.status == "imported", Export.id.in_(done), Export.id.in_(managed), has_files).order_by(Export.id)).scalars())
+    found = list(opened.execute(select(Export.id).where(Export.status == "imported", Export.id.in_(done), Export.id.in_(managed), has_files).order_by(Export.id)).scalars())
+    if person_id is None:
+        return found
+    return [export_id for export_id in found if (owner := exports.owner_of(opened, opened.get_one(Export, export_id))) is not None and owner.id == person_id]
 
 
 def close_legacy_alerts(opened: Session, now: float) -> int:

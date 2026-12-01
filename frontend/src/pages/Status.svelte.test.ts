@@ -18,7 +18,7 @@ afterEach(() => {
 });
 
 function show(routes: Parameters<typeof serve>[0]) {
-  const server = serve({ "GET /api/version": devVersion, ...routes });
+  const server = serve({ "GET /api/version": devVersion, "GET /api/retention": { totals: [], exports: [] }, ...routes });
   vi.stubGlobal("fetch", server.mock);
   render(Status);
   return server;
@@ -288,5 +288,23 @@ describe("the Status page's imports in progress", () => {
   it("shows the part being imported while the parts are still going in", async () => {
     show({ "GET /api/status": { ...seededStatus, importing: [perPartExport] }, "GET /api/events": { events: [] } });
     expect(await screen.findByText("Importing part 3")).toBeInTheDocument();
+  });
+});
+
+describe("the Status page's files waiting to be freed", () => {
+  const routes = { "GET /api/status": seededStatus, "GET /api/events": { events: someEvents } };
+
+  it("sits after People and before Syncthing, and loads on its own", async () => {
+    show({ ...routes, "GET /api/retention": { totals: [{ reason: "release_pending", count: 1 }], exports: [{ id: 1, created_at: null, reasons: [{ reason: "release_pending", count: 1 }] }] } });
+    expect(await screen.findByText("Ready to free")).toBeInTheDocument();
+    const order = [...document.querySelectorAll("section")].map((section) => section.getAttribute("aria-label"));
+    expect(order.indexOf("People")).toBeLessThan(order.indexOf("Files waiting to be freed"));
+    expect(order.indexOf("Files waiting to be freed")).toBeLessThan(order.indexOf("Syncthing"));
+  });
+
+  it("fails alone: the rest of the page still shows", async () => {
+    show({ ...routes, "GET /api/retention": reply(500, { error: "" }) });
+    expect(await screen.findByText("Couldn't load the files waiting to be freed (500)")).toBeInTheDocument();
+    expect(await screen.findByRole("article", { name: "Jo Example" })).toBeInTheDocument();
   });
 });

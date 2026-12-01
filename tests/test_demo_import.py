@@ -12,7 +12,7 @@ import run
 from darkroom import tls
 from darkroom.dates import utc_now
 from darkroom.storage import db
-from darkroom.domain import demo
+from darkroom.domain import demo, retention_gate
 from darkroom.storage.models import Person
 from tests.import_world import tree
 from tests.shared import fetch, settings_from, start_server
@@ -52,6 +52,12 @@ class DemoImportTests(unittest.TestCase):
             cls.result = demo_import.seed_import(settings, utc_now().date())
             cls.engine = db.make_engine(db.database_url(settings))
         cls.addClassCleanup(cls.engine.dispose)
+
+    def test_the_waiting_export_still_waits_for_immich_after_the_import_links_the_people(self):
+        with db.session(self.engine) as opened:
+            avery = opened.query(Person).filter(Person.slug == "avery").one()
+            counts = dict(retention_gate.waiting_report(opened, avery.id)[0].counts)
+        self.assertEqual(counts.get("receipt_not_committed"), 3)
 
     def setUp(self):
         served = dataclasses.replace(settings_from(DARKROOM_ALLOW_NO_AUTH="1", DARKROOM_PUBLIC_URL="http://127.0.0.1"),
