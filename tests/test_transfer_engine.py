@@ -9,7 +9,7 @@ from unittest import mock
 from sqlalchemy import insert, select, update
 from sqlalchemy.orm import Session
 
-from darkroom.domain import backfill, immich_reconcile, managed_metadata, transfer_engine, transfer_ledger
+from darkroom.domain import backfill, holds, immich_reconcile, managed_metadata, transfer_engine, transfer_ledger
 from darkroom.providers import immich
 from darkroom.server import jobs
 from darkroom.storage import secretbox
@@ -650,6 +650,30 @@ class ReplanTests(Reaching):
         self.assertEqual(len([asset for asset in self.fake.state.assets if asset.owner_id == "33333333-3333-4333-8333-333333333333"]), 1)
         self.assertEqual(self.owned(RECEIVER), [])
 
+    def test_a_drift_refusal_can_be_started_again_once_the_source_matches_the_copy_again(self):
+        source = self.photo()
+        self.reach("trash_requested", source)
+        original = dict(source.exif)
+        self.edit(source, description="edited later")
+        self.tick(3)
+        self.assertEqual(self.states(), ["refused"])
+        self.assertEqual(self.items()[0].reason, transfer_engine.DRIFTED)
+        source.exif = original
+        again = self.replan(source, at=NOW + 50)
+        self.assertEqual((again.reopened, again.skipped), (1, 0))
+        self.finish(at=NOW + 100)
+        self.assertEqual(self.states(), ["trashed"])
+        self.assertEqual(len(self.owned(RECEIVER)), 1)
+
+    def test_a_transfer_refused_after_its_upload_leaves_no_hold_in_the_holds_count(self):
+        source = self.photo()
+        self.reach("verified", source)
+        self.opened.execute(update(ManagedImportReceipt).values(state="bytes_verified", metadata_evidence=None, metadata_verified_at=None, committed_at=None,
+                                                                 metadata_hold="not_enriched"))
+        self.opened.commit()
+        self.assertEqual(holds.listing(self.opened, None, None, None), ([], 0))
+        self.assertEqual(self.opened.execute(select(ManagedImportReceipt.metadata_hold)).scalar_one(), "not_enriched")
+
     def test_the_plan_reports_what_was_planned_refused_and_skipped(self):
         fine = self.photo()
         video = self.fake.add_asset(FakeAsset(str(uuid.uuid4()), OWNER, TINY_VIDEO.read_bytes(), name="MOV_2.MOV", kind="VIDEO"))
@@ -835,12 +859,18 @@ class PreTrashTests(Reaching):
             connection.execute(insert(ManagedPixelSource).values(copy_id=1, pixel_id=1, item_id=1, person_id=1, version_id=1, owner_id=OWNER, asset_id=source.id,
                                                                   sha1=sha1(source.data), bytes=len(source.data), generation=0, google_account_id=1, destination_email="jo@example.test",
                                                                   copy_snapshot="{}", recorded_at=1.0))
-        self.tick(3, at=NOW + 10)
-        self.assertEqual((self.states(), self.deletes()), (["verified"], []))
+        at = NOW + 10
+        for _ in range(transfer_engine.MAX_ATTEMPTS + 1):
+            at += transfer_engine.POLL_SECONDS + 1
+            self.tick(at=at)
+            self.assertEqual((self.states(), self.deletes(), self.items()[0].attempts), (["verified"], [], 0))
         self.assertEqual(self.items()[0].reason, transfer_engine.PIXEL_HOLD)
+        before = len(self.fake.requests())
+        self.tick(5, at=at + 10)
+        self.assertEqual(len(self.fake.requests()), before)
         with self.engine.begin() as connection:
             connection.execute(update(PixelCopy).values(state="pruned"))
-        self.finish(at=NOW + 100000)
+        self.finish(at=at + 100000)
         self.assertEqual(self.states(), ["trashed"])
 
 

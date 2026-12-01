@@ -31,6 +31,7 @@ SAME_PLACE_DEGREES = 1e-5
 MAX_ATTEMPTS = 20
 QUICK_ATTEMPTS = 3
 LONGEST_WAIT = 3600.0
+POLL_SECONDS = 3600.0
 PIXEL_HOLD = "a Pixel still holds a copy that is checked against this photo in Immich; it moves once that copy is gone"
 GAVE_UP = "gave up after {tries} tries: {reason}"
 
@@ -315,6 +316,12 @@ class Engine:
             events.record(self.opened, self.now, "transfer_item_gave_up", self.source.slug, f"to {self.target.slug}")
             self.opened.commit()
 
+    def park(self, item_id: int, reason: str) -> None:
+        self.opened.commit()
+        db.write_lock(self.opened)
+        self.opened.connection().execute(update(TransferItem).where(TransferItem.id == item_id, TransferItem.state.not_in(TERMINAL)).values(reason=reason, updated_at=self.now))
+        self.opened.commit()
+
     def advance(self, item_id: int) -> str:
         item = self.item(item_id)
         self.opened.expunge(item)
@@ -528,7 +535,8 @@ class Engine:
         try:
             halves = self.confirmed_pair(item)
             if self.pixel_dependents(item):
-                raise NotConfirmed(PIXEL_HOLD)
+                self.park(item.id, PIXEL_HOLD)
+                return
             self.copies_intact(halves)
             self.custody(item)
         except Drifted:
@@ -552,7 +560,8 @@ class Engine:
         try:
             halves = self.confirmed_pair(item)
             if self.pixel_dependents(item):
-                raise NotConfirmed(PIXEL_HOLD)
+                self.park(item.id, PIXEL_HOLD)
+                return
             for asset_id, sha1, _, _ in halves:
                 if not self.readers.source.is_in_trash(asset_id):
                     self.source_unchanged(item, asset_id, sha1)
@@ -603,9 +612,9 @@ def run_transfer(opened: Session, settings: config.Settings, transfer_id: int, n
         summary.waiting += 1
         summary.reasons.append(type(error).__name__)
         return summary
-    queued = opened.execute(select(TransferItem.id, TransferItem.attempts, TransferItem.updated_at).where(TransferItem.transfer_id == transfer_id, TransferItem.state.not_in(TERMINAL))
+    queued = opened.execute(select(TransferItem.id, TransferItem.attempts, TransferItem.updated_at, TransferItem.reason).where(TransferItem.transfer_id == transfer_id, TransferItem.state.not_in(TERMINAL))
                             .order_by(TransferItem.updated_at, TransferItem.id)).all()
-    waiting = [row.id for row in queued if now >= row.updated_at + wait_after(row.attempts)][:limit]
+    waiting = [row.id for row in queued if now >= row.updated_at + (POLL_SECONDS if row.reason == PIXEL_HOLD else wait_after(row.attempts))][:limit]
     for item_id in waiting:
         try:
             before = engine.item(item_id).state
