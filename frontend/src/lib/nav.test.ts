@@ -7,12 +7,12 @@ afterEach(() => { history.replaceState(null, "", "/"); router.sync(); });
 const click = (init: MouseEventInit = {}) => new MouseEvent("click", { button: 0, cancelable: true, ...init });
 
 describe("pages", () => {
-  it("are the shell's six, Status first", () => {
-    expect(PAGES.map((p) => p.label)).toEqual(["Status", "People", "Exports", "Imports", "Review", "Browser"]);
+  it("are the shell's seven, Status first", () => {
+    expect(PAGES.map((p) => p.label)).toEqual(["Status", "People", "Exports", "Imports", "Review", "Browser", "Move photos"]);
   });
-  it("route to the unlisted Move photos page without adding it to the tabs", () => {
+  it("lead to the Move photos page from the navigation", () => {
     expect(pageFor("/transfer")?.label).toBe("Move photos");
-    expect(PAGES.some((p) => p.path === "/transfer")).toBe(false);
+    expect(PAGES.some((p) => p.path === "/transfer")).toBe(true);
   });
   it("route to the unlisted Same-shot photos page without adding it to the tabs", () => {
     expect(pageFor("/same-shot")?.label).toBe("Same-shot photos");

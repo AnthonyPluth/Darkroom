@@ -1,0 +1,89 @@
+{
+  "name": "transfer-move",
+  "page": "transfer",
+  "steps": [
+    {
+      "click": "button:has-text('Example DemoPhone 1')"
+    },
+    {
+      "wait_for": "ul[aria-label='Photos']"
+    },
+    {
+      "click": "button:has-text('Untick all')"
+    },
+    {
+      "click": "label:has-text('IMG_4101.JPG') input[type=checkbox]"
+    },
+    {
+      "click": "label:has-text('IMG_4102.JPG') input[type=checkbox]"
+    },
+    {
+      "click": "label:has-text('IMG_4103.JPG') input[type=checkbox]"
+    },
+    {
+      "click": "label:has-text('IMG_4104.JPG') input[type=checkbox]"
+    },
+    {
+      "expect_text": {
+        "selector": "main",
+        "text": "4 of 24 photos selected"
+      }
+    },
+    {
+      "select": {
+        "selector": "#transfer-recipient",
+        "index": 1
+      }
+    },
+    {
+      "expect_text": {
+        "selector": "main",
+        "text": "4 photos would move to Blair Example"
+      }
+    },
+    {
+      "click": "button:has-text('Move 4 photos')"
+    },
+    {
+      "expect_text": {
+        "selector": "[role=dialog]",
+        "text": "Move 4 photos to Blair Example?"
+      }
+    },
+    {
+      "expect_text": {
+        "selector": "[role=dialog]",
+        "text": "4 photos move to Blair Example, leave your library and are kept in your Immich trash."
+      }
+    },
+    {
+      "screenshot": "confirm"
+    },
+    {
+      "click": "[role=dialog] button:has-text('Move 4 photos')"
+    },
+    {
+      "expect_text": {
+        "selector": "section[aria-label='Progress']",
+        "text": "Moving to Blair Example"
+      }
+    },
+    {
+      "expect_text": {
+        "selector": "section[aria-label='Photos in this move']",
+        "text": "Waiting to copy"
+      }
+    },
+    {
+      "screenshot": "started"
+    },
+    {
+      "demo_post": {
+        "path": "/api/demo/transfers",
+        "body": {
+          "state": "seeded"
+        }
+      }
+    }
+  ]
+}

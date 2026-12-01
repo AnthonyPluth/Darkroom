@@ -133,11 +133,12 @@ export function resolutionText(resolution: HoldResolution): string | null {
   }
 }
 
-export function offsetMinutes(sign: string, hours: number | undefined, minutes: string): number | null {
-  if ((sign !== "+" && sign !== "-") || hours === undefined || !Number.isInteger(hours) || hours < 0 ||
-      !["00", "15", "30", "45"].includes(minutes)) return null;
-  const value = (hours * 60 + Number(minutes)) * (sign === "-" ? -1 : 1);
-  return value >= -720 && value <= 840 ? value : null;
+export const offsetDefaults = { sign: "-", hours: 0 } as const;
+
+export function offsetMinutes(sign: string, hours: number | undefined): number | null {
+  if ((sign !== "+" && sign !== "-") || hours === undefined || !Number.isInteger(hours) || hours < 0) return null;
+  const value = sign === "-" ? -hours * 60 : hours * 60;
+  return value >= -720 && value <= 840 ? value + 0 : null;
 }
 
 export function tomorrowDate(): string {

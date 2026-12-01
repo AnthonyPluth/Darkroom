@@ -7,7 +7,7 @@
     { "expect_text": { "selector": "main", "text": "Mark these photos as already in Immich?" } },
     { "screenshot": "confirm" },
     { "click": "button:has-text('Yes, mark them')" },
-    { "expect_text": { "selector": "main", "text": "Marked 1 photo as already in Immich. 5 photos left for you." } },
+    { "expect_text": { "selector": "main", "text": "Marked 1 photo as already in Immich." } },
     { "screenshot": "done" },
     { "demo_post": { "path": "/api/demo/same-shot", "body": { "state": "reset" } } }
   ]

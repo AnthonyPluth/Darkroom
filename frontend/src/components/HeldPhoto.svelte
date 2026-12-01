@@ -4,20 +4,19 @@
   import { ApiError } from "$lib/api";
   import { act } from "$lib/act";
   import { apiCall } from "$lib/contract";
-  import { actionLabels, formLabels, holdFacts, holdLabels, holdSource, isFormAction, isHoldAction, offsetMinutes, resolutionText, tomorrowDate, type FormAction, type HoldAction } from "$lib/holds";
+  import { actionLabels, formLabels, holdFacts, holdLabels, holdSource, isFormAction, isHoldAction, offsetMinutes, offsetDefaults, resolutionText, tomorrowDate, type FormAction, type HoldAction } from "$lib/holds";
   import Chip from "./Chip.svelte";
   import FormError from "../forms/FormError.svelte";
 
   let { row, person, refresh }: {
-    row: HoldView; person: string; refresh: (message?: string) => Promise<void>;
+    row: HoldView; person: string; refresh: (message?: string, saved?: { id: number; name: string }) => Promise<void>;
   } = $props();
 
-  const offsetError = "Enter a UTC offset from −12:00 to +14:00 in 15-minute steps.";
+  const offsetError = "Enter a UTC offset in whole hours, from −12 to +14.";
   const captureError = "Enter a date from 1 Jan 1900 through tomorrow, a local time, and its UTC offset.";
   let editing = $state<FormAction | null>(null);
-  let sign = $state("");
-  let hours = $state<number>();
-  let minutes = $state("");
+  let sign = $state<string>(offsetDefaults.sign);
+  let hours = $state<number | undefined>(offsetDefaults.hours);
   let date = $state("");
   let time = $state("");
   let busy = $state(false);
@@ -34,8 +33,9 @@
 
   async function open(action: FormAction, button: HTMLButtonElement): Promise<void> {
     trigger = button;
-    sign = minutes = date = time = error = "";
-    hours = undefined;
+    date = time = error = "";
+    sign = offsetDefaults.sign;
+    hours = offsetDefaults.hours;
     editing = action;
     await tick();
     form?.querySelector<HTMLElement>("input, select")?.focus();
@@ -64,7 +64,7 @@
       });
       if (ok || conflict) {
         editing = null;
-        await refresh(conflict);
+        await refresh(conflict, ok && body !== undefined && isFormAction(body.action) ? { id: row.id, name } : undefined);
       }
     } finally {
       busy = false;
@@ -79,7 +79,7 @@
   function submit(event: SubmitEvent): void {
     event.preventDefault();
     if (editing === null || busy) return;
-    const offset = offsetMinutes(sign, hours, minutes);
+    const offset = offsetMinutes(sign, hours);
     if (editing === "capture_time") {
       if (offset === null || !date || date < "1900-01-01" || date > tomorrowDate() || !time) {
         error = captureError;
@@ -130,10 +130,9 @@
                 <label class="label">Local time <input type="time" class="input" bind:value={time} step="1" required /></label>
               </div>
             {/if}
-            <div class="grid grid-cols-3 gap-2">
+            <div class="grid grid-cols-2 gap-2">
               <label class="label">Sign
                 <select class="input" bind:value={sign} required>
-                  <option value="">Choose</option>
                   <option value="+">+</option>
                   <option value="-">−</option>
                 </select>
@@ -141,16 +140,8 @@
               <label class="label">Hours
                 <input type="number" inputmode="numeric" class="input" bind:value={hours} min="0" max="14" step="1" required />
               </label>
-              <label class="label">Minutes
-                <select class="input" bind:value={minutes} required>
-                  <option value="">Choose</option>
-                  {#each ["00", "15", "30", "45"] as value (value)}
-                    <option {value}>{value}</option>
-                  {/each}
-                </select>
-              </label>
             </div>
-            <p class="text-sm text-ink-muted">UTC−12:00 to UTC+14:00, in 15-minute steps.</p>
+            <p class="text-sm text-ink-muted">Whole hours, UTC−12 to UTC+14.</p>
           </fieldset>
           <div class="flex flex-col gap-2 sm:flex-row">
             <button type="submit" class="btn btn-primary" disabled={busy}>{formLabels[editing]}</button>

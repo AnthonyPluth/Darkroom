@@ -11,7 +11,7 @@ from darkroom.domain import alerts, browser_jobs, demo, events, pixel_check, sha
 from darkroom.providers import syncthing
 from darkroom.server import auth
 from darkroom.storage import db
-from darkroom.storage.models import Export, ExportPart, ImportRun, IndexSkip, MediaItem, Person, Pixel, PixelTransport
+from darkroom.storage.models import Export, ExportPart, ImportRun, IndexSkip, MediaItem, Person, Pixel, PixelTransport, Transfer, TransferItem
 from tests.privacy import no_leaks
 from darkroom.storage.paths import Photos
 from tests.api_world import ApiCase
@@ -324,6 +324,20 @@ class DemoImmichRouteTests(ApiCase):
         self.assertEqual(self.call("POST", "/api/demo/immich", {"person": "jo", "state": "on"}), (404, {"error": "not found"}))
         with db.session(self.engine) as opened:
             self.assertIsNone(opened.get(Person, person["id"]).managed_imports)
+
+
+class DemoTransfersRouteTests(ApiCase):
+    def test_a_server_that_is_not_a_demo_answers_404_and_changes_nothing(self):
+        jo, sam = self.person("Jo"), self.person("Sam")
+        with db.session(self.engine, writing=True) as opened:
+            made = Transfer(source_person_id=jo["id"], target_person_id=sam["id"], created_at=1.0, updated_at=1.0)
+            opened.add(made)
+            opened.flush()
+            opened.add(TransferItem(transfer_id=made.id, source_person_id=jo["id"], source_asset_id="asset-1", source_sha1="1" * 40, created_at=1.0, updated_at=1.0))
+        self.assertEqual(self.call("POST", "/api/demo/transfers", {"state": "seeded"}), (404, {"error": "not found"}))
+        with db.session(self.engine) as opened:
+            self.assertEqual(opened.query(Transfer).count(), 1)
+            self.assertEqual(opened.query(TransferItem).count(), 1)
 
 
 class DemoSyncthingSwitchTests(unittest.TestCase):

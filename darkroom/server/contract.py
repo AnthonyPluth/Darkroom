@@ -100,6 +100,10 @@ class DemoSameShotBody(TypedDict):
     state: Literal["reset", "asset_gone", "asset_back"]
 
 
+class DemoTransfersBody(TypedDict):
+    state: Literal["seeded"]
+
+
 class DemoImmichBody(TypedDict):
     person: str
     state: Literal["not_ready", "pausing", "on"]
@@ -794,6 +798,55 @@ class SameShotBulkReply(TypedDict):
     resolved: int
     left: int
     unavailable: int
+
+
+class TransferStartBody(TypedDict):
+    recipient: int
+    photos: list[str]
+
+
+class TransferCounts(TypedDict):
+    planned: int
+    verified: int
+    trash_requested: int
+    trashed: int
+    refused: int
+    held: int
+    total: int
+
+
+class TransferSummary(TypedDict):
+    id: int
+    recipient: str
+    state: Literal["active", "finished"]
+    started: float
+    counts: TransferCounts
+
+
+class TransferStarted(TypedDict):
+    transfer: TransferSummary | None
+    planned: int
+    reopened: int
+    refused: int
+    skipped: int
+
+
+class TransferList(TypedDict):
+    transfers: list[TransferSummary]
+
+
+class TransferItemView(TypedDict):
+    id: int
+    photo: str
+    live: bool
+    state: Literal["planned", "verified", "trash_requested", "trashed", "refused"]
+    reason: str | None
+    held: bool
+
+
+class TransferDetail(TypedDict):
+    transfer: TransferSummary
+    items: list[TransferItemView]
 
 
 class ResolveBody(TypedDict):
