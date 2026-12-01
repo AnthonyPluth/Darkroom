@@ -369,7 +369,7 @@ def seed_kept_in_immich(opened: Session, people: dict[str, Person], now: float) 
 def seed_managed_holds(opened: Session, export: Export, intent: ManagedImportIntent, now: float) -> None:
     examples: list[tuple[str, str, dict[str, object]]] = [
         ("IMG_4101.JPG", "unknown_offset", {"wall_clock": "2016-07-09T03:04:05", "google_utc": 1241593689.0, "place_known": False}),
-        ("IMG_4102.JPG", "unknown_offset", {"wall_clock": None, "file_utc": None, "google_utc": 1461517268.0, "place_known": False}),
+        ("IMG_4102.JPG", "unknown_offset", {"wall_clock": None, "file_utc": None, "google_utc": 32481968468.0, "place_known": False}),
         ("IMG_1074.HEIC", "unwritable", {"description_length": 46}),
         ("IMG_1078.JPG", "no_instant", {}),
         ("IMG_1082.HEIC", "unknown_offset", {"wall_clock": "2026-09-12T14:03:22", "google_utc": None, "place_known": False}),
