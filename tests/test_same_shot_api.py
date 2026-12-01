@@ -17,8 +17,9 @@ from darkroom.providers import immich
 from darkroom.server import auth, routes
 from darkroom.server.common import Principal
 from darkroom.storage import db
+from darkroom.storage import paths
 from darkroom.storage.paths import Photos
-from darkroom.storage.models import Event, ManagedAssetOrigin, ManagedBackfillItem, ManagedAssetVersion, ManagedImportIntent, ManagedImportReceipt, ManagedSameShotHold, MediaItem, Person, User
+from darkroom.storage.models import Export, ExportPart, GoogleAccount, TakeoutEntry, Event, ManagedAssetOrigin, ManagedBackfillItem, ManagedAssetVersion, ManagedImportIntent, ManagedImportReceipt, ManagedSameShotHold, MediaItem, Person, User
 from tests.api_world import ApiCase
 from tests.privacy import no_leaks
 from tests.shared import fetch, settings_from, start_server
@@ -422,6 +423,63 @@ class ThumbnailTests(SameShotWorld):
             with self.as_person("jo@example.com"):
                 status, _, body = fetch(self.base, "GET", f"/api/same-shot/{self.held}/candidates/{FIRST}/thumb", {"If-None-Match": f'"{"e" * 40}"'})
         self.assertEqual((status, body), (304, b""))
+
+
+class ImportPhotoTests(SameShotWorld):
+    def setUp(self):
+        super().setUp()
+        with Session(self.engine) as opened:
+            opened.add(GoogleAccount(id=1, email="jo.photos@example.test", default_person_id=self.ids["jo"], created=1.0))
+            opened.flush()
+            opened.add(Export(id=1, account_id=1, kind="manual"))
+            opened.flush()
+            opened.add(ExportPart(export_id=1, number=1))
+            opened.flush()
+            self.name = "12345.jpg"
+            opened.add(TakeoutEntry(id=1, export_id=1, part_number=1, name="Takeout/x.jpg", kind="media", bytes=5, crc32=1, outcome="placed", listed_at=1.0,
+                                    held_path=f"_inbox/jo/held/export-1/{self.name}"))
+            opened.commit()
+        folder = paths.held_copy_path(Photos(self.photos), "jo", "export-1", self.name)
+        folder.parent.mkdir(parents=True)
+        Image.new("RGB", (32, 24), (10, 120, 200)).save(folder, "JPEG")
+        self.imported = self.hold("jo", 1, [candidate(FIRST)])
+        self.point(self.imported, "takeout-entry:1")
+
+    def point(self, hold_id, key):
+        with Session(self.engine) as opened:
+            opened.get(ManagedImportReceipt, opened.get(ManagedSameShotHold, hold_id).receipt_id).resource_key = key
+            opened.commit()
+
+    def photo(self, hold_id):
+        with self.as_person("jo@example.com"):
+            return self.get(f"/api/same-shot/{hold_id}/photo/thumb")[0]
+
+    def test_a_held_copy_of_an_import_is_shown(self):
+        self.assertEqual(self.photo(self.imported), 200)
+
+    def test_a_held_copy_that_is_missing_foreign_or_malformed_is_not_shown(self):
+        for held in (None, "_inbox/sam/held/export-1/" + self.name, "_inbox/jo/held/export-2/" + self.name, "elsewhere/jo/held/export-1/" + self.name, "_inbox/jo/held/export-1/../x.jpg"):
+            with self.subTest(held):
+                with Session(self.engine) as opened:
+                    opened.get(TakeoutEntry, 1).held_path = held
+                    opened.commit()
+                self.assertEqual(self.photo(self.imported), 404)
+
+    def test_an_entry_or_item_that_does_not_exist_or_is_another_persons_is_not_shown(self):
+        for key in ("takeout-entry:99", "takeout-entry:x", "backfill:media-item:99", "backfill:media-item:x", "other:1"):
+            with self.subTest(key):
+                self.point(self.imported, key)
+                self.assertEqual(self.photo(self.imported), 404)
+        with Session(self.engine) as opened:
+            opened.add(MediaItem(id=50, person_id=self.ids["sam"], source="takeout", path="sam/google-only/x.jpg", sha1="c" * 40, bytes=5, indexed_at=1.0))
+            opened.commit()
+        self.point(self.imported, "backfill:media-item:50")
+        self.assertEqual(self.photo(self.imported), 404)
+        self.point(self.imported, "takeout-entry:1")
+        with Session(self.engine) as opened:
+            opened.get(TakeoutEntry, 1).held_path = f"_inbox/jo/held/export-1/{self.name}"
+            opened.commit()
+        self.assertEqual(self.photo(self.imported), 200)
 
 
 class RouteTests(SameShotWorld):
