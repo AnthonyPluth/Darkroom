@@ -478,7 +478,7 @@ Everything else about what is deleted and how (paths, the one remover, XMP and o
 
 ## Starting a transfer and watching it: routes and screens (#669 slice 2b, 2026-12-01)
 
-The owner's decisions are those of slice 2a above (upload to the receiver then trash the source, camera first then the review grid, any signed-in person moving their own library, Live Photos included, the existing key). This slice adds no new decision about deleting; it makes the engine reachable. The screens are not final until the owner signs them off (promise 6): the copy below is as built for the screenshots.
+The owner's decisions are those of slice 2a above (upload to the receiver then trash the source, camera first then the review grid, any signed-in person moving their own library, Live Photos included, the existing key). This slice adds no new decision about deleting; it makes the engine reachable. The owner approved the screens as shown, and three judgment calls (the 1000-photo cap per move, no trash retention number in the confirmation, thumbnails instead of file names), the seventh phone tab and the navigation link, on 2026-12-01 (promise 6): asked in session (AskUserQuestion) after the owner saw the screenshots and relayed by the coordinating session, not the owner's own text.
 
 | Item | Decision | Source |
 | --- | --- | --- |

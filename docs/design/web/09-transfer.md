@@ -22,9 +22,9 @@ Uses only the tokens and classes of the signed-off set (`card`, `btn`, `btn-prim
 
 The transfer itself is built behind no route and no screen (#669 slice 2a): `darkroom/domain/transfer_engine.py` and the `transfers.tick` job, recorded in [DECISIONS.md](../../DECISIONS.md). The confirm button above stays disabled. The screens slice 2b adds (the confirm button made live, a progress and result page, the failure list, the key-not-an-administrator message and the trash retention days) need the owner's sign-off first (promise 6).
 
-## Slice 2b (the move made live, awaiting sign-off)
+## Slice 2b (the move made live)
 
-Not yet approved by the owner (promise 6): the screens below are built for the screenshots of #669 slice 2b and are not final until the owner signs them off. The copy is as built; `frontend/src/lib/transfer.ts` holds it. The camera list, review grid and confirm card of slice 1 are kept, with these changes:
+The owner approved these screens as shown on 2026-12-01 (promise 6), including the 1000-photo cap per move, no trash retention number in the note, thumbnails instead of file names, the seventh phone tab and the "Move photos" navigation link. The approval was asked in session (AskUserQuestion) after the owner saw the screenshots, and relayed by the coordinating session, not the owner's own text. The copy is as built; `frontend/src/lib/transfer.ts` holds it. The camera list, review grid and confirm card of slice 1 are kept, with these changes:
 
 - The introduction no longer says nothing is moved. The move button, "Move N photos", is enabled once photos are ticked (at most 1000) and a person is chosen; otherwise it is disabled with the reason beside it.
 - The button opens a confirmation, "Move N photos to Name?", with the sentence "N photos move to Name, leave your library and are kept in your Immich trash.", the not-carried line, how it goes and the trash note.
