@@ -71,7 +71,10 @@ class EnrichInvariants(unittest.TestCase):
 
     def test_the_provider_has_no_delete_or_patch_verb_and_one_put(self):
         tree = ast.parse(PROVIDER.read_text())
-        strings = [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str)]
+        trash = [node for node in tree.body if isinstance(node, ast.Assign) and [t.id for t in node.targets if isinstance(t, ast.Name)] == ["TRASH_ROUTE"]]
+        self.assertEqual([ast.literal_eval(node.value) for node in trash], [("DELETE", "/api/assets")])
+        inside = {id(part) for node in trash for part in ast.walk(node)}
+        strings = [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in inside]
         self.assertEqual([s for s in strings if s.strip().upper() in ("DELETE", "PATCH", "HEAD", "OPTIONS")], [])
         self.assertEqual(strings.count("PUT"), 3)
         self.assertEqual(sorted(s for s in strings if s.startswith("/api/") and ("trash" in s or ("api-keys" in s and not s.endswith("/me")) or "shared" in s or "jobs" in s)), [])

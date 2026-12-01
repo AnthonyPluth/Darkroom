@@ -897,21 +897,94 @@ rules:
       - pattern: $C.open("PUT", ...)
       - pattern: $C.open("PATCH", ...)
       - pattern: $C.open("DELETE", ...)
+      - pattern: $C.call(..., trashing=$T, ...)
     paths:
       include: ["/darkroom/", "/darkroom_browser/", "/run.py"]
       exclude: ["/darkroom/providers/"]
 
   - id: darkroom-immich-no-delete-verb
     message: >-
-      The Immich provider names no DELETE or PATCH verb at all: the person's key can be allowed to delete, and
-      Darkroom never asks it to (docs/design/existing-asset-enrichment.md, section 5.2; #653; promise 2).
+      The Immich provider names no DELETE or PATCH verb at all except the one trash route, TRASH_ROUTE, which only a confirmed
+      transfer sends, through ManagedReader.transfer_trash, with exactly one id and force false (docs/design/web/09-transfer.md;
+      AGENTS.md promise 2; #669).
+    severity: ERROR
+    languages: [python]
+    patterns:
+      - pattern-either:
+          - pattern: '"DELETE"'
+          - pattern: '"PATCH"'
+          - pattern: '"delete"'
+          - pattern: '"patch"'
+      - pattern-not-inside: |
+          TRASH_ROUTE = ("DELETE", "/api/assets")
+    paths:
+      include: ["/darkroom/providers/immich.py"]
+
+  - id: darkroom-immich-trash-one-caller
+    message: >-
+      An Immich asset is moved to Immich's trash only by darkroom/domain/transfer_engine.py through ManagedReader.transfer_trash, for a
+      transfer item whose receipts are committed and whose target copy was read again just before (AGENTS.md promise 2; #669). Nothing
+      else calls transfer_trash, and nothing outside the provider calls trash_asset or passes trashing=.
     severity: ERROR
     languages: [python]
     pattern-either:
-      - pattern: '"DELETE"'
-      - pattern: '"PATCH"'
-      - pattern: '"delete"'
-      - pattern: '"patch"'
+      - pattern: $X.transfer_trash(...)
+      - pattern: $X.trash_asset(...)
+      - pattern: $F(..., trashing=$T, ...)
+    paths:
+      include: ["/darkroom/", "/darkroom_browser/", "/run.py"]
+      exclude: ["/darkroom/providers/immich.py", "/darkroom/domain/transfer_engine.py"]
+
+  - id: darkroom-immich-trash-engine-only-transfer-trash
+    message: >-
+      The transfer engine trashes through ManagedReader.transfer_trash only: it never calls Client.trash_asset, sends a request of its
+      own or passes trashing= (#669).
+    severity: ERROR
+    languages: [python]
+    pattern-either:
+      - pattern: $X.trash_asset(...)
+      - pattern: $F(..., trashing=$T, ...)
+      - pattern: $C.call("DELETE", ...)
+      - pattern: $C.open("DELETE", ...)
+    paths:
+      include: ["/darkroom/domain/transfer_engine.py"]
+
+  - id: darkroom-immich-trash-behind-check-access
+    message: >-
+      In the Immich provider Client.trash_asset is called only from ManagedReader.transfer_trash, after self.check_access() and the
+      administrator check in the same method; trashing is keyword-only and only Client.open, Client.call and Client.trash_asset forward
+      it (#669).
+    severity: ERROR
+    languages: [python]
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: $X.trash_asset(...)
+              - pattern: $F(..., trashing=$T, ...)
+          - pattern-not-inside: |
+              def trash_asset(self, key: str, asset_id: str) -> None:
+                ...
+          - pattern-not-inside: |
+              def open(self, method: str, path: str, key: str, body: object | None = None, *, importing: bool = False,
+                       enriching: bool = False, upload: MultipartUpload | None = None, trashing: bool = False) -> contextlib.AbstractContextManager[Any]:
+                ...
+          - pattern-not-inside: |
+              def call(self, method: str, path: str, keyed: bool = True, key: str | None = None, body: object | None = None, *,
+                       importing: bool = False, enriching: bool = False, trashing: bool = False) -> object:
+                ...
+          - pattern-not-inside: |
+              def transfer_trash(self, asset_id: str) -> None:
+                ...
+      - patterns:
+          - pattern: $X.trash_asset(...)
+          - pattern-inside: |
+              def transfer_trash(self, asset_id: str) -> None:
+                ...
+          - pattern-not-inside: |
+              self.check_access()
+              if not self.can_trash():
+                ...
+              ...
     paths:
       include: ["/darkroom/providers/immich.py"]
 

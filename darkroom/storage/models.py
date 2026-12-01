@@ -103,7 +103,7 @@ class Export(Base):
     ingest_route: Mapped[str | None] = mapped_column(String)
 
 
-INTENT_KINDS = ("import", "backfill")
+INTENT_KINDS = ("import", "backfill", "transfer")
 
 
 class ManagedImportIntent(Base):
@@ -113,7 +113,7 @@ class ManagedImportIntent(Base):
         CheckConstraint("schema_version = 1", name="ck_managed_import_intents_schema_version"),
         CheckConstraint("length(owner_id) > 0", name="ck_managed_import_intents_owner"),
         one_of("kind", INTENT_KINDS, "ck_managed_import_intents_kind"),
-        CheckConstraint("kind = 'backfill' OR export_id IS NOT NULL", name="ck_managed_import_intents_export"),
+        CheckConstraint("kind != 'import' OR export_id IS NOT NULL", name="ck_managed_import_intents_export"),
         Index("ix_managed_import_intents_catalog_binding", "id", "person_id", "owner_id", unique=True),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -172,6 +172,59 @@ class ManagedImportReceipt(Base):
     send_lease_until: Mapped[float | None] = mapped_column(Float)
     metadata_hold: Mapped[str | None] = mapped_column(String)
     hold_facts: Mapped[str | None] = mapped_column(Text)
+
+
+TRANSFER_STATES = ("active", "finished")
+TRANSFER_ITEM_STATES = ("planned", "verified", "trash_requested", "trashed", "refused")
+LEDGER_STATES = ("trash_requested", "trashed")
+
+
+class Transfer(Base):
+    __tablename__ = "transfers"
+    __table_args__ = (
+        one_of("state", TRANSFER_STATES, "ck_transfers_state"),
+        CheckConstraint("source_person_id != target_person_id", name="ck_transfers_people"),
+        Index("ix_transfers_state", "state"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_person_id: Mapped[int] = mapped_column(ForeignKey("people.id", ondelete="RESTRICT"), nullable=False)
+    target_person_id: Mapped[int] = mapped_column(ForeignKey("people.id", ondelete="RESTRICT"), nullable=False)
+    state: Mapped[str] = mapped_column(String, nullable=False, default="active", server_default="active")
+    refusal: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[float] = mapped_column(Float, nullable=False)
+    updated_at: Mapped[float] = mapped_column(Float, nullable=False)
+
+
+class TransferItem(Base):
+    __tablename__ = "transfer_items"
+    __table_args__ = (
+        UniqueConstraint("source_person_id", "source_asset_id", name="uq_transfer_items_source"),
+        one_of("state", TRANSFER_ITEM_STATES, "ck_transfer_items_state"),
+        CheckConstraint("length(source_sha1) = 40 AND (video_sha1 IS NULL OR length(video_sha1) = 40)", name="ck_transfer_items_sha1"),
+        CheckConstraint("(video_asset_id IS NULL) = (video_sha1 IS NULL)", name="ck_transfer_items_pair"),
+        CheckConstraint("state != 'refused' OR reason IS NOT NULL", name="ck_transfer_items_reason"),
+        CheckConstraint("state NOT IN ('trash_requested', 'trashed') OR trash_requested_at IS NOT NULL", name="ck_transfer_items_requested"),
+        CheckConstraint("state != 'trashed' OR trashed_at IS NOT NULL", name="ck_transfer_items_trashed"),
+        Index("ix_transfer_items_transfer_state", "transfer_id", "state"),
+        Index("ix_transfer_items_ledger", "source_person_id", "source_sha1"),
+        Index("ix_transfer_items_ledger_video", "source_person_id", "video_sha1"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    transfer_id: Mapped[int] = mapped_column(ForeignKey("transfers.id", ondelete="RESTRICT"), nullable=False)
+    source_person_id: Mapped[int] = mapped_column(ForeignKey("people.id", ondelete="RESTRICT"), nullable=False)
+    source_asset_id: Mapped[str] = mapped_column(String, nullable=False)
+    source_sha1: Mapped[str] = mapped_column(String, nullable=False)
+    video_asset_id: Mapped[str | None] = mapped_column(String)
+    video_sha1: Mapped[str | None] = mapped_column(String)
+    state: Mapped[str] = mapped_column(String, nullable=False, default="planned", server_default="planned")
+    still_receipt_id: Mapped[int | None] = mapped_column(ForeignKey("managed_import_receipts.id", ondelete="RESTRICT"))
+    video_receipt_id: Mapped[int | None] = mapped_column(ForeignKey("managed_import_receipts.id", ondelete="RESTRICT"))
+    reason: Mapped[str | None] = mapped_column(Text)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    trash_requested_at: Mapped[float | None] = mapped_column(Float)
+    trashed_at: Mapped[float | None] = mapped_column(Float)
+    created_at: Mapped[float] = mapped_column(Float, nullable=False)
+    updated_at: Mapped[float] = mapped_column(Float, nullable=False)
 
 
 COMPOUND_HOLDS = ("unknown_offset", "no_instant", "unwritable", "compound_conflict", "unusable")

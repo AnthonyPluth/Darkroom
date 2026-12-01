@@ -1,3 +1,7 @@
+# ok: darkroom-immich-no-delete-verb
+TRASH_ROUTE = ("DELETE", "/api/assets")
+
+
 class Client:
     def open(self, method: str, path: str, key: str, body: object | None = None, *, importing: bool = False,
              enriching: bool = False, upload: MultipartUpload | None = None) -> contextlib.AbstractContextManager[Any]:
@@ -13,6 +17,14 @@ class Client:
     def update_asset(self, key: str, asset_id: str, body: dict[str, str]) -> None:
         # ok: darkroom-immich-update-behind-check-access
         self.call("PUT", asset_id, key=key, body=body, enriching=True)
+
+    def trash_asset(self, key: str, asset_id: str) -> None:
+        # ok: darkroom-immich-trash-behind-check-access
+        self.call(TRASH_ROUTE[0], TRASH_ROUTE[1], key=key, body={"ids": [asset_id], "force": False}, trashing=True)
+
+    def trash_by_hand(self, key, asset_id):
+        # ruleid: darkroom-immich-trash-behind-check-access
+        return self.call("POST", "/api/assets", key=key, trashing=True)
 
     def update_by_a_manager(self, key, asset_id, body):
         self.check_access()
@@ -78,6 +90,27 @@ class ManagedReader:
 def upload_without_check_access(client, key, body):
     # ruleid: darkroom-immich-import-routes-behind-check-access
     return client.upload(key, body)
+
+
+class TrashingReader:
+    def transfer_trash(self, asset_id: str) -> None:
+        self.check_access()
+        if not self.can_trash():
+            raise NotPermitted("no")
+        # ok: darkroom-immich-trash-behind-check-access
+        self.client.trash_asset(self.key, asset_id)
+
+    def trash_without_the_administrator_check(self, asset_id):
+        self.check_access()
+        # ruleid: darkroom-immich-trash-behind-check-access
+        self.client.trash_asset(self.key, asset_id)
+
+    def trash_by_another_method(self, asset_id):
+        self.check_access()
+        if not self.can_trash():
+            raise NotPermitted("no")
+        # ruleid: darkroom-immich-trash-behind-check-access
+        self.client.trash_asset(self.key, asset_id)
 
 
 class EnrichReader:

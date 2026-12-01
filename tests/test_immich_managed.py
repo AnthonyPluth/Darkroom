@@ -345,6 +345,26 @@ class ManagedAccessTests(unittest.TestCase):
                     self.client.call(method, path, key=PERSON_KEY, body={})
         opened.assert_not_called()
 
+    def test_delete_assets_is_refused_everywhere_except_the_trash_call_with_one_id_and_no_force(self):
+        with mock.patch.object(tls, "urlopen") as opened:
+            for flags in ({}, {"importing": True}, {"enriching": True}):
+                with self.subTest(flags=flags), self.assertRaisesRegex(immich.ImmichFailed, "not allowed"):
+                    self.client.call("DELETE", "/api/assets", key=PERSON_KEY, body={"ids": [ASSET], "force": False}, **flags)
+            bodies = (None, {}, {"ids": [ASSET]}, {"ids": [ASSET], "force": True}, {"ids": [ASSET], "force": 0}, {"ids": [ASSET, OWNER], "force": False},
+                      {"ids": [], "force": False}, {"ids": ["not-an-id"], "force": False}, {"ids": ASSET, "force": False}, {"ids": [ASSET], "force": False, "extra": 1})
+            for body in bodies:
+                with self.subTest(body=body), self.assertRaisesRegex(immich.ImmichFailed, "not allowed"):
+                    self.client.call("DELETE", "/api/assets", key=PERSON_KEY, body=body, trashing=True)
+            for method, path in (("POST", "/api/assets"), ("PUT", "/api/assets"), ("DELETE", f"/api/assets/{ASSET}"), ("DELETE", "/api/trash/empty"),
+                                 ("POST", "/api/trash/restore/assets"), ("DELETE", "/api/assets/")):
+                with self.subTest(method=method, path=path), self.assertRaisesRegex(immich.ImmichFailed, "not allowed"):
+                    self.client.call(method, path, key=PERSON_KEY, body={"ids": [ASSET], "force": False}, trashing=True)
+        opened.assert_not_called()
+        self.fake.state.admins = ("jo",)
+        self.fake.state.assets.append(FakeAsset(ASSET, OWNER, DATA))
+        self.client.call("DELETE", "/api/assets", key=PERSON_KEY, body={"ids": [ASSET], "force": False}, trashing=True)
+        self.assertEqual(self.fake.state.trashes, [{"ids": [ASSET], "force": False}])
+
     def test_only_the_import_path_adds_the_upload_and_its_check_and_never_trash_update_or_delete(self):
         for method, path in sorted(immich.IMPORT_ROUTES):
             with self.assertRaisesRegex(immich.ImmichFailed, "not allowed"):

@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
 from darkroom.domain import (alerts, backfill_live, dedupe, events, immich_reconcile, managed_compound, managed_ingest, managed_manifest, managed_metadata,
-                             managed_upload, media, pixel_folder, pixel_source, same_shot, xmp)
+                             managed_upload, media, pixel_folder, pixel_source, same_shot, transfer_ledger, xmp)
 from darkroom.domain.ingest import pairing
 from darkroom.domain.managed_upload import Report
 from darkroom.providers import exiftool, immich
@@ -783,7 +783,7 @@ def left_to_do(person: Person) -> tuple[ColumnElement[bool], ...]:
     unsettled = ~exists(select(row.id).where(mine, or_(row.reason.is_(None), row.reason.not_in(REVISIT)), or_(row.reason.is_(None), row.reason != "same_shot", undecided)))
     finished = ~exists(select(Export.id).where(Export.id == MediaItem.export_id, Export.status.not_in((IMPORTED, *ENDED))))
     phones = and_(MediaItem.source == "phone", MediaItem.path.startswith(f"{person.slug}/originals/{IMMICH_FOLDER}/"))
-    return MediaItem.person_id == person.id, known_contents(), or_(phones, google_only(person)), unsettled, finished
+    return MediaItem.person_id == person.id, known_contents(), or_(phones, google_only(person)), unsettled, finished, transfer_ledger.not_transferred(person.id, MediaItem.sha1)
 
 
 def google_only(person: Person) -> ColumnElement[bool]:
@@ -791,7 +791,8 @@ def google_only(person: Person) -> ColumnElement[bool]:
 
 
 def takeout_sources(opened: Session, person: Person) -> Sequence[MediaItem]:
-    return opened.scalars(select(MediaItem).where(MediaItem.person_id == person.id, known_contents(), google_only(person)).order_by(MediaItem.id)).all()
+    return opened.scalars(select(MediaItem).where(MediaItem.person_id == person.id, known_contents(), google_only(person),
+                                                  transfer_ledger.not_transferred(person.id, MediaItem.sha1)).order_by(MediaItem.id)).all()
 
 
 def takeout_held(opened: Session, person: Person, item: MediaItem) -> bool:

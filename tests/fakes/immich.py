@@ -168,6 +168,9 @@ class State:
     updates: list[tuple[str, dict[str, object]]] = field(default_factory=list)
     omit_size: bool = False
     served: list[tuple[str, int]] = field(default_factory=list)
+    trashes: list[dict[str, object]] = field(default_factory=list)
+    trash_status: int | None = None
+    trash_ignored: bool = False
 
 
 def library_json(person: FakePerson) -> dict[str, object]:
@@ -311,6 +314,8 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
             elif self.command == "GET" and path == "/api/libraries":
                 visible = state.people if person is None else [person]
                 self.reply(200, [library_json(p) for p in visible])
+            elif self.command == "DELETE" and path == "/api/assets" and person is not None:
+                self.trash(person)
             elif self.command == "POST" and path == "/api/assets" and person is not None:
                 self.upload(person)
             elif self.command == "POST" and path == "/api/assets/bulk-upload-check" and person is not None:
@@ -364,6 +369,23 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
                 self.drop()
                 return
             self.reply(200, found.json())
+
+        def trash(self, person: FakePerson) -> None:
+            granted = state.key_permissions.get(person.key, state.permissions)
+            sent = json.loads(self.body or b"{}")
+            with state.lock:
+                state.trashes.append(sent)
+            if person.slug not in state.admins and not {"all", "asset.delete"} & set(granted):
+                self.reply(403, {"message": "Missing required permission: asset.delete"})
+                return
+            if state.trash_status is not None:
+                self.reply(state.trash_status, {"message": "Injected failure"})
+                return
+            if not state.trash_ignored:
+                for asset in state.assets:
+                    if asset.id in sent.get("ids", []) and asset.owner_id == person.user_id:
+                        asset.trashed = True
+            self.reply(204)
 
         def upload(self, person: FakePerson) -> None:
             if "asset.upload" not in state.permissions:
