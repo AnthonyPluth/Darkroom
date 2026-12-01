@@ -30,6 +30,7 @@ The owner approved these screens as shown on 2026-12-01 (promise 6), including t
 - The button opens a confirmation, "Move N photos to Name?", with the sentence "N photos move to Name, leave your library and are kept in your Immich trash.", the not-carried line, how it goes and the trash note.
 - A progress page ("Moving to Name", "Moved to Name"): a bar, the trash note, and each photo's thumbnail with its state (Waiting to copy, Copied and checked, Moving out of your library, Moved, Waiting with its reason, Failed with its reason). It asks again every 5 seconds until the move finishes.
 - "Recent moves" on the camera list opens a move's page.
+- Implementation note, awaiting the owner's confirmation (not part of what the owner approved): "Recent moves" also shows under a failed camera list and under the "Not ready yet" card, because it reads only Darkroom's own records, so a running or finished move can still be opened when Immich is down or the key is gone. In those states the thumbnails on the progress page may be the grey placeholder, because the source photo can no longer be read.
 - When the person's key is not an administrator's, a card "Your Immich key can't move photos yet" shows the fixed message and "Nothing was moved. Your photos are all still in your library."
 - "Move photos" is a link in the navigation.
 
