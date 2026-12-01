@@ -2,15 +2,15 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta, timezone
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import Final
 
-from sqlalchemy import select
+from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
 from darkroom import config
-from darkroom.domain import alerts, backfill, events, hold_resolutions, immich_reconcile, managed_metadata, same_shot
+from darkroom.domain import alerts, backfill, events, hold_resolutions, holds, immich_reconcile, managed_metadata, same_shot
 from darkroom.providers import immich
 from darkroom.storage import db
 from darkroom.storage.models import (DedupeDecision, Export, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem, ManagedCompoundMember, ManagedImportIntent,
@@ -39,6 +39,7 @@ HOLD_OR_TIER2: Final = "give either --hold or --tier2"
 
 
 Guard = Callable[[Session, Person, ManagedSameShotHold, str], bool]
+ReadBack = Callable[[config.Settings, immich.Client | None, Person, ManagedSameShotHold, str, dict[str, object]], tuple[immich.Asset, int]]
 
 
 class Refused(ValueError):
@@ -94,14 +95,26 @@ def unsent_held(receipt: ManagedImportReceipt) -> bool:
     return receipt.metadata_hold == same_shot.HOLD and hold_resolutions.unsent(receipt)
 
 
-def listing(opened: Session, person: Person) -> list[dict[str, object]]:
+def pending_query(person: Person) -> Select[ManagedSameShotHold]:
+    return select(ManagedSameShotHold).where(ManagedSameShotHold.person_id == person.id, ManagedSameShotHold.status == "pending").order_by(ManagedSameShotHold.id)
+
+
+def pending_total(opened: Session, person: Person) -> int:
+    return int(opened.scalar(select(func.count(ManagedSameShotHold.id)).where(ManagedSameShotHold.person_id == person.id, ManagedSameShotHold.status == "pending")) or 0)
+
+
+def listing(opened: Session, person: Person, limit: int | None = None, detailed: bool = False) -> list[dict[str, object]]:
     found: list[dict[str, object]] = []
-    query = select(ManagedSameShotHold).where(ManagedSameShotHold.person_id == person.id, ManagedSameShotHold.status == "pending").order_by(ManagedSameShotHold.id)
-    for hold in opened.execute(query).scalars():
+    query = pending_query(person) if limit is None else pending_query(person).limit(limit)
+    for hold in opened.execute(query).scalars().all():
         receipt = receipt_of(opened, hold)
-        found.append({"id": hold.id, "taken": taken_at(receipt), "edited": stored_of(hold).get("edited") is True, "crowded": crowded(hold),
-                      "candidates": [{key: each[key] for key in ("asset_id", "library", "camera", "size", "more_pixels") if key in each}
-                                     for each in candidates_of(hold).values()]})
+        row: dict[str, object] = {"id": hold.id, "taken": taken_at(receipt), "edited": stored_of(hold).get("edited") is True, "crowded": crowded(hold),
+                                  "source": holds.source_of(receipt.resource_key),
+                                  "candidates": [{key: each[key] for key in ("asset_id", "library", "kind", "camera", "size", "more_pixels") if key in each}
+                                                 | ({"locked": locked(opened, person, hold, each)} if detailed else {}) for each in candidates_of(hold).values()]}
+        if detailed:
+            row["bulk"] = tier2_asset(opened, person, hold) is not None
+        found.append(row)
     return found
 
 
@@ -168,7 +181,7 @@ def read_back(settings: config.Settings, client: immich.Client | None, person: P
 
 
 def represent(opened: Session, settings: config.Settings, client: immich.Client | None, person: Person, hold_id: int, asset_id: object, by: int | None,
-              now: float, guard: Guard | None = None) -> ManagedSameShotHold:
+              now: float, guard: Guard | None = None, read: ReadBack | None = None) -> ManagedSameShotHold:
     if not isinstance(asset_id, str) or not asset_id:
         raise Refused(NEEDS_ASSET)
     hold = held_of(opened, person.id, hold_id)
@@ -183,7 +196,7 @@ def represent(opened: Session, settings: config.Settings, client: immich.Client 
         raise Conflict(NOT_MANAGED)
     owner = hold.owner_id
     opened.commit()
-    found, size = read_back(settings, client, person, hold, asset_id, candidate)
+    found, size = (read or read_back)(settings, client, person, hold, asset_id, candidate)
     db.write_lock(opened)
     hold = held_of(opened, person.id, hold_id)
     receipt = receipt_of(opened, hold)
@@ -224,6 +237,12 @@ def compound_unsent(opened: Session, receipt: ManagedImportReceipt) -> bool:
     return all(hold_resolutions.unsent(each) for each in others)
 
 
+def locked(opened: Session, person: Person, hold: ManagedSameShotHold, candidate: dict[str, object]) -> bool:
+    version = opened.execute(select(ManagedAssetVersion.id).where(ManagedAssetVersion.person_id == person.id, ManagedAssetVersion.owner_id == hold.owner_id,
+                                                                  ManagedAssetVersion.asset_id == candidate.get("asset_id"), ManagedAssetVersion.sha1 == candidate.get("sha1"))).scalar_one_or_none()
+    return version is not None and depended_on(opened, version)
+
+
 def undo(opened: Session, person: Person, hold_id: int, by: int | None, now: float) -> ManagedSameShotHold:
     db.write_lock(opened)
     hold = held_of(opened, person.id, hold_id)
@@ -257,14 +276,14 @@ def settle_alert(opened: Session, settings: config.Settings, hold: ManagedSameSh
 
 
 def act(opened: Session, settings: config.Settings, client: immich.Client | None, person: Person, hold_id: int, action: object, asset_id: object, by: int | None,
-        now: float, notifier: alerts.Notifier | None = None, guard: Guard | None = None) -> ManagedSameShotHold:
+        now: float, notifier: alerts.Notifier | None = None, guard: Guard | None = None, read: ReadBack | None = None) -> ManagedSameShotHold:
     if not isinstance(action, str) or action not in ACTIONS:
         raise Refused(f"the action must be one of {', '.join(ACTIONS)}")
     if action != "represented" and asset_id is not None:
         raise Refused(NO_ASSET)
     held_of(opened, person.id, hold_id)
     if action == "represented":
-        hold = represent(opened, settings, client, person, hold_id, asset_id, by, now, guard)
+        hold = represent(opened, settings, client, person, hold_id, asset_id, by, now, guard, read)
     elif action == "upload":
         hold = upload(opened, person, hold_id, by, now)
     else:
@@ -312,9 +331,9 @@ def tier2_asset(opened: Session, person: Person, hold: ManagedSameShotHold) -> s
 
 
 def tier2(opened: Session, settings: config.Settings, client: immich.Client | None, person: Person, by: int | None, now: float,
-          notifier: alerts.Notifier | None = None) -> Bulk:
-    pending = opened.scalars(select(ManagedSameShotHold.id).where(ManagedSameShotHold.person_id == person.id, ManagedSameShotHold.status == "pending")
-                             .order_by(ManagedSameShotHold.id)).all()
+          notifier: alerts.Notifier | None = None, read: ReadBack | None = None, only: Collection[int] | None = None) -> Bulk:
+    pending = [each for each in opened.scalars(select(ManagedSameShotHold.id).where(ManagedSameShotHold.person_id == person.id, ManagedSameShotHold.status == "pending")
+                                               .order_by(ManagedSameShotHold.id)).all() if only is None or each in only]
     resolved = left = unavailable = 0
 
     def rechecked(locked: Session, current: Person, hold: ManagedSameShotHold, asset: str) -> bool:
@@ -325,7 +344,7 @@ def tier2(opened: Session, settings: config.Settings, client: immich.Client | No
             left += 1
             continue
         try:
-            act(opened, settings, client, person, hold_id, TIER2_ACTION, asset_id, by, now, notifier, rechecked)
+            act(opened, settings, client, person, hold_id, TIER2_ACTION, asset_id, by, now, notifier, rechecked, read)
             resolved += 1
         except Unavailable:
             opened.rollback()

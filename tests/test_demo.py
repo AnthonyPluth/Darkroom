@@ -52,7 +52,7 @@ def table_rows(engine):
             if table.name == "alembic_version":
                 continue
             columns = [column for column in table.columns if column.name != "id"]
-            found[table.name] = sorted(tuple(row) for row in connection.execute(select(*columns)).all())
+            found[table.name] = sorted((tuple(row) for row in connection.execute(select(*columns)).all()), key=lambda row: tuple((value is None, value) for value in row))
     return found
 
 
@@ -95,7 +95,7 @@ class SeededDemo(unittest.TestCase):
 
     def test_every_original_is_indexed_with_and_without_gps_including_a_live_photo_pair(self):
         self.assertEqual(self.summary.failed, 0)
-        items = self.rows(MediaItem)
+        items = [item for item in self.rows(MediaItem) if item.source == "phone"]
         self.assertEqual(len(items), self.summary.originals)
         self.assertEqual(len(items), self.summary.indexed)
         for person in self.rows(Person):
@@ -144,7 +144,7 @@ class SeededDemo(unittest.TestCase):
         self.assertTrue(demo.MEMBER.sub.startswith("demo:"))
 
     def test_captures_are_relative_to_today(self):
-        days = sorted(date.fromisoformat(item.captured_local[:10]) for item in self.rows(MediaItem))
+        days = sorted(date.fromisoformat(item.captured_local[:10]) for item in self.rows(MediaItem) if item.source == "phone")
         self.assertEqual((days[0], days[-1]), (TODAY - timedelta(days=400), TODAY - timedelta(days=1)))
         self.assertTrue(all(item.indexed_at == NOON for item in self.rows(MediaItem)))
 
@@ -156,7 +156,7 @@ class SeededDemo(unittest.TestCase):
             self.assertEqual(summary, self.summary)
             self.assertEqual(table_rows(engine), table_rows(self.engine))
             self.assertEqual(file_digests(again / "photos"), file_digests(self.root / "photos"))
-            self.assertEqual(len(file_digests(again / "photos")), self.summary.originals + 1)
+            self.assertEqual(len(file_digests(again / "photos")), self.summary.originals + 1 + len(demo.SAME_SHOTS))
 
     def test_the_demo_member_has_files_waiting_to_be_freed_and_the_others_have_none(self):
         with db.session(self.engine) as opened:
@@ -290,7 +290,7 @@ class SeededDemo(unittest.TestCase):
             engine, _ = seed_into(Path(folder).resolve(), date(2026, 12, 30))
             self.addCleanup(engine.dispose)
             with db.session(engine) as opened:
-                newest = max(item.captured_local for item in opened.query(MediaItem))
+                newest = max(item.captured_local for item in opened.query(MediaItem).filter(MediaItem.source == "phone"))
                 self.assertEqual(newest[:10], "2026-12-29")
 
 

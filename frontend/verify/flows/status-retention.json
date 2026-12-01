@@ -4,6 +4,7 @@
   "steps": [
     { "expect_text": { "selector": "section[aria-label='Files waiting to be freed']", "text": "waiting in 1 export." } },
     { "expect_text": { "selector": "section[aria-label='Files waiting to be freed']", "text": "Export of 9 Jun 2026" } },
+    { "expect_text": { "selector": "section[aria-label='Files waiting to be freed']", "text": "Waiting for Immich" } },
     { "scroll_to": "section[aria-label='Files waiting to be freed']" },
     { "screenshot": "waiting" }
   ]
