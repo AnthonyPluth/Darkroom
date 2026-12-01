@@ -1008,10 +1008,14 @@ class AutomaticGoogleTimeTests(unittest.TestCase):
         with mock.patch.object(managed_upload, "send", return_value=managed_upload.Report("pending", "retry")):
             world.run_managed(undated_photo({}), parts=1)
         receipt = self.receipt(world)
-        self.assertEqual((receipt.metadata_hold, managed_metadata.intended_of(receipt.expected_metadata).taken_from), (None, "google"))
+        self.assertEqual((receipt.state, receipt.metadata_hold, managed_metadata.intended_of(receipt.expected_metadata).taken_from), ("prepared", None, "google"))
+        world.opened.execute(update(Export).values(status=offset_release.IMPORTED))
+        world.opened.commit()
         self.assertEqual(offset_release.unsent_due(world.opened), [])
-        with mock.patch.object(managed_upload, "send", return_value=managed_upload.Report("pending", "retry")):
-            self.tick(world, NOW + 5 * 86400)
+        with mock.patch.object(hold_apply, "send", return_value=False) as sending:
+            offset_release.apply(world.opened, world.settings, world.photos, NOW + 5 * 86400, world.tools,
+                                 lambda stack, receipt, export, person: finish_export.source_for_resolution(world.opened, world.settings, world.photos, stack, receipt, export, person))
+        self.assertEqual(sending.call_count, 0)
         self.assertEqual(world.opened.scalars(select(Alert.key).where(Alert.key.startswith(offset_release.PENDING_PREFIX))).all(), [])
 
     def test_a_released_photo_whose_upload_waits_still_opens_the_release_pending_alert(self):
@@ -1023,3 +1027,16 @@ class AutomaticGoogleTimeTests(unittest.TestCase):
             self.tick(world, NOW + 5 * 86400)
         self.assertEqual(world.opened.scalars(select(Alert.key).where(Alert.key.startswith(offset_release.PENDING_PREFIX))).all(),
                          [f"{offset_release.PENDING_PREFIX}{receipt_id}"])
+
+    def test_a_backfill_item_held_with_no_clock_follows_its_receipt_to_the_unwritable_reason(self):
+        world = BackfillWorld(self)
+        with LEGACY_HOLD:
+            world.run_managed(undated_photo({}, description="private\x01description"), parts=1)
+            world.backfill()
+        receipt_id = self.receipt(world).id
+        self.assertEqual((self.receipt(world).metadata_hold, list(world.report())), ("unknown_offset", ["unknown_offset"]))
+        self.assertEqual(offset_release.held_due(world.opened), [receipt_id])
+        offset_release.apply(world.opened, world.settings, world.photos, NOW + 300, world.tools,
+                             lambda stack, receipt, export, person: finish_export.source_for_resolution(world.opened, world.settings, world.photos, stack, receipt, export, person))
+        world.opened.expire_all()
+        self.assertEqual((self.receipt(world).metadata_hold, list(world.report())), ("unwritable", ["unwritable"]))

@@ -146,7 +146,8 @@ def rehold(opened: Session, receipt: ManagedImportReceipt, intent: ManagedImport
                                  ~exists().where(ManagedHoldResolution.receipt_id == table.id, ManagedHoldResolution.state.in_(hold_resolutions.OPEN)),
                                  hold_apply.owner_binding(receipt, intent, person))
              .values(expected_metadata=managed_metadata.snapshot(intended), metadata_hold=intended.hold, hold_facts=facts, updated_at=now))
-    opened.connection().execute(query)
+    if opened.connection().execute(query).rowcount == 1:
+        hold_apply.revisit(opened, receipt, intent, person, intended.hold, now)
     opened.commit()
 
 

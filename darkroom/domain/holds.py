@@ -25,7 +25,7 @@ CAUSES: Final = {
     "not_settled": "Immich read the photo, but for a day it showed different metadata than Darkroom sent.",
     "unusable": "Immich's copy is in the trash, offline, in an external library or someone else's, so Darkroom can't count it.",
 }
-NO_CLOCK_CAUSE: Final = "The photo has no clock of its own. Google gives a time for it but not which time zone it was taken in, and there is no place to settle it."
+NO_CLOCK_CAUSE: Final = "The photo has no clock of its own, and Google's time for it is missing or can't be used, so nothing says when it was taken."
 ACTIONS: Final = HOLD_ACTIONS
 
 
