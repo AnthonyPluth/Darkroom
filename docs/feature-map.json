@@ -703,7 +703,8 @@
       "auth": "session",
       "handler": "darkroom.server.api.holds.undo_hold",
       "frontend": [
-        "frontend/src/components/HeldPhoto.svelte"
+        "frontend/src/components/HeldPhoto.svelte",
+        "frontend/src/components/HeldPhotos.svelte"
       ],
       "tests": [
         "tests/test_every_route.py",
