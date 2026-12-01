@@ -150,6 +150,21 @@ class CapTests(ParityApiCase):
         self.assertLess(self.immich_requests() - before, whole)
 
 
+class BudgetTests(ParityApiCase):
+    def test_a_batch_never_takes_more_than_the_budget_left(self):
+        for limit in (1, 2, 3):
+            parity.CACHE.clear()
+            with mock.patch.object(managed_parity_view, "WEB_LIMIT", limit):
+                _, found = self.get()
+            with self.subTest(limit=limit):
+                self.assertEqual((found["checked"], found["capped"]), (limit, True))
+
+    def test_a_budget_met_exactly_at_the_end_of_the_records_is_not_capped(self):
+        with mock.patch.object(managed_parity_view, "WEB_LIMIT", 4):
+            _, found = self.get()
+        self.assertEqual((found["checked"], found["capped"]), (4, False))
+
+
 class CacheTests(ParityApiCase):
     def test_a_second_request_within_a_minute_is_answered_without_asking_immich(self):
         _, first = self.get()
@@ -375,3 +390,42 @@ class DemoTests(unittest.TestCase):
         base, _ = start_server(self, settings_from(DARKROOM_ALLOW_NO_AUTH="1"), engine)
         status, _, _ = fetch(base, "POST", "/api/demo/parity", {"Content-Type": "application/json", "Origin": base}, b'{"state": "stopped"}')
         self.assertEqual(status, 404)
+
+
+class WholeBatchBudgetTests(unittest.TestCase):
+    class Gone:
+        def custody_all(self, asset_ids, deadline=None):
+            return immich.CustodyReads({}, tuple(asset_ids), True)
+
+        def custody(self, asset_id):
+            raise immich.NotVisible("not readable")
+
+        def verify_original(self, asset_id, sha1, size):
+            raise AssertionError("no read-back is asked for")
+
+    def run_with(self, extra_versions, limit):
+        world = clean_world(self)
+        with db.session(world.engine, writing=True) as opened:
+            person = opened.scalar(select(Person).where(Person.slug == "jo"))
+            for number in range(extra_versions):
+                opened.add(ManagedAssetVersion(person_id=person.id, owner_id=str(person.immich_user_id), asset_id=f"00000000-0000-4000-8000-{number:012d}",
+                                               sha1=f"{number:040x}", bytes=10, kind="IMAGE", metadata_snapshot="{}", seen_at=1.0, state="bytes_verified",
+                                               bytes_verified_at=1.0))
+        world.opened.expire_all()
+        return managed_parity.run(world.opened, world.jo(), self.Gone(), None, False, limit)
+
+    def test_a_group_that_ends_off_a_batch_boundary_does_not_let_the_next_batch_overshoot(self):
+        report = self.run_with(246, 200)
+        self.assertEqual((sum(report.checked.values()), report.capped is not None, managed_parity.BATCH), (200, True, 100))
+
+    def test_a_limit_that_is_a_whole_number_of_batches_stops_exactly(self):
+        report = self.run_with(296, 200)
+        self.assertEqual((sum(report.checked.values()), report.capped is not None), (200, True))
+
+    def test_a_budget_that_ends_exactly_at_the_last_record_is_not_capped(self):
+        report = self.run_with(196, 200)
+        self.assertEqual((sum(report.checked.values()), report.capped), (200, None))
+
+    def test_a_library_one_record_over_the_budget_is_capped(self):
+        report = self.run_with(197, 200)
+        self.assertEqual((sum(report.checked.values()), report.capped is not None), (200, True))

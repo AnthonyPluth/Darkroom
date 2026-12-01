@@ -98,6 +98,9 @@ class Report:
     def full(self) -> bool:
         return self.limit is not None and sum(self.checked.values()) >= self.limit
 
+    def room(self) -> int:
+        return BATCH if self.limit is None else max(1, min(BATCH, self.limit - sum(self.checked.values())))
+
     def cap(self, group: str, last: int) -> bool:
         if not self.full():
             return False
@@ -252,7 +255,7 @@ def check_receipts(opened: Session, person: Person, reader: immich.ManagedReader
             .join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
             .where(ManagedImportIntent.person_id == person.id, ManagedImportReceipt.state == RECEIPT_COMMITTED, ManagedImportReceipt.id > last,
                    ~transfer_ledger.covers_asset(person.id, ManagedImportReceipt.asset_id))
-            .order_by(ManagedImportReceipt.id).limit(BATCH)).all()
+            .order_by(ManagedImportReceipt.id).limit(report.room())).all()
         if not rows:
             return True
         if report.cap("r", last):
@@ -278,7 +281,7 @@ def check_versions(opened: Session, person: Person, reader: immich.ManagedReader
     by_receipt = exists(select(ManagedAssetOrigin.id).where(ManagedAssetOrigin.version_id == ManagedAssetVersion.id, ManagedAssetOrigin.receipt_id.is_not(None)))
     while True:
         rows = opened.scalars(select(ManagedAssetVersion).where(ManagedAssetVersion.person_id == person.id, ManagedAssetVersion.state != "superseded",
-                                                                ~by_receipt, ~transfer_ledger.covers_asset(person.id, ManagedAssetVersion.asset_id), ManagedAssetVersion.id > last).order_by(ManagedAssetVersion.id).limit(BATCH)).all()
+                                                                ~by_receipt, ~transfer_ledger.covers_asset(person.id, ManagedAssetVersion.asset_id), ManagedAssetVersion.id > last).order_by(ManagedAssetVersion.id).limit(report.room())).all()
         if not rows:
             return True
         if report.cap("v", last):
@@ -303,7 +306,7 @@ def check_compounds(opened: Session, person: Person, reader: immich.ManagedReade
     while True:
         rows = opened.execute(select(ManagedCompound.id, ManagedCompound.intent_id, ManagedCompound.compound_key, ManagedCompound.hold, ManagedCompound.committed_at)
                               .join(ManagedImportIntent, ManagedImportIntent.id == ManagedCompound.intent_id)
-                              .where(ManagedImportIntent.person_id == person.id, ManagedCompound.id > last).order_by(ManagedCompound.id).limit(BATCH)).all()
+                              .where(ManagedImportIntent.person_id == person.id, ManagedCompound.id > last).order_by(ManagedCompound.id).limit(report.room())).all()
         if not rows:
             return True
         if report.cap("c", last):
