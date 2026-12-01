@@ -268,8 +268,7 @@ def matches_source(source: immich.Extracted | None, copy: immich.Extracted | Non
             return False
     elif abs(first - second) >= SAME_INSTANT_SECONDS:
         return False
-    if first is not None and second is not None and source.zone and copy.zone and (
-            managed_metadata.zone_offset(source.zone, first) != managed_metadata.zone_offset(copy.zone, second)):
+    if first is not None and second is not None and managed_metadata.zone_offset(source.zone, first) != managed_metadata.zone_offset(copy.zone, second):
         return False
     here = source.latitude is not None and source.longitude is not None and not (source.latitude == 0 and source.longitude == 0)
     there = copy.latitude is not None and copy.longitude is not None and not (copy.latitude == 0 and copy.longitude == 0)

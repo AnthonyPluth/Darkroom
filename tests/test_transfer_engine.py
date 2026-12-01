@@ -709,6 +709,25 @@ class DriftTests(Reaching):
                     self.tick(3)
                     self.refused(source)
 
+    def test_a_zone_lost_on_either_side_after_the_copy_is_drift_and_nothing_is_trashed(self):
+        for state in ("verified", "trash_requested"):
+            for where in ("copy", "source"):
+                with self.subTest(state=state, lost_on=where):
+                    self.setUp()
+                    source = self.photo()
+                    self.reach(state, source)
+                    target = self.owned(RECEIVER)[0] if where == "copy" else source
+                    self.edit(target, timeZone=None)
+                    self.tick(3)
+                    self.refused(source)
+
+    def test_a_pair_member_that_lost_its_zone_trashes_neither_half(self):
+        still, video = self.live()
+        self.reach("verified", still)
+        self.edit({asset.kind: asset for asset in self.owned(RECEIVER)}["VIDEO"], timeZone=None)
+        self.tick(3)
+        self.refused(still, video)
+
     def test_a_target_edited_after_it_was_verified_is_never_trashed(self):
         for name, fields in self.EDITS.items():
             with self.subTest(edited=name):
@@ -976,4 +995,11 @@ class MatchTests(unittest.TestCase):
                       immich.Extracted(None, None, 45.4, 12.3, "quay"), None):
             self.assertFalse(transfer_engine.matches_source(source, other))
         self.assertTrue(transfer_engine.matches_source(None, None))
+        at = "2021-03-05T08:00:00.000Z"
+        self.assertFalse(transfer_engine.matches_source(immich.Extracted(at, "UTC+02:00", 45.4, 12.3, "quay"), immich.Extracted(at, None, 45.4, 12.3, "quay")))
+        self.assertFalse(transfer_engine.matches_source(immich.Extracted(at, None, 45.4, 12.3, "quay"), immich.Extracted(at, "UTC+02:00", 45.4, 12.3, "quay")))
+        self.assertFalse(transfer_engine.matches_source(immich.Extracted(at, "UTC+02:00", 45.4, 12.3, "quay"), immich.Extracted(at, "UTC+01:00", 45.4, 12.3, "quay")))
+        self.assertTrue(transfer_engine.matches_source(immich.Extracted(at, None, 45.4, 12.3, "quay"), immich.Extracted(at, None, 45.4, 12.3, "quay")))
+        self.assertTrue(transfer_engine.matches_source(immich.Extracted(at, "Europe/Rome", 45.4, 12.3, "quay"), immich.Extracted("2021-03-05T08:00:00.000Z", "UTC+01:00", 45.4, 12.3, "quay")))
+        self.assertTrue(transfer_engine.matches_source(immich.Extracted(at, "UTC+0100", 45.4, 12.3, "quay"), immich.Extracted(at, "UTC+01:00", 45.4, 12.3, "quay")))
         self.assertTrue(transfer_engine.matches_source(immich.Extracted(None, None, None, None, None), immich.Extracted(None, None, None, None, None)))
