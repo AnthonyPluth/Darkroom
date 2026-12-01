@@ -55,6 +55,8 @@ class TransferCase(ApiCase):
         self.fake.state.version, self.fake.state.permissions = "v3.4.1", GRANTS
         data = tempfile.TemporaryDirectory()
         self.addCleanup(data.cleanup)
+        transfer_library.invalidate_library()
+        self.addCleanup(transfer_library.invalidate_library)
         self.extra_env = {"DARKROOM_DATA_DIR": data.name, "IMMICH_URL": self.fake.url, "IMMICH_ADMIN_KEY": "admin-key"}
         super().setUp()
 
@@ -153,6 +155,7 @@ class CameraListTests(TransferCase):
         self.fake.state.page_size = 2
         body = self.cameras()[1]
         self.assertEqual((body["cameras"][0]["count"], body["complete"]), (5, True))
+        transfer_library.invalidate_library()
         with mock.patch.object(immich, "LIBRARY_PAGES", 1), mock.patch.object(immich, "LIBRARY_PAGE", 2):
             body = self.cameras()[1]
         self.assertEqual((body["cameras"][0]["count"], body["complete"]), (2, False))
@@ -501,6 +504,7 @@ class LibraryFilterTests(TransferCase):
             self.add(number)
         camera = self.cameras()[1]["cameras"][0]["id"]
         self.assertTrue(self.call("GET", f"/api/transfer/cameras/{camera}/photos")[1]["complete"])
+        transfer_library.invalidate_library()
         with mock.patch.object(immich, "LIBRARY_PAGES", 1), mock.patch.object(immich, "LIBRARY_PAGE", 2):
             body = self.call("GET", f"/api/transfer/cameras/{camera}/photos")[1]
         self.assertEqual((body["complete"], body["total"]), (False, 2))
@@ -560,7 +564,7 @@ class DemoLibraryTests(unittest.TestCase):
                          [("Example DemoPhone 1", 24), ("Example DemoPhone 2", 12), ("Example Compact C3", 9), ("Unknown camera", 6)])
         self.assertEqual(shots[0].asset.file_name, "IMG_4101.JPG")
         source = demo.TransferSource()
-        self.assertEqual(Image.open(io.BytesIO(source.thumbnail(shots[0].asset.id))).format, "JPEG")
+        self.assertEqual(Image.open(io.BytesIO(source.thumbnail(shots[0].asset.id).data)).format, "JPEG")
         with self.assertRaises(LookupError):
             source.thumbnail(asset_id(1))
 
