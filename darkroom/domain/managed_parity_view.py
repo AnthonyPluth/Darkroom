@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -110,8 +109,7 @@ Key = tuple[int, str, str]
 
 
 def key_of(person: Person) -> Key:
-    sealed = person.immich_api_key_sealed or ""
-    return person.id, str(person.immich_user_id), hashlib.sha256(sealed.encode()).hexdigest()
+    return person.id, str(person.immich_user_id), person.immich_api_key_sealed or ""
 
 
 @dataclass(frozen=True)
