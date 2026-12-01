@@ -1,0 +1,42 @@
+{
+  "name": "transfer-key",
+  "page": "transfer",
+  "allow_console": [
+    "409"
+  ],
+  "steps": [
+    {
+      "click": "button:has-text('Example DemoPhone 2')"
+    },
+    {
+      "wait_for": "ul[aria-label='Photos']"
+    },
+    {
+      "select": {
+        "selector": "#transfer-recipient",
+        "index": 2
+      }
+    },
+    {
+      "click": "button:has-text('Move 12 photos')"
+    },
+    {
+      "click": "[role=dialog] button:has-text('Move 12 photos')"
+    },
+    {
+      "expect_text": {
+        "selector": "section[aria-label='Key cannot move photos']",
+        "text": "Your Immich key can't move photos yet"
+      }
+    },
+    {
+      "expect_text": {
+        "selector": "section[aria-label='Key cannot move photos']",
+        "text": "Nothing was moved. Your photos are all still in your library."
+      }
+    },
+    {
+      "screenshot": "key"
+    }
+  ]
+}

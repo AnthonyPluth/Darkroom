@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PIL import ExifTags, Image, ImageDraw
 from pillow_heif import register_heif_opener
-from sqlalchemy import select
+from sqlalchemy import delete, exists, select
 from sqlalchemy.orm import Session
 
 from darkroom import oidc
@@ -20,7 +20,7 @@ from darkroom.domain import alerts, browser_jobs, events, index, media, pixel_ch
 from darkroom.providers import immich, syncthing
 from darkroom.storage import db
 from darkroom.storage.models import (Alert, BrowserJob, DedupeDecision, Export, ExportPart, GoogleAccount, ImportRun, ManagedAssetVersion, ManagedBackfillItem, ManagedImportIntent, ManagedImportReceipt, MediaItem,
-                                     Person, Pixel, PixelPerson, PixelTransport, ReviewItem, TakeoutEntry)
+                                     Person, Pixel, PixelPerson, PixelTransport, ReviewItem, TakeoutEntry, Transfer, TransferItem)
 from darkroom.storage.paths import Photos, write_once
 
 register_heif_opener()
@@ -590,6 +590,7 @@ def seed(opened: Session, photos: Photos, settings: Settings, today: date) -> Su
     seed_failed_items(opened, now)
     seed_kept_in_immich(opened, people, now)
     seed_immich_controls(opened, people, now)
+    seed_transfers(opened, people, now)
     events.record(opened, now - 3 * HOUR, transport.RECOVERED, transport.SUBJECT)
     seed_transport(opened, now)
     transport_status.review_unlocked(opened, settings, now - 2 * HOUR, alerts.recorded)
@@ -644,3 +645,79 @@ class TransferSource:
             if shot.asset.id == asset_id:
                 return thumbs.Thumb(None, transfer_picture(int(asset_id[-12:])))
         raise LookupError("no such photo")
+
+    def kept(self, asset_id: str, sha1: str, known_tags: frozenset[str] = frozenset()) -> thumbs.Thumb:
+        raise LookupError("no such photo")
+
+
+NOT_ADMIN_RECIPIENT = "casey"
+NOT_AVAILABLE = "not an available photo of this person"
+DEMO_WAIT = "a Pixel still holds a copy that is checked against this photo in Immich; it moves once that copy is gone"
+SEEDED_FIRST = FIRST_TRANSFER_NUMBER + 24
+SEEDED_STATES: tuple[tuple[str, str | None], ...] = (
+    ("trashed", None), ("trashed", None), ("trashed", None), ("trash_requested", None), ("verified", DEMO_WAIT), ("planned", None), ("planned", None),
+    ("refused", "the photo's date, place, description or time zone changed in Immich after it was copied, so nothing was moved out of the library"),
+)
+
+
+@dataclass(frozen=True)
+class DemoPlan:
+    transfer_id: int | None
+    planned: int
+    refused: int
+    skipped: int
+
+
+def shot_sha1(number: int) -> str:
+    return f"{number:040x}"
+
+
+def demo_item(transfer_id: int, source_id: int, number: int, state: str, reason: str | None, now: float) -> TransferItem:
+    requested = now - HOUR if state in ("trash_requested", "trashed") else None
+    return TransferItem(transfer_id=transfer_id, source_person_id=source_id, source_asset_id=f"00000000-0000-4000-9000-{number:012d}", source_sha1=shot_sha1(number),
+                        state=state, reason=reason, trash_requested_at=requested, trashed_at=now - 30 * 60 if state == "trashed" else None,
+                        created_at=now - 2 * HOUR, updated_at=now - 30 * 60)
+
+
+def seed_transfers(opened: Session, people: dict[str, Person], now: float) -> None:
+    avery, blair, casey = people["avery"], people["blair"], people["casey"]
+    running = Transfer(source_person_id=avery.id, target_person_id=blair.id, state="active", created_at=now - 2 * HOUR, updated_at=now - 30 * 60)
+    done = Transfer(source_person_id=avery.id, target_person_id=casey.id, state="finished", created_at=now - 2 * DAY, updated_at=now - 2 * DAY + HOUR)
+    opened.add_all([running, done])
+    opened.flush()
+    for offset, (state, reason) in enumerate(SEEDED_STATES):
+        opened.add(demo_item(running.id, avery.id, SEEDED_FIRST + offset, state, reason, now))
+    for offset in range(4):
+        opened.add(demo_item(done.id, avery.id, SEEDED_FIRST + len(SEEDED_STATES) + offset, "trashed", None, now - 2 * DAY + HOUR))
+    events.record(opened, now - 2 * HOUR, "transfer_planned", avery.slug, f"{len(SEEDED_STATES)} photos to {blair.slug}, 0 refused, 0 left as they were")
+
+
+def plan_transfer(opened: Session, source: Person, target: Person, asset_ids: list[str], now: float) -> DemoPlan:
+    known = {shot.asset.id: shot for shot in transfer_shots()}
+    taken = set(opened.execute(select(TransferItem.source_asset_id).where(TransferItem.source_person_id == source.id)).scalars())
+    wanted = [asset for asset in dict.fromkeys(asset_ids) if asset not in taken]
+    skipped = len(set(asset_ids)) - len(wanted)
+    if not wanted:
+        return DemoPlan(None, 0, 0, skipped)
+    moved = Transfer(source_person_id=source.id, target_person_id=target.id, created_at=now, updated_at=now)
+    opened.add(moved)
+    opened.flush()
+    refused = 0
+    for asset in wanted:
+        shot = known.get(asset)
+        refused += shot is None
+        number = int(asset[-12:]) if shot is not None else 0
+        opened.add(TransferItem(transfer_id=moved.id, source_person_id=source.id, source_asset_id=asset, source_sha1=shot_sha1(number) if shot else "0" * 40,
+                                state="planned" if shot else "refused", reason=None if shot else NOT_AVAILABLE, created_at=now, updated_at=now))
+    events.record(opened, now, "transfer_planned", source.slug, f"{len(wanted) - refused} photos to {target.slug}, {refused} refused, {skipped} left as they were")
+    return DemoPlan(moved.id, len(wanted) - refused, refused, skipped)
+
+
+def seeded_asset_ids() -> frozenset[str]:
+    return frozenset(f"00000000-0000-4000-9000-{SEEDED_FIRST + offset:012d}" for offset in range(len(SEEDED_STATES) + 4))
+
+
+def reset_transfers(opened: Session) -> None:
+    kept = seeded_asset_ids()
+    opened.execute(delete(TransferItem).where(TransferItem.source_asset_id.not_in(kept)))
+    opened.execute(delete(Transfer).where(~exists(select(TransferItem.id).where(TransferItem.transfer_id == Transfer.id))))

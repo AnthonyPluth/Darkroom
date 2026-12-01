@@ -123,6 +123,10 @@ export interface DemoSyncthingBody {
   state: "running" | "down" | "share_check_failed";
 }
 
+export interface DemoTransfersBody {
+  state: "seeded";
+}
+
 export interface DoneBody {
   result?: Record<string, unknown>;
 }
@@ -794,6 +798,34 @@ export interface TransferCameras {
   complete: boolean;
 }
 
+export interface TransferCounts {
+  planned: number;
+  verified: number;
+  trash_requested: number;
+  trashed: number;
+  refused: number;
+  held: number;
+  total: number;
+}
+
+export interface TransferDetail {
+  transfer: TransferSummary;
+  items: TransferItemView[];
+}
+
+export interface TransferItemView {
+  id: number;
+  photo: string;
+  live: boolean;
+  state: "planned" | "verified" | "trash_requested" | "trashed" | "refused";
+  reason: string | null;
+  held: boolean;
+}
+
+export interface TransferList {
+  transfers: TransferSummary[];
+}
+
 export interface TransferPhoto {
   id: string;
   name: string;
@@ -811,6 +843,27 @@ export interface TransferPhotos {
 export interface TransferRecipient {
   id: number;
   name: string;
+}
+
+export interface TransferStartBody {
+  recipient: number;
+  photos: string[];
+}
+
+export interface TransferStarted {
+  transfer: TransferSummary | null;
+  planned: number;
+  reopened: number;
+  refused: number;
+  skipped: number;
+}
+
+export interface TransferSummary {
+  id: number;
+  recipient: string;
+  state: "active" | "finished";
+  started: number;
+  counts: TransferCounts;
 }
 
 export interface Version {
@@ -850,6 +903,7 @@ export interface Endpoints {
   "GET /api/events": { body: never; reply: Events };
   "POST /api/demo/syncthing": { body: DemoSyncthingBody; reply: Ok };
   "POST /api/demo/immich": { body: DemoImmichBody; reply: Ok };
+  "POST /api/demo/transfers": { body: DemoTransfersBody; reply: Ok };
   "GET /api/people": { body: never; reply: People };
   "POST /api/people": { body: PersonCreateBody; reply: PersonReply };
   "PATCH /api/people/{id}": { body: PersonPatchBody; reply: PersonReply };
@@ -891,6 +945,9 @@ export interface Endpoints {
   "POST /api/holds/{id}/undo": { body: never; reply: HoldReply };
   "GET /api/transfer/cameras": { body: never; reply: TransferCameras };
   "GET /api/transfer/cameras/{camera}/photos": { body: never; reply: TransferPhotos };
+  "GET /api/transfer/transfers": { body: never; reply: TransferList };
+  "POST /api/transfer/transfers": { body: TransferStartBody; reply: TransferStarted };
+  "GET /api/transfer/transfers/{transfer}": { body: never; reply: TransferDetail };
   "GET /api/decisions": { body: never; reply: Decisions };
   "POST /api/decisions/{id}/reverse": { body: never; reply: DecisionReply };
   "GET /api/media": { body: never; reply: MediaList };

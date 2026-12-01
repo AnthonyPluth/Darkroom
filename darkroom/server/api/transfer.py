@@ -3,16 +3,21 @@ from __future__ import annotations
 from datetime import date
 from typing import Annotated
 
-from darkroom.domain import review, transfer_cameras, transfer_library
+from darkroom import validate
+from darkroom.domain import review, thumbs, transfer_cameras, transfer_library, transfer_view
 from darkroom.providers import immich
 from darkroom.server import contract
 from darkroom.server.api.review import who
-from darkroom.server.common import Request, Response, engine_of, error_response, first_query, header, json_response
+from darkroom.server.common import Request, Response, engine_of, error_response, first_query, header, json_response, now
 from darkroom.storage import db
 from darkroom.storage.models import Person
+from sqlalchemy.orm import Session
 
 NO_PHOTO = "no such photo"
 NO_CAMERA = "no such camera"
+NO_TRANSFER = "no such transfer"
+MAX_BODY = 100_000
+MAX_DIGITS = 12
 THUMB_HEADERS = {"Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline"}
 
 
@@ -97,13 +102,25 @@ def camera_photos(request: Request) -> Annotated[Response, contract.TransferPhot
                           "recipients": [{"id": other.id, "name": other.name} for other in others]})
 
 
+def kept_thumbnail(request: Request, source: transfer_library.Source, wanted: str, known: frozenset[str]) -> thumbs.Thumb:
+    with db.session(engine_of(request)) as opened:
+        mine = signed_in(opened, request)
+        sha1 = None if mine is None else transfer_view.ledger_sha1(opened, mine, wanted)
+    if sha1 is None:
+        raise LookupError(NO_PHOTO)
+    return source.kept(wanted, sha1, known)
+
+
 def photo_thumb(request: Request) -> Response:
     wanted = request.params.get("asset", "")
     if not immich.is_canonical_id(wanted):
         return error_response(NO_PHOTO, 404)
     try:
         source, _ = source_of(request)
-        found = source.thumbnail(wanted, tags_of(header(request, "If-None-Match")))
+        try:
+            found = source.thumbnail(wanted, tags_of(header(request, "If-None-Match")))
+        except LookupError:
+            found = kept_thumbnail(request, source, wanted, tags_of(header(request, "If-None-Match")))
     except transfer_library.NotReady as waiting:
         return error_response(str(waiting), 409)
     except LookupError:
@@ -114,3 +131,63 @@ def photo_thumb(request: Request) -> Response:
     if found.data is None:
         return Response(304, b"", "image/jpeg", headers)
     return Response(200, found.data, "image/jpeg", headers)
+
+
+def signed_in(opened: Session, request: Request) -> Person | None:
+    person_id = review.person_of_session(opened, *who(request))
+    return None if person_id is None else opened.get(Person, person_id)
+
+
+def list_transfers(request: Request) -> Annotated[Response, contract.TransferList]:
+    with db.session(engine_of(request)) as opened:
+        mine = signed_in(opened, request)
+        if mine is None:
+            return error_response(transfer_library.NO_PERSON, 409)
+        return json_response({"transfers": transfer_view.listing(opened, mine)})
+
+
+def transfer_one(request: Request) -> Annotated[Response, contract.TransferDetail]:
+    wanted = request.params.get("transfer", "")
+    if not wanted.isdigit() or len(wanted) > MAX_DIGITS:
+        return error_response(NO_TRANSFER, 404)
+    with db.session(engine_of(request)) as opened:
+        mine = signed_in(opened, request)
+        if mine is None:
+            return error_response(transfer_library.NO_PERSON, 409)
+        try:
+            return json_response(transfer_view.detail(opened, mine, int(wanted)))
+        except LookupError:
+            return error_response(NO_TRANSFER, 404)
+
+
+def photos_of(body: dict[str, object]) -> list[str]:
+    value = body.get("photos")
+    if not isinstance(value, list):
+        raise validate.Invalid("photos must be a list of photo ids")
+    if len(value) > transfer_view.MOST_PER_START:
+        raise validate.Invalid(transfer_view.TOO_MANY)
+    if not all(isinstance(entry, str) and immich.is_canonical_id(entry) for entry in value):
+        raise validate.Invalid("photos must be a list of photo ids")
+    return [str(entry) for entry in value]
+
+
+def start_transfer(request: Annotated[Request, contract.TransferStartBody]) -> Annotated[Response, contract.TransferStarted]:
+    try:
+        body = validate.json_object(request.body, limit=MAX_BODY)
+        recipient = validate.whole_number(body, "recipient", minimum=1)
+        wanted = photos_of(body)
+    except validate.Invalid as error:
+        return error_response(str(error), 400)
+    try:
+        with db.session(engine_of(request)) as opened:
+            mine = signed_in(opened, request)
+            if mine is None:
+                return error_response(transfer_library.NO_PERSON, 409)
+            started = transfer_view.start(opened, request.settings, mine, recipient, wanted, now())
+            made = None if started.transfer_id is None else transfer_view.detail(opened, mine, started.transfer_id)["transfer"]
+    except transfer_view.CannotStart as refusal:
+        return json_response({"error": str(refusal), "code": refusal.code}, 409)
+    except immich.ImmichFailed as failure:
+        return failed(failure)
+    return json_response({"transfer": made, "planned": started.planned, "reopened": started.reopened, "refused": started.refused, "skipped": started.skipped},
+                         201 if made else 200)

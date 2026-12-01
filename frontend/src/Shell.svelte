@@ -93,13 +93,13 @@
     </main>
 
     <nav aria-label="Main tabs" class="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-rail md:hidden">
-      <ul class="grid grid-cols-6">
+      <ul class="grid grid-cols-7">
         {#each PAGES as item (item.path)}
           <li>
             <a
               href={item.path}
               aria-current={page?.path === item.path ? "page" : undefined}
-              class="flex min-h-14 flex-col items-center justify-center gap-px text-xs font-semibold aria-[current=page]:bg-ink aria-[current=page]:text-surface focus-visible:-outline-offset-3"
+              class="flex min-h-14 flex-col items-center justify-center gap-px text-center text-xs leading-tight font-semibold aria-[current=page]:bg-ink aria-[current=page]:text-surface focus-visible:-outline-offset-3"
               onclick={(event) => followLink(event, item.path)}
             >{item.label}{#if item.path === "/review" && pending.count > 0}<span class="rounded-full bg-accent px-1.5 text-[11px] leading-4 font-bold text-accent-ink" aria-label="{pending.count} waiting">{pending.count}</span>{/if}</a>
           </li>
