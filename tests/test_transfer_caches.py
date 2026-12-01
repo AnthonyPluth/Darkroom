@@ -112,6 +112,36 @@ class ListingCacheTests(unittest.TestCase):
         self.cache.get(1, self.owner, "key", loads[1])
         self.assertEqual((loads[1].calls, loads[2].calls), (1, 2))
 
+    def test_an_invalidation_during_a_load_leaves_nothing_cached_and_the_next_get_loads_again(self):
+        stale = shots(1)
+        fresh = Loader(2)
+
+        def invalidating():
+            self.cache.invalidate(1)
+            return stale
+
+        self.assertIs(self.cache.get(1, self.owner, "key", invalidating), stale)
+        self.assertEqual(len(self.cache.entries), 0)
+        self.assertIs(self.cache.get(1, self.owner, "key", fresh), fresh.answer)
+        self.assertEqual(fresh.calls, 1)
+
+    def test_an_invalidation_of_everyone_during_a_load_also_leaves_nothing_cached(self):
+        def invalidating():
+            self.cache.invalidate()
+            return shots(1)
+
+        self.cache.get(1, self.owner, "key", invalidating)
+        self.assertEqual(len(self.cache.entries), 0)
+
+    def test_expired_entries_are_dropped_without_another_listing(self):
+        self.cache.get(1, self.owner, "key", Loader(1))
+        self.cache.get(2, self.owner, "key", Loader(2))
+        self.clock.now += 100
+        self.cache.get(3, self.owner, "key", Loader(3))
+        self.clock.now += 30
+        self.cache.drop_expired()
+        self.assertEqual(list(self.cache.entries), [(3, self.owner)])
+
     def test_a_failed_load_caches_nothing(self):
         def broken():
             raise immich.ImmichFailed("down")
@@ -174,6 +204,21 @@ class ThumbCacheTests(unittest.TestCase):
                 self.assertFalse(path.exists())
                 self.assertTrue(self.cache.write(7, ASSET, SHA, whole))
                 self.assertEqual(self.cache.read(7, ASSET, SHA, valid), whole)
+
+    def test_a_name_swapped_for_a_hard_link_during_a_read_never_changes_the_other_inode(self):
+        self.assertTrue(self.cache.write(7, ASSET, SHA, picture()))
+        path = self.cache.path_of(7, ASSET, SHA)
+        other = self.data_dir / "other.jpg"
+        other.write_bytes(picture((1, 2, 3)))
+        os.utime(other, (1000, 1000))
+
+        def swapping(data):
+            path.unlink()
+            os.link(other, path)
+            return True
+
+        self.assertEqual(self.cache.read(7, ASSET, SHA, swapping), picture())
+        self.assertEqual(other.stat().st_mtime, 1000)
 
     def test_a_link_in_place_of_the_file_is_not_followed(self):
         outside = self.data_dir / "secret.jpg"
@@ -547,11 +592,11 @@ class ThumbThroughTheRoutesTests(base.TransferCase):
     def test_the_etag_is_the_checksum_and_a_matching_request_gets_a_304(self):
         status, found, _ = self.get(base.asset_id(1))
         self.assertEqual(found["ETag"], f'"{self.sha}"')
-        self.assertIn("private, max-age=3600", found.get_all("Cache-Control"))
+        self.assertEqual(found.get_all("Cache-Control"), ["private, no-cache"])
         for sent in (f'"{self.sha}"', f'W/"{self.sha}"', f'"other", "{self.sha}"'):
             with self.subTest(sent):
                 status, found, data = self.get(base.asset_id(1), {"If-None-Match": sent})
-                self.assertEqual((status, data, found["ETag"], "private, max-age=3600" in found.get_all("Cache-Control")), (304, b"", f'"{self.sha}"', True))
+                self.assertEqual((status, data, found["ETag"], found.get_all("Cache-Control")), (304, b"", f'"{self.sha}"', ["private, no-cache"]))
         status, _, data = self.get(base.asset_id(1), {"If-None-Match": '"' + "c" * 40 + '"'})
         self.assertEqual(status, 200)
         self.assertTrue(data)

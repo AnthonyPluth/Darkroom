@@ -140,15 +140,17 @@ class ThumbCache:
                 return None
             with os.fdopen(descriptor, "rb", closefd=False) as handle:
                 data = handle.read(LARGEST + 1)
+            intact = len(data) <= LARGEST and data.startswith(JPEG_START) and data.endswith(JPEG_END) and valid(data)
+            if intact:
+                with contextlib.suppress(OSError):
+                    os.utime(descriptor)
         except OSError:
             return None
         finally:
             os.close(descriptor)
-        if len(data) > LARGEST or not data.startswith(JPEG_START) or not data.endswith(JPEG_END) or not valid(data):
+        if not intact:
             remove_cache_file(folder, name, opened)
             return None
-        with contextlib.suppress(OSError):
-            os.utime(name, dir_fd=folder, follow_symlinks=False)
         return data
 
     def write(self, person_id: int, asset_id: str, sha1: str, data: bytes) -> bool:

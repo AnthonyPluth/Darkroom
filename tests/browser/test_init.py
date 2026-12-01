@@ -54,7 +54,7 @@ class PlanTests(unittest.TestCase):
     def test_the_app_gets_every_setting_it_reads_except_the_browser_token(self):
         read = set(re.findall(r'env(?:_list|_flag)?\("([A-Z0-9_]+)"', (ROOT / "darkroom/config.py").read_text())) | set(app_config.REMOVED_ALERT_VARIABLES)
         self.assertEqual(set(plan.APP_SETTINGS), read - {"DARKROOM_BROWSER_TOKEN_FD", "DARKROOM_VIEWER_SECRET_FD", "DARKROOM_SYNCTHING_KEY_FD", "DARKROOM_ONE_CONTAINER",
-                                                         plan.SYNCTHING_SWITCH})
+                                                         plan.SYNCTHING_SWITCH, plan.MANAGED_RELEASE_SWITCH})
         env = plan.app_env(GIVEN)
         self.assertEqual((env[plan.TOKEN_FD], env[plan.VIEWER_FD], env[plan.ONE_CONTAINER]), (plan.PIPE["token"], plan.PIPE["viewer"], "1"))
         self.assertFalse({"HOSTNAME", "PYTHON_SHA256", "POLL_SECONDS", "BROWSER_WORKERS", "PLAYWRIGHT_BROWSERS_PATH"} & set(env))

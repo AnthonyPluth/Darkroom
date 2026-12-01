@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring, oidc
 from darkroom.config import Settings
-from darkroom.domain import alert_push, alerts, backfill, browser_jobs, downloads, events, exports, immich_reconcile, index, managed_switch, managed_switch_command, pixel_check, pixel_folder, renewal, retention_gate, share_check, syncthing_version, transfer_engine, transport, transport_status
+from darkroom.domain import alert_push, alerts, backfill, browser_jobs, downloads, events, exports, immich_reconcile, index, managed_switch, managed_switch_command, pixel_check, pixel_folder, renewal, retention_gate, share_check, syncthing_version, transfer_engine, transfer_library, transport, transport_status
 from darkroom.domain.ingest import cleanup, finish_export, heartbeat, part_free, part_ingest, run
 from darkroom.providers import immich, resend, syncthing
 from darkroom.providers.push_note import Pusher
@@ -469,6 +469,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
         monitoring.log("immich reconcile finished", people=len(done), stored=sum(report.stored for report in done.values()), backfilled=backfilled.mapped)
 
     def tick_transfers(at: float) -> None:
+        transfer_library.drop_expired_listings()
         current = live()
         try:
             client = immich.Client.at(current)

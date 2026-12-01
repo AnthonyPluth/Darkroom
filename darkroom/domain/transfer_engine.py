@@ -15,7 +15,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
-from darkroom.domain import events, immich_reconcile, managed_compound, managed_manifest, managed_metadata, managed_upload, xmp
+from darkroom.domain import events, immich_reconcile, managed_compound, managed_manifest, managed_metadata, managed_upload, transfer_library, xmp
 from darkroom.providers import exiftool, immich
 from darkroom.storage import db
 from darkroom.storage.models import ManagedAssetVersion, ManagedImportIntent, ManagedImportReceipt, ManagedPixelSource, Person, PixelCopy, Transfer, TransferItem
@@ -64,7 +64,7 @@ class Drifted(NotConfirmed):
 DRIFTED = ("the photo's date, place, description or time zone changed in Immich after it was copied, so nothing was moved out of the library; "
            "it can be planned again once the original and the copy match again")
 SAME_OWNER = "the two people are the same Immich user now, so nothing is copied or moved"
-BOUND_CHANGED = "a person's Immich user or key changed since the transfer was planned, so nothing is copied or moved until it is as it was"
+BOUND_CHANGED = "a person's Immich user or key changed while the transfer was running, so nothing is copied or moved in this run; the next run goes on with the settings as they are then"
 COPY_IS_ORIGINAL = "the copy in the other library is the original itself"
 COPY_IN_SOURCE_LIBRARY = "the copy is in the library it was taken from"
 DRIFTED_AFTER_A_HALF = "the date, place or description of the second half of a Live Photo changed after the first half was moved; the second half stays in the library"
@@ -621,6 +621,8 @@ class Engine:
             self.supersede(item)
             events.record(self.opened, self.now, "transfer_item_trashed", self.source.slug, f"to {self.target.slug}")
             self.opened.commit()
+            transfer_library.invalidate_library(self.source.id)
+            transfer_library.invalidate_library(self.target.id)
 
     def supersede(self, item: TransferItem) -> None:
         db.write_lock(self.opened)
@@ -637,7 +639,7 @@ def run_transfer(opened: Session, settings: config.Settings, transfer_id: int, n
         return summary
     source, target = opened.get(Person, transfer.source_person_id), opened.get(Person, transfer.target_person_id)
     if source is None or target is None or ready_reason(source) or ready_reason(target) or source.immich_user_id == target.immich_user_id:
-        if source is not None and target is not None and source.immich_user_id == target.immich_user_id:
+        if source is not None and target is not None and not ready_reason(source) and not ready_reason(target) and source.immich_user_id == target.immich_user_id:
             opened.connection().execute(update(TransferItem).where(TransferItem.transfer_id == transfer_id, TransferItem.state.not_in(TERMINAL)).values(reason=SAME_OWNER))
             opened.commit()
         summary.waiting += 1

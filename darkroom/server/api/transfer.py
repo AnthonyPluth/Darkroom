@@ -13,7 +13,7 @@ from darkroom.storage.models import Person
 
 NO_PHOTO = "no such photo"
 NO_CAMERA = "no such camera"
-THUMB_HEADERS = {"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline"}
+THUMB_HEADERS = {"Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline"}
 
 
 class BadDay(ValueError):
