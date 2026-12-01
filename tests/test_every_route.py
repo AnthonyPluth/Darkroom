@@ -14,7 +14,7 @@ PEOPLE_AND_STATUS_ROUTES = {
     "GET /api/people", "POST /api/people", "PATCH /api/people/{id}", "DELETE /api/people/{id}",
     "GET /api/accounts", "POST /api/accounts", "PATCH /api/accounts/{id}", "DELETE /api/accounts/{id}",
     "POST /api/accounts/{id}/connect", "POST /api/accounts/{id}/schedule", "POST /api/accounts/{id}/schedule/checked", "POST /api/accounts/{id}/schedule/renew", "GET /api/browser/view",
-    "GET /api/pixels", "POST /api/pixels", "PATCH /api/pixels/{id}", "DELETE /api/pixels/{id}", "GET /api/status", "GET /api/version", "GET /api/events", "POST /api/demo/syncthing", "POST /api/demo/immich", "POST /api/demo/transfers",
+    "GET /api/pixels", "POST /api/pixels", "PATCH /api/pixels/{id}", "DELETE /api/pixels/{id}", "GET /api/status", "GET /api/version", "GET /api/events", "POST /api/demo/syncthing", "POST /api/demo/immich", "POST /api/demo/transfers", "POST /api/demo/same-shot",
     "POST /api/pixels/{id}/pair", "POST /api/pixels/{id}/release-folder", "GET /api/pairing/device", "GET /api/pairing/waiting",
     "GET /api/immich/people", "POST /api/people/{id}/managed-backfill",
 }
@@ -23,6 +23,8 @@ REVIEW_AND_IMPORT_ROUTES = {
     "GET /api/review/{id}/thumb/{side}", "POST /api/review/{id}/resolve", "POST /api/review/{id}/undo", "GET /api/decisions",
     "POST /api/decisions/{id}/reverse", "GET /api/media", "POST /api/media/{id}/reassign",
 }
+SAME_SHOT_ROUTES = {"GET /api/same-shot", "GET /api/same-shot/{id}/photo/thumb", "GET /api/same-shot/{id}/candidates/{asset}/thumb", "POST /api/same-shot/{id}/resolve",
+                    "POST /api/same-shot/bulk"}
 TRANSFER_ROUTES = {"GET /api/transfer/cameras", "GET /api/transfer/cameras/{camera}/photos", "GET /api/transfer/photos/{asset}/thumb",
                    "GET /api/transfer/transfers", "POST /api/transfer/transfers", "GET /api/transfer/transfers/{transfer}"}
 VIEWER_ROUTES = {"GET /viewer/{path*}"}
@@ -73,6 +75,13 @@ class EveryRouteTests(unittest.TestCase):
         for key in REVIEW_AND_IMPORT_ROUTES:
             with self.subTest(route=key):
                 self.assertEqual(found.get(key), "session")
+
+    def test_the_same_shot_routes_are_session_routes_and_exactly_these(self):
+        found = {f"{route.method} {route.path}": route.auth for route in routes.ROUTES}
+        for key in SAME_SHOT_ROUTES:
+            with self.subTest(route=key):
+                self.assertEqual(found.get(key), "session")
+        self.assertEqual({key for key in found if "/api/same-shot" in key}, SAME_SHOT_ROUTES)
 
     def test_the_transfer_routes_are_session_routes_that_only_read(self):
         found = {f"{route.method} {route.path}": route.auth for route in routes.ROUTES}

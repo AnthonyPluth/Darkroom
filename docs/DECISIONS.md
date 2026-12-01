@@ -294,9 +294,9 @@ Everything the design says about Syncthing's REST API, Chromium in the merged im
 | SSH-1, tolerance | A 1 second window | `same_shot.TOLERANCE_SECONDS` is 1.0 |
 | SSH-2, trashed, offline and external candidates | They hold too | `same_shot` classes a candidate as managed, external, offline or trashed |
 | SSH-3, the interim command | `run.py same-shot list` and `resolve` until a review screen is signed off | Built (`run.py same_shot`, `same_shot_resolution`) |
-| SSH-4, bulk action for #554 | `same-shot resolve --tier2 --action represented`, run by the owner only, never automatically | Built in #554: `same_shot_resolution.tier2` and `run.py same-shot resolve --tier2 --action represented`, owner-run only |
+| SSH-4, bulk action for #554 | `same-shot resolve --tier2 --action represented`, run by the owner only, never automatically (from 2026-12-01 the Same-shot photos page also has this step, for each signed-in person's own holds, never automatically) | Built in #554: `same_shot_resolution.tier2` and `run.py same-shot resolve --tier2 --action represented`, owner-run only |
 | SSH-5, Google proof | **Already in Immich** is an owner action and never proves Google backup, so it never lets a Pixel copy be pruned | Designed that way in `same-shot-hold.md` section 5 |
-| SSH-6, the review screen's Immich side | A thumbnail, which needs `asset.view` added to the approved grants. This is the owner's choice of the design's second option; the grant is not added yet and the screen is not designed or built, so it still needs a signed-off design (promise 6) | `MANAGED_READ_PERMISSIONS` has no `asset.view` |
+| SSH-6, the review screen's Immich side | A thumbnail, which needs `asset.view` added to the approved grants. This is the owner's choice of the design's second option; the grant is not added yet and the screen is not designed or built, so it still needs a signed-off design (promise 6). Update 2026-12-01: the screen was approved and built in #683 and shows Immich's pictures from the approved `asset.download` read, so `asset.view` is not added | `MANAGED_READ_PERMISSIONS` has no `asset.view` |
 
 ## Re-uploading large Google Photos videos (#591, 2026-11-27)
 
@@ -567,6 +567,23 @@ The owner's decisions are those of slice 2a above (upload to the receiver then t
 | Thumbnails | Derived data under `<data dir>/cache/transfer-thumbs/<person>/<asset>-<sha1>.jpg`, written through a temporary file and a rename, capped at 256 MiB with the oldest removed first, a corrupt or partial file ignored and rebuilt; `ETag` is the checksum, the reply is `Cache-Control: private, no-cache` (a route's own value replaces the handler's `no-store`) so a browser asks again and the key and custody check run before every 304, and a matching `If-None-Match` gets a 304; at most 3 originals download at once | #670 second review advisory, owner request relayed |
 | Unchanged | The custody check (own asset, not external, not trashed, not offline, image) runs on every request before a cached picture or a 304 is given; Darkroom sends Immich no new call and the allowlist is as before | #670 second review advisory, owner request relayed |
 | Held by | `tests/test_transfer_caches.py` | #670 second review advisory, owner request relayed |
+
+## Same-shot photos in the web app (approved, 2026-12-01)
+
+Approved by the owner on 2026-12-01 as shown (all screens and copy, the bulk "Mark them as already in Immich" button, the People-page line and its "Decide these photos" link), and the page covers only the signed-in person's own photos for now; a person who can't sign in still uses the command. Both answers were given in session and relayed by the coordinating session, not the owner's own text. The owner asked, in their words: "Could we try to eliminate the need for users to use the cli to reconcile? For example, I have this on the status page ... it would be great if I could decide this in the UI" (relayed by the coordinating session).
+
+| Item | Proposal | Source |
+| --- | --- | --- |
+| What | A page at `/same-shot` lists the signed-in person's pending same-shot holds beside Immich's candidates and decides them with the same domain functions as `python run.py same-shot` (`same_shot_resolution.listing`, `act`, `tier2`): five session routes, `GET /api/same-shot`, the two picture routes, `POST /api/same-shot/{id}/resolve` and `POST /api/same-shot/bulk` | Owner request relayed; `docs/design/same-shot-hold.md` section 5 (slice 5) |
+| Scope | Only the signed-in person's own holds, by the sign-in email; the command still takes any person | Owner request relayed |
+| Thumbnails | The Immich pictures are made from the original read with the approved `asset.download` grant, as Move photos does; `asset.view` is not needed, so SSH-6's grant question is not triggered. Darkroom's picture comes from the file Darkroom holds | #669 slice 1 |
+| What does not change | No action deletes, trashes, restores, updates or replaces an Immich asset, or writes under `originals/` or `google-only/`; Already in Immich is still not Google proof; the command keeps working | Promise 2 |
+| Copy | The backfill's `same_shot` text no longer names the command | Owner request relayed |
+| Status | Approved as built; the screens are in `docs/design/web/10-same-shot.md` (promise 6) | Owner approval relayed, 2026-12-01 |
+| Bulk scope | The bulk step settles only the photo ids the page counted in its confirmation (at most 100), each re-checked, never every pending hold | #683 review |
+| Held-count link | On a person's own Immich card, when it has no same-shot exception line, "Decide these photos" also appears beside "Same-shot photos held" (that count covers pending holds from imports and the backfill); with the exception line the one link stays on the line. Approved by the owner on 2026-12-01 as shown in `flow-same-shot-held-count-held-count-*.png`, relayed by the coordinating session from an in-session answer | #683 second review, owner approval relayed |
+| Failed bulk | After a failed bulk request the page reloads the list and says "<server reason> The list has been reloaded, because some photos may already have been decided."; the owner approved this string on 2026-12-01, relayed by the coordinating session from an in-session answer, not the owner's own text | #683 review |
+| Held by | `tests/test_same_shot_api.py`, `tests/test_every_route.py`, `frontend/src/pages/SameShot.svelte.test.ts` | |
 
 ## The held-photo offset entry takes whole hours and starts at minus 0 (2026-12-01, approved)
 

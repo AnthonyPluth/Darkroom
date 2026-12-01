@@ -10,6 +10,8 @@ export const PAGES: readonly Page[] = [
   { path: "/transfer", label: "Move photos" },
 ];
 
+export const UNLISTED: readonly Page[] = [{ path: "/same-shot", label: "Same-shot photos" }];
+
 export const SETUP_PATH = "/setup";
 
 export function onSetupPage(path: string): boolean {
@@ -18,7 +20,7 @@ export function onSetupPage(path: string): boolean {
 
 export function pageFor(path: string): Page | null {
   const trimmed = path.length > 1 ? path.replace(/\/+$/, "") : path;
-  return PAGES.find((page) => page.path === trimmed) ?? null;
+  return [...PAGES, ...UNLISTED].find((page) => page.path === trimmed) ?? null;
 }
 
 class Router {

@@ -11,12 +11,14 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import update
+
 import run
 from darkroom import config
 from darkroom.dates import utc_now
 from darkroom.domain import demo
 from darkroom.storage import db
-from darkroom.storage.models import Person
+from darkroom.storage.models import ManagedAssetVersion, ManagedImportIntent, ManagedSameShotHold, Person
 from tests.fakes.immich import FakeImmich, FakePerson
 from tests.takeout_fixtures import Manifest, TakeoutBuilder
 
@@ -91,6 +93,9 @@ def link_people(settings: config.Settings, people: list[FakePerson]) -> None:
         with db.session(engine) as opened:
             for fake in people:
                 person = opened.query(Person).filter(Person.slug == fake.slug).one()
+                if person.immich_user_id is not None and person.immich_user_id != fake.user_id:
+                    for owned in (ManagedAssetVersion, ManagedImportIntent, ManagedSameShotHold):
+                        opened.execute(update(owned).where(owned.person_id == person.id, owned.owner_id == person.immich_user_id).values(owner_id=fake.user_id))
                 person.immich_user_id = fake.user_id
     finally:
         engine.dispose()

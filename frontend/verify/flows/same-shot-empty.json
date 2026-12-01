@@ -1,0 +1,27 @@
+{
+  "name": "same-shot-empty",
+  "page": "same-shot",
+  "steps": [
+    { "expect_text": { "selector": "main", "text": "6 photos waiting for you" } },
+    { "click": "article >> nth=0 >> button:has-text('Upload it too')" },
+    { "click": "button:has-text('Yes, upload it')" },
+    { "expect_text": { "selector": "main", "text": "5 photos waiting for you" } },
+    { "click": "article >> nth=0 >> button:has-text('Upload it too')" },
+    { "click": "button:has-text('Yes, upload it')" },
+    { "expect_text": { "selector": "main", "text": "4 photos waiting for you" } },
+    { "click": "article >> nth=0 >> button:has-text('Upload it too')" },
+    { "click": "button:has-text('Yes, upload it')" },
+    { "expect_text": { "selector": "main", "text": "3 photos waiting for you" } },
+    { "click": "article >> nth=0 >> button:has-text('Upload it too')" },
+    { "click": "button:has-text('Yes, upload it')" },
+    { "expect_text": { "selector": "main", "text": "2 photos waiting for you" } },
+    { "click": "article >> nth=0 >> button:has-text('Upload it too')" },
+    { "click": "button:has-text('Yes, upload it')" },
+    { "expect_text": { "selector": "main", "text": "1 photo waiting for you" } },
+    { "click": "article >> nth=0 >> button:has-text('Upload it too')" },
+    { "click": "button:has-text('Yes, upload it')" },
+    { "expect_text": { "selector": "main", "text": "Nothing is waiting for you." } },
+    { "screenshot": "empty" },
+    { "demo_post": { "path": "/api/demo/same-shot", "body": { "state": "reset" } } }
+  ]
+}
