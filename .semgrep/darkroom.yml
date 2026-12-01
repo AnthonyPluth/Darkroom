@@ -384,6 +384,83 @@ rules:
       include: ["/darkroom/", "/darkroom_browser/", "/run.py"]
       exclude: ["/darkroom/storage/paths.py", "/darkroom/domain/pixel_folder.py"]
 
+  - id: darkroom-thumb-cache-one-remover
+    message: >-
+      The transfer thumbnail cache (<data dir>/cache/transfer-thumbs/) is derived data, and nothing outside
+      darkroom/storage/thumb_cache.py removes, renames or replaces anything in it. Its remover walks from the data
+      directory without following a link, deletes through a pinned folder only a plain, single-linked file whose name is
+      exactly a cache name or a temporary name, and never recurses, so a link into a person's originals/ can't make it
+      delete a photo (AGENTS.md, promises 1 and 2). Go through ThumbCache instead.
+    severity: ERROR
+    languages: [python]
+    mode: taint
+    pattern-sources:
+      - pattern: $C.path_of(...)
+      - pattern: thumb_cache.FOLDER
+      - pattern: |
+          "transfer-thumbs"
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: os.$F($D, ...)
+              - pattern: os.$F($A, $D, ...)
+          - metavariable-regex:
+              metavariable: $F
+              regex: ^(remove|unlink|rmdir|removedirs|rename|renames|replace|truncate|link|symlink)$
+          - focus-metavariable: $D
+      - patterns:
+          - pattern-either:
+              - pattern: shutil.move($D, ...)
+              - pattern: shutil.move($A, $D, ...)
+              - pattern: shutil.rmtree($D, ...)
+          - focus-metavariable: $D
+      - patterns:
+          - pattern: $D.$F(...)
+          - metavariable-regex:
+              metavariable: $F
+              regex: ^(unlink|rmdir|rename|replace|write_bytes|write_text|symlink_to|hardlink_to|move|move_into)$
+          - focus-metavariable: $D
+    paths:
+      include: ["/darkroom/", "/darkroom_browser/", "/run.py"]
+      exclude: ["/darkroom/storage/thumb_cache.py"]
+
+  - id: darkroom-thumb-cache-one-caller
+    message: >-
+      remove_cache_file is the one function that deletes in the transfer thumbnail cache, and only
+      darkroom/storage/thumb_cache.py calls it, for its own eviction, its rebuild of a bad file and its temporary files.
+      Use ThumbCache.write and ThumbCache.sweep.
+    severity: ERROR
+    languages: [python]
+    patterns:
+      - pattern-either:
+          - pattern: $M.remove_cache_file(...)
+          - pattern: remove_cache_file(...)
+    paths:
+      include: ["/darkroom/", "/darkroom_browser/", "/run.py"]
+      exclude: ["/darkroom/storage/thumb_cache.py"]
+
+  - id: darkroom-thumb-cache-unlink-in-one-function
+    message: >-
+      Inside darkroom/storage/thumb_cache.py only remove_cache_file deletes, and it deletes through a pinned folder
+      descriptor (dir_fd) only a regular, single-linked file with a cache or temporary name. Call it instead of removing
+      by path or by name elsewhere in the module.
+    severity: ERROR
+    languages: [python]
+    patterns:
+      - pattern-either:
+          - pattern: os.unlink(...)
+          - pattern: os.remove(...)
+          - pattern: os.rmdir(...)
+          - pattern: os.removedirs(...)
+          - pattern: shutil.rmtree(...)
+          - pattern: $X.unlink(...)
+          - pattern: $X.rmdir(...)
+      - pattern-not-inside: |
+          def remove_cache_file(...):
+              ...
+    paths:
+      include: ["/darkroom/storage/thumb_cache.py"]
+
   - id: darkroom-losing-copy-one-caller
     message: >-
       The losing copy of a matched pair is deleted only by darkroom/domain/takeout_copies.py, which matches the pair,

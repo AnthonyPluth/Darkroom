@@ -1,6 +1,7 @@
 import hashlib
 import io
 import os
+import shutil
 import tempfile
 import threading
 import time
@@ -184,7 +185,7 @@ class ThumbCacheTests(unittest.TestCase):
         self.assertTrue(outside.exists())
 
     def test_a_write_is_atomic_and_leaves_no_temporary_file_when_it_fails(self):
-        with mock.patch.object(os, "replace", side_effect=OSError("disk full")):
+        with mock.patch.object(os, "rename", side_effect=OSError("disk full")):
             self.assertFalse(self.cache.write(7, ASSET, SHA, picture()))
         self.assertEqual(self.files(), [])
         with mock.patch.object(os, "fsync", side_effect=OSError("io")):
@@ -193,13 +194,13 @@ class ThumbCacheTests(unittest.TestCase):
 
     def test_a_reader_never_sees_a_half_written_file(self):
         seen = []
-        real = os.replace
+        real = os.rename
 
-        def checking(source, target):
+        def checking(source, target, **where):
             seen.append(self.cache.read(7, ASSET, SHA, valid))
-            real(source, target)
+            real(source, target, **where)
 
-        with mock.patch.object(os, "replace", checking):
+        with mock.patch.object(os, "rename", checking):
             self.cache.write(7, ASSET, SHA, picture())
         self.assertEqual(seen, [None])
         self.assertEqual(self.cache.read(7, ASSET, SHA, valid), picture())
@@ -239,7 +240,7 @@ class ThumbCacheTests(unittest.TestCase):
     def test_an_old_temporary_file_is_swept_and_a_fresh_one_is_kept(self):
         self.cache.write(1, ASSET, SHA, picture())
         folder = self.cache.root / "1"
-        old, fresh = folder / ".part-old", folder / ".part-fresh"
+        old, fresh = folder / f".part-{'1' * 16}", folder / f".part-{'2' * 16}"
         old.write_bytes(b"x")
         fresh.write_bytes(b"x")
         os.utime(old, (time.time() - 2 * thumb_cache.STALE_PART,) * 2)
@@ -251,6 +252,183 @@ class ThumbCacheTests(unittest.TestCase):
         (self.data_dir / "missing").write_text("a file where a folder should be")
         self.assertFalse(blocked.write(1, ASSET, SHA, picture()))
         self.assertIsNone(blocked.read(1, ASSET, SHA, valid))
+
+
+class CacheCannotReachOriginalsTests(unittest.TestCase):
+    NUMBERS = (1, 2, 3)
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.build(Path(folder.name))
+
+    def build(self, data_dir):
+        self.data_dir = data_dir
+        self.cache = thumb_cache.ThumbCache(self.data_dir, cap=1, sweep_every=1000)
+        self.cache.write(7, ASSET, SHA, picture())
+        self.originals = self.data_dir / "originals" / "jo"
+        self.originals.mkdir(parents=True)
+        self.victims = {}
+        for number in self.NUMBERS:
+            name = f"aaaaaaaa-aaaa-4aaa-8aaa-{number:012d}-{SHA}.jpg"
+            path = self.originals / name
+            path.write_bytes(b"an original, not a cache file %d" % number)
+            os.utime(path, (1000, 1000))
+            self.victims[name] = path.read_bytes()
+        (self.originals / "IMG_1.jpg").write_bytes(b"photo")
+        self.victims["IMG_1.jpg"] = b"photo"
+        self.cache_dir = self.data_dir / "cache"
+        self.thumbs = self.cache_dir / "transfer-thumbs"
+        self.person = self.thumbs / "7"
+
+    def originals_survive(self):
+        found = {path.name: path.read_bytes() for path in self.originals.iterdir() if path.is_file() and not path.is_symlink()}
+        self.assertEqual(found, self.victims)
+
+    def attack(self):
+        self.cache.sweep()
+        self.cache.write(7, OTHER_ASSET, SHA, picture())
+        self.cache.sweep()
+        for name in self.victims:
+            asset = name[:36]
+            if thumb_cache.canonical(asset):
+                self.cache.read(7, asset, SHA, valid)
+        self.cache.sweep()
+        self.originals_survive()
+
+    def test_a_person_folder_that_is_a_link_to_the_originals_deletes_nothing(self):
+        shutil.rmtree(self.person)
+        self.person.symlink_to(self.originals)
+        self.attack()
+        self.assertFalse(self.cache.write(7, ASSET, SHA, picture()))
+
+    def test_a_transfer_thumbs_folder_that_is_a_link_deletes_nothing(self):
+        outside = self.data_dir / "outside"
+        outside.mkdir()
+        (outside / "7").symlink_to(self.originals)
+        shutil.rmtree(self.thumbs)
+        self.thumbs.symlink_to(outside)
+        self.attack()
+        self.assertFalse(self.cache.write(7, ASSET, SHA, picture()))
+
+    def test_a_transfer_thumbs_folder_that_is_a_link_to_a_folder_of_person_folders_deletes_nothing(self):
+        outside = self.data_dir / "outside"
+        (outside / "7").mkdir(parents=True)
+        for name in self.victims:
+            shutil.copy(self.originals / name, outside / "7" / name)
+        shutil.rmtree(self.thumbs)
+        self.thumbs.symlink_to(outside)
+        self.attack()
+        self.assertEqual({path.name for path in (outside / "7").iterdir()}, set(self.victims))
+
+    def test_a_cache_folder_that_is_a_link_deletes_nothing(self):
+        outside = self.data_dir / "outside"
+        (outside / "transfer-thumbs").mkdir(parents=True)
+        (outside / "transfer-thumbs" / "7").symlink_to(self.originals)
+        shutil.rmtree(self.cache_dir)
+        self.cache_dir.symlink_to(outside)
+        self.attack()
+        self.assertFalse(self.cache.write(7, ASSET, SHA, picture()))
+
+    def test_a_cache_folder_that_is_a_file_deletes_nothing_and_refuses(self):
+        shutil.rmtree(self.cache_dir)
+        self.cache_dir.write_text("a file")
+        self.attack()
+        self.assertFalse(self.cache.write(7, ASSET, SHA, picture()))
+        self.assertEqual(self.cache_dir.read_text(), "a file")
+
+    def swapped(self, step, when):
+        targets = {"cache": self.cache_dir, "transfer-thumbs": self.thumbs, "7": self.person}
+        real = thumb_cache.open_below
+        done = []
+
+        def swap(name):
+            if name not in targets or done:
+                return
+            done.append(name)
+            target = targets[name]
+            os.rename(target, target.with_name(target.name + ".moved"))
+            target.symlink_to(self.originals if name == "7" else self.data_dir / "originals")
+
+        def open_below(name, parent, create):
+            if name == step and when == "before":
+                swap(name)
+            fd = real(name, parent, create)
+            if name == step and when == "after":
+                swap(name)
+            return fd
+
+        return mock.patch.object(thumb_cache, "open_below", open_below), done
+
+    def test_a_folder_swapped_for_a_link_at_any_step_deletes_nothing(self):
+        for step in ("cache", "transfer-thumbs", "7"):
+            for when in ("before", "after"):
+                for action in ("sweep", "write", "read"):
+                    with self.subTest(step=step, when=when, action=action), tempfile.TemporaryDirectory() as folder:
+                        self.build(Path(folder))
+                        patched, done = self.swapped(step, when)
+                        with patched:
+                            if action == "sweep":
+                                self.cache.sweep()
+                            elif action == "write":
+                                self.cache.write(7, OTHER_ASSET, SHA, picture())
+                                self.cache.sweep()
+                            else:
+                                self.cache.read(7, "aaaaaaaa-aaaa-4aaa-8aaa-000000000001", SHA, valid)
+                        self.assertEqual(done, [step])
+                        self.originals_survive()
+
+    def test_a_hard_linked_file_is_never_deleted(self):
+        linked = f"aaaaaaaa-aaaa-4aaa-8aaa-000000000003-{SHA}.jpg"
+        os.link(self.originals / linked, self.person / linked)
+        os.utime(self.person / linked, (1000, 1000))
+        self.attack()
+        self.assertTrue((self.person / linked).exists())
+        self.assertEqual((self.person / linked).read_bytes(), self.victims[linked])
+        corrupt = self.cache.read(7, "aaaaaaaa-aaaa-4aaa-8aaa-000000000003", SHA, valid)
+        self.assertIsNone(corrupt)
+        self.assertTrue((self.person / linked).exists())
+
+    def test_a_file_that_is_not_named_exactly_like_a_cache_file_is_never_deleted(self):
+        asset = "aaaaaaaa-aaaa-4aaa-8aaa-000000000009"
+        names = ("notes.jpg", f"{asset}-{SHA.upper()}.jpg", f"{asset}-{SHA}.jpeg", f"{asset.upper()}-{SHA}.jpg", f"{asset}-{SHA[:-1]}.jpg", f"{asset}-{SHA}.jpg.bak",
+                 ".part-xyz", f".part-{'a' * 16}x", f"x{asset}-{SHA}.jpg", f"aaaaaaaa-aaaa-aaaa-aaaa-000000000009-{SHA}.jpg ", "..jpg", "7")
+        for name in names:
+            (self.person / name).write_bytes(b"not a cache file")
+            os.utime(self.person / name, (1000, 1000))
+        self.attack()
+        for name in names:
+            self.assertTrue((self.person / name).exists(), name)
+
+    def test_a_folder_named_like_a_cache_file_is_never_removed_or_entered(self):
+        named = self.person / f"aaaaaaaa-aaaa-4aaa-8aaa-000000000009-{SHA}.jpg"
+        named.mkdir()
+        (named / "inner.jpg").write_bytes(b"inner")
+        temp = self.person / f".part-{'b' * 16}"
+        temp.mkdir()
+        os.utime(temp, (1000, 1000))
+        self.attack()
+        self.assertEqual((named / "inner.jpg").read_bytes(), b"inner")
+        self.assertTrue(temp.is_dir())
+
+    def test_a_link_named_like_a_cache_file_is_left_alone_and_its_target_survives(self):
+        link = self.person / f"aaaaaaaa-aaaa-4aaa-8aaa-000000000003-{SHA}.jpg"
+        link.symlink_to(self.originals / link.name)
+        self.attack()
+        self.assertTrue(link.is_symlink())
+
+    def test_an_over_cap_sweep_still_evicts_the_oldest_cache_files_and_only_those(self):
+        names = []
+        for number in range(11, 15):
+            name = f"aaaaaaaa-aaaa-4aaa-8aaa-{number:012d}"
+            self.cache.write(7, name, SHA, picture())
+            os.utime(self.person / f"{name}-{SHA}.jpg", (1000 + number, 1000 + number))
+            names.append(f"{name}-{SHA}.jpg")
+        bigger = thumb_cache.ThumbCache(self.data_dir, cap=len(picture()) * 3, sweep_every=1000)
+        bigger.sweep()
+        left = {path.name for path in self.person.iterdir()}
+        self.assertEqual(left, {names[-1], f"{ASSET}-{SHA}.jpg"})
+        self.originals_survive()
 
 
 def sha_of(number):
@@ -406,7 +584,7 @@ class ThumbThroughTheRoutesTests(base.TransferCase):
         self.assertEqual(self.cached_files(), [])
 
     def test_a_cache_that_cannot_be_written_still_serves_the_picture(self):
-        with mock.patch.object(os, "replace", side_effect=OSError("disk full")):
+        with mock.patch.object(os, "rename", side_effect=OSError("disk full")):
             status, _, data = self.get(base.asset_id(1))
         self.assertEqual((status, Image.open(io.BytesIO(data)).format), (200, "JPEG"))
         self.assertEqual(self.cached_files(), [])
