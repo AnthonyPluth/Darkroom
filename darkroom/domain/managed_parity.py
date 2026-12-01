@@ -10,12 +10,13 @@ from typing import Final
 from sqlalchemy import ColumnElement, Select, String, and_, cast, exists, func, or_, select
 from sqlalchemy.orm import Session
 
-from darkroom.domain import backfill, managed_metadata, managed_upload, same_shot_resolution, transfer_ledger
+from darkroom.domain import backfill, backfill_live, managed_compound, managed_metadata, managed_upload, same_shot, same_shot_resolution, transfer_ledger
 from darkroom.providers import immich
 from darkroom.storage.models import (DedupeDecision, Export, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution,
                                      ManagedImportIntent, ManagedImportReceipt, ManagedSameShotHold, MediaItem, Person, ReviewItem, TakeoutEntry, known_contents)
 
 BATCH: Final = 100
+MEMBER_CHUNK: Final = 500
 SAMPLE: Final = 10
 ORDER: Final = ("r", "v", "c")
 TOKEN: Final = re.compile(r"([rvc])([0-9]{1,18})")
@@ -314,9 +315,11 @@ def check_compounds(opened: Session, person: Person, reader: immich.ManagedReade
         if report.cap("c", last):
             return False
         for compound_id, intent_id, compound_key, hold, committed_at in rows:
-            moved = opened.execute(select(ManagedImportReceipt.id).where(ManagedImportReceipt.intent_id == intent_id, ManagedImportReceipt.compound_key == compound_key,
-                                                                         transfer_ledger.covers_asset(person.id, ManagedImportReceipt.asset_id)).limit(1)).first()
-            if hold is None and committed_at is not None and moved is None:
+            if hold is None and committed_at is not None:
+                moved = opened.execute(select(ManagedImportReceipt.id).where(ManagedImportReceipt.intent_id == intent_id, ManagedImportReceipt.compound_key == compound_key,
+                                                                             transfer_ledger.covers_asset(person.id, ManagedImportReceipt.asset_id)).limit(1)).first()
+                if moved is not None:
+                    continue
                 try:
                     code = compound_fault(opened, reader, compound_id, intent_id, compound_key)
                 except immich.ImmichFailed:
@@ -390,12 +393,17 @@ def unsent_entries(person: Person) -> Select[int, int]:
 Token = tuple[str | int, ...]
 
 
-def resource_token(resource_key: str) -> Token | None:
-    for prefix, kind in (("takeout-entry:", "e"), ("backfill:media-item:", "m")):
+KEPT_KEY: Final = "review:"
+RESOURCE_PREFIXES: Final[tuple[tuple[str, str], ...]] = (
+    (managed_compound.TAKEOUT_ENTRY, "e"), (same_shot.BACKFILL_KEY, "m"), (backfill_live.MEDIA_KEY, "m"), (KEPT_KEY, "k"))
+
+
+def resource_token(resource_key: str) -> Token:
+    for prefix, kind in RESOURCE_PREFIXES:
         tail = resource_key.removeprefix(prefix)
-        if tail != resource_key and tail.isdigit():
+        if tail != resource_key and tail.isascii() and tail.isdecimal() and len(tail) < 20:
             return kind, int(tail)
-    return None
+    return "u", resource_key
 
 
 class Identities:
@@ -411,9 +419,8 @@ class Identities:
             token = self.parent[token]
         return token
 
-    def link(self, first: Token, second: Token | None) -> None:
-        if second is not None:
-            self.parent[self.find(first)] = self.find(second)
+    def link(self, first: Token, second: Token) -> None:
+        self.parent[self.find(first)] = self.find(second)
 
     def receipt(self, receipt_id: int, resource_key: str, intent_id: int, compound_key: str, export_id: int | None) -> Token:
         token: Token = ("r", receipt_id)
@@ -456,19 +463,24 @@ def waiting_photos(opened: Session, person: Person, rows: Sequence[Listed]) -> i
             found.count(found.receipt(receipt_id, resource_key, intent_id, compound_key, export_id))
     open_compounds = (select(ManagedCompound.id, ManagedCompound.intent_id, ManagedCompound.compound_key, ManagedImportIntent.export_id)
                       .join(ManagedImportIntent, ManagedImportIntent.id == ManagedCompound.intent_id).where(in_person, ManagedCompound.committed_at.is_(None)))
+    tokens: dict[int, Token] = {}
     for compound_id, intent_id, compound_key, export_id in opened.execute(open_compounds):
-        token = ("c", intent_id, compound_key)
-        found.count(token)
+        tokens[compound_id] = ("c", intent_id, compound_key)
+        found.count(tokens[compound_id])
         if export_id is not None:
             found.exports.append(export_id)
-        for (member_key,) in opened.execute(select(ManagedCompoundMember.resource_key).where(ManagedCompoundMember.compound_id == compound_id)):
-            found.link(token, resource_token(member_key))
+    wanted = list(tokens)
+    for start in range(0, len(wanted), MEMBER_CHUNK):
+        for compound_id, member_key in opened.execute(select(ManagedCompoundMember.compound_id, ManagedCompoundMember.resource_key)
+                                                      .where(ManagedCompoundMember.compound_id.in_(wanted[start:start + MEMBER_CHUNK]))):
+            found.link(tokens[compound_id], resource_token(member_key))
     for decision_id, entry_id, export_id in opened.execute(select(ReviewItem.decision_id, TakeoutEntry.id, DedupeDecision.export_id)
                                                            .join(DedupeDecision, DedupeDecision.id == ReviewItem.decision_id)
                                                            .outerjoin(TakeoutEntry, TakeoutEntry.decision_id == ReviewItem.decision_id)
                                                            .where(DedupeDecision.person_id == person.id, ReviewItem.status == "pending")):
         token = ("d", decision_id)
-        found.link(token, None if entry_id is None else ("e", entry_id))
+        if entry_id is not None:
+            found.link(token, ("e", entry_id))
         found.count(token)
         found.exports.append(export_id)
     for entries_query in (unsettled_entries(person), unsent_entries(person)):

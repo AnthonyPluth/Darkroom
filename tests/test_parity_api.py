@@ -8,7 +8,7 @@ from datetime import date
 from pathlib import Path
 from unittest import mock
 
-from sqlalchemy import select, update
+from sqlalchemy import event, select, update
 
 from darkroom import tls
 from darkroom.dates import utc_now
@@ -19,7 +19,7 @@ from darkroom.server.api import parity
 from darkroom.server.common import Principal
 from darkroom.storage import db
 from darkroom.storage.paths import Photos
-from darkroom.storage.models import Export, ManagedAssetVersion, ManagedBackfillItem, ManagedCompound, ManagedSameShotHold, Person, TakeoutEntry, User
+from darkroom.storage.models import Export, ManagedAssetVersion, ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedImportIntent, ManagedImportReceipt, ManagedSameShotHold, Person, TakeoutEntry, User
 from tests.privacy import no_leaks
 from tests.shared import fetch, own_database, settings_from, start_server
 from tests.test_managed_ingest import OWNER
@@ -477,7 +477,7 @@ class DistinctPhotoTests(unittest.TestCase):
         rows, waiting = self.counts(world)
         groups = {(row.group, row.code): row.count for row in rows}
         self.assertEqual((groups[("backfill", "same_shot")], groups[("same-shot", "same_shot")]), (1, 1))
-        self.assertEqual((sum(groups.values()), waiting), (7, 6))
+        self.assertEqual((sum(groups.values()), waiting), (7, 4))
 
     def test_each_groups_own_count_is_unchanged_by_the_distinct_total(self):
         world = ParityWorld.prepared(self, "seeded")[0]
@@ -509,7 +509,7 @@ class DistinctPhotoTests(unittest.TestCase):
         rows, waiting = self.counts(world)
         found = managed_parity_command.Facts(False, "on", managed_parity.Report(), rows, None, 0, 0, 0, waiting)
         view = managed_parity_view.build(found, 1.0)
-        self.assertEqual((view.exception_total, sum(section.count for section in view.sections)), (6, 7))
+        self.assertEqual((view.exception_total, sum(section.count for section in view.sections)), (4, 7))
 
 
 class UnfinishedExportTests(unittest.TestCase):
@@ -597,3 +597,108 @@ class LivePhotoIdentityTests(unittest.TestCase):
         world = self.build()
         groups = {(row.group, row.code): row.count for row in managed_parity.listed(world.opened, world.jo())}
         self.assertEqual(groups, {("in progress", "in_progress"): 2, ("compounds", "compound_open"): 1})
+
+
+class ResourceKeyTests(unittest.TestCase):
+    def test_every_key_a_writer_builds_names_its_photo_and_anything_else_is_its_own_identity(self):
+        table = (
+            ("takeout-entry:12", ("e", 12)), ("backfill:media-item:7", ("m", 7)), ("media-item:7", ("m", 7)), ("review:3", ("k", 3)),
+            ("takeout-entry:", ("u", "takeout-entry:")), ("media-item:x", ("u", "media-item:x")), ("media-item:" + "9" * 20, ("u", "media-item:" + "9" * 20)),
+            ("somebody-new:5", ("u", "somebody-new:5")), ("12", ("u", "12")),
+        )
+        for key, expected in table:
+            with self.subTest(key=key):
+                self.assertEqual(managed_parity.resource_token(key), expected)
+
+    def test_two_receipts_with_keys_nobody_knows_count_as_two_photos(self):
+        found = managed_parity.Identities()
+        found.count(found.receipt(1, "somebody-new:1", 1, "somebody-new:1", None))
+        found.count(found.receipt(2, "somebody-new:2", 1, "somebody-new:2", None))
+        self.assertEqual(found.total(), 2)
+
+    def test_the_prefixes_equal_the_ones_the_writers_use(self):
+        from darkroom.domain import backfill_live, managed_compound, managed_ingest, same_shot
+
+        self.assertEqual(managed_parity.KEPT_KEY, managed_ingest.KEPT)
+        self.assertEqual(managed_parity.RESOURCE_PREFIXES, ((managed_compound.TAKEOUT_ENTRY, "e"), (same_shot.BACKFILL_KEY, "m"), (backfill_live.MEDIA_KEY, "m"),
+                                                            (managed_ingest.KEPT, "k")))
+        self.assertEqual({prefix for prefix, _ in managed_parity.RESOURCE_PREFIXES}, {"takeout-entry:", "backfill:media-item:", "media-item:", "review:"})
+
+
+class BackfillLivePhotoTests(unittest.TestCase):
+    def build(self, compound=None, receipts=False, items=True, other=0):
+        world = clean_world(self)
+        person = world.jo()
+        intent = world.opened.execute(select(ManagedImportIntent).where(ManagedImportIntent.person_id == person.id, ManagedImportIntent.kind == "backfill")).scalars().first()
+        rows = list(world.opened.scalars(select(ManagedBackfillItem).where(ManagedBackfillItem.person_id == person.id).order_by(ManagedBackfillItem.id)))
+        pair, extra = rows[:2], rows[2:2 + other]
+        for row in pair if items else []:
+            row.outcome, row.reason, row.receipt_id, row.version_id = "exception", "live_partial", None, None
+        for row in extra:
+            row.outcome, row.reason, row.receipt_id, row.version_id = "exception", "missing", None, None
+        key = "backfill-live:made-up"
+        keys = [f"media-item:{row.item_id}" for row in pair]
+        if compound is not None:
+            frozen = ManagedCompound(intent_id=intent.id, compound_key=key, kind="live_photo", hold=None if compound == "pending" else "compound_conflict", frozen_at=1.0)
+            world.opened.add(frozen)
+            world.opened.flush()
+            for role, member in zip(("live_still", "live_video"), keys, strict=True):
+                world.opened.add(ManagedCompoundMember(compound_id=frozen.id, intent_id=intent.id, resource_key=member, role=role, source_sha1="1" * 40, expected_bytes=1))
+        if receipts:
+            for member in keys:
+                world.opened.add(ManagedImportReceipt(intent_id=intent.id, resource_key=member, compound_key=key, source_sha1="1" * 40, expected_bytes=1, expected_metadata="{}",
+                                                      updated_at=1.0))
+        world.opened.commit()
+        rows = managed_parity.listed(world.opened, world.jo())
+        return managed_parity.waiting_photos(world.opened, world.jo(), rows)
+
+    def test_a_backfill_live_photo_counts_once_however_it_is_recorded(self):
+        cases = (
+            ("held compound with both items", dict(compound="held"), 1),
+            ("pending compound with both items", dict(compound="pending"), 1),
+            ("held compound with members and receipts, and both items", dict(compound="held", receipts=True), 1),
+            ("pending compound with members and receipts, no item rows", dict(compound="pending", receipts=True, items=False), 1),
+            ("both items only", dict(), 1 + 1),
+            ("a held live photo and one other held photo", dict(compound="held", other=1), 2),
+            ("a pending live photo with receipts and two other held photos", dict(compound="pending", receipts=True, other=2), 3),
+        )
+        for name, options, expected in cases:
+            with self.subTest(name):
+                self.assertEqual(self.build(**options), expected)
+
+
+class StatementCountTests(ParityApiCase):
+    def open_compounds(self, how_many, first=0):
+        with db.session(self.world.engine, writing=True) as opened:
+            person = opened.scalar(select(Person).where(Person.slug == "jo"))
+            intent = opened.scalars(select(ManagedImportIntent).where(ManagedImportIntent.person_id == person.id)).first()
+            for number in range(first, first + how_many):
+                frozen = ManagedCompound(intent_id=intent.id, compound_key=f"live-{number}", kind="live_photo", hold=None, frozen_at=1.0)
+                opened.add(frozen)
+                opened.flush()
+                for role in ("live_still", "live_video"):
+                    opened.add(ManagedCompoundMember(compound_id=frozen.id, intent_id=intent.id, resource_key=f"media-item:{1000 + number * 2 + (role == 'live_video')}",
+                                                     role=role, source_sha1="1" * 40, expected_bytes=1))
+
+    def statements(self):
+        parity.CACHE.clear()
+        seen = []
+
+        def listener(*arguments):
+            seen.append(1)
+
+        event.listen(self.world.engine, "before_cursor_execute", listener)
+        try:
+            status, found = self.get()
+        finally:
+            event.remove(self.world.engine, "before_cursor_execute", listener)
+        self.assertEqual(status, 200)
+        return len(seen), found
+
+    def test_the_number_of_queries_does_not_grow_with_the_open_compounds(self):
+        self.open_compounds(3)
+        few, _ = self.statements()
+        self.open_compounds(60, 3)
+        many, found = self.statements()
+        self.assertEqual(many, few)
+        self.assertEqual(found["exception_total"] >= 60, True)
