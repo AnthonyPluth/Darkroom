@@ -93,6 +93,7 @@ class Summary:
 class Tools:
     read: xmp.Reader = exiftool.read
     pause: Callable[[float], None] = time.sleep
+    clock: Callable[[], float] = time.monotonic
 
 
 @dataclass(frozen=True)
@@ -252,6 +253,7 @@ class Backfill:
         self.handled: set[int] = set()
         self.held_receipt: int | None = None
         self.awaiting: dict[int, int] = {}
+        self.base, self.began = now, tools.clock()
 
     def mapped(self, item: MediaItem, version: ManagedAssetVersion, reason: str | None, receipt_id: int | None, queue: bool) -> None:
         version_id = version.id
@@ -263,8 +265,8 @@ class Backfill:
         if reason or refused:
             self.report.exceptions[str(reason or refused)] += 1
 
-    def exception(self, item: MediaItem, reason: str, receipt_id: int | None = None) -> None:
-        if note(self.opened, self.person, item.id, reason, self.now, None, receipt_id):
+    def exception(self, item: MediaItem, reason: str, receipt_id: int | None = None, count: bool = True) -> None:
+        if note(self.opened, self.person, item.id, reason, self.now, None, receipt_id) and count:
             self.report.exceptions[reason] += 1
 
     def current(self, ids: tuple[int, int], saved: list[tuple[str, str, int, str, int | None]]) -> bool:
@@ -468,10 +470,12 @@ class Backfill:
     def takeout(self, item: MediaItem, track: bool = True) -> None:
         self.held_receipt = None
         reason = self.takeout_problem(item)
-        if track and reason == "pending" and self.held_receipt is not None and managed_upload.fresh(self.opened, self.held_receipt).state in UNVERIFIED:
+        waiting = (track and reason == "pending" and self.held_receipt is not None
+                   and managed_upload.fresh(self.opened, self.held_receipt).state in UNVERIFIED)
+        if waiting and self.held_receipt is not None:
             self.awaiting[item.id] = self.held_receipt
         if reason is not None and reason != MOVED:
-            self.exception(item, reason, self.held_receipt if reason == same_shot.HOLD else None)
+            self.exception(item, reason, self.held_receipt if reason == same_shot.HOLD else None, count=not waiting)
 
     def represented(self, item: MediaItem, intent: ManagedImportIntent) -> tuple[int, ManagedAssetOrigin | None] | None:
         receipt_id = self.opened.execute(receipt_query(intent, item)).scalar_one_or_none()
@@ -683,7 +687,7 @@ class Backfill:
                 return immich.UploadSource(handle, item.bytes, item.sha1)
             before = managed_upload.fresh(self.opened, receipt_id).state
             report = managed_metadata.complete_receipt(self.opened, self.reader, managed_metadata.Resource(receipt_id, original, name), self.now,
-                                                       self.tools.pause, polls=1)
+                                                       self.tools.pause, polls=1, last=False)
             if before == "prepared" and managed_upload.fresh(self.opened, receipt_id).state != "prepared":
                 self.report.sent += 1
             return receipt_id, report
@@ -735,7 +739,7 @@ class Backfill:
         self.mapped(item, version, None if export is not None else "no_source_account", row.id, export is not None)
         return None
 
-    def checked(self, receipt_id: int) -> bool:
+    def checked(self, receipt_id: int, last: bool) -> bool:
         row = managed_upload.fresh(self.opened, receipt_id)
         if row.metadata_hold in managed_ingest.TERMINAL:
             return True
@@ -745,9 +749,9 @@ class Backfill:
         if row.state == "bytes_verified":
             intended = managed_metadata.intended_of(row.expected_metadata)
             if intended is not None:
-                managed_metadata.verify_metadata(self.opened, self.reader, row.id, intended, self.now, self.tools.pause, None, polls=1)
+                managed_metadata.verify_metadata(self.opened, self.reader, row.id, intended, self.now, self.tools.pause, None, polls=1, last=last)
             row = managed_upload.fresh(self.opened, receipt_id)
-        return row.state in managed_upload.VERIFIED or row.metadata_hold in managed_ingest.TERMINAL
+        return row.state in ("metadata_verified", "committed") or row.metadata_hold in managed_ingest.TERMINAL
 
     def settle(self) -> None:
         for turn in range(VERIFY_ROUNDS):
@@ -755,13 +759,22 @@ class Backfill:
                 break
             if turn:
                 self.tools.pause(ROUND_SECONDS)
+                self.now = self.base + (self.tools.clock() - self.began)
             for item_id, receipt_id in list(self.awaiting.items()):
-                if not self.checked(receipt_id):
+                if not self.checked(receipt_id, turn == VERIFY_ROUNDS - 1):
                     continue
                 del self.awaiting[item_id]
                 item = self.opened.get(MediaItem, item_id, populate_existing=True)
                 if item is not None:
                     self.takeout(item, track=False)
+        for item_id, receipt_id in list(self.awaiting.items()):
+            if managed_upload.fresh(self.opened, receipt_id).metadata_hold is not None:
+                del self.awaiting[item_id]
+                item = self.opened.get(MediaItem, item_id, populate_existing=True)
+                if item is not None:
+                    self.takeout(item, track=False)
+        if self.awaiting:
+            self.report.exceptions["pending"] += len(self.awaiting)
 
     def convert_deferred(self) -> None:
         if not self.settings.pixel_immich_source:
@@ -1051,8 +1064,9 @@ def run_all(opened: Session, settings: config.Settings, photos: Photos, now: flo
         for person in active:
             if drain is not None and (drain.stop() or (not first and (batches >= drain.batches or drain.clock() - started >= drain.seconds or not drain.proceed()))):
                 return total
+            at = now if not batches or drain is None else now + (drain.clock() - started)
             try:
-                report = run_person(opened, settings, photos, person, now, client, tools, limit)
+                report = run_person(opened, settings, photos, person, at, client, tools, limit)
             except (immich.ImmichFailed, immich_reconcile.NotReady, OSError) as error:
                 opened.rollback()
                 monitoring.log("Immich backfill postponed", person=person.id, error=type(error).__name__)

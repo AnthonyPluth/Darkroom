@@ -327,7 +327,7 @@ def evidence(asset: immich.Asset, seen: immich.Extracted | None) -> str:
 
 
 def verify_metadata(opened: Session, reader: immich.ManagedReader, receipt_id: int, intended: Intended, now: float,
-                    pause: Callable[[float], None], video_id: str | None, polls: int = POLLS) -> Report:
+                    pause: Callable[[float], None], video_id: str | None, polls: int = POLLS, last: bool = True) -> Report:
     found = "not_extracted"
     shown: tuple[immich.Extracted, str | None] | None = None
     for attempt in range(polls):
@@ -355,13 +355,14 @@ def verify_metadata(opened: Session, reader: immich.ManagedReader, receipt_id: i
         shown = None if seen is None else (seen, differences(intended, seen))
     hold = "not_enriched" if found == "mismatch" and row.upload_outcome == "duplicate" and intended.sidecar else found
     facts = shown[1] if shown is not None and hold in ("mismatch", "not_enriched") else None
-    if hold != "not_extracted" and (row.metadata_hold != hold or (facts is not None and row.hold_facts != facts)):
+    if last and hold != "not_extracted" and (row.metadata_hold != hold or (facts is not None and row.hold_facts != facts)):
         managed_upload.move(opened, row, ("bytes_verified",), now, metadata_hold=hold, **({} if facts is None else {"hold_facts": facts}))
     return Report("pending", REASONS[hold])
 
 
 def complete_receipt(opened: Session, reader: immich.ManagedReader, resource: Resource, now: float,
-                     pause: Callable[[float], None] = time.sleep, live_video_id: str | None = None, polls: int = POLLS) -> Report:
+                     pause: Callable[[float], None] = time.sleep, live_video_id: str | None = None, polls: int = POLLS,
+                     last: bool = True) -> Report:
     row = managed_upload.fresh(opened, resource.receipt_id)
     intended = intended_of(row.expected_metadata)
     if intended is None:
@@ -386,7 +387,7 @@ def complete_receipt(opened: Session, reader: immich.ManagedReader, resource: Re
         return Report("pending", "the upload could not be built from the source")
     if uploaded.outcome != "verified":
         return uploaded
-    return verify_metadata(opened, reader, row.id, intended, now, pause, live_video_id, polls)
+    return verify_metadata(opened, reader, row.id, intended, now, pause, live_video_id, polls, last)
 
 
 def members(opened: Session, intent_id: int, compound_key: str) -> list[ManagedImportReceipt]:

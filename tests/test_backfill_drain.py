@@ -13,6 +13,7 @@ from darkroom.server import jobs
 from darkroom.storage.models import ManagedAssetVersion, ManagedBackfillItem, ManagedImportReceipt
 from tests.privacy import no_leaks
 from tests.shared import own_database, settings_from
+from tests.import_world import NOW
 from tests.test_backfill import BackfillWorld
 from tests.test_managed_ingest import KEY, SECRET
 from tests.test_part_ingest import Crash
@@ -42,9 +43,11 @@ class Script:
     def __init__(self, scripts):
         self.scripts = {person: list(items) for person, items in scripts.items()}
         self.calls = []
+        self.nows = []
 
     def __call__(self, opened, settings, photos, person, now, client=None, tools=None, limit=backfill.BATCH, notifier=None):
         self.calls.append(person.id)
+        self.nows.append(now)
         step = self.scripts[person.id].pop(0)
         if isinstance(step, BaseException):
             raise step
@@ -101,7 +104,7 @@ class DrainTests(unittest.TestCase):
 
     def test_the_seconds_cap(self):
         calls, _ = self.drive({1: [full()] * 50}, self.drain(seconds=10.0, clock=Clock(step=3.0)))
-        self.assertEqual(calls, [1, 1, 1, 1])
+        self.assertEqual(calls, [1, 1, 1])
 
     def test_a_person_whose_batch_is_postponed_is_dropped_and_the_others_go_on(self):
         for error in (immich_reconcile.NotReady("not ready"), immich.ImmichFailed("down"), OSError("disk")):
@@ -112,6 +115,15 @@ class DrainTests(unittest.TestCase):
     def test_the_first_batch_of_everyone_fails_alone(self):
         calls, _ = self.drive({1: [immich.ImmichFailed("down")], 2: [partial()]}, self.drain())
         self.assertEqual(calls, [1, 2])
+
+    def test_each_batch_takes_a_fresh_now_and_the_first_keeps_the_jobs(self):
+        script = Script({1: [full()] * 4, 2: [full()] * 4})
+        with mock.patch.object(backfill, "due", return_value=people(1, 2)), mock.patch.object(backfill, "run_person", script), \
+                mock.patch.object(backfill.monitoring, "log"):
+            backfill.run_all(mock.Mock(), mock.Mock(), mock.Mock(), 100.0, drain=self.drain(batches=6, clock=Clock(step=5.0)))
+        self.assertEqual(len(script.nows), 6)
+        self.assertEqual(script.nows[0], 100.0)
+        self.assertTrue(all(later > earlier for earlier, later in zip(script.nows, script.nows[1:], strict=False)))
 
     def test_a_failed_share_check_stops_before_the_next_batch(self):
         checks = []
@@ -303,6 +315,80 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(sorted(fields), ["items", "mapped", "person", "seconds", "sent", "unverified"])
         self.assertEqual((fields["items"], fields["mapped"], fields["sent"], fields["unverified"]), (3, 0, 3, 3))
         self.assertTrue(all(isinstance(value, int) for value in fields.values()))
+
+    def late(self, world, seen):
+        real = immich.ManagedReader.extracted
+
+        def extracted(reader, asset_id):
+            asset, found = real(reader, asset_id)
+            return asset, seen(found)
+        return mock.patch.object(immich.ManagedReader, "extracted", extracted)
+
+    def holds(self):
+        written = []
+        real = managed_upload.move
+
+        def move(opened, row, before, now, *checks, **values):
+            if "metadata_hold" in values:
+                written.append(values["metadata_hold"])
+            return real(opened, row, before, now, *checks, **values)
+        return written, mock.patch.object(managed_upload, "move", move)
+
+    def test_metadata_that_appears_late_never_writes_a_mismatch_hold(self):
+        world = self.world()
+        flip = {"ready": False}
+
+        def seen(found):
+            return found if flip["ready"] else immich.Extracted(None, None, None, None, None)
+
+        class Late(Pauses):
+            def __call__(self, seconds):
+                super().__call__(seconds)
+                flip["ready"] = True
+        pauses = Late()
+        written, patched = self.holds()
+        with self.late(world, seen), patched:
+            summary = world.backfill(tools=pauses.tools())
+        self.assertNotIn("mismatch", written)
+        self.assertEqual((self.states(world), self.mapped(world), summary.exceptions, len(pauses.seconds)), (Counter(committed=3), 3, Counter(), 1))
+
+    def test_metadata_that_truly_differs_is_held_only_after_the_last_round(self):
+        world = self.world()
+        pauses, marks = Pauses(), []
+
+        def seen(found):
+            return immich.Extracted(found.taken, found.zone, found.latitude, found.longitude, "another description")
+        real = managed_upload.move
+
+        def move(opened, row, before, now, *checks, **values):
+            if values.get("metadata_hold") == "mismatch":
+                marks.append(len(pauses.seconds))
+            return real(opened, row, before, now, *checks, **values)
+        with self.late(world, seen), mock.patch.object(managed_upload, "move", move):
+            summary = world.backfill(tools=pauses.tools())
+        self.assertEqual(marks, [backfill.VERIFY_ROUNDS - 1] * 3)
+        self.assertEqual((self.states(world), self.mapped(world), summary.exceptions), (Counter(bytes_verified=3), 0, Counter(mismatch=3)))
+
+    def test_the_pending_count_is_taken_after_the_batch_pass(self):
+        world = self.world()
+        world.fake.state.omit_size = True
+        pauses = Pauses(world, 1)
+        summary = world.backfill(tools=pauses.tools())
+        self.assertEqual((summary.mapped, summary.exceptions), (3, Counter()))
+        again = self.world()
+        again.fake.state.omit_size = True
+        self.assertEqual(again.backfill(tools=Pauses().tools()).exceptions, Counter(pending=3))
+
+    def test_the_batch_pass_takes_a_fresh_now_each_round(self):
+        world = self.world()
+        world.fake.state.omit_size = True
+        pauses = Pauses(world, 2)
+        tools = backfill.Tools(pause=pauses, clock=Clock(step=7.0))
+        world.backfill(at=NOW + 100, tools=tools)
+        world.opened.expire_all()
+        stamps = world.opened.execute(select(ManagedImportReceipt.bytes_verified_at)).scalars().all()
+        self.assertEqual(len(stamps), 3)
+        self.assertTrue(all(stamp is not None and stamp > NOW + 100 for stamp in stamps))
 
     def test_the_import_path_keeps_its_polls(self):
         self.assertEqual((managed_upload.POLLS, managed_upload.POLL_SECONDS), (5, 2.0))
