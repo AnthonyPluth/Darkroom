@@ -397,32 +397,39 @@ def photo_key(resource_key: str, receipt_id: int) -> tuple[str, int]:
 
 def waiting_photos(opened: Session, person: Person, rows: Sequence[Listed]) -> int:
     seen: list[tuple[str, int]] = []
+    represented: list[int] = []
     in_person = ManagedImportIntent.person_id == person.id
     for item_id, receipt_id, resource_key in opened.execute(
             select(ManagedBackfillItem.item_id, ManagedBackfillItem.receipt_id, ManagedImportReceipt.resource_key).outerjoin(ManagedImportReceipt, ManagedImportReceipt.id == ManagedBackfillItem.receipt_id)
             .where(ManagedBackfillItem.person_id == person.id, ManagedBackfillItem.reason.is_not(None))):
         seen.append(("m", item_id) if resource_key is None else photo_key(resource_key, receipt_id or 0))
-    receipts = (select(ManagedImportReceipt.id, ManagedImportReceipt.resource_key).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id).where(in_person))
+    receipts = (select(ManagedImportReceipt.id, ManagedImportReceipt.resource_key, ManagedImportIntent.export_id).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id).where(in_person))
     held = receipts.join(ManagedSameShotHold, ManagedSameShotHold.receipt_id == ManagedImportReceipt.id).where(ManagedSameShotHold.status == "pending")
     resolved = receipts.join(ManagedHoldResolution, ManagedHoldResolution.receipt_id == ManagedImportReceipt.id).where(ManagedHoldResolution.state == "recorded")
     open_ones = receipts.where(ManagedImportIntent.kind == "import", ManagedImportReceipt.state != RECEIPT_COMMITTED,
                                or_(ManagedImportReceipt.metadata_hold.is_(None), ManagedImportReceipt.metadata_hold != managed_upload.SAME_SHOT_HOLD))
     for statement in (held, resolved, open_ones):
-        seen.extend(photo_key(resource_key, receipt_id) for receipt_id, resource_key in opened.execute(statement))
-    seen.extend(("c", compound_id) for compound_id in opened.scalars(select(ManagedCompound.id).join(ManagedImportIntent, ManagedImportIntent.id == ManagedCompound.intent_id)
-                                                                   .where(in_person, ManagedCompound.committed_at.is_(None))))
-    for decision_id, entry_id in opened.execute(select(ReviewItem.decision_id, TakeoutEntry.id).join(DedupeDecision, DedupeDecision.id == ReviewItem.decision_id)
+        for receipt_id, resource_key, export_id in opened.execute(statement):
+            seen.append(photo_key(resource_key, receipt_id))
+            if export_id is not None:
+                represented.append(export_id)
+    for compound_id, export_id in opened.execute(select(ManagedCompound.id, ManagedImportIntent.export_id).join(ManagedImportIntent, ManagedImportIntent.id == ManagedCompound.intent_id)
+                                                 .where(in_person, ManagedCompound.committed_at.is_(None))):
+        seen.append(("c", compound_id))
+        if export_id is not None:
+            represented.append(export_id)
+    for decision_id, entry_id, export_id in opened.execute(select(ReviewItem.decision_id, TakeoutEntry.id, DedupeDecision.export_id).join(DedupeDecision, DedupeDecision.id == ReviewItem.decision_id)
                                                 .outerjoin(TakeoutEntry, TakeoutEntry.decision_id == ReviewItem.decision_id)
                                                 .where(DedupeDecision.person_id == person.id, ReviewItem.status == "pending")):
         seen.append(("d", decision_id) if entry_id is None else ("e", entry_id))
-    exports_with_entries: list[int] = []
+        represented.append(export_id)
     for entries_query in (unsettled_entries(person), unsent_entries(person)):
         for entry_id, export_id in opened.execute(entries_query):
             seen.append(("e", entry_id))
-            exports_with_entries.append(export_id)
+            represented.append(export_id)
     unfinished = set(opened.scalars(select(Export.id).join(ManagedImportIntent, ManagedImportIntent.export_id == Export.id)
                                     .where(in_person, ManagedImportIntent.kind == "import", Export.status != "imported")))
-    return len(set(seen)) + len(unfinished - set(exports_with_entries)) + sum(row.count for row in rows if row.group == "unmapped")
+    return len(set(seen)) + len(unfinished - set(represented)) + sum(row.count for row in rows if row.group == "unmapped")
 
 
 def listed(opened: Session, person: Person) -> tuple[Listed, ...]:

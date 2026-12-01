@@ -19,9 +19,10 @@ from darkroom.server.api import parity
 from darkroom.server.common import Principal
 from darkroom.storage import db
 from darkroom.storage.paths import Photos
-from darkroom.storage.models import Export, ManagedAssetVersion, ManagedBackfillItem, Person, TakeoutEntry, User
+from darkroom.storage.models import Export, ManagedAssetVersion, ManagedBackfillItem, ManagedSameShotHold, Person, TakeoutEntry, User
 from tests.privacy import no_leaks
 from tests.shared import fetch, own_database, settings_from, start_server
+from tests.test_managed_ingest import OWNER
 from tests.test_managed_parity import ImportWorld, ParityWorld, clean_world, dump, three
 
 JO = "jo@example.com"
@@ -509,3 +510,43 @@ class DistinctPhotoTests(unittest.TestCase):
         found = managed_parity_command.Facts(False, "on", managed_parity.Report(), rows, None, 0, 0, 0, waiting)
         view = managed_parity_view.build(found, 1.0)
         self.assertEqual((view.exception_total, sum(section.count for section in view.sections)), (6, 7))
+
+
+class UnfinishedExportTests(unittest.TestCase):
+    def unfinished(self):
+        world = ImportWorld.ran(self, three, 1)[0]
+        world.opened.execute(update(Export).values(status="importing"))
+        world.opened.commit()
+        return world
+
+    def waiting(self, world):
+        rows = managed_parity.listed(world.opened, world.jo())
+        return {(row.group, row.code): row.count for row in rows}, managed_parity.waiting_photos(world.opened, world.jo(), rows)
+
+    def test_one_pending_receipt_in_an_unfinished_import_totals_one(self):
+        world = self.unfinished()
+        world.reopen_receipt(world.receipt_rows()[0], None)
+        groups, total = self.waiting(world)
+        self.assertEqual((groups, total), ({("in progress", "in_progress"): 1, ("exports", "export_unfinished"): 1}, 1))
+
+    def test_one_pending_same_shot_hold_in_an_unfinished_import_totals_one(self):
+        world = self.unfinished()
+        row = world.receipt_rows()[0]
+        world.reopen_receipt(row, "same_shot")
+        world.opened.add(ManagedSameShotHold(person_id=world.ids["jo"], owner_id=OWNER, receipt_id=row.id, found_at=1.0, candidates="{}"))
+        world.opened.commit()
+        groups, total = self.waiting(world)
+        self.assertEqual((groups, total), ({("same-shot", "same_shot"): 1, ("exports", "export_unfinished"): 1}, 1))
+
+    def test_one_review_item_in_an_unfinished_import_totals_one(self):
+        world = ImportWorld(self)
+        world.run_managed(world.review_only, parts=1)
+        world.opened.execute(update(Export).values(status="importing"))
+        world.opened.commit()
+        groups, total = self.waiting(world)
+        self.assertEqual((groups, total), ({("review", "review_pending"): 1, ("exports", "export_unfinished"): 1}, 1))
+
+    def test_an_unfinished_export_with_no_counted_photo_still_counts_as_one(self):
+        world = self.unfinished()
+        groups, total = self.waiting(world)
+        self.assertEqual((groups, total), ({("exports", "export_unfinished"): 1}, 1))
