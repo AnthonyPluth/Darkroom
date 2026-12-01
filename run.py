@@ -52,6 +52,8 @@ def check_config() -> int:
         print(f"config: warning: {config.ignored_browser_note(ignored)}", file=sys.stderr)
     if config.syncthing_switch_set_off():
         print(f"config: warning: {config.SYNCTHING_SWITCH_IGNORED}", file=sys.stderr)
+    if config.managed_release_switch_set():
+        print(f"config: warning: {config.MANAGED_RELEASE_IGNORED}", file=sys.stderr)
     unbound = share_warning(loaded)
     if unbound:
         print(f"config: warning: {unbound}", file=sys.stderr)
@@ -536,8 +538,8 @@ def reopen_setup() -> int:
     return 0
 
 
-RETENTION_KEPT = "Managed file release is off. Darkroom keeps the inbox copies of managed imports."
-RETENTION_ENABLED = "Managed file release is on: a Takeout ZIP or held copy goes once its import is finished and Immich confirms every photo from it."
+RETENTION_RULE = ("Managed file release is always on: a Takeout ZIP goes once its import is finished and each photo in it is confirmed in Immich now or copied to the held store; "
+                  "a held copy or review hold goes once its photo is confirmed in Immich.")
 
 
 def retention_parser() -> argparse.ArgumentParser:
@@ -548,7 +550,7 @@ def retention_parser() -> argparse.ArgumentParser:
 
 
 RETENTION_NOT_MIGRATED = "retention: the database is not migrated yet; run `python run.py migrate` (or start the service once), then run this again"
-RETENTION_OLD_SWITCH = "DARKROOM_MANAGED_RELEASE is set but no longer read; set DARKROOM_MANAGED_RELEASE_VERIFIED=1 to turn on release under the current rule."
+RETENTION_OLD_SWITCH = "DARKROOM_MANAGED_RELEASE is set but no longer read; managed file release is always on, so remove it."
 
 
 def retention(argv: list[str]) -> int:
@@ -561,8 +563,7 @@ def retention(argv: list[str]) -> int:
             print(RETENTION_NOT_MIGRATED, file=sys.stderr)
             return 1
         with db.session(engine) as opened:
-            lines = [*retention_gate.release_status(opened, release_enabled=settings.managed_release),
-                     RETENTION_ENABLED if settings.managed_release else RETENTION_KEPT]
+            lines = [*retention_gate.release_status(opened), RETENTION_RULE]
     finally:
         engine.dispose()
     if os.environ.get("DARKROOM_MANAGED_RELEASE", "").strip():
@@ -737,6 +738,8 @@ def serve() -> int:
         monitoring.log(config.ignored_browser_note(ignored), level="warning")
     if config.syncthing_switch_set_off():
         monitoring.log(config.SYNCTHING_SWITCH_IGNORED, level="warning")
+    if config.managed_release_switch_set():
+        monitoring.log(config.MANAGED_RELEASE_IGNORED, level="warning")
     migrate(settings)
     try:
         Photos(settings.photos_root).share_inbox()
