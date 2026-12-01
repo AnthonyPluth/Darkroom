@@ -19,11 +19,11 @@ from darkroom.server.api import parity
 from darkroom.server.common import Principal
 from darkroom.storage import db
 from darkroom.storage.paths import Photos
-from darkroom.storage.models import Export, ManagedAssetVersion, ManagedBackfillItem, ManagedSameShotHold, Person, TakeoutEntry, User
+from darkroom.storage.models import Export, ManagedAssetVersion, ManagedBackfillItem, ManagedCompound, ManagedSameShotHold, Person, TakeoutEntry, User
 from tests.privacy import no_leaks
 from tests.shared import fetch, own_database, settings_from, start_server
 from tests.test_managed_ingest import OWNER
-from tests.test_managed_parity import ImportWorld, ParityWorld, clean_world, dump, three
+from tests.test_managed_parity import ImportWorld, ParityWorld, clean_world, dump, three, with_live_photo
 
 JO = "jo@example.com"
 SAM = "sam@example.com"
@@ -550,3 +550,50 @@ class UnfinishedExportTests(unittest.TestCase):
         world = self.unfinished()
         groups, total = self.waiting(world)
         self.assertEqual((groups, total), ({("exports", "export_unfinished"): 1}, 1))
+
+
+class LivePhotoIdentityTests(unittest.TestCase):
+    CASES = (
+        ("an open Live Photo with its members and compound", dict(), 1),
+        ("an open Live Photo and one other pending photo", dict(plain=1), 2),
+        ("an open Live Photo and two other pending photos", dict(plain=2), 3),
+        ("an open Live Photo whose still has a pending same-shot hold", dict(hold=True), 1),
+        ("an open Live Photo with a hold and a pending photo", dict(hold=True, plain=1), 2),
+        ("an open Live Photo in an unfinished export", dict(unfinished=True), 1),
+        ("an open Live Photo and two pending photos in an unfinished export", dict(plain=2, unfinished=True), 3),
+        ("an unfinished export with only committed photos", dict(live=False, unfinished=True), 1),
+        ("a finished export with only committed photos", dict(live=False), 0),
+    )
+
+    def build(self, live=True, plain=0, hold=False, unfinished=False):
+        world = ImportWorld.ran(self, with_live_photo, 1)[0]
+        receipts = world.receipt_rows()
+        members = [row for row in receipts if row.compound_key != row.resource_key]
+        singles = [row for row in receipts if row.compound_key == row.resource_key]
+        self.assertEqual((len(members), len(singles)), (2, 2))
+        if live:
+            world.opened.execute(update(ManagedCompound).values(committed_at=None, hold=None))
+            world.opened.commit()
+            world.reopen_receipt(members[0], "same_shot" if hold else None)
+            world.reopen_receipt(members[1], None)
+            if hold:
+                world.opened.add(ManagedSameShotHold(person_id=world.ids["jo"], owner_id=OWNER, receipt_id=members[0].id, found_at=1.0, candidates="{}"))
+                world.opened.commit()
+        for row in singles[:plain]:
+            world.reopen_receipt(row, None)
+        if unfinished:
+            world.opened.execute(update(Export).values(status="importing"))
+            world.opened.commit()
+        return world
+
+    def test_every_combination_counts_each_photo_once(self):
+        for name, options, expected in self.CASES:
+            with self.subTest(name):
+                world = self.build(**options)
+                rows = managed_parity.listed(world.opened, world.jo())
+                self.assertEqual(managed_parity.waiting_photos(world.opened, world.jo(), rows), expected, [(row.group, row.code, row.count) for row in rows])
+
+    def test_the_groups_keep_their_own_counts(self):
+        world = self.build()
+        groups = {(row.group, row.code): row.count for row in managed_parity.listed(world.opened, world.jo())}
+        self.assertEqual(groups, {("in progress", "in_progress"): 2, ("compounds", "compound_open"): 1})
