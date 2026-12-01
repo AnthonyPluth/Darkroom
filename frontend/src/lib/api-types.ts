@@ -707,7 +707,9 @@ export interface SameShotBody {
   asset_id?: string;
 }
 
-export type SameShotBulkBody = Record<string, never>;
+export interface SameShotBulkBody {
+  hold_ids: number[];
+}
 
 export interface SameShotBulkReply {
   resolved: number;

@@ -233,18 +233,24 @@ describe("settling several at once", () => {
     set(list([hold(2, { bulk: true }), hold(3)]));
     await userEvent.click(within(panel).getByRole("button", { name: "Yes, mark them" }));
     expect(await screen.findByText("Marked 1 photo as already in Immich. 1 photo left for you. Immich couldn't be asked about 1 photo, so nothing changed for it; try again.")).toBeInTheDocument();
-    expect(server.sent("POST /api/same-shot/bulk")[0].body).toEqual({});
+    expect(server.sent("POST /api/same-shot/bulk")[0].body).toEqual({ hold_ids: [1, 2] });
     await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(2));
   });
 
-  it("can be cancelled and shows a refusal", async () => {
-    show(list([hold(1, { bulk: true })]), { "POST /api/same-shot/bulk": () => reply(500, { error: "the database is busy" }) });
+  it("can be cancelled", async () => {
+    show(list([hold(1, { bulk: true })]));
     await userEvent.click(await screen.findByRole("button", { name: "Mark them as already in Immich" }));
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("group", { name: "Mark these photos as already in Immich?" })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Mark them as already in Immich" }));
+  });
+
+  it("reloads the list and says so when the request fails, so no decided photo is shown as waiting", async () => {
+    const { server, set } = show(list([hold(1, { bulk: true }), hold(2)]), { "POST /api/same-shot/bulk": () => reply(500, { error: "the database is busy" }) });
+    await userEvent.click(await screen.findByRole("button", { name: "Mark them as already in Immich" }));
+    set(list([hold(2)]));
     await userEvent.click(screen.getByRole("button", { name: "Yes, mark them" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("the database is busy");
-    expect(screen.getByRole("article")).toBeInTheDocument();
+    expect(await screen.findByRole("status")).toHaveTextContent("the database is busy The list has been reloaded, because some photos may already have been decided.");
+    await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(1));
+    expect(server.sent("GET /api/same-shot")).toHaveLength(2);
   });
 });

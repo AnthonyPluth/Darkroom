@@ -40,6 +40,8 @@ export const BULK = {
   confirm: "Yes, mark them",
 };
 
+export const BULK_RELOADED = "The list has been reloaded, because some photos may already have been decided.";
+
 export const UNDO = { button: "Undo", failed: "Couldn't undo" };
 
 export function bulkSentence(n: number): string {

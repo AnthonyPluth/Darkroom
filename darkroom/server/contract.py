@@ -787,7 +787,7 @@ class SameShotReply(TypedDict):
 
 
 class SameShotBulkBody(TypedDict):
-    pass
+    hold_ids: list[int]
 
 
 class SameShotBulkReply(TypedDict):

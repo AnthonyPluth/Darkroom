@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta, timezone
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import Final
 
@@ -331,9 +331,9 @@ def tier2_asset(opened: Session, person: Person, hold: ManagedSameShotHold) -> s
 
 
 def tier2(opened: Session, settings: config.Settings, client: immich.Client | None, person: Person, by: int | None, now: float,
-          notifier: alerts.Notifier | None = None, read: ReadBack | None = None) -> Bulk:
-    pending = opened.scalars(select(ManagedSameShotHold.id).where(ManagedSameShotHold.person_id == person.id, ManagedSameShotHold.status == "pending")
-                             .order_by(ManagedSameShotHold.id)).all()
+          notifier: alerts.Notifier | None = None, read: ReadBack | None = None, only: Collection[int] | None = None) -> Bulk:
+    pending = [each for each in opened.scalars(select(ManagedSameShotHold.id).where(ManagedSameShotHold.person_id == person.id, ManagedSameShotHold.status == "pending")
+                                               .order_by(ManagedSameShotHold.id)).all() if only is None or each in only]
     resolved = left = unavailable = 0
 
     def rechecked(locked: Session, current: Person, hold: ManagedSameShotHold, asset: str) -> bool:

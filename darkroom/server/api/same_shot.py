@@ -135,13 +135,16 @@ def resolve_same_shot(request: Annotated[Request, contract.SameShotBody]) -> Ann
 def bulk_same_shot(request: Annotated[Request, contract.SameShotBulkBody]) -> Annotated[Response, contract.SameShotBulkReply]:
     try:
         body = validate.json_object(request.body, limit=MAX_BODY)
-        if body:
-            raise validate.Invalid("this takes no fields")
+        if set(body) != {"hold_ids"}:
+            raise validate.Invalid("hold_ids is required, and nothing else is taken")
+        wanted = validate.whole_numbers(body, "hold_ids", most=LIMIT)
+        if not wanted:
+            raise validate.Invalid("hold_ids needs at least one photo")
         with db.session(engine_of(request)) as opened:
             person = own_person(opened, request)
             if person is None:
                 return error_response(NO_HOLD, 404)
-            done = same_shot_resolution.tier2(opened, request.settings, None, person, person.id, now(), read=reader_of(request.settings))
+            done = same_shot_resolution.tier2(opened, request.settings, None, person, person.id, now(), read=reader_of(request.settings), only=set(wanted))
     except validate.Invalid as error:
         return error_response(str(error), 400)
     return json_response({"resolved": done.resolved, "left": done.left, "unavailable": done.unavailable})

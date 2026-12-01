@@ -312,25 +312,44 @@ class ResolveTests(SameShotWorld):
 
 class BulkTests(SameShotWorld):
     def test_with_nothing_eligible_nothing_is_decided_and_it_says_how_many_were_left(self):
-        status, body = self.decide(0, {}, path="/api/same-shot/bulk")
+        status, body = self.decide(0, {"hold_ids": [self.held]}, path="/api/same-shot/bulk")
         self.assertEqual((status, body), (200, {"resolved": 0, "left": 1, "unavailable": 0}))
         self.unchanged(self.held)
         self.unchanged(self.others)
 
+    def test_with_more_than_a_page_of_holds_it_settles_only_the_ones_it_was_given(self):
+        for _ in range(100):
+            self.hold("jo", 1, [candidate(FIRST)])
+        listed = self.listed()[1]
+        self.assertEqual((len(listed["holds"]), listed["total"]), (100, 101))
+        shown = [each["id"] for each in listed["holds"]]
+        left_out = next(each for each in range(1, 200) if each not in shown and self.row(each)[0] == "pending" and each != self.others)
+
+        def eligible(opened, person, hold):
+            return FIRST if hold.person_id == person.id else None
+
+        found = immich.Asset(FIRST, OWNER, None, SHA, "x.jpg", "IMAGE", "timeline", None, False, False)
+        with mock.patch.object(resolution, "tier2_asset", side_effect=eligible), mock.patch.object(resolution, "read_back", return_value=(found, 5)):
+            status, body = self.decide(0, {"hold_ids": shown}, path="/api/same-shot/bulk")
+        self.assertEqual((status, body), (200, {"resolved": 100, "left": 0, "unavailable": 0}))
+        self.assertEqual(self.row(left_out)[0], "pending")
+        self.assertEqual(self.row(self.others)[0], "pending")
+
     def test_it_is_the_commands_bulk_action_and_acts_only_for_the_signed_in_person(self):
         with mock.patch.object(resolution, "tier2", wraps=resolution.tier2) as bulk:
-            self.decide(0, {}, path="/api/same-shot/bulk")
+            self.decide(0, {"hold_ids": [self.held]}, path="/api/same-shot/bulk")
         self.assertEqual((bulk.call_count, bulk.call_args.args[3].id, bulk.call_args.args[4]), (1, self.ids["jo"], self.ids["jo"]))
 
-    def test_it_takes_no_fields_and_needs_a_known_person(self):
-        status, body = self.decide(0, {"hold": 1}, path="/api/same-shot/bulk")
-        self.assertEqual((status, body["error"]), (400, "this takes no fields"))
-        status, body = self.decide(0, {}, "nobody@example.com", path="/api/same-shot/bulk")
+    def test_it_takes_only_the_ids_it_was_shown_and_needs_a_known_person(self):
+        for body in ({}, {"hold_ids": []}, {"hold_ids": "1"}, {"hold_ids": [True]}, {"hold_ids": [1], "person": 2}, {"hold_ids": list(range(1, 102))}):
+            with self.subTest(body):
+                self.assertEqual(self.decide(0, body, path="/api/same-shot/bulk")[0], 400)
+        status, body = self.decide(0, {"hold_ids": [1]}, "nobody@example.com", path="/api/same-shot/bulk")
         self.assertEqual((status, body["error"]), (404, "no such same-shot photo"))
 
     def test_an_immich_that_cannot_be_asked_is_counted_not_hidden(self):
         with mock.patch.object(resolution, "tier2", return_value=resolution.Bulk(1, 2, 3)):
-            status, body = self.decide(0, {}, path="/api/same-shot/bulk")
+            status, body = self.decide(0, {"hold_ids": [self.held]}, path="/api/same-shot/bulk")
         self.assertEqual((status, body), (200, {"resolved": 1, "left": 2, "unavailable": 3}))
 
 
@@ -497,7 +516,7 @@ class RouteTests(SameShotWorld):
                 self.decide(self.held, {"action": "represented", "asset_id": FIRST})
             self.decide(self.held, {"action": "upload"})
             self.decide(self.held, {"action": "undo"})
-            self.decide(0, {}, path="/api/same-shot/bulk")
+            self.decide(0, {"hold_ids": [self.held]}, path="/api/same-shot/bulk")
         names = "\n".join(reply.decode() for reply in self.replies if reply)
         self.assertNotIn(FILE_NAME, names)
 
@@ -548,7 +567,7 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(json.loads(self.send("POST", f"/api/same-shot/{first['id']}/resolve", {"action": "upload"})[2])["hold"]["status"], "upload")
         asset = second["candidates"][0]["asset_id"]
         self.assertEqual(json.loads(self.send("POST", f"/api/same-shot/{second['id']}/resolve", {"action": "represented", "asset_id": asset})[2])["hold"]["status"], "represented")
-        status, _, reply = self.send("POST", "/api/same-shot/bulk", {})
+        status, _, reply = self.send("POST", "/api/same-shot/bulk", {"hold_ids": [each["id"] for each in self.listed()["holds"]]})
         self.assertEqual((status, json.loads(reply)), (200, {"resolved": 1, "left": len(demo.SAME_SHOTS) - 3, "unavailable": 0}))
         self.assertEqual(self.listed()["total"], len(demo.SAME_SHOTS) - 3)
         self.assertEqual(self.send("POST", "/api/demo/same-shot", {"state": "reset"})[0], 200)

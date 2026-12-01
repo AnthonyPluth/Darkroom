@@ -121,7 +121,7 @@ The `takeout` origin from **Already in Immich** follows section 7 of the managed
 
 ### Where the owner acts
 
-A web screen is proposed in [web/10-same-shot.md](web/10-same-shot.md), awaiting the owner's sign-off; it shows the Immich pictures from the approved `asset.download` read, so it needs no `asset.view` grant, and it shares the command's code.
+A web screen is approved in [web/10-same-shot.md](web/10-same-shot.md) (2026-12-01); it shows the Immich pictures from the approved `asset.download` read, so it needs no `asset.view` grant, and it shares the command's code.
 
 There is no web screen until a design for one is signed off (promise 6; `AGENTS.md`, "No design ships without sign-off"). Until then, the owner uses a command that `run.py` adds, in the same way as `managed-imports` and the opt-in command (#544):
 
@@ -174,7 +174,7 @@ Each slice is one pull request under 1,000 added lines including tests. Each sli
 | 2. Hold at the managed import finish | Migration for `managed_same_shot_holds`, the pure match function (`darkroom/domain/same_shot.py`, every rule in section 3), the check in `Uploads.send`, the counts, the export alert, the pin and the 409 on reassignment and reversal. Updates `AGENTS.md` promise 2 and the managed-storage design's step 5 paragraph, which today lists this as a follow-up | A negative test for each rule in section 3, the crash and race boundaries, SQLite and PostgreSQL locking, the migration test, and no upload while held | 800 |
 | 3. Resolution | Domain functions for **Upload**, **Already in Immich** and **Undo**, the `same-shot list/resolve` command, events, and the origin recording on the version | Each refusal in section 5, the read-back before `represented`, the undo rules, no Pixel proof from `represented`, and `no_leaks` on `list`, and a completed export whose hold is resolved to Upload is sent by a later tick | 700 |
 | 4. Backfill (#554) | Backfill receipts and the same check for `same_shot` items and for other `google-only/` items. The mapping on **Already in Immich** and the bulk `--tier2` action. `managed_backfill_items` points to the hold | Tier 2, tier 3 and 4 and edited items, removed candidates, the bulk action's conditions, and nothing deleted (`BackfillDeletesNothing`) | 700 |
-| 5. Review screen | Blocked until the owner signs off a design in `docs/design/web/`. Then the routes (session auth, contract types, a test each) and the page | `make verify` images at both widths | To be decided |
+| 5. Review screen | Built in #683 to the design the owner approved on 2026-12-01 in `docs/design/web/10-same-shot.md` (routes with session auth, contract types and a test each, and the page) | `make verify` images at both widths | To be decided |
 
 Slices 1 and 2 can merge before #266's new row passes, because nothing outside the tests sets `managed_imports` yet. Turning managed imports on for a person needs that row, as section 2 of the managed-storage design already requires for every row. Slice 4 depends on slice 3. Slice 5 depends on slice 3 and on the signed-off design, and it may share its screen with #548.
 
@@ -189,4 +189,4 @@ The owner answered all six on 2026-11-27. The answers are on #546 in a comment p
 5. **Google proof.** Answered (SSH-5): **Already in Immich** is not proof of Google backup, as designed.
 6. **The review screen.** Answered (SSH-6): the screen shows a thumbnail, so `asset.view` has to be added to the approved grants. The grant is not in `immich.MANAGED_READ_PERMISSIONS` today, so adding it is a change to the approved key grants and needs its own design and the owner's sign-off, with the screen's own signed-off design (promise 6). The answer does not say who creates the key with the extra grant or whether it applies to every person's key; those are not decided.
 
-Still open: the review screen's design and the `asset.view` grant's details above; everything else is answered.
+The review screen's design was approved on 2026-12-01 ([web/10-same-shot.md](web/10-same-shot.md)) and shows the Immich pictures from the approved `asset.download` read, so the `asset.view` grant is not needed; everything else is answered.

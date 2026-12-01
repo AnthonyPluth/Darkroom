@@ -5,7 +5,7 @@
   import { act } from "$lib/act";
   import { apiCall } from "$lib/contract";
   import { Loader } from "$lib/loader.svelte";
-  import { BULK, EMPTY, INTRO, LOAD_FAILED, NOT_READY, TITLE, UNDO, bulkResult, bulkSentence, decidedLine, heading, type Choice } from "$lib/sameShot";
+  import { BULK, BULK_RELOADED, EMPTY, INTRO, LOAD_FAILED, NOT_READY, TITLE, UNDO, bulkResult, bulkSentence, decidedLine, heading, type Choice } from "$lib/sameShot";
   import LoadFailed from "../components/LoadFailed.svelte";
   import SameShotCard from "../components/SameShotCard.svelte";
   import FormError from "../forms/FormError.svelte";
@@ -84,17 +84,22 @@
     bulkTrigger?.focus();
   }
 
-  async function runBulk(): Promise<void> {
+  async function runBulk(ids: number[]): Promise<void> {
     if (bulkBusy) return;
     bulkError = "";
     notice = "";
     let done: SameShotBulkReply | null = null;
+    let failure = "";
     bulkBusy = true;
     try {
-      const ok = await act(async () => (done = await apiCall<"POST /api/same-shot/bulk">("/api/same-shot/bulk", { method: "POST", body: {} })), { onError: (message) => (bulkError = message) });
+      const ok = await act(async () => (done = await apiCall<"POST /api/same-shot/bulk">("/api/same-shot/bulk", { method: "POST", body: { hold_ids: ids } })), { onError: (message) => (failure = message) });
       if (ok && done !== null) {
         bulkOpen = false;
         notice = bulkResult(done);
+        await loader.load(true);
+      } else if (!ok) {
+        bulkOpen = false;
+        notice = `${failure} ${BULK_RELOADED}`;
         await loader.load(true);
       }
     } finally {
@@ -132,7 +137,7 @@
               <p>{BULK.text}</p>
               <FormError message={bulkError} />
               <div class="flex flex-wrap items-center gap-3">
-                <button type="button" class="btn btn-primary" disabled={bulkBusy} onclick={runBulk}>{BULK.confirm}</button>
+                <button type="button" class="btn btn-primary" disabled={bulkBusy} onclick={() => runBulk(data.holds.filter((row) => row.bulk).map((row) => row.id))}>{BULK.confirm}</button>
                 <button type="button" class="btn" disabled={bulkBusy} onclick={closeBulk}>Cancel</button>
               </div>
             </div>
