@@ -12,7 +12,7 @@ from sqlalchemy import exists, or_, select
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
-from darkroom.domain import alerts, events, index, legacy, media, pixel_folder, pixel_source, takeout_copies
+from darkroom.domain import alerts, events, index, legacy, media, pixel_folder, pixel_source, takeout_copies, transfer_ledger
 from darkroom.providers import exiftool, immich
 from darkroom.storage import db, locks, paths, secretbox
 from darkroom.storage.schema import metadata
@@ -54,7 +54,7 @@ class NoQueue:
 
 class PixelFolderQueue:
     def offer(self, opened: Session, person: Person, original: MediaItem, now: float) -> bool:
-        if not pixel_folder.pixels_serving(opened, person.id):
+        if transfer_ledger.transferred(opened, person.id, original.sha1) or not pixel_folder.pixels_serving(opened, person.id):
             return False
         try:
             pixel_folder.queue(opened, original, now, always_send=True)
@@ -273,6 +273,10 @@ class Run:
         return halves
 
     def photo(self, asset: immich.Asset) -> None:
+        if transfer_ledger.transferred(self.opened, self.person.id, asset.sha1):
+            self.mark(asset, "photo", "ignored")
+            self.report.ignored += 1
+            return
         halves = self.halves(asset)
         if halves is not None:
             self.keep(asset, halves)
@@ -311,7 +315,7 @@ class Run:
             self.report.already_seen += 1
         elif asset.owner_id != self.person.immich_user_id:
             return
-        elif asset.library_id or asset.trashed or asset.offline:
+        elif asset.library_id or asset.trashed or asset.offline or transfer_ledger.transferred(self.opened, self.person.id, asset.sha1):
             self.mark(asset, "photo", "ignored")
             self.report.ignored += 1
         elif asset.visibility == "hidden" and asset.kind == "VIDEO":

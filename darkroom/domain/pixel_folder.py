@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from darkroom import dates
 from darkroom import config, monitoring
-from darkroom.domain import accounts, alerts, events, pixel_source
+from darkroom.domain import accounts, alerts, events, pixel_source, transfer_ledger
 from darkroom.providers import immich
 from darkroom.storage import db, paths
 from darkroom.storage.models import (Alert, DedupeDecision, DuplicateRemoval, Event, Export, ManagedAssetVersion, MediaItem, Person, Pixel, PixelCopy, PixelPerson, UNKNOWN_SHA1,
@@ -156,6 +156,8 @@ def enqueue(opened: Session, pixel: Pixel, item: MediaItem, now: float, always_s
 
 def queue(opened: Session, item: MediaItem, now: float, always_send: bool = False) -> int:
     db.write_lock(opened)
+    if transfer_ledger.transferred(opened, item.person_id, item.sha1):
+        return 0
     in_originals(opened, item)
     queued = sum(enqueue(opened, pixel, item, now, always_send)[1] for pixel in pixels_serving(opened, item.person_id))
     opened.flush()
@@ -164,6 +166,8 @@ def queue(opened: Session, item: MediaItem, now: float, always_send: bool = Fals
 
 def queue_managed(opened: Session, item: MediaItem, version_id: int, now: float, existing_only: bool = False) -> int:
     db.write_lock(opened)
+    if transfer_ledger.transferred(opened, item.person_id, item.sha1):
+        return 0
     version = opened.get(ManagedAssetVersion, version_id, populate_existing=True)
     if version is None or item.sha1 == UNKNOWN_SHA1 or not pixel_source.usable(opened, version, item.person_id, item.sha1, item.bytes):
         raise pixel_source.NotManaged("only a verified Immich-managed original of the person goes to a Pixel")
@@ -464,7 +468,7 @@ def requeue(opened: Session, item_id: int, now: float) -> int:
     requeued = 0
     for row in rows:
         pixel = opened.get(Pixel, row.pixel_id)
-        if pixel is None or not serves(opened, pixel.id, row.person_id) or withheld(opened, pixel, row):
+        if pixel is None or not serves(opened, pixel.id, row.person_id) or withheld(opened, pixel, row) or transfer_ledger.transferred(opened, row.person_id, row.sha1):
             continue
         revive(opened, row, now)
         requeued += 1
@@ -481,7 +485,7 @@ def requeue_new_contents(opened: Session, item: MediaItem, now: float) -> int:
     for row in rows:
         if row.state == "pruned":
             pixel = opened.get(Pixel, row.pixel_id)
-            if pixel is None or not serves(opened, pixel.id, row.person_id) or withheld(opened, pixel, row):
+            if pixel is None or not serves(opened, pixel.id, row.person_id) or withheld(opened, pixel, row) or transfer_ledger.transferred(opened, row.person_id, item.sha1):
                 continue
             revive(opened, row, now)
             requeued += 1
@@ -497,7 +501,7 @@ def requeue_unconfirmed(opened: Session, pixel: Pixel, people: set[int] | None, 
         query = query.where(PixelCopy.person_id.in_(people))
     requeued = 0
     for row in opened.execute(query).scalars().all():
-        if not serves(opened, pixel.id, row.person_id) or withheld(opened, pixel, row):
+        if not serves(opened, pixel.id, row.person_id) or withheld(opened, pixel, row) or transfer_ledger.transferred(opened, row.person_id, row.sha1):
             continue
         revive(opened, row, now)
         requeued += 1

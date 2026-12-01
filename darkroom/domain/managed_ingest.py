@@ -12,7 +12,7 @@ from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
-from darkroom.domain import alerts, immich_reconcile, managed_compound, managed_manifest, managed_metadata, managed_upload, media, same_shot, xmp
+from darkroom.domain import alerts, immich_reconcile, managed_compound, managed_manifest, managed_metadata, managed_upload, media, same_shot, transfer_ledger, xmp
 from darkroom.domain.ingest import place, unpack
 from darkroom.domain.managed_upload import Report
 from darkroom.providers import exiftool, immich
@@ -107,6 +107,10 @@ class Uploads:
         found: list[tuple[Item, ...]] = []
         for item in items:
             if not wanted(self.opened, self.export, item.root):
+                continue
+            if transfer_ledger.transferred(self.opened, self.intent.person_id, item.root.sha1):
+                self.held += 1
+                monitoring.log("a photo is not sent: it was moved to another person", export=self.export.id)
                 continue
             if item.pair is not None:
                 other = item.pair.video if item.role == "live_still" else item.pair.still

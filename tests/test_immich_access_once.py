@@ -65,6 +65,9 @@ EVERY_METHOD = {
     "_read_custody": lambda reader: reader._read_custody(ASSET),
     "get_asset": lambda reader: reader.get_asset(ASSET),
     "extracted": lambda reader: reader.extracted(ASSET),
+    "can_trash": lambda reader: reader.can_trash(),
+    "transfer_trash": lambda reader: reader.transfer_trash(ASSET),
+    "is_in_trash": lambda reader: reader.is_in_trash(ASSET),
     "upload": lambda reader: reader.upload(upload_body(), lambda: None),
     "bulk_check": lambda reader: reader.bulk_check(SHA1),
     "managed_with_checksum": lambda reader: reader.managed_with_checksum(SHA1),
@@ -105,7 +108,10 @@ class EveryMethodDropsThePassTests(World):
                     self.assertEqual(self.checks(), (1, 1))
 
                     def ending(self, *args, body=body, failure=failure, **kwargs):
-                        result = body(self, *args, **kwargs)
+                        try:
+                            result = body(self, *args, **kwargs)
+                        except immich.NotPermitted:
+                            result = None
                         if hasattr(result, "__next__"):
                             list(result)
                         raise failure

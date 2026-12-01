@@ -805,7 +805,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0062")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0071")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0072")
             for table, _, point, _ in columns:
                 self.assertIsNone(connection.exec_driver_sql(f"SELECT {point} FROM {table}").scalar_one())
             config.attributes["connection"] = connection
@@ -852,7 +852,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0063")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0071")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0072")
             config.attributes["connection"] = connection
             command.downgrade(config, "0063")
             self.assertEqual(connection.exec_driver_sql("SELECT status, hold_path FROM review_items").one(), ("pending", "_inbox/jo/review/export-1/a.jpg"))
@@ -1020,6 +1020,63 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
         with self.assertRaises(IntegrityError), self.engine.begin() as connection:
             connection.exec_driver_sql(insert.format(hold="unknown_offset", action="use_google"))
+        db.migrate(self.engine)
+
+    def test_0072_transfers_add_an_intent_kind_and_a_ledger_that_is_kept_on_undo(self):
+        self.start_at("0071")
+        config = db.alembic_config(self.engine)
+        with self.engine.begin() as connection:
+            seed_pixel_source_parents(connection)
+            connection.exec_driver_sql("INSERT INTO exports (id, account_id, kind) VALUES (1, 1, 'manual')")
+            connection.exec_driver_sql("INSERT INTO managed_import_intents (id, person_id, export_id, owner_id, resource_manifest, created_at) VALUES (1, 1, 1, 'owner-a', ' { } ', -0.125)")
+            connection.execute(text("INSERT INTO managed_import_receipts (id, intent_id, resource_key, compound_key, source_sha1, expected_bytes, expected_metadata, state, "
+                                    "asset_id, upload_outcome, verified_sha1, verified_bytes, bytes_verified_at, metadata_evidence, metadata_verified_at, committed_at, updated_at) "
+                                    "VALUES (1, 1, 'generated-resource', 'generated-group', :sha1, :bytes, ' { } ', 'committed', 'asset-a', 'created', :sha1, :bytes, 1.0, "
+                                    "' { } ', 1.0, 1.0, 1.125)"), {"sha1": "a" * 40, "bytes": 5 * 1024 ** 4 + 17})
+            connection.execute(text("INSERT INTO managed_asset_origins (version_id, person_id, owner_id, asset_id, sha1, kind, source_key, intent_id, receipt_id, receipt_state, "
+                                    "evidence_snapshot, recorded_at) VALUES (1, 1, 'owner-a', 'asset-a', :sha1, 'takeout', 'generated-takeout', 1, 1, 'committed', ' { } ', -0.125)"),
+                               {"sha1": "a" * 40})
+            before = snapshot(connection, ("people", "managed_import_intents", "managed_import_receipts", "managed_asset_versions", "managed_asset_origins", "pixel_copies"), " ORDER BY id")
+        insert = "INSERT INTO managed_import_intents (person_id, export_id, kind, owner_id, resource_manifest, created_at) VALUES (2, {export}, '{kind}', 'sam', '{{}}', 2.0)"
+        with self.assertRaises(IntegrityError), self.engine.begin() as connection:
+            connection.exec_driver_sql(insert.format(export="NULL", kind="transfer"))
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+            connection.exec_driver_sql(insert.format(export="NULL", kind="transfer"))
+        for kind, export in (("import", "NULL"), ("other", "NULL")):
+            with self.subTest(kind=kind), self.assertRaises(IntegrityError), self.engine.begin() as connection:
+                connection.exec_driver_sql(insert.format(export=export, kind=kind))
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO transfers (id, source_person_id, target_person_id, created_at, updated_at) VALUES (1, 1, 2, 1.0, 1.0)")
+            item = ("INSERT INTO transfer_items (transfer_id, source_person_id, source_asset_id, source_sha1, state, {extra}created_at, updated_at) "
+                    "VALUES (1, 1, '{asset}', '{sha1}', '{state}', {values}1.0, 1.0)")
+            connection.exec_driver_sql(item.format(extra="", asset="a", sha1="a" * 40, state="planned", values=""))
+        for asset, sha1, state, extra, values in (("a", "b" * 40, "planned", "", ""), ("b", "short", "planned", "", ""), ("c", "c" * 40, "refused", "", ""),
+                                                  ("d", "d" * 40, "trashed", "", ""), ("e", "e" * 40, "trash_requested", "", ""), ("f", "f" * 40, "invented", "", ""),
+                                                  ("g", "a" * 40, "planned", "video_asset_id, ", "'v', ")):
+            with self.subTest(asset=asset), self.assertRaises(IntegrityError), self.engine.begin() as connection:
+                connection.exec_driver_sql(item.format(extra=extra, asset=asset, sha1=sha1, state=state, values=values))
+        with self.assertRaises(IntegrityError), self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO transfers (id, source_person_id, target_person_id, created_at, updated_at) VALUES (2, 1, 1, 1.0, 1.0)")
+        with self.assertRaisesRegex(RuntimeError, "transfers and what they trashed are kept"), self.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0071")
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("DELETE FROM transfer_items")
+            connection.exec_driver_sql("DELETE FROM transfers")
+            config.attributes["connection"] = connection
+            with self.assertRaisesRegex(RuntimeError, "transfer receipts are kept"):
+                command.downgrade(config, "0071")
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("DELETE FROM managed_import_intents WHERE kind = 'transfer'")
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0071")
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+        self.assertNotIn("transfers", inspect(self.engine).get_table_names())
+        with self.assertRaises(IntegrityError), self.engine.begin() as connection:
+            connection.exec_driver_sql(insert.format(export="NULL", kind="transfer"))
         db.migrate(self.engine)
 
     def test_0054_retention_attestations_hold_one_active_record_of_each_kind_in_its_shape_and_keep_them_on_undo(self):

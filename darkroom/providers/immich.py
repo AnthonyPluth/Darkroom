@@ -63,8 +63,13 @@ LIBRARY_PAGE = 250
 LIBRARY_PAGES = 400
 
 
-def require_allowed_request(method: str, path: str, *, importing: bool = False, enriching: bool = False) -> None:
-    if (method, path) in READ_ROUTES or (importing is True and (method, path) in IMPORT_ROUTES):
+TRASH_ROUTE = ("DELETE", "/api/assets")
+TRASH_REFUSAL = ("Darkroom can move a photo to Immich's trash only when the person's Immich user is an administrator: make the person's Immich user an "
+                 "administrator, or move these photos in Immich itself")
+
+
+def require_allowed_request(method: str, path: str, *, importing: bool = False, enriching: bool = False, trashing: bool = False) -> None:
+    if (method, path) in READ_ROUTES or (importing is True and (method, path) in IMPORT_ROUTES) or (trashing is True and (method, path) == TRASH_ROUTE):
         return
     if enriching is True and method == "PUT" and path.startswith("/api/assets/") and is_canonical_id(path[len("/api/assets/"):]):
         return
@@ -73,6 +78,14 @@ def require_allowed_request(method: str, path: str, *, importing: bool = False, 
     if method == "POST" and re.fullmatch(r"/api/libraries/[A-Za-z0-9_-]+/scan", path):
         return
     raise ImmichFailed("the Immich operation is not allowed")
+
+
+def trash_body(method: str, body: object) -> None:
+    if (method, "/api/assets") != TRASH_ROUTE or not isinstance(body, dict) or set(body) != {"ids", "force"} or body["force"] is not False:
+        raise ImmichFailed("the Immich operation is not allowed")
+    ids = body["ids"]
+    if not isinstance(ids, list) or len(ids) != 1 or not is_canonical_id(ids[0]):
+        raise ImmichFailed("the Immich operation is not allowed")
 
 
 def is_canonical_id(value: object) -> bool:
@@ -482,8 +495,10 @@ class Client:
         return cls(settings.immich_url, settings.immich_admin_key)
 
     def open(self, method: str, path: str, key: str, body: object | None = None, *, importing: bool = False,
-             enriching: bool = False, upload: MultipartUpload | None = None) -> contextlib.AbstractContextManager[Any]:
-        require_allowed_request(method, path, importing=importing, enriching=enriching)
+             enriching: bool = False, upload: MultipartUpload | None = None, trashing: bool = False) -> contextlib.AbstractContextManager[Any]:
+        require_allowed_request(method, path, importing=importing, enriching=enriching, trashing=trashing)
+        if trashing is True:
+            trash_body(method, body)
         if enriching is True:
             if method != "PUT":
                 raise ImmichFailed("an enrichment only updates")
@@ -507,9 +522,9 @@ class Client:
         return tls.urlopen(f"{self.url}{path}", method=method, headers=headers, data=data, timeout=timeout, allow_http=config.local_host(host))
 
     def call(self, method: str, path: str, keyed: bool = True, key: str | None = None, body: object | None = None, *,
-             importing: bool = False, enriching: bool = False) -> object:
+             importing: bool = False, enriching: bool = False, trashing: bool = False) -> object:
         try:
-            with self.open(method, path, (key or self.admin_key) if keyed else "", body, importing=importing, enriching=enriching) as response:
+            with self.open(method, path, (key or self.admin_key) if keyed else "", body, importing=importing, enriching=enriching, trashing=trashing) as response:
                 raw = response.read(MAX_REPLY + 1)
         except urllib.error.HTTPError as error:
             denial = denial_of(error)
@@ -533,6 +548,9 @@ class Client:
 
     def update_asset(self, key: str, asset_id: str, body: dict[str, str]) -> None:
         self.call("PUT", asset_path(asset_id), key=key, body=body, enriching=True)
+
+    def trash_asset(self, key: str, asset_id: str) -> None:
+        self.call(TRASH_ROUTE[0], TRASH_ROUTE[1], key=self.person_key(key), body={"ids": [asset_id], "force": False}, trashing=True)
 
     def ping(self) -> bool:
         found = self.call("GET", "/api/server/ping", keyed=False)
@@ -931,6 +949,30 @@ class ManagedReader:
         shots = self.client.search_library(self.key)
         return LibraryShots(tuple(nearby for nearby in shots.found if nearby.asset.owner_id == self.owner_id and nearby.asset.library_id is None
                                   and not nearby.asset.trashed and not nearby.asset.offline and nearby.asset.kind == "IMAGE"), shots.complete)
+
+    @guarded
+    def can_trash(self) -> bool:
+        return self.access == "read_or_import" and self.form == "scoped" and self.is_administrator()
+
+    @guarded
+    def transfer_trash(self, asset_id: str) -> None:
+        if not is_canonical_id(asset_id):
+            raise ImmichFailed("not a managed asset id")
+        self.check_access()
+        if not self.can_trash():
+            raise NotPermitted(TRASH_REFUSAL)
+        self.client.trash_asset(self.key, asset_id)
+
+    @guarded
+    def is_in_trash(self, asset_id: str) -> bool:
+        if not is_canonical_id(asset_id):
+            raise ImmichFailed("not a managed asset id")
+        self.check_access()
+        found = self.client.call("GET", asset_path(asset_id), key=self.key)
+        if (not isinstance(found, dict) or found.get("id") != asset_id or found.get("ownerId") != self.owner_id or found.get("libraryId") is not None
+                or not isinstance(found.get("isTrashed"), bool)):
+            raise NotCustody("the asset is not this person's own managed original", custody_kind(found, asset_id, self.owner_id))
+        return bool(found["isTrashed"])
 
     @guarded
     def verify_original(self, asset_id: str, sha1: str, size: int) -> None:
