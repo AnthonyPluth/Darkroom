@@ -1164,6 +1164,7 @@ rules:
     languages: [python]
     pattern-either:
       - pattern: transfer_engine.plan(...)
+      - pattern: darkroom.domain.transfer_engine.plan(...)
       - pattern: $E.plan($OPENED, $SOURCE, $TARGET, $IDS, $READERS, $NOW)
     paths:
       include: ["/darkroom/", "/darkroom_browser/", "/run.py"]

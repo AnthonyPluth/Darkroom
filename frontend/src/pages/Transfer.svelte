@@ -55,6 +55,7 @@
     watching = null;
     chosen = null;
     generation++;
+    void loader.load(true);
     void recent.load(true);
   }
 
@@ -99,19 +100,44 @@
     <p class="text-ink-muted">{INTRO}</p>
   </div>
 
-  {#if loader.current.kind === "loading"}
+  {#snippet recentMoves()}
+  {#if recent.current.kind === "error"}
+    <section class="flex flex-col gap-3" aria-label="Recent moves">
+      <h2 class="label">{RECENT}</h2>
+      <LoadFailed message={recent.current.message} retry={() => recent.load()} />
+    </section>
+  {:else if recent.current.kind === "ready" && recent.current.data.transfers.length > 0}
+    <section class="flex flex-col gap-3" aria-label="Recent moves">
+      <h2 class="label">{RECENT}</h2>
+      <ul class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+        {#each recent.current.data.transfers as move (move.id)}
+          <li>
+            <button type="button" class="card h-full w-full cursor-pointer text-left hover:bg-raised md:p-5" onclick={() => (watching = move.id)}>
+              <span class="text-md font-semibold">{recentLine(move)}</span>
+              <span class="text-sm text-ink-muted">{ago(move.started, nowSeconds())}, {move.counts.trashed} of {move.counts.total} moved{move.counts.refused > 0 ? `, ${move.counts.refused} failed` : ""}</span>
+            </button>
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
+  {/snippet}
+
+  {#if watching !== null}
+    {#key watching}<MoveProgress id={watching} back={leave} />{/key}
+  {:else if loader.current.kind === "loading"}
     <p role="status" class="text-ink-muted">Loading...</p>
   {:else if loader.current.kind === "error"}
     <LoadFailed message={loader.current.message} retry={() => loader.load()} />
+    {#if chosen === null}{@render recentMoves()}{/if}
   {:else}
     {@const data = loader.current.data}
-    {#if watching !== null}
-      {#key watching}<MoveProgress id={watching} back={leave} />{/key}
-    {:else if !data.ready}
+    {#if !data.ready}
       <section class="card md:p-5" aria-label="Not ready">
         <h2 class="text-md font-semibold">Not ready yet</h2>
         <p role="status">{data.reason}</p>
       </section>
+      {@render recentMoves()}
     {:else if chosen === null}
       <section class="flex flex-col gap-3" aria-label="Cameras">
         <h2 class="label">Cameras in your library</h2>
@@ -141,26 +167,7 @@
           {#if !data.complete}<p class="text-sm text-warn">{PARTIAL}</p>{/if}
         {/if}
       </section>
-      {#if recent.current.kind === "error"}
-        <section class="flex flex-col gap-3" aria-label="Recent moves">
-          <h2 class="label">{RECENT}</h2>
-          <LoadFailed message={recent.current.message} retry={() => recent.load()} />
-        </section>
-      {:else if recent.current.kind === "ready" && recent.current.data.transfers.length > 0}
-        <section class="flex flex-col gap-3" aria-label="Recent moves">
-          <h2 class="label">{RECENT}</h2>
-          <ul class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {#each recent.current.data.transfers as move (move.id)}
-              <li>
-                <button type="button" class="card h-full w-full cursor-pointer text-left hover:bg-raised md:p-5" onclick={() => (watching = move.id)}>
-                  <span class="text-md font-semibold">{recentLine(move)}</span>
-                  <span class="text-sm text-ink-muted">{ago(move.started, nowSeconds())}, {move.counts.trashed} of {move.counts.total} moved{move.counts.refused > 0 ? `, ${move.counts.refused} failed` : ""}</span>
-                </button>
-              </li>
-            {/each}
-          </ul>
-        </section>
-      {/if}
+      {@render recentMoves()}
     {:else}
       <div>
         <button type="button" class="btn" onclick={back}>All cameras</button>

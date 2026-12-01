@@ -26,7 +26,7 @@ const grid: TransferPhotos = {
 };
 
 function show(routes: Record<string, unknown> = {}) {
-  const server = serve({ "GET /api/transfer/cameras": ready, "GET /api/transfer/cameras/c1/photos": grid, ...routes });
+  const server = serve({ "GET /api/transfer/cameras": ready, "GET /api/transfer/cameras/c1/photos": grid, "GET /api/transfer/transfers": { transfers: [] }, ...routes });
   vi.stubGlobal("fetch", server.mock);
   render(Transfer);
   return server;
@@ -295,6 +295,49 @@ describe("recent moves and the progress page", () => {
     const again = await screen.findByRole("region", { name: "Recent moves" });
     expect(await within(again).findByRole("button", { name: /3 photos to Sam Example/ })).toBeInTheDocument();
     expect(within(again).queryByRole("alert")).toBeNull();
+  });
+
+  it("still lists recent moves, and opens one, when the cameras cannot load", async () => {
+    show({ "GET /api/transfer/cameras": reply(503, { error: "Immich could not be reached" }), "GET /api/transfer/transfers": recent,
+      "GET /api/transfer/transfers/7": detail("active", [item(1, "trashed")], { trashed: 2, refused: 1 }) });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Immich could not be reached");
+    const list = await screen.findByRole("region", { name: "Recent moves" });
+    await userEvent.click(within(list).getByRole("button", { name: /3 photos to Sam Example/ }));
+    expect(await screen.findByRole("region", { name: "Progress" })).toHaveTextContent("Moving to Sam Example");
+  });
+
+  it("still lists recent moves when the person has no Immich key any more", async () => {
+    show({ "GET /api/transfer/cameras": { ...ready, ready: false, code: "no_key", reason: "Add your Immich key on the People page, then come back here.", cameras: [], recipients: [] },
+      "GET /api/transfer/transfers": recent });
+    expect(await screen.findByText("Add your Immich key on the People page, then come back here.")).toBeInTheDocument();
+    expect(within(await screen.findByRole("region", { name: "Recent moves" })).getAllByRole("button")).toHaveLength(2);
+  });
+
+  it("shows a refused recent-moves request on its own while the cameras still show", async () => {
+    show({ "GET /api/transfer/cameras": ready, "GET /api/transfer/transfers": reply(409, { error: "Darkroom does not know which person you are" }) });
+    await screen.findByRole("button", { name: /Example DemoPhone 1/ });
+    expect(await within(await screen.findByRole("region", { name: "Recent moves" })).findByRole("alert")).toHaveTextContent("does not know which person");
+  });
+
+  it("refreshes the cameras when it returns from a move, so moved photos and emptied cameras go", async () => {
+    let moved = false;
+    const afterMove: TransferCameras = { ...ready, cameras: [ready.cameras[1]] };
+    const server = show({
+      "GET /api/transfer/cameras": () => (moved ? afterMove : ready),
+      "GET /api/transfer/transfers": recent,
+      "POST /api/transfer/transfers": () => { moved = true; return { transfer: summary(), planned: 3, reopened: 0, refused: 0, skipped: 0 }; },
+      "GET /api/transfer/transfers/7": detail("active", [item(1, "planned")], { planned: 3 }),
+    });
+    await userEvent.click(await screen.findByRole("button", { name: /Example DemoPhone 1/ }));
+    await screen.findByRole("list", { name: "Photos" });
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Receiving person" }), "Sam Example");
+    await userEvent.click(screen.getByRole("button", { name: "Move 3 photos" }));
+    await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Move 3 photos" }));
+    await screen.findByRole("region", { name: "Progress" });
+    await userEvent.click(screen.getByRole("button", { name: "All cameras" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Example DemoPhone 1/ })).toBeNull());
+    expect(screen.getByRole("button", { name: /Unknown camera/ })).toBeInTheDocument();
+    expect(server.sent("GET /api/transfer/cameras").length).toBeGreaterThan(1);
   });
 
   it("shows no recent moves section when there are none", async () => {
