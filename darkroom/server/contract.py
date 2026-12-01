@@ -997,3 +997,19 @@ class ParityReport(TypedDict):
     exception_total: int
     sections: list[ParitySection]
     checked_at: float | None
+
+
+class RetentionReason(TypedDict):
+    reason: Literal["import_not_finished", "receipt_not_committed", "keeper_not_managed", "held_for_review", "metadata_not_in_immich", "release_pending", "held_copy_needed"]
+    count: int
+
+
+class RetentionExport(TypedDict):
+    id: int
+    created_at: float | None
+    reasons: list[RetentionReason]
+
+
+class Retention(TypedDict):
+    totals: list[RetentionReason]
+    exports: list[RetentionExport]

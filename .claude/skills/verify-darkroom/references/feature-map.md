@@ -41,6 +41,13 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **What usually breaks:**
   - Starts on Status and follows the navigation to People: the tab bar at phone width, the sidebar at desktop.
 
+#### `status-retention`
+
+- **Starts at:** `status`.
+- **Widths:** phone, desktop.
+- **Expects to see:** `waiting in 1 export.`, `Export of 9 Jun 2026`, `Waiting for Immich`.
+- **Drive it:** `tools/control flow status-retention`; or `poetry run python tools/verify.py run --flow status-retention`.
+
 #### `status-syncthing`
 
 - **Starts at:** `status`.

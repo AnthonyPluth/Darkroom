@@ -705,6 +705,22 @@ export interface ResolveBody {
   action: "keep_both";
 }
 
+export interface Retention {
+  totals: RetentionReason[];
+  exports: RetentionExport[];
+}
+
+export interface RetentionExport {
+  id: number;
+  created_at: number | null;
+  reasons: RetentionReason[];
+}
+
+export interface RetentionReason {
+  reason: "import_not_finished" | "receipt_not_committed" | "keeper_not_managed" | "held_for_review" | "metadata_not_in_immich" | "release_pending" | "held_copy_needed";
+  count: number;
+}
+
 export interface RetryDownloadReply {
   export: ExportView;
   retried: boolean;
@@ -1001,6 +1017,7 @@ export interface Endpoints {
   "GET /api/me": { body: never; reply: Me };
   "GET /api/status": { body: never; reply: Status };
   "GET /api/version": { body: never; reply: Version };
+  "GET /api/retention": { body: never; reply: Retention };
   "GET /api/events": { body: never; reply: Events };
   "POST /api/demo/syncthing": { body: DemoSyncthingBody; reply: Ok };
   "POST /api/demo/immich": { body: DemoImmichBody; reply: Ok };

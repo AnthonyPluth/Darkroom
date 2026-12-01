@@ -10,6 +10,7 @@
   import Chip from "../components/Chip.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
   import ProgressBar from "../components/ProgressBar.svelte";
+  import RetentionWaiting from "../components/RetentionWaiting.svelte";
 
   const loader = new Loader(async () => {
     const [status, events] = await Promise.all([
@@ -141,6 +142,8 @@
       <p>See how the photos in your Immich library compare with Darkroom's records.</p>
       <a class="self-start font-semibold underline" href="/immich-check" onclick={(e) => followLink(e, "/immich-check")}>Open Immich check</a>
     </section>
+
+    <RetentionWaiting />
 
     <section class="card" aria-label="Syncthing">
       <div class="flex flex-wrap items-center justify-between gap-2">
