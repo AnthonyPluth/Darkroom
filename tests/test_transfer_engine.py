@@ -164,7 +164,7 @@ class MoveTests(TransferWorld):
         again = transfer_engine.plan(self.opened, self.person("jo"), self.person("sam"), [source.id], self.readers(), NOW + 10)
         self.assertEqual(self.items(("planned",)), [])
         self.assertEqual(len(self.owned(RECEIVER)), 1)
-        self.assertIsNotNone(again.id)
+        self.assertEqual(again, transfer_engine.Plan(None, 0, 0, 0, 1))
 
     def test_a_photo_the_target_already_has_counts_as_the_copy(self):
         source = self.photo()
@@ -573,6 +573,92 @@ class Reaching(TransferWorld):
 
     def edit(self, asset, **fields):
         asset.exif = dict(asset.exif) | fields
+
+
+class ReplanTests(Reaching):
+    def no_offset(self):
+        source = self.photo(data=self.jpeg(offset=None, gps=None))
+        source.exif = dict(source.exif) | {"timeZone": None}
+        return source
+
+    def replan(self, *assets, target="sam", at=NOW + 50):
+        return transfer_engine.plan(self.opened, self.person("jo"), self.person(target), [asset.id for asset in assets], self.readers(target), at)
+
+    def readers(self, target="sam"):
+        return transfer_engine.readers_of(self.settings, self.person("jo"), self.person(target), self.client)
+
+    def test_a_refused_photo_is_planned_again_and_then_moves(self):
+        source = self.no_offset()
+        first = self.plan(source)
+        self.assertEqual((first.planned, first.reopened, first.refused, first.skipped), (1, 0, 0, 0))
+        self.tick()
+        self.assertEqual(self.states(), ["refused"])
+        source.exif = dict(source.exif) | {"timeZone": "UTC+01:00"}
+        again = self.replan(source)
+        self.assertEqual((again.planned, again.reopened, again.refused, again.skipped), (0, 1, 0, 0))
+        self.assertNotEqual(again.transfer.id, first.transfer.id)
+        (item,) = self.items()
+        self.assertEqual((item.state, item.attempts, item.reason, item.transfer_id), ("planned", 0, None, again.transfer.id))
+        self.finish(at=NOW + 100)
+        self.assertEqual(self.states(), ["trashed"])
+        self.assertTrue(source.trashed)
+        self.assertEqual(len(self.owned(RECEIVER)), 1)
+
+    def test_a_photo_that_gave_up_or_drifted_can_be_planned_again_with_a_clean_backoff(self):
+        source = self.photo()
+        self.plan(source)
+        self.fake.state.intercept = lambda method, path, slug: 500 if (method, path, slug) == ("POST", "/api/assets", "sam") else None
+        at = NOW
+        for _ in range(transfer_engine.MAX_ATTEMPTS * 2):
+            at += 4000
+            self.tick(at=at)
+        self.assertEqual(self.states(), ["refused"])
+        self.fake.state.intercept = None
+        again = self.replan(source, at=at + 10)
+        self.assertEqual(again.reopened, 1)
+        self.finish(at=at + 100)
+        self.assertEqual(self.states(), ["trashed"])
+
+    def test_photos_in_progress_or_moved_or_in_the_ledger_are_not_planned_again(self):
+        done, running, held = self.photo(), self.photo(), self.photo()
+        self.plan(done)
+        self.finish()
+        self.plan(running)
+        self.tick()
+        before = [(item.id, item.state, item.transfer_id) for item in self.items()]
+        again = self.replan(done, running)
+        self.assertEqual((again.transfer, again.planned, again.reopened, again.refused, again.skipped), (None, 0, 0, 0, 2))
+        self.assertEqual([(item.id, item.state, item.transfer_id) for item in self.items()], before)
+        self.opened.expire_all()
+        self.assertEqual(len(self.opened.execute(select(Transfer.id)).all()), 2)
+        self.assertIsNotNone(held)
+
+    def test_a_refused_row_is_planned_again_for_another_person(self):
+        with self.engine.begin() as connection:
+            connection.execute(insert(Person).values(id=3, name="Kim", slug="kim", originals_path="kim/originals", google_only_path="kim/google-only", created=1.0,
+                                                      immich_user_id="33333333-3333-4333-8333-333333333333", immich_api_key_sealed=secretbox.seal("kim-key-canary", SECRET)))
+        self.fake.state.people.append(FakePerson("kim", "33333333-3333-4333-8333-333333333333", "lib-kim", "kim-key-canary"))
+        source = self.no_offset()
+        self.plan(source)
+        self.tick()
+        self.assertEqual(self.states(), ["refused"])
+        source.exif = dict(source.exif) | {"timeZone": "UTC+01:00"}
+        again = self.replan(source, target="kim")
+        self.assertEqual((again.reopened, again.transfer.target_person_id), (1, 3))
+        self.finish(at=NOW + 100)
+        self.assertEqual(self.states(), ["trashed"])
+        self.assertEqual(len([asset for asset in self.fake.state.assets if asset.owner_id == "33333333-3333-4333-8333-333333333333"]), 1)
+        self.assertEqual(self.owned(RECEIVER), [])
+
+    def test_the_plan_reports_what_was_planned_refused_and_skipped(self):
+        fine = self.photo()
+        video = self.fake.add_asset(FakeAsset(str(uuid.uuid4()), OWNER, TINY_VIDEO.read_bytes(), name="MOV_2.MOV", kind="VIDEO"))
+        first = self.plan(fine, video)
+        self.assertEqual((first.planned, first.reopened, first.refused, first.skipped, first.moves), (1, 0, 1, 0, 1))
+        second = self.replan(fine, video)
+        self.assertEqual((second.transfer is not None, second.moves, second.refused, second.skipped), (True, 0, 1, 1))
+        third = self.replan(fine)
+        self.assertEqual((third.transfer, third.moves, third.refused, third.skipped), (None, 0, 0, 1))
 
 
 class DriftTests(Reaching):

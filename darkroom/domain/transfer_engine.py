@@ -100,7 +100,20 @@ def readers_of(settings: config.Settings, source: Person, target: Person, client
                    immich.ManagedReader(shared, immich_reconcile.person_key(settings, target), str(target.immich_user_id), access="import"))
 
 
-def plan(opened: Session, source: Person, target: Person, asset_ids: list[str], readers: Readers, now: float) -> Transfer:
+@dataclass(frozen=True)
+class Plan:
+    transfer: Transfer | None
+    planned: int
+    reopened: int
+    refused: int
+    skipped: int
+
+    @property
+    def moves(self) -> int:
+        return self.planned + self.reopened
+
+
+def plan(opened: Session, source: Person, target: Person, asset_ids: list[str], readers: Readers, now: float) -> Plan:
     if source.id == target.id:
         raise Refused("a transfer needs two different people")
     for person in (source, target):
@@ -127,18 +140,34 @@ def plan(opened: Session, source: Person, target: Person, asset_ids: list[str], 
             refusal = str(error) if isinstance(error, Refused) else "not an available photo of this person"
         chosen.append((asset_id, sha1, video_id, video_sha1, refusal))
     db.write_lock(opened)
+    existing = {row.source_asset_id: row for row in opened.execute(select(TransferItem).where(
+        TransferItem.source_person_id == source.id, TransferItem.source_asset_id.in_([entry[0] for entry in chosen])).execution_options(populate_existing=True)).scalars()}
+    wanted = [entry for entry in chosen if entry[0] not in existing or existing[entry[0]].state == "refused"]
+    skipped = len(chosen) - len(wanted)
+    if not wanted:
+        opened.commit()
+        return Plan(None, 0, 0, 0, skipped)
     moved = Transfer(source_person_id=source.id, target_person_id=target.id, created_at=now, updated_at=now)
     opened.add(moved)
     opened.flush()
-    for asset_id, sha1, video_id, video_sha1, refusal in chosen:
-        if opened.execute(select(TransferItem.id).where(TransferItem.source_person_id == source.id, TransferItem.source_asset_id == asset_id)).first() is not None:
-            continue
-        opened.add(TransferItem(transfer_id=moved.id, source_person_id=source.id, source_asset_id=asset_id, source_sha1=sha1, video_asset_id=video_id, video_sha1=video_sha1,
-                                state="refused" if refusal else "planned", reason=refusal, created_at=now, updated_at=now))
+    planned = reopened = refused = 0
+    for asset_id, sha1, video_id, video_sha1, refusal in wanted:
+        state, reason = ("refused", refusal) if refusal else ("planned", None)
+        row = existing.get(asset_id)
+        if row is None:
+            opened.add(TransferItem(transfer_id=moved.id, source_person_id=source.id, source_asset_id=asset_id, source_sha1=sha1, video_asset_id=video_id, video_sha1=video_sha1,
+                                    state=state, reason=reason, created_at=now, updated_at=now))
+            planned += state == "planned"
+        else:
+            row.transfer_id, row.source_sha1, row.video_asset_id, row.video_sha1 = moved.id, sha1, video_id, video_sha1
+            row.state, row.reason, row.attempts, row.updated_at = state, reason, 0, now
+            row.still_receipt_id = row.video_receipt_id = None
+            reopened += state == "planned"
+        refused += state == "refused"
     opened.flush()
-    events.record(opened, now, "transfer_planned", source.slug, f"{len(asset_ids)} photos to {target.slug}")
+    events.record(opened, now, "transfer_planned", source.slug, f"{planned + reopened} photos to {target.slug}, {refused} refused, {skipped} left as they were")
     opened.commit()
-    return moved
+    return Plan(moved, planned, reopened, refused, skipped)
 
 
 def spool_directory(settings: config.Settings) -> Path:
@@ -372,13 +401,13 @@ class Engine:
             _, seen = self.readers.source.extracted(half.id)
             kind: managed_metadata.Kind = "VIDEO" if half.kind == "VIDEO" else "IMAGE"
             intended = carried(managed_metadata.intend(tags, google_like(seen), kind, role, corrects=False, owner=owner_values(seen)), seen)
-            planned.append(Half(half, role, f"{KEY}{item.id}:{role}" if video is not None else f"{KEY}{item.id}", size, intended))
+            planned.append(Half(half, role, f"{KEY}{item.id}.{item.transfer_id}:{role}" if video is not None else f"{KEY}{item.id}.{item.transfer_id}", size, intended))
         held = next((entry.intended.hold for entry in planned if entry.intended.hold in managed_metadata.HELD_BEFORE_UPLOAD), None)
         if held is not None:
             self.refuse(item.id, self.held_reason(held))
             return None
         intent = intent_for(self.opened, self.target, self.now)
-        key = f"{LIVE_KEY}{item.id}" if video is not None else f"{KEY}{item.id}"
+        key = f"{LIVE_KEY}{item.id}.{item.transfer_id}" if video is not None else f"{KEY}{item.id}.{item.transfer_id}"
         db.write_lock(self.opened)
         known = {row.resource_key: row for row in self.opened.execute(select(ManagedImportReceipt).where(ManagedImportReceipt.intent_id == intent.id,
                                                                                                          ManagedImportReceipt.compound_key == key)).scalars()}

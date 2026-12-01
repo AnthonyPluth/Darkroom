@@ -4,7 +4,8 @@ import unittest
 from sqlalchemy import insert, select
 
 from darkroom.domain import immich_reconcile as reconcile
-from darkroom.storage.models import ImmichAsset, MediaItem, Transfer, TransferItem
+from darkroom.domain import pixel_folder
+from darkroom.storage.models import ImmichAsset, MediaItem, Pixel, PixelCopy, Transfer, TransferItem
 from tests.test_immich_reconcile import ReconcileCase
 from tests.test_managed_ingest import ManagedWorld
 
@@ -46,6 +47,58 @@ class ReconcileSkipTests(ReconcileCase):
         self.run_it()
         self.assertEqual(self.rows()[moved.id].status, "ignored")
         self.assertEqual(reconcile.transfer_ledger.transferred(self.world.opened, self.world.ids["jo"], sha1(moved.data)), True)
+
+
+class PixelPathTests(ReconcileCase):
+    def stored_and_pruned(self):
+        asset = self.photo()
+        self.run_it(queue=reconcile.PixelFolderQueue())
+        item = self.world.opened.execute(select(MediaItem).where(MediaItem.sha1 == sha1(asset.data))).scalar_one()
+        (copy,) = [row for row in self.copies() if row.item_id == item.id]
+        copy.state, copy.pruned_at, copy.placed_at = "pruned", NOW, NOW - 10
+        self.world.opened.commit()
+        return asset, item, copy
+
+    def moved(self, asset):
+        record(self.world.opened, self.world.ids["jo"], self.world.ids["sam"], asset.data)
+
+    def revived(self, copy):
+        self.world.opened.expire_all()
+        return self.world.opened.get(PixelCopy, copy.id).state
+
+    def pixel(self):
+        return self.world.opened.execute(select(Pixel)).scalars().first()
+
+    def test_the_account_change_requeue_revives_a_pruned_copy_only_when_the_photo_was_not_moved(self):
+        asset, _, copy = self.stored_and_pruned()
+        self.assertEqual(pixel_folder.requeue_unconfirmed(self.world.opened, self.pixel(), None, NOW + 5), 1)
+        self.assertEqual(self.revived(copy), "queued")
+        copy.state = "pruned"
+        self.world.opened.commit()
+        self.moved(asset)
+        self.assertEqual(pixel_folder.requeue_unconfirmed(self.world.opened, self.pixel(), None, NOW + 6), 0)
+        self.assertEqual(self.revived(copy), "pruned")
+
+    def test_requeue_and_new_contents_leave_a_moved_photos_copy_pruned(self):
+        asset, item, copy = self.stored_and_pruned()
+        self.moved(asset)
+        self.assertEqual((pixel_folder.requeue(self.world.opened, item.id, NOW + 5), pixel_folder.requeue_new_contents(self.world.opened, item, NOW + 6)), (0, 0))
+        self.assertEqual(self.revived(copy), "pruned")
+
+    def test_requeue_revives_a_copy_that_was_not_moved(self):
+        _, item, copy = self.stored_and_pruned()
+        self.assertEqual(pixel_folder.requeue(self.world.opened, item.id, NOW + 5), 1)
+        self.assertEqual(self.revived(copy), "queued")
+
+    def test_queue_and_queue_managed_queue_nothing_for_a_moved_photo(self):
+        asset, item, copy = self.stored_and_pruned()
+        self.assertEqual(pixel_folder.queue(self.world.opened, item, NOW + 9000, always_send=True), 1)
+        copy.state = "pruned"
+        self.world.opened.commit()
+        self.moved(asset)
+        self.assertEqual(pixel_folder.queue(self.world.opened, item, NOW + 9000, always_send=True), 0)
+        self.assertEqual(pixel_folder.queue_managed(self.world.opened, item, 999, NOW + 9000), 0)
+        self.assertEqual(self.revived(copy), "pruned")
 
 
 class IngestSkipTests(unittest.TestCase):
