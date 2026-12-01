@@ -377,6 +377,30 @@ class PlanAndMainTests(unittest.TestCase):
         self.assertNotIn("stray-canary-0123456789", env.values())
         self.assertEqual(env["DARKROOM_SECRET_KEY"], "key-canary")
 
+    def test_main_logs_one_fixed_warning_when_the_removed_release_switch_is_set_and_starts_anyway(self):
+        canary = "a-release-value-canary-0123456789abcdef0123"
+        held, err = self.run_main(GIVEN | {"DARKROOM_MANAGED_RELEASE_VERIFIED": canary})
+        warnings = [json.loads(line) for line in err.splitlines() if "DARKROOM_MANAGED_RELEASE_VERIFIED" in line]
+        self.assertEqual(warnings, [{"event": plan.MANAGED_RELEASE_IGNORED, "level": "warning"}])
+        self.assertNotIn(canary, err)
+        self.assertIn("syncthing", held)
+        self.assertIn('"event": "init started"', err)
+        for given in (GIVEN, GIVEN | {"DARKROOM_MANAGED_RELEASE_VERIFIED": ""}, GIVEN | {"DARKROOM_MANAGED_RELEASE_VERIFIED": "  "}):
+            with self.subTest(switch=given.get("DARKROOM_MANAGED_RELEASE_VERIFIED")):
+                _, err = self.run_main(given)
+                self.assertNotIn("DARKROOM_MANAGED_RELEASE_VERIFIED", err)
+
+    def test_the_app_is_not_given_the_removed_release_switch_and_the_init_and_the_app_warn_in_the_same_words(self):
+        env = plan.app_env(GIVEN | {"DARKROOM_MANAGED_RELEASE_VERIFIED": "1"})
+        self.assertNotIn("DARKROOM_MANAGED_RELEASE_VERIFIED", plan.APP_SETTINGS)
+        self.assertNotIn("DARKROOM_MANAGED_RELEASE_VERIFIED", env)
+        self.assertEqual(plan.MANAGED_RELEASE_IGNORED, app_config.MANAGED_RELEASE_IGNORED)
+        self.assertEqual(plan.MANAGED_RELEASE_SWITCH, app_config.MANAGED_RELEASE_SWITCH)
+        for value in ("0", "1", " 1 ", "", "  ", "x"):
+            given = {"DARKROOM_MANAGED_RELEASE_VERIFIED": value}
+            with self.subTest(value=value), mock.patch.dict(os.environ, given, clear=True):
+                self.assertEqual(plan.managed_release_switch_set(given), app_config.managed_release_switch_set())
+
     def test_the_init_and_the_app_agree_on_the_socket_and_the_home_is_under_appdata(self):
         self.assertEqual(syncthing.SOCKET, app_config.SYNCTHING_SOCKET)
         self.assertEqual(plan.syncthing_home({}), "/data/syncthing")

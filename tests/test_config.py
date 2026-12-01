@@ -41,12 +41,15 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(settings.port, 8000)
         self.assertEqual(settings.oidc_allowed_groups, ("parents",))
         self.assertFalse(settings.allow_no_auth)
-        self.assertFalse(settings.managed_release)
+        self.assertFalse(hasattr(settings, "managed_release"))
 
-    def test_managed_release_needs_an_explicit_opt_in(self):
+    def test_managed_release_has_no_switch_and_the_old_variable_changes_no_setting(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            unset = config.load()
         for value in ("", "0", "unexpected", "1"):
             with self.subTest(value=value), mock.patch.dict(os.environ, {"DARKROOM_MANAGED_RELEASE_VERIFIED": value}, clear=True):
-                self.assertEqual(config.load().managed_release, value == "1")
+                self.assertEqual(config.load(), unset)
+        self.assertNotIn("DARKROOM_MANAGED_RELEASE_VERIFIED", (ROOT / ".env.example").read_text())
 
     def test_the_browser_root_is_unset_unless_given_and_must_be_absolute(self):
         with mock.patch.dict(os.environ, {}, clear=True):
@@ -313,6 +316,55 @@ class RemovedSyncthingSwitchTests(unittest.TestCase):
         self.assertEqual(len(lines), 1, err.getvalue())
         self.assertEqual(json.loads(lines[0]), {"event": config.SYNCTHING_SWITCH_IGNORED, "level": "warning"})
         self.assertNotIn(SWITCH_CANARY, err.getvalue())
+
+
+MANAGED_CANARY = "a-release-value-canary-0123456789abcdef0123"
+
+
+class RemovedManagedReleaseSwitchTests(unittest.TestCase):
+    def test_any_value_that_is_not_blank_counts_as_set(self):
+        for value in ("0", "1", "true", "false", " 1 ", MANAGED_CANARY):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {"DARKROOM_MANAGED_RELEASE_VERIFIED": value}, clear=True):
+                self.assertTrue(config.managed_release_switch_set())
+        for given in ({}, {"DARKROOM_MANAGED_RELEASE_VERIFIED": ""}, {"DARKROOM_MANAGED_RELEASE_VERIFIED": "   "}):
+            with self.subTest(given=given), mock.patch.dict(os.environ, given, clear=True):
+                self.assertFalse(config.managed_release_switch_set())
+
+    def test_the_warning_is_one_fixed_line_that_says_release_is_always_on(self):
+        self.assertEqual(config.MANAGED_RELEASE_IGNORED,
+                         "DARKROOM_MANAGED_RELEASE_VERIFIED is no longer supported and is ignored: a managed export's Takeout ZIP is always released once its "
+                         "photos are extracted and each is either confirmed in Immich or copied to the held store, so remove it (docs/deploy/one-container.md)")
+        self.assertNotIn("\n", config.MANAGED_RELEASE_IGNORED)
+
+    def test_check_config_warns_once_without_the_value_and_still_passes(self):
+        code, out, err = check_config(self, {"DARKROOM_MANAGED_RELEASE_VERIFIED": MANAGED_CANARY}, MANAGED_CANARY)
+        self.assertEqual(code, 0, err)
+        self.assertEqual([line for line in err.splitlines() if "DARKROOM_MANAGED_RELEASE_VERIFIED" in line], [f"config: warning: {config.MANAGED_RELEASE_IGNORED}"])
+        self.assertNotIn(MANAGED_CANARY, err + out)
+        for given in ({}, {"DARKROOM_MANAGED_RELEASE_VERIFIED": ""}):
+            with self.subTest(given=given):
+                code, out, err = check_config(self, given)
+                self.assertEqual(code, 0, err)
+                self.assertNotIn("DARKROOM_MANAGED_RELEASE_VERIFIED", err + out)
+
+    def test_serve_logs_the_warning_once_at_start_up_without_the_value_and_carries_on(self):
+        import contextlib
+        import io
+
+        import run
+        from tests.privacy import no_leaks
+
+        with tempfile.TemporaryDirectory() as folder:
+            values = {"DARKROOM_PHOTOS_ROOT": folder, "DARKROOM_DATA_DIR": folder, "DARKROOM_MANAGED_RELEASE_VERIFIED": MANAGED_CANARY}
+            with no_leaks(self, MANAGED_CANARY), contextlib.redirect_stderr(io.StringIO()) as err, mock.patch.dict(os.environ, values, clear=True), \
+                    mock.patch.object(run, "migrate", side_effect=SystemExit(7)) as migrate:
+                with self.assertRaises(SystemExit):
+                    run.main(["serve"])
+        migrate.assert_called_once()
+        lines = [line for line in err.getvalue().splitlines() if "DARKROOM_MANAGED_RELEASE_VERIFIED" in line]
+        self.assertEqual(len(lines), 1, err.getvalue())
+        self.assertEqual(json.loads(lines[0]), {"event": config.MANAGED_RELEASE_IGNORED, "level": "warning"})
+        self.assertNotIn(MANAGED_CANARY, err.getvalue())
 
 
 if __name__ == "__main__":

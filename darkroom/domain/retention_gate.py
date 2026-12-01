@@ -35,15 +35,16 @@ from darkroom.storage.models import (
 
 ReleaseUnit = ExportPart | TakeoutEntry | ReviewItem
 IMPORT_NOT_FINISHED: Final = "import_not_finished"
-RELEASE_OFF: Final = "release_off"
 RECEIPT_NOT_COMMITTED: Final = "receipt_not_committed"
 KEEPER_NOT_MANAGED: Final = "keeper_not_managed"
 HELD_FOR_REVIEW: Final = "held_for_review"
 METADATA_NOT_IN_IMMICH: Final = "metadata_not_in_immich"
 IMMICH_UNCONFIRMED: Final = "immich_unconfirmed"
 RELEASE_PENDING: Final = "release_pending"
+HOLD_COPY: Final = "held_copy_needed"
+HOLD_REVIEW: Final = "review_hold"
 READ_DEADLINE: Final = 30.0
-REFUSAL_ORDER: Final = (IMPORT_NOT_FINISHED, RECEIPT_NOT_COMMITTED, KEEPER_NOT_MANAGED, HELD_FOR_REVIEW, METADATA_NOT_IN_IMMICH, RELEASE_OFF)
+REFUSAL_ORDER: Final = (IMPORT_NOT_FINISHED, RECEIPT_NOT_COMMITTED, KEEPER_NOT_MANAGED, HELD_FOR_REVIEW, METADATA_NOT_IN_IMMICH)
 LEGACY_ALERT_KEYS: Final = ("retention:backup_failed", "retention:backup_stale")
 
 
@@ -63,6 +64,7 @@ class Release:
     person_id: int
     owner_id: str = field(repr=False)
     needs: frozenset[Need]
+    unfinished: frozenset[int] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -207,48 +209,84 @@ def entry_dependency(opened: Session, intent: ManagedImportIntent, export: Expor
     return Dependency(reason=KEEPER_NOT_MANAGED)
 
 
-def dependencies(opened: Session, export: Export, intent: ManagedImportIntent, unit: ReleaseUnit) -> list[Dependency]:
+def root_of(opened: Session, export: Export, entry: TakeoutEntry) -> TakeoutEntry | None:
+    if entry.outcome != "copy":
+        return entry
+    copied = None if entry.copy_of_id is None else opened.get(TakeoutEntry, entry.copy_of_id)
+    if copied is None or copied.export_id != export.id or copied.sha1 != entry.sha1:
+        return None
+    return copied
+
+
+def kept_elsewhere(opened: Session, export: Export, root: TakeoutEntry) -> str | None:
+    if root.kind != "media" or root.copy_of_id is not None or root.sha1 is None or root.export_id != export.id:
+        return None
+    if root.outcome in ("placed", "skipped"):
+        return HOLD_COPY
+    if root.outcome == "review" and root.decision_id is not None:
+        review = opened.execute(select(ReviewItem).where(ReviewItem.decision_id == root.decision_id)).scalar_one_or_none()
+        if review is not None and review.status in ("pending", "kept_both", "skipped") and review.hold_path is not None and review.hold_sha1 == root.sha1:
+            return HOLD_REVIEW
+    return None
+
+
+def part_dependencies(opened: Session, export: Export, intent: ManagedImportIntent, unit: ExportPart) -> tuple[list[Dependency], frozenset[int]]:
+    rows = opened.execute(select(TakeoutEntry).where(TakeoutEntry.export_id == export.id, TakeoutEntry.part_number == unit.number)).scalars().all()
+    if unit.ingest_state != "ingested" or unit.entries is None or len(rows) != unit.entries:
+        return [Dependency(reason=KEEPER_NOT_MANAGED)], frozenset()
+    found: list[Dependency] = []
+    unfinished: set[int] = set()
+    for row in rows:
+        if row.kind != "media":
+            continue
+        needed = entry_dependency(opened, intent, export, row)
+        root = None if needed.reason is None else root_of(opened, export, row)
+        how = None if root is None else kept_elsewhere(opened, export, root)
+        if how is None:
+            found.append(needed)
+        elif how == HOLD_COPY and root is not None:
+            unfinished.add(root.id)
+    return found, frozenset(unfinished)
+
+
+def dependencies(opened: Session, export: Export, intent: ManagedImportIntent, unit: TakeoutEntry | ReviewItem) -> list[Dependency]:
     if isinstance(unit, ReviewItem):
         decision = opened.get(DedupeDecision, unit.decision_id)
         if (decision is None or decision.account_id != export.account_id or decision.person_id != intent.person_id or decision.reversed_at is not None):
             return [Dependency(reason=KEEPER_NOT_MANAGED)]
         return [review_dependency(opened, intent, decision, unit, unit.hold_sha1)]
-    if isinstance(unit, TakeoutEntry):
-        return [entry_dependency(opened, intent, export, unit)]
-    rows = opened.execute(select(TakeoutEntry).where(TakeoutEntry.export_id == export.id, TakeoutEntry.part_number == unit.number)).scalars().all()
-    if unit.ingest_state != "ingested" or unit.entries is None or len(rows) != unit.entries:
-        return [Dependency(reason=KEEPER_NOT_MANAGED)]
-    return [entry_dependency(opened, intent, export, row) for row in rows if row.kind == "media"]
+    return [entry_dependency(opened, intent, export, unit)]
 
 
-
-def release_check(opened: Session, unit: ReleaseUnit, release_enabled: bool, *, confirm_metadata_live: bool = False) -> Release | str:
+def release_check(opened: Session, unit: ReleaseUnit, *, confirm_metadata_live: bool = False) -> Release | str:
     export = enclosing_export(opened, unit)
     if export is None or not import_finished(opened, export, unit):
         return IMPORT_NOT_FINISHED
-    if not release_enabled:
-        return RELEASE_OFF
     uncommitted = select(ManagedImportReceipt.id).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id).where(
         ManagedImportIntent.export_id == export.id, ManagedImportIntent.kind == "import",
         (ManagedImportReceipt.state != "committed") | ManagedImportReceipt.metadata_hold.is_not(None)).limit(1)
-    if opened.execute(uncommitted).first() is not None:
+    if not isinstance(unit, ExportPart) and opened.execute(uncommitted).first() is not None:
         return RECEIPT_NOT_COMMITTED
     intent = managed_ingest.intent_of(opened, export)
     person = exports.owner_of(opened, export)
     if person is None or intent is None or person.id != intent.person_id or person.immich_user_id != intent.owner_id:
         return KEEPER_NOT_MANAGED
-    required = dependencies(opened, export, intent, unit)
+    unfinished: frozenset[int] = frozenset()
+    if isinstance(unit, ExportPart):
+        required, unfinished = part_dependencies(opened, export, intent, unit)
+    else:
+        required = dependencies(opened, export, intent, unit)
     reasons = {found.reason for found in required}
     if not confirm_metadata_live and any(not found.metadata_recorded for found in required):
         reasons.add(METADATA_NOT_IN_IMMICH)
     for reason in (RECEIPT_NOT_COMMITTED, KEEPER_NOT_MANAGED, HELD_FOR_REVIEW, METADATA_NOT_IN_IMMICH):
         if reason in reasons:
             return reason
-    return Release(person.id, intent.owner_id, frozenset(need for found in required for need in found.needs))
+    return Release(person.id, intent.owner_id, frozenset(need for found in required for need in found.needs), unfinished)
 
 
-def unit_refusal(opened: Session, unit: ReleaseUnit, release_enabled: bool, *, confirm_metadata_live: bool = False) -> str | None:
-    checked = release_check(opened, unit, release_enabled, confirm_metadata_live=confirm_metadata_live)
+def unit_refusal(opened: Session, unit: ReleaseUnit, *, confirm_metadata_live: bool = False) -> str | None:
+    checked = release_check(opened, unit, confirm_metadata_live=confirm_metadata_live)
     return checked if isinstance(checked, str) else None
 
 
@@ -294,8 +332,8 @@ def confirm_release(settings: config.Settings, person: Person, release: Release)
     return Confirmation()
 
 
-def refusal(opened: Session, unit: ReleaseUnit, *, release_enabled: bool = False) -> str | None:
-    return unit_refusal(opened, unit, release_enabled)
+def refusal(opened: Session, unit: ReleaseUnit) -> str | None:
+    return unit_refusal(opened, unit)
 
 
 def remaining_parts() -> Select[ExportPart]:
@@ -319,24 +357,28 @@ def units(opened: Session, export_id: int) -> Iterable[ReleaseUnit]:
     yield from opened.scalars(review_holds().where(DedupeDecision.export_id == export_id, ReviewItem.status != "pending"))
 
 
-def export_refusals(opened: Session, export_id: int, *, release_enabled: bool = False) -> Counter[str]:
+def export_refusals(opened: Session, export_id: int) -> Counter[str]:
     reasons: Counter[str] = Counter()
     for unit in units(opened, export_id):
-        reason = unit_refusal(opened, unit, True, confirm_metadata_live=release_enabled)
-        reasons[reason or (RELEASE_PENDING if release_enabled else RELEASE_OFF)] += 1
+        checked = release_check(opened, unit, confirm_metadata_live=True)
+        if isinstance(checked, str):
+            reasons[checked] += 1
+            continue
+        reasons[RELEASE_PENDING] += 1
+        reasons[HOLD_COPY] += len(checked.unfinished)
     return reasons
 
 
-def cleanup_detail(opened: Session, export_id: int, *, release_enabled: bool = False) -> str | None:
-    reasons = export_refusals(opened, export_id, release_enabled=release_enabled)
+def cleanup_detail(opened: Session, export_id: int) -> str | None:
+    reasons = export_refusals(opened, export_id)
     return next((reason for reason in REFUSAL_ORDER[1:] if reasons[reason]), None)
 
 
-def release_status(opened: Session, *, release_enabled: bool = False) -> list[str]:
+def release_status(opened: Session) -> list[str]:
     counts: Counter[str] = Counter()
     for export_id in waiting_exports(opened):
-        counts.update(export_refusals(opened, export_id, release_enabled=release_enabled))
-    waiting = [f"  {reason}: {counts[reason]}" for reason in (*REFUSAL_ORDER, RELEASE_PENDING) if counts[reason]]
+        counts.update(export_refusals(opened, export_id))
+    waiting = [f"  {reason}: {counts[reason]}" for reason in (*REFUSAL_ORDER, RELEASE_PENDING, HOLD_COPY) if counts[reason]]
     return ["Managed files waiting:", *(waiting or ["  none"])]
 
 

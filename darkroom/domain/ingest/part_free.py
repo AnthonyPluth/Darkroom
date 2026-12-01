@@ -6,7 +6,7 @@ import os
 import time
 import zlib
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Final
@@ -33,7 +33,9 @@ KEPT: Final = "export_part_kept"
 HELD_KEPT: Final = "export_held_kept"
 HOLD_KEPT: Final = "export_hold_kept"
 WORTH_AN_EVENT: Final = frozenset({"unknown_entry", "listing_differs", "unreadable", "placed_differs", "review_differs", "held_differs",
-                                   "hash_differs", "changed", "zip_changed"})
+                                   "hash_differs", "changed", "zip_changed", "no_space", "held_failed"})
+HELD_COPIED: Final = "export_held_copied"
+HELD_MARGIN: Final = 1 << 30
 HASH_DIFFERS: Final = "hash_differs"
 KEY_VERSION: Final = 1
 REPROVE_AFTER: Final = 6 * 3600.0
@@ -174,12 +176,14 @@ def never_read(row: TakeoutEntry) -> bool:
 
 
 class Prover:
-    def __init__(self, opened: Session, photos: Photos, export: Export, on_disk: bool, require_held: bool = False, *, releasing_managed: bool = False) -> None:
+    def __init__(self, opened: Session, photos: Photos, export: Export, on_disk: bool, require_held: bool = False, *, releasing_managed: bool = False,
+                 held_ids: frozenset[int] = frozenset()) -> None:
         self.opened, self.photos, self.export, self.on_disk, self.require_held = opened, photos, export, on_disk, require_held
         self.proof = Proof()
         self.roots: dict[int, None] = {}
         self.waiting: list[TakeoutEntry] = []
         self.releasing_managed = releasing_managed
+        self.held_ids = held_ids
 
     def check(self, path: Path, sha1: str, in_the_inbox: bool) -> None:
         if not self.on_disk:
@@ -246,7 +250,9 @@ class Prover:
             return
         if root.copy_of_id is not None or root.kind != "media":
             raise Refused("undecided_entry")
-        if root.outcome == part_ingest.PLACED:
+        if self.releasing_managed and root.id in self.held_ids:
+            self.held(root)
+        elif root.outcome == part_ingest.PLACED:
             if not self.releasing_managed:
                 self.placed(root)
         elif root.outcome == part_ingest.REVIEW:
@@ -342,13 +348,13 @@ def hash_first(photos: Photos, part: ExportPart, proof: Proof) -> None:
 
 
 def prove_part(opened: Session, photos: Photos, person: Person, export: Export, part: ExportPart, now: float, hashing: bool,
-               require_held: bool, *, releasing_managed: bool = False) -> Proof:
+               require_held: bool, *, releasing_managed: bool = False, held_ids: frozenset[int] = frozenset()) -> Proof:
     part_checks(opened, photos, person, export, part, now, releasing_managed)
     rows = part_rows(opened, export, part)
-    Prover(opened, photos, export, on_disk=False, require_held=require_held, releasing_managed=releasing_managed).part(rows)
+    Prover(opened, photos, export, on_disk=False, require_held=require_held, releasing_managed=releasing_managed, held_ids=held_ids).part(rows)
     identity, listed = listing(photos, person, export, part)
     ledger_matches(rows, listed)
-    prover = Prover(opened, photos, export, on_disk=True, require_held=require_held, releasing_managed=releasing_managed)
+    prover = Prover(opened, photos, export, on_disk=True, require_held=require_held, releasing_managed=releasing_managed, held_ids=held_ids)
     prover.part(rows)
     if owner_action(photos) or (releasing_managed and not no_claims_left(photos, person, export, part)):
         raise Refused("owner_action")
@@ -374,32 +380,95 @@ def source_of(root: TakeoutEntry, rows: list[TakeoutEntry], number: int) -> Take
     return found
 
 
+def copy_roots(opened: Session, photos: Photos, person: Person, export: Export, part: ExportPart, rows: list[TakeoutEntry], roots: list[TakeoutEntry],
+               lock: Callable[[TakeoutEntry], None], expected: Identity | None = None) -> int:
+    path = zip_path(photos, person, export, part)
+    copied = 0
+    try:
+        with paths.open_inbox_file(photos, path) as handle, part_reader.zip_of(handle, path, part.number) as archive:
+            if expected is not None and paths.file_identity(os.fstat(handle.fileno())) != expected:
+                raise Refused("zip_changed")
+            infos = {listed.name: listed.info for listed in part_reader.entry_listing(archive.infolist())}
+            for root in roots:
+                if root.sha1 is None:
+                    raise Refused("held_missing")
+                written = paths.write_held(photos, person.slug, export_name(export), part_reader.scratch_name(root),
+                                           entry_chunks(archive, infos, source_of(root, rows, part.number), part.number), root.sha1)
+                lock(root)
+                if root.held_path is None:
+                    root.held_path = written.relative_to(photos.root).as_posix()
+                    copied += 1
+                opened.commit()
+            if expected is not None and paths.file_identity(os.fstat(handle.fileno())) != expected:
+                raise Refused("zip_changed")
+    except FileNotFoundError as error:
+        raise Refused("zip_missing") from error
+    except (paths.ChangedWhileCopied, paths.AlreadyExists, part_reader.PartRefused, unpack.UnpackFailed, paths.OutsideRoot) as error:
+        raise Refused("held_differs") from error
+    except OSError as error:
+        raise Refused("held_failed") from error
+    return copied
+
+
 def hold_waiting(opened: Session, photos: Photos, person: Person, export: Export, part: ExportPart) -> int:
     rows = part_rows(opened, export, part)
     prover = Prover(opened, photos, export, on_disk=False)
     prover.part(rows)
     if not prover.waiting:
         return 0
-    path = zip_path(photos, person, export, part)
-    copied = 0
+
+    def lock_ledger(root: TakeoutEntry) -> None:
+        db.write_lock(opened)
+        opened.refresh(root)
+
+    return copy_roots(opened, photos, person, export, part, rows, prover.waiting, lock_ledger)
+
+
+def space_for(photos: Photos, roots: list[TakeoutEntry]) -> None:
     try:
-        with paths.open_inbox_file(photos, path) as handle, part_reader.zip_of(handle, path, part.number) as archive:
-            infos = {listed.name: listed.info for listed in part_reader.entry_listing(archive.infolist())}
-            for root in prover.waiting:
-                if root.sha1 is None:
-                    raise Refused("held_missing")
-                written = paths.write_held(photos, person.slug, export_name(export), part_reader.scratch_name(root),
-                                           entry_chunks(archive, infos, source_of(root, rows, part.number), part.number), root.sha1)
-                db.write_lock(opened)
-                opened.refresh(root)
-                if root.held_path is None:
-                    root.held_path = written.relative_to(photos.root).as_posix()
-                    copied += 1
-                opened.commit()
-    except FileNotFoundError as error:
-        raise Refused("zip_missing") from error
-    except (paths.ChangedWhileCopied, paths.AlreadyExists, part_reader.PartRefused, unpack.UnpackFailed, paths.OutsideRoot) as error:
-        raise Refused("held_differs") from error
+        free = photos.free_bytes()
+    except OSError as error:
+        raise Refused("no_space") from error
+    if free < sum(root.bytes for root in roots) + HELD_MARGIN:
+        raise Refused("no_space")
+
+
+def unfinished_roots(opened: Session, photos: Photos, export: Export, ids: frozenset[int]) -> list[TakeoutEntry]:
+    found = []
+    for entry_id in sorted(ids):
+        root = opened.get(TakeoutEntry, entry_id)
+        if root is None or root.export_id != export.id or root.kind != "media" or root.copy_of_id is not None or root.sha1 is None or root.held_state is not None:
+            raise Refused("held_differs")
+        if root.held_path is not None:
+            try:
+                if not paths.inbox_entry_absent(photos, paths.held_copy_at(photos, root.held_path, export_name(export))):
+                    continue
+            except (paths.NotAHeldCopy, paths.OutsideRoot) as error:
+                raise Refused("held_differs") from error
+        found.append(root)
+    return found
+
+
+def hold_unfinished(opened: Session, photos: Photos, person: Person, export: Export, part: ExportPart, ids: frozenset[int], now: float) -> int:
+    part_checks(opened, photos, person, export, part, now, True)
+    if owner_action(photos) or not no_claims_left(photos, person, export, part):
+        raise Refused("owner_action")
+    rows = part_rows(opened, export, part)
+    identity, listed = listing(photos, person, export, part)
+    ledger_matches(rows, listed)
+    roots = unfinished_roots(opened, photos, export, ids)
+    if not roots:
+        return 0
+    space_for(photos, roots)
+
+    def lock_ledger(root: TakeoutEntry) -> None:
+        lock_release(opened, person, export, root)
+
+    copied = copy_roots(opened, photos, person, export, part, rows, roots, lock_ledger, identity)
+    if copied:
+        events.record(opened, now, HELD_COPIED, f"export {export.id}", f"part {part.number}: {copied} photos copied to the held store")
+        opened.commit()
+        monitoring.log("unfinished photos copied to the held store", export=export.id, part=part.number, count=copied)
     return copied
 
 
@@ -514,7 +583,7 @@ def lock_release(opened: Session, person: Person, export: Export, unit: ExportPa
 
 
 def release_for(opened: Session, settings: config.Settings, person: Person, unit: ExportPart | TakeoutEntry | ReviewItem) -> retention_gate.Release:
-    checked = retention_gate.release_check(opened, unit, settings.managed_release, confirm_metadata_live=True)
+    checked = retention_gate.release_check(opened, unit, confirm_metadata_live=True)
     if isinstance(checked, str):
         raise Refused(checked)
     if checked.person_id != person.id:
@@ -593,10 +662,14 @@ def free_part(opened: Session, photos: Photos, person: Person, export: Export, p
     opened.commit()
     try:
         release = None if settings is None else release_for(opened, settings, person, part)
+        held_ids = frozenset() if release is None else release.unfinished
         if release is None:
             first = prove_part(opened, photos, person, export, part, now, hashing=False, require_held=False)
         else:
-            first = prove_part(opened, photos, person, export, part, now, hashing=False, require_held=True, releasing_managed=True)
+            if held_ids:
+                hold_unfinished(opened, photos, person, export, part, held_ids, now)
+                opened.commit()
+            first = prove_part(opened, photos, person, export, part, now, hashing=False, require_held=True, releasing_managed=True, held_ids=held_ids)
         hash_first(photos, part, first)
         if release is None:
             hold_waiting(opened, photos, person, export, part)
@@ -616,7 +689,7 @@ def free_part(opened: Session, photos: Photos, person: Person, export: Export, p
             if part.free_state != FREEING:
                 raise Refused("changed")
             recheck_release(opened, settings, person, part, release)
-            second = prove_part(opened, photos, person, export, part, now, hashing=False, require_held=True, releasing_managed=True)
+            second = prove_part(opened, photos, person, export, part, now, hashing=False, require_held=True, releasing_managed=True, held_ids=held_ids)
         checked = confirm(photos, first, second)
         if release is not None and settings is not None:
             confirm_release(settings, person, release, photos, second)
