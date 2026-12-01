@@ -366,6 +366,28 @@ def seed_kept_in_immich(opened: Session, people: dict[str, Person], now: float) 
     seed_managed_holds(opened, export, intent, now)
 
 
+WAITING_FILES: tuple[tuple[str, str], ...] = (("IMG_0201.JPG", "a"), ("IMG_0202.JPG", "b"), ("IMG_0203.JPG", "c"))
+
+
+def seed_waiting_files(opened: Session, people: dict[str, Person], now: float) -> None:
+    owner = people["avery"]
+    account = opened.execute(select(GoogleAccount).where(GoogleAccount.default_person_id == owner.id)).scalar_one()
+    export = Export(account_id=account.id, kind="incremental", google_id="demo-export-waiting", created_at=now - 6 * DAY, ready_at=now - 5 * DAY, expires_at=now + HOUR,
+                    part_count=1, status="imported", stage="done", owner_person_id=owner.id)
+    opened.add(export)
+    opened.flush()
+    opened.add(ExportPart(export_id=export.id, number=1, filename="takeout-demo-waiting.zip", bytes=1_200_000, downloads_used=1, attempts=1, status="done"))
+    opened.add(ImportRun(export_id=export.id, started=now - 5 * DAY, finished=now - 5 * DAY + 300, stage="done", added=3, status="done"))
+    opened.add(ManagedImportIntent(person_id=owner.id, export_id=export.id, kind="import", owner_id=IMMICH_USERS["avery"], resource_manifest="[]", created_at=now - 3 * DAY))
+    for name, digit in WAITING_FILES:
+        decision = DedupeDecision(export_id=export.id, account_id=export.account_id, source_path=f"Takeout/Google Photos/{name}", person_id=owner.id, tier=5,
+                                  decided_by="auto", decided_at=now - 3 * DAY + 400, reason="No match in the originals: it exists only in Google Photos")
+        opened.add(decision)
+        opened.flush()
+        opened.add(TakeoutEntry(export_id=export.id, part_number=1, name=f"Takeout/Google Photos/{name}", kind="media", bytes=42, crc32=0, outcome="placed",
+                                decision_id=decision.id, sha1=digit * 40, listed_at=now - 3 * DAY, held_path=f"_inbox/{owner.slug}/held/export-{export.id}/{digit * 16}"))
+
+
 def seed_managed_holds(opened: Session, export: Export, intent: ManagedImportIntent, now: float) -> None:
     examples: list[tuple[str, str, dict[str, object]]] = [
         ("IMG_4101.JPG", "unknown_offset", {"wall_clock": "2016-07-09T03:04:05", "google_utc": 1241593689.0, "place_known": False}),
@@ -590,6 +612,7 @@ def seed(opened: Session, photos: Photos, settings: Settings, today: date) -> Su
     seed_failed_items(opened, now)
     seed_kept_in_immich(opened, people, now)
     seed_immich_controls(opened, people, now)
+    seed_waiting_files(opened, people, now)
     seed_transfers(opened, people, now)
     events.record(opened, now - 3 * HOUR, transport.RECOVERED, transport.SUBJECT)
     seed_transport(opened, now)

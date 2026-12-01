@@ -3453,6 +3453,82 @@
         ],
         "type": "object"
       },
+      "Retention": {
+        "additionalProperties": false,
+        "properties": {
+          "exports": {
+            "items": {
+              "$ref": "#/components/schemas/RetentionExport"
+            },
+            "type": "array"
+          },
+          "totals": {
+            "items": {
+              "$ref": "#/components/schemas/RetentionReason"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "exports",
+          "totals"
+        ],
+        "type": "object"
+      },
+      "RetentionExport": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "integer"
+          },
+          "reasons": {
+            "items": {
+              "$ref": "#/components/schemas/RetentionReason"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "created_at",
+          "id",
+          "reasons"
+        ],
+        "type": "object"
+      },
+      "RetentionReason": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "reason": {
+            "enum": [
+              "import_not_finished",
+              "receipt_not_committed",
+              "keeper_not_managed",
+              "held_for_review",
+              "metadata_not_in_immich",
+              "release_pending",
+              "held_copy_needed"
+            ]
+          }
+        },
+        "required": [
+          "count",
+          "reason"
+        ],
+        "type": "object"
+      },
       "RetryDownloadReply": {
         "additionalProperties": false,
         "properties": {
@@ -5613,6 +5689,27 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Ok"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/retention": {
+      "get": {
+        "operationId": "release_waiting",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Retention"
                 }
               }
             },

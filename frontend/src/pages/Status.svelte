@@ -10,6 +10,7 @@
   import Chip from "../components/Chip.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
   import ProgressBar from "../components/ProgressBar.svelte";
+  import RetentionWaiting from "../components/RetentionWaiting.svelte";
 
   const loader = new Loader(async () => {
     const [status, events] = await Promise.all([
@@ -135,6 +136,8 @@
         </div>
       {/if}
     </section>
+
+    <RetentionWaiting />
 
     <section class="card" aria-label="Syncthing">
       <div class="flex flex-wrap items-center justify-between gap-2">

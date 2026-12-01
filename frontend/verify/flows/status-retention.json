@@ -1,0 +1,10 @@
+{
+  "name": "status-retention",
+  "page": "status",
+  "steps": [
+    { "expect_text": { "selector": "section[aria-label='Files waiting to be freed']", "text": "waiting in 1 export." } },
+    { "expect_text": { "selector": "section[aria-label='Files waiting to be freed']", "text": "Export of 11 Jun 2026" } },
+    { "scroll_to": "section[aria-label='Files waiting to be freed']" },
+    { "screenshot": "waiting" }
+  ]
+}

@@ -579,3 +579,15 @@ The owner's decisions are those of slice 2a above (upload to the receiver then t
 | Zones the form can no longer enter | A zone with a minute part: UTC−09:30, −03:30, +03:30, +04:30, +05:30, +05:45, +06:30, +08:45, +09:30, +10:30, +12:45 and +13:45; such a photo is skipped, or its offset is recorded outside the page | Report of this change |
 | Unchanged | `POST /api/holds/{id}/resolve` still takes `offset_minutes` as a multiple of 15 from -720 to 840 (older clients, `hold_resolutions.offset_of`), the automatic offset release, and every other hold action | Owner request relayed |
 | Held by | `frontend/src/components/HeldPhotos.svelte.test.ts` (the pre-filled values, nothing sent until Save, the refusals), with `tests/test_managed_hold_resolutions.py` for the API | Owner request relayed |
+
+## Files waiting to be freed, on Status instead of the command line (proposed, awaiting sign-off)
+
+| Item | Decision | Source |
+| --- | --- | --- |
+| Request | Stop needing `python run.py retention status` to see why files and exports are waiting before their ZIPs can be freed | Owner request relayed by the coordinating session, not the owner's own text |
+| One implementation | `retention_gate.waiting_report` and `release_status` are the one function behind the command line and `GET /api/retention`; the command's output is unchanged | Proposed |
+| Who sees what | The page and route are session-only and show the exports owned by the signed-in person (`exports.owner_of`); a sign-in that matches no person gets 409 with the Move photos sentence. The command line stays install-wide, since the server has no administrator role | Proposed; the owner decides whether anyone sees the install-wide list |
+| Read only | One GET route; nothing on the page changes anything; counts and fixed sentences only, never a file name or path | Proposed |
+| Placement | A card on Status after People, no navigation item | Proposed, awaiting design sign-off (`docs/design/web/README.md`) |
+| Not shown | The reasons a tick kept a ZIP while copying (`no_space`, `held_failed`, `held_differs`, `zip_changed`, `owner_action`) are events, not part of `retention status`, and stay in Recent events | Proposed |
+

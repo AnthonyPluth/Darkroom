@@ -17,7 +17,7 @@ from sqlalchemy import MetaData, select
 import run
 from darkroom import tls
 from darkroom.dates import utc_now
-from darkroom.domain import accounts, alerts, browser_jobs, demo, downloads, events, exports, renewal, review, transport, transport_status
+from darkroom.domain import accounts, alerts, browser_jobs, demo, downloads, events, exports, renewal, retention_gate, review, transport, transport_status
 from darkroom.providers import exiftool
 from darkroom.server import auth
 from darkroom.storage import db
@@ -158,13 +158,19 @@ class SeededDemo(unittest.TestCase):
             self.assertEqual(file_digests(again / "photos"), file_digests(self.root / "photos"))
             self.assertEqual(len(file_digests(again / "photos")), self.summary.originals + 1)
 
+    def test_the_demo_member_has_files_waiting_to_be_freed_and_the_others_have_none(self):
+        with db.session(self.engine) as opened:
+            found = {person.slug: retention_gate.waiting_report(opened, person.id) for person in opened.query(Person).all()}
+        self.assertEqual({slug: [item.counts for item in report] for slug, report in found.items()},
+                         {"avery": [(("receipt_not_committed", 3), ("keeper_not_managed", 1))], "blair": [], "casey": []})
+
     def test_one_imported_export_shows_a_run_and_one_pending_review_pair_with_its_held_copy(self):
         exports = self.rows(Export)
         self.assertEqual([(e.status, e.kind) for e in exports], [("imported", "incremental"), ("downloading", "incremental"), ("failed", "incremental"), ("failed", "incremental"),
                                                                 ("downloading", "incremental"), ("importing", "incremental"), ("announced", "incremental"), ("imported", "incremental"),
-                                                                              ("imported", "incremental")])
+                                                                              ("imported", "incremental"), ("imported", "incremental")])
         runs = self.rows(ImportRun)
-        self.assertEqual([(r.status, r.added, r.review, r.missing_gps) for r in runs], [("done", 2, 1, 3), ("running", 0, 0, 0), ("done", 1797, 0, 0)])
+        self.assertEqual([(r.status, r.added, r.review, r.missing_gps) for r in runs], [("done", 2, 1, 3), ("running", 0, 0, 0), ("done", 1797, 0, 0), ("done", 3, 0, 0)])
         reviews = self.rows(ReviewItem)
         self.assertEqual([r.status for r in reviews], ["pending", "kept_both"])
         hold = Photos(self.root / "photos").root / reviews[0].hold_path
@@ -267,7 +273,7 @@ class SeededDemo(unittest.TestCase):
     def test_every_seeded_export_is_pinned_to_its_owner_whatever_the_accounts_default_person_becomes(self):
         with db.session(self.engine) as opened:
             seeded = list(opened.query(Export).order_by(Export.id))
-            self.assertEqual(len(seeded), 9)
+            self.assertEqual(len(seeded), 10)
             for export in seeded:
                 account = opened.get(GoogleAccount, export.account_id)
                 self.assertIsNotNone(export.owner_person_id)

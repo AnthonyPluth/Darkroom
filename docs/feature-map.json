@@ -127,6 +127,18 @@
       ]
     },
     {
+      "route": "GET /api/retention",
+      "auth": "session",
+      "handler": "darkroom.server.api.retention.release_waiting",
+      "frontend": [
+        "frontend/src/components/RetentionWaiting.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_retention_api.py"
+      ]
+    },
+    {
       "route": "GET /api/events",
       "auth": "session",
       "handler": "darkroom.server.api.status.recent_events",
