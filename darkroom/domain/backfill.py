@@ -1064,6 +1064,12 @@ def run_all(opened: Session, settings: config.Settings, photos: Photos, now: flo
         for person in active:
             if drain is not None and (drain.stop() or (not first and (batches >= drain.batches or drain.clock() - started >= drain.seconds or not drain.proceed()))):
                 return total
+            if not first:
+                opened.rollback()
+                reloaded = opened.get(Person, person.id, populate_existing=True)
+                if reloaded is None or reloaded.managed_backfill != ON or not immich.is_canonical_id(reloaded.immich_user_id):
+                    continue
+                person = reloaded
             at = now if not batches or drain is None else now + (drain.clock() - started)
             try:
                 report = run_person(opened, settings, photos, person, at, client, tools, limit)

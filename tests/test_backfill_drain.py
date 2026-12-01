@@ -54,14 +54,30 @@ class Script:
         return step
 
 
+CANONICAL = "11111111-1111-4111-8111-111111111111"
+REGISTRY = {}
+
+
 def people(*ids):
-    return [SimpleNamespace(id=number) for number in ids]
+    REGISTRY.clear()
+    REGISTRY.update({number: SimpleNamespace(id=number, managed_backfill=backfill.ON, immich_user_id=CANONICAL) for number in ids})
+    return list(REGISTRY.values())
+
+
+def lookup(model, key, **kept):
+    return REGISTRY.get(key)
+
+
+def session():
+    opened = mock.Mock()
+    opened.get.side_effect = lookup
+    return opened
 
 
 class DrainTests(unittest.TestCase):
     def drive(self, scripts, drain=None, **kept):
         script = Script(scripts)
-        opened = mock.Mock()
+        opened = session()
         with mock.patch.object(backfill, "due", return_value=people(*scripts)), mock.patch.object(backfill, "run_person", script), \
                 mock.patch.object(backfill.monitoring, "log"):
             total = backfill.run_all(opened, mock.Mock(), mock.Mock(), 0.0, **kept, drain=drain)
@@ -120,10 +136,41 @@ class DrainTests(unittest.TestCase):
         script = Script({1: [full()] * 4, 2: [full()] * 4})
         with mock.patch.object(backfill, "due", return_value=people(1, 2)), mock.patch.object(backfill, "run_person", script), \
                 mock.patch.object(backfill.monitoring, "log"):
-            backfill.run_all(mock.Mock(), mock.Mock(), mock.Mock(), 100.0, drain=self.drain(batches=6, clock=Clock(step=5.0)))
+            backfill.run_all(session(), mock.Mock(), mock.Mock(), 100.0, drain=self.drain(batches=6, clock=Clock(step=5.0)))
         self.assertEqual(len(script.nows), 6)
         self.assertEqual(script.nows[0], 100.0)
         self.assertTrue(all(later > earlier for earlier, later in zip(script.nows, script.nows[1:], strict=False)))
+
+    def test_a_person_switched_off_or_gone_between_batches_stops_and_the_others_go_on(self):
+        cases = (
+            ("switched off", lambda person: setattr(person, "managed_backfill", None)),
+            ("no Immich user", lambda person: setattr(person, "immich_user_id", None)),
+            ("not canonical", lambda person: setattr(person, "immich_user_id", "not-an-id")),
+            ("deleted", lambda person: REGISTRY.pop(person.id)),
+        )
+        for name, change in cases:
+            with self.subTest(name):
+                script = Script({1: [full()] * 9, 2: [full()] * 9})
+                first = script.__call__
+
+                def run(opened, settings, photos, person, now, *rest, first=first, change=change, script=script):
+                    found = first(opened, settings, photos, person, now, *rest)
+                    if len(script.calls) == 1:
+                        change(REGISTRY[1])
+                    return found
+                with mock.patch.object(backfill, "due", return_value=people(1, 2)), mock.patch.object(backfill, "run_person", run), \
+                        mock.patch.object(backfill.monitoring, "log"):
+                    backfill.run_all(session(), mock.Mock(), mock.Mock(), 0.0, drain=self.drain(batches=6))
+                self.assertEqual(script.calls, [1, 2, 2, 2, 2, 2])
+
+    def test_a_person_switched_off_and_on_again_is_drained_by_the_next_run(self):
+        script = Script({1: [full(), full(), full(), full()]})
+        for _ in range(2):
+            people(1)
+            with mock.patch.object(backfill, "due", return_value=list(REGISTRY.values())), mock.patch.object(backfill, "run_person", script), \
+                    mock.patch.object(backfill.monitoring, "log"):
+                backfill.run_all(session(), mock.Mock(), mock.Mock(), 0.0, drain=self.drain(batches=2))
+        self.assertEqual(script.calls, [1, 1, 1, 1])
 
     def test_a_failed_share_check_stops_before_the_next_batch(self):
         checks = []
@@ -141,7 +188,7 @@ class DrainTests(unittest.TestCase):
             return len(script.calls) >= 3
         with mock.patch.object(backfill, "due", return_value=people(1, 2)), mock.patch.object(backfill, "run_person", script), \
                 mock.patch.object(backfill.monitoring, "log"):
-            backfill.run_all(mock.Mock(), mock.Mock(), mock.Mock(), 0.0, drain=self.drain(stop=stop))
+            backfill.run_all(session(), mock.Mock(), mock.Mock(), 0.0, drain=self.drain(stop=stop))
         self.assertEqual(script.calls, [1, 2, 1])
 
     def test_a_scheduler_already_stopping_runs_nothing(self):
@@ -159,7 +206,7 @@ class DrainTests(unittest.TestCase):
     def test_the_limit_is_what_a_full_batch_means(self):
         script = Script({1: [backfill.Summary(mapped=1, handled=7), backfill.Summary(mapped=1, handled=3)]})
         with mock.patch.object(backfill, "due", return_value=people(1)), mock.patch.object(backfill, "run_person", script), mock.patch.object(backfill.monitoring, "log"):
-            backfill.run_all(mock.Mock(), mock.Mock(), mock.Mock(), 0.0, drain=self.drain(), limit=7)
+            backfill.run_all(session(), mock.Mock(), mock.Mock(), 0.0, drain=self.drain(), limit=7)
         self.assertEqual(script.calls, [1, 1])
 
 
@@ -368,6 +415,29 @@ class VerificationTests(unittest.TestCase):
             summary = world.backfill(tools=pauses.tools())
         self.assertEqual(marks, [backfill.VERIFY_ROUNDS - 1] * 3)
         self.assertEqual((self.states(world), self.mapped(world), summary.exceptions), (Counter(bytes_verified=3), 0, Counter(mismatch=3)))
+
+    def test_switching_the_backfill_off_after_a_batch_uploads_nothing_more(self):
+        world = BackfillWorld.ran(self, three_photos, 1)[0]
+        jo = world.jo()
+        jo.managed_backfill = backfill.ON
+        world.opened.commit()
+        real = backfill.run_person
+        calls = []
+
+        def run(opened, settings, photos, person, now, client=None, tools=None, limit=backfill.BATCH, notifier=None):
+            calls.append(now)
+            report = real(opened, settings, photos, person, now, client, tools, limit, notifier)
+            person.managed_backfill = None
+            opened.commit()
+            return report
+        drain = backfill.Drain(stop=lambda: False, proceed=lambda: True)
+        with mock.patch.object(backfill, "run_person", run):
+            backfill.run_all(world.opened, world.settings, world.photos, NOW + 100, tools=Pauses().tools(), drain=drain, limit=1)
+        self.assertEqual((len(calls), len(world.uploads())), (1, 1))
+        world.jo().managed_backfill = backfill.ON
+        world.opened.commit()
+        backfill.run_all(world.opened, world.settings, world.photos, NOW + 200, tools=Pauses().tools(), drain=drain, limit=1)
+        self.assertEqual((self.states(world), len(world.uploads())), (Counter(committed=3), 3))
 
     def test_the_pending_count_is_taken_after_the_batch_pass(self):
         world = self.world()
