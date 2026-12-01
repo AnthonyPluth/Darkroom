@@ -60,7 +60,12 @@ class Drifted(NotConfirmed):
     pass
 
 
-DRIFTED = "the photo's date, place or description changed in Immich after it was copied, so nothing was moved out of the library; start the transfer again"
+DRIFTED = ("the photo's date, place, description or time zone changed in Immich after it was copied, so nothing was moved out of the library; "
+           "it can be planned again once the original and the copy match again")
+SAME_OWNER = "the two people are the same Immich user now, so nothing is copied or moved"
+BOUND_CHANGED = "a person's Immich user or key changed since the transfer was planned, so nothing is copied or moved until it is as it was"
+COPY_IS_ORIGINAL = "the copy in the other library is the original itself"
+COPY_IN_SOURCE_LIBRARY = "the copy is in the library it was taken from"
 DRIFTED_AFTER_A_HALF = "the date, place or description of the second half of a Live Photo changed after the first half was moved; the second half stays in the library"
 
 
@@ -321,7 +326,24 @@ class Engine:
         self.opened.connection().execute(update(TransferItem).where(TransferItem.id == item_id, TransferItem.state.not_in(TERMINAL)).values(reason=reason, updated_at=self.now))
         self.opened.commit()
 
+    def bound(self) -> str | None:
+        source = self.opened.get(Person, self.source.id, populate_existing=True)
+        target = self.opened.get(Person, self.target.id, populate_existing=True)
+        if source is None or target is None or not source.immich_user_id or not target.immich_user_id:
+            return BOUND_CHANGED
+        if source.immich_user_id == target.immich_user_id:
+            return SAME_OWNER
+        if (self.readers.source.owner_id, self.readers.target.owner_id) != (source.immich_user_id, target.immich_user_id):
+            return BOUND_CHANGED
+        if self.readers.source.owner_id == self.readers.target.owner_id:
+            return SAME_OWNER
+        return None
+
     def advance(self, item_id: int) -> str:
+        refusal = self.bound()
+        if refusal is not None:
+            self.park(item_id, refusal)
+            return self.item(item_id).state
         item = self.item(item_id)
         self.opened.expunge(item)
         if item.state == "planned":
@@ -476,6 +498,9 @@ class Engine:
             if row is None or row.state != "committed" or row.asset_id is None:
                 self.note(item.id, "a receipt of the photo is not committed")
                 return
+            if row.asset_id == half.id:
+                self.note(item.id, COPY_IS_ORIGINAL)
+                return
             copy, seen_copy = self.readers.target.extracted(row.asset_id)
             _, seen_source = self.readers.source.extracted(half.id)
             if copy.sha1 != half.sha1 or copy.kind != half.kind:
@@ -499,11 +524,18 @@ class Engine:
             found.append((asset_id, sha1, row.asset_id, row.expected_bytes))
         if not found:
             raise NotConfirmed("the photo has no copy in the other library")
+        if {copy for _, _, copy, _ in found} & {original for original, _, _, _ in found}:
+            raise NotConfirmed(COPY_IS_ORIGINAL)
         return found
 
     def copies_intact(self, halves: list[tuple[str, str, str, int]]) -> None:
         for _, sha1, target_id, size in halves:
             self.readers.target.verify_stored(target_id, sha1, size)
+            try:
+                self.readers.source.get_asset(target_id)
+            except (immich.NotCustody, immich.NotVisible):
+                continue
+            raise NotConfirmed(COPY_IN_SOURCE_LIBRARY)
         assets = [self.readers.target.get_asset(target_id) for _, _, target_id, _ in halves]
         if len(assets) == 2 and not (assets[0].live_video_id == assets[1].id and assets[1].visibility == "hidden" and assets[0].kind == "IMAGE" and assets[1].kind == "VIDEO"):
             raise NotConfirmed("the copies of the Live Photo are not linked in the other library")
@@ -602,7 +634,10 @@ def run_transfer(opened: Session, settings: config.Settings, transfer_id: int, n
     if transfer is None or transfer.state != "active":
         return summary
     source, target = opened.get(Person, transfer.source_person_id), opened.get(Person, transfer.target_person_id)
-    if source is None or target is None or ready_reason(source) or ready_reason(target):
+    if source is None or target is None or ready_reason(source) or ready_reason(target) or source.immich_user_id == target.immich_user_id:
+        if source is not None and target is not None and source.immich_user_id == target.immich_user_id:
+            opened.connection().execute(update(TransferItem).where(TransferItem.transfer_id == transfer_id, TransferItem.state.not_in(TERMINAL)).values(reason=SAME_OWNER))
+            opened.commit()
         summary.waiting += 1
         return summary
     try:

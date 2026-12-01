@@ -685,6 +685,133 @@ class ReplanTests(Reaching):
         self.assertEqual((third.transfer, third.moves, third.refused, third.skipped), (None, 0, 0, 1))
 
 
+class BindingTests(Reaching):
+    def rebind_target_to_source(self):
+        with self.engine.begin() as connection:
+            connection.execute(update(Person).where(Person.slug == "sam").values(immich_user_id=OWNER, immich_api_key_sealed=secretbox.seal(JO_KEY, SECRET)))
+
+    def test_a_target_person_rebound_to_the_sources_immich_user_is_refused_at_every_step_and_nothing_is_trashed(self):
+        for state in ("planned", "verified", "trash_requested"):
+            with self.subTest(state=state):
+                self.setUp()
+                source = self.photo()
+                if state == "planned":
+                    self.plan(source)
+                else:
+                    self.reach(state, source)
+                requests = len(self.fake.requests())
+                self.rebind_target_to_source()
+                self.tick(3, at=NOW + 1000)
+                self.assertEqual(self.states(), [state])
+                self.assertEqual(self.items()[0].reason, transfer_engine.SAME_OWNER)
+                self.assertEqual((self.deletes(), self.fake.state.trashes), ([], []))
+                self.assertEqual(len(self.fake.requests()), requests)
+                self.assertFalse(source.trashed)
+
+    def test_the_engine_itself_refuses_when_the_binding_changes_between_runs(self):
+        source = self.photo()
+        self.reach("verified", source)
+        engine_readers = self.readers()
+        self.rebind_target_to_source()
+        engine = transfer_engine.Engine(self.opened, self.settings, engine_readers, self.person("jo"), self.person("sam"), NOW + 1000, NO_PAUSE)
+        self.assertEqual(engine.bound(), transfer_engine.SAME_OWNER)
+
+    def test_an_upload_that_answers_with_the_source_asset_is_never_a_copy(self):
+        source = self.photo()
+        self.plan(source)
+        self.fake.state.upload_answer = {"id": source.id, "status": "duplicate"}
+        self.tick(6)
+        self.assertNotEqual(self.states(), ["trashed"])
+        self.assertEqual((self.deletes(), self.fake.state.trashes), ([], []))
+        self.assertFalse(source.trashed)
+
+    def test_a_receipt_that_names_the_original_as_its_copy_is_never_trashed_for_any_half(self):
+        for pair in (False, True):
+            with self.subTest(pair=pair):
+                self.setUp()
+                if pair:
+                    source, video = self.live()
+                else:
+                    source = self.photo()
+                    video = None
+                self.reach("verified", source)
+                self.opened.execute(update(ManagedImportReceipt).where(ManagedImportReceipt.source_sha1 == sha1(source.data)).values(asset_id=source.id))
+                self.opened.commit()
+                self.tick(3, at=NOW + 1000)
+                self.assertEqual((self.deletes(), self.fake.state.trashes), ([], []))
+                self.assertFalse(source.trashed or (video is not None and video.trashed))
+                self.assertNotEqual(self.states(), ["trashed"])
+
+    def test_a_copy_that_sits_in_the_source_library_is_never_trusted(self):
+        source = self.photo()
+        self.reach("trash_requested", source)
+        (copy,) = self.owned(RECEIVER)
+        copy.owner_id = OWNER
+        self.tick(3, at=NOW + 1000)
+        self.assertEqual((self.deletes(), self.fake.state.trashes), ([], []))
+        self.assertFalse(source.trashed)
+
+    def test_a_target_key_that_now_belongs_to_another_user_stops_the_transfer(self):
+        with self.engine.begin() as connection:
+            connection.execute(insert(Person).values(id=3, name="Kim", slug="kim", originals_path="kim/originals", google_only_path="kim/google-only", created=1.0,
+                                                      immich_user_id="33333333-3333-4333-8333-333333333333", immich_api_key_sealed=secretbox.seal("kim-key-canary", SECRET)))
+        self.fake.state.people.append(FakePerson("kim", "33333333-3333-4333-8333-333333333333", "lib-kim", "kim-key-canary"))
+        source = self.photo()
+        self.reach("trash_requested", source)
+        with self.engine.begin() as connection:
+            connection.execute(update(Person).where(Person.slug == "sam").values(immich_api_key_sealed=secretbox.seal("kim-key-canary", SECRET)))
+        self.tick(3, at=NOW + 1000)
+        self.assertEqual(self.states(), ["trash_requested"])
+        self.assertEqual((self.deletes(), self.fake.state.trashes), ([], []))
+        self.assertFalse(source.trashed)
+
+    def same_owner_engine(self):
+        self.opened.expire_all()
+        jo, sam = (self.opened.execute(select(Person).where(Person.slug == slug)).scalar_one() for slug in ("jo", "sam"))
+        readers = transfer_engine.Readers(immich.ManagedReader(self.client, JO_KEY, OWNER, access="read_or_import"),
+                                          immich.ManagedReader(self.client, JO_KEY, OWNER, access="import"))
+        return transfer_engine.Engine(self.opened, self.settings, readers, jo, sam, NOW + 1000, NO_PAUSE)
+
+    def point_receipts_at(self, mapping):
+        for sha, asset_id in mapping.items():
+            self.opened.execute(update(ManagedImportReceipt).where(ManagedImportReceipt.source_sha1 == sha).values(asset_id=asset_id))
+        self.opened.commit()
+
+    def test_the_identity_checks_hold_even_when_both_readers_are_the_same_user(self):
+        for pair in (False, True):
+            for state in ("verified", "trash_requested"):
+                with self.subTest(pair=pair, state=state):
+                    self.setUp()
+                    still, video = self.live() if pair else (self.photo(), None)
+                    self.reach(state, still)
+                    halves = [still] + ([video] if video else [])
+                    self.point_receipts_at({sha1(half.data): half.id for half in halves})
+                    item = self.items()[0]
+                    engine = self.same_owner_engine()
+                    (engine.request if state == "verified" else engine.trash)(item)
+                    self.assertEqual((self.deletes(), self.fake.state.trashes), ([], []))
+                    self.assertEqual(self.items()[0].reason, transfer_engine.COPY_IS_ORIGINAL)
+                    self.assertFalse(still.trashed or (video is not None and video.trashed))
+
+    def test_a_copy_that_is_a_second_asset_of_the_source_user_is_never_trusted(self):
+        source = self.photo()
+        self.reach("trash_requested", source)
+        twin = self.fake.add_asset(FakeAsset(str(uuid.uuid4()), OWNER, source.data, name="TWIN.JPG", exif=dict(source.exif)))
+        self.point_receipts_at({sha1(source.data): twin.id})
+        item = self.items()[0]
+        self.same_owner_engine().trash(item)
+        self.assertEqual((self.deletes(), self.fake.state.trashes), ([], []))
+        self.assertEqual(self.items()[0].reason, transfer_engine.COPY_IN_SOURCE_LIBRARY)
+        self.assertFalse(source.trashed)
+
+    def test_two_different_owners_still_move_normally(self):
+        source = self.photo()
+        self.plan(source)
+        self.finish()
+        self.assertEqual(self.states(), ["trashed"])
+        self.assertNotEqual(self.owned(RECEIVER)[0].id, source.id)
+
+
 class DriftTests(Reaching):
     EDITS = {"date": {"dateTimeOriginal": "2021-03-01T09:00:30.000Z"}, "place": {"latitude": 10.0, "longitude": 10.0}, "description": {"description": "edited later"}}
 
