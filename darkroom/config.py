@@ -499,7 +499,7 @@ MANAGED_RELEASE_IGNORED = ("DARKROOM_MANAGED_RELEASE_VERIFIED is no longer suppo
 
 
 def managed_release_switch_set() -> bool:
-    return bool(env(MANAGED_RELEASE_SWITCH))
+    return bool(env("DARKROOM_MANAGED_RELEASE_VERIFIED"))
 
 
 def ignored_browser_note(names: tuple[str, ...]) -> str:

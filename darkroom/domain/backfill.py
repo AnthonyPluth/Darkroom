@@ -1065,7 +1065,7 @@ def run_person(opened: Session, settings: config.Settings, photos: Photos, perso
 
 
 def progressed(report: Summary) -> bool:
-    return bool(report.mapped or report.sent or report.cleared)
+    return bool(report.mapped or report.sent or (report.cleared and not report.exceptions["pending"]))
 
 
 def run_all(opened: Session, settings: config.Settings, photos: Photos, now: float, client: immich.Client | None = None, tools: Tools | None = None,
