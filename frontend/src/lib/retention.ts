@@ -6,7 +6,7 @@ type Reason = RetentionReason["reason"];
 type Wording = { tone: Tone; label: string; line: string; noun: string };
 
 export const SECTION_TITLE = "Files waiting to be freed";
-export const INTRO = "Darkroom frees a Takeout ZIP, a held copy or a review hold only once its photos are safely in Immich. These are yours that are still waiting, and why.";
+export const INTRO = "A Takeout ZIP is freed once its import has finished and each photo in it is either confirmed in Immich or copied to Darkroom's holding folder. A held copy or review hold is freed once Immich confirms its photo. These are yours that are still waiting, and why.";
 export const NOTHING_WAITING = "Nothing is waiting to be freed.";
 export const LOAD_FAILED = "Couldn't load the files waiting to be freed";
 
