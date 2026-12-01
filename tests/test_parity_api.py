@@ -97,6 +97,15 @@ class ReportTests(ParityApiCase):
         for secret in sha1s | names:
             self.assertNotIn(secret, text)
 
+    def test_a_photo_with_two_reasons_counts_once(self):
+        report = managed_parity.Report()
+        report.mismatch("gone", "r1")
+        report.mismatch("no_origin", "r1")
+        report.mismatch("gone", "r2")
+        self.assertEqual((sum(report.mismatches.values()), len(report.bad)), (3, 2))
+        found = managed_parity_view.build(managed_parity_command.Facts(False, "on", report, (), None, 0, 0, 0), 1.0)
+        self.assertEqual((found.mismatch_total, sum(line.count for line in found.mismatches)), (2, 3))
+
     def test_a_mismatch_is_counted_in_plain_words_without_a_record_token(self):
         victim = self.world.asset_of("IMG_5001.JPG")
         self.world.fake.state.assets.remove(victim)
@@ -166,6 +175,28 @@ class BudgetTests(ParityApiCase):
 
 
 class CacheTests(ParityApiCase):
+    def test_a_stopped_report_is_not_remembered_so_check_again_retries(self):
+        with mock.patch.object(immich.ManagedReader, "custody_all", side_effect=immich.ImmichFailed("boom")):
+            _, first = self.get()
+        self.assertTrue(first["stopped"])
+        _, second = self.get()
+        self.assertEqual((second["stopped"], second["at_parity"]), (False, 4))
+
+    def test_a_removed_key_is_noticed_before_a_cached_answer_is_served(self):
+        self.get()
+        with db.session(self.world.engine, writing=True) as opened:
+            opened.scalar(select(Person).where(Person.slug == "jo")).immich_api_key_sealed = None
+        _, found = self.get()
+        self.assertEqual((found["ready"], found["code"], found["checked"]), (False, "no_key", 0))
+
+    def test_a_changed_immich_user_is_not_served_the_old_answer(self):
+        self.get()
+        with db.session(self.world.engine, writing=True) as opened:
+            opened.scalar(select(Person).where(Person.slug == "jo")).immich_user_id = SAM_USER
+        _, found = self.get()
+        self.assertFalse(found["ready"])
+
+
     def test_a_second_request_within_a_minute_is_answered_without_asking_immich(self):
         _, first = self.get()
         asked = self.immich_requests()
@@ -211,10 +242,11 @@ class CacheTests(ParityApiCase):
 class NotReadyTests(ParityApiCase):
     def test_a_sign_in_with_no_person_gets_a_plain_answer_and_no_data(self):
         self.signed_in("nobody@example.com")
+        before = self.immich_requests()
         status, found = self.get()
+        self.assertEqual(self.immich_requests(), before)
         self.assertEqual((status, found["ready"], found["code"]), (200, False, "no_person"))
         self.assertEqual((found["checked"], found["sections"], found["checked_at"]), (0, [], None))
-        self.assertEqual(self.immich_requests(), self.immich_requests())
 
     def test_an_unverified_email_is_not_a_person(self):
         self.signed_in(JO, verified=False)
@@ -237,7 +269,9 @@ class NotReadyTests(ParityApiCase):
         self.world.fake.stop()
         status, found = self.get()
         self.assertEqual(status, 503)
-        self.assertIn("error", found)
+        self.assertIn("Immich could not be reached", found["error"])
+        self.assertNotIn("key", found["error"])
+        self.assertTrue(found["error"].endswith("nothing was compared"))
 
     def test_immich_stopping_midway_is_reported_not_hidden(self):
         with mock.patch.object(immich.ManagedReader, "custody_all", side_effect=immich.ImmichFailed("boom")):

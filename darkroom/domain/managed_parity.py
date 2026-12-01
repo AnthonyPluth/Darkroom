@@ -88,6 +88,7 @@ class Report:
     checked: Counter[str] = field(default_factory=Counter)
     verified: Counter[str] = field(default_factory=Counter)
     mismatches: Counter[str] = field(default_factory=Counter)
+    bad: dict[str, None] = field(default_factory=dict)
     samples: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))
     read_back: bool = True
     read_back_done: int = 0
@@ -109,6 +110,7 @@ class Report:
 
     def mismatch(self, code: str, token: str) -> None:
         self.mismatches[code] += 1
+        self.bad[token] = None
         if len(self.samples[code]) < SAMPLE:
             self.samples[code].append(token)
 

@@ -69,10 +69,10 @@ def report(request: Request) -> Annotated[Response, contract.ParityReport]:
             return managed_parity_view.build(facts_of(request, opened, person), at)
 
         try:
-            view = compute() if config.demo_allowed(request.settings) else CACHE.get((person.id, str(person.immich_user_id)), at, compute)
+            view = compute() if config.demo_allowed(request.settings) else CACHE.get(managed_parity_view.key_of(person), at, compute)
         except Refused as refused:
             if isinstance(refused.refusal.failure, immich.Unavailable):
-                return error_response(refused.refusal.text, 503)
+                return error_response(f"{refused.refusal.failure}; nothing was compared", 503)
             code: contract.ParityCode = "no_key" if refused.refusal.code == "no_key" else "refused"
             return json_response(waiting(code, NO_KEY if code == "no_key" else refused.refusal.text))
         opened.rollback()

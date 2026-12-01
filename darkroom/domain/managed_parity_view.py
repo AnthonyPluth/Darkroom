@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -105,6 +106,14 @@ LINKS: Final[dict[str, tuple[str, str]]] = {
 }
 
 
+Key = tuple[int, str, str]
+
+
+def key_of(person: Person) -> Key:
+    sealed = person.immich_api_key_sealed or ""
+    return person.id, str(person.immich_user_id), hashlib.sha256(sealed.encode()).hexdigest()
+
+
 @dataclass(frozen=True)
 class Link:
     path: str
@@ -165,27 +174,27 @@ def build(found: managed_parity_command.Facts, at: float) -> View:
         grouped.setdefault(row.group, []).append(Line(row.code, describe(row.group, row.code), row.count, link_of(row.code)))
     sections = tuple(Section(group, EXCEPTION_TITLE.get(group, group), sum(line.count for line in lines), tuple(lines)) for group, lines in grouped.items())
     return View(found.receipts, found.versions, found.compounds, found.backfill_on, found.imports_state, sum(report.checked.values()), sum(report.verified.values()),
-                report.capped is not None, report.stopped is not None, found.mismatched(), mismatches, found.left(), sections, at)
+                report.capped is not None, report.stopped is not None, len(report.bad), mismatches, found.left(), sections, at)
 
 
 class Cache:
     def __init__(self, ttl: float = TTL_SECONDS) -> None:
         self.ttl = ttl
         self.guard = threading.Lock()
-        self.held: dict[tuple[int, str], View] = {}
-        self.running: dict[tuple[int, str], threading.Lock] = {}
+        self.held: dict[Key, View] = {}
+        self.running: dict[Key, threading.Lock] = {}
 
     def clear(self) -> None:
         with self.guard:
             self.held.clear()
             self.running.clear()
 
-    def fresh(self, key: tuple[int, str], at: float) -> View | None:
+    def fresh(self, key: Key, at: float) -> View | None:
         with self.guard:
             found = self.held.get(key)
         return found if found is not None and 0 <= at - found.checked_at < self.ttl else None
 
-    def get(self, key: tuple[int, str], at: float, compute: Callable[[], View]) -> View:
+    def get(self, key: Key, at: float, compute: Callable[[], View]) -> View:
         found = self.fresh(key, at)
         if found is not None:
             return found
@@ -196,9 +205,10 @@ class Cache:
             if found is not None:
                 return found
             made = compute()
-            with self.guard:
-                self.held = {other: view for other, view in self.held.items() if 0 <= at - view.checked_at < self.ttl}
-                self.held[key] = made
+            if not made.stopped:
+                with self.guard:
+                    self.held = {other: view for other, view in self.held.items() if 0 <= at - view.checked_at < self.ttl}
+                    self.held[key] = made
             return made
 
 
