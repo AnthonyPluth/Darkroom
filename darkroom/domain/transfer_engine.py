@@ -18,7 +18,7 @@ from darkroom import config, monitoring
 from darkroom.domain import events, immich_reconcile, managed_compound, managed_manifest, managed_metadata, managed_upload, xmp
 from darkroom.providers import exiftool, immich
 from darkroom.storage import db
-from darkroom.storage.models import ManagedAssetVersion, ManagedImportIntent, ManagedImportReceipt, Person, Transfer, TransferItem
+from darkroom.storage.models import ManagedAssetVersion, ManagedImportIntent, ManagedImportReceipt, ManagedPixelSource, Person, PixelCopy, Transfer, TransferItem
 
 SPOOL_FOLDER = "transfer-spool"
 BATCH = 5
@@ -28,6 +28,11 @@ TERMINAL = ("trashed", "refused")
 NOT_ADMIN = immich.TRASH_REFUSAL
 SAME_INSTANT_SECONDS = 1.0
 SAME_PLACE_DEGREES = 1e-5
+MAX_ATTEMPTS = 20
+QUICK_ATTEMPTS = 3
+LONGEST_WAIT = 3600.0
+PIXEL_HOLD = "a Pixel still holds a copy that is checked against this photo in Immich; it moves once that copy is gone"
+GAVE_UP = "gave up after {tries} tries: {reason}"
 
 
 Role = Literal["single", "live_still", "live_video"]
@@ -79,6 +84,10 @@ class Readers:
     target: immich.ManagedReader
 
 
+def wait_after(attempts: int) -> float:
+    return 0.0 if attempts < QUICK_ATTEMPTS else min(60.0 * 2 ** (attempts - QUICK_ATTEMPTS), LONGEST_WAIT)
+
+
 def ready_reason(person: Person) -> str | None:
     if not immich.is_canonical_id(person.immich_user_id) or not person.immich_api_key_sealed:
         return f"{person.name} has no Immich user and key saved in Darkroom"
@@ -101,27 +110,31 @@ def plan(opened: Session, source: Person, target: Person, asset_ids: list[str], 
         raise Refused("both people are the same Immich user")
     if not readers.source.can_trash():
         raise Refused(NOT_ADMIN)
-    db.write_lock(opened)
-    moved = Transfer(source_person_id=source.id, target_person_id=target.id, created_at=now, updated_at=now)
-    opened.add(moved)
-    opened.flush()
+    chosen: list[tuple[str, str, str | None, str | None, str | None]] = []
     for asset_id in dict.fromkeys(asset_ids):
-        if opened.execute(select(TransferItem.id).where(TransferItem.source_person_id == source.id, TransferItem.source_asset_id == asset_id)).first() is not None:
-            continue
-        item = TransferItem(transfer_id=moved.id, source_person_id=source.id, source_asset_id=asset_id, source_sha1="0" * 40, created_at=now, updated_at=now)
+        sha1, video_id, video_sha1, refusal = "0" * 40, None, None, None
         try:
             still = readers.source.get_asset(asset_id)
             if still.kind != "IMAGE" or still.visibility == "hidden":
                 raise Refused("only a photo that is not a hidden Live Photo video is moved")
-            item.source_sha1 = still.sha1
+            sha1 = still.sha1
             if still.live_video_id is not None:
                 video = readers.source.get_asset(still.live_video_id)
                 if video.kind != "VIDEO" or video.visibility != "hidden":
                     raise Refused("the Live Photo's video is not a hidden video of this person")
-                item.video_asset_id, item.video_sha1 = video.id, video.sha1
+                video_id, video_sha1 = video.id, video.sha1
         except (immich.NotCustody, immich.NotVisible, Refused) as error:
-            item.state, item.reason = "refused", str(error) if isinstance(error, Refused) else "not an available photo of this person"
-        opened.add(item)
+            refusal = str(error) if isinstance(error, Refused) else "not an available photo of this person"
+        chosen.append((asset_id, sha1, video_id, video_sha1, refusal))
+    db.write_lock(opened)
+    moved = Transfer(source_person_id=source.id, target_person_id=target.id, created_at=now, updated_at=now)
+    opened.add(moved)
+    opened.flush()
+    for asset_id, sha1, video_id, video_sha1, refusal in chosen:
+        if opened.execute(select(TransferItem.id).where(TransferItem.source_person_id == source.id, TransferItem.source_asset_id == asset_id)).first() is not None:
+            continue
+        opened.add(TransferItem(transfer_id=moved.id, source_person_id=source.id, source_asset_id=asset_id, source_sha1=sha1, video_asset_id=video_id, video_sha1=video_sha1,
+                                state="refused" if refusal else "planned", reason=refusal, created_at=now, updated_at=now))
     opened.flush()
     events.record(opened, now, "transfer_planned", source.slug, f"{len(asset_ids)} photos to {target.slug}")
     opened.commit()
@@ -249,6 +262,8 @@ class Engine:
         return row
 
     def move(self, item_id: int, before: tuple[str, ...], **values: object) -> bool:
+        if "state" in values:
+            values["attempts"] = 0
         self.opened.commit()
         db.write_lock(self.opened)
         changed = self.opened.connection().execute(update(TransferItem).where(TransferItem.id == item_id, TransferItem.state.in_(before))
@@ -265,6 +280,11 @@ class Engine:
         self.opened.connection().execute(update(TransferItem).where(TransferItem.id == item_id, TransferItem.state.not_in(TERMINAL))
                                          .values(reason=reason, attempts=TransferItem.attempts + 1, updated_at=self.now))
         self.opened.commit()
+        found = self.opened.execute(select(TransferItem.state, TransferItem.attempts).where(TransferItem.id == item_id).execution_options(populate_existing=True)).one()
+        if found.state in ("planned", "verified") and found.attempts >= MAX_ATTEMPTS:
+            self.refuse(item_id, GAVE_UP.format(tries=MAX_ATTEMPTS, reason=reason))
+            events.record(self.opened, self.now, "transfer_item_gave_up", self.source.slug, f"to {self.target.slug}")
+            self.opened.commit()
 
     def advance(self, item_id: int) -> str:
         item = self.item(item_id)
@@ -307,6 +327,10 @@ class Engine:
         if rows and len(rows) == (1 if video is None else 2) and all(row.state == "committed" for row in rows):
             self.confirm(item, still, video, rows)
             return
+        held = next((row.metadata_hold for row in rows if row.metadata_hold is not None), None)
+        if held is not None:
+            self.refuse(item.id, self.held_reason(held))
+            return
         with contextlib.ExitStack() as stack:
             handles: list[BinaryIO] = []
             names: dict[str, tuple[Path, int]] = {}
@@ -318,6 +342,9 @@ class Engine:
             if resources is None:
                 return
             report = self.send(resources, video is not None)
+        if report.outcome in ("held", "unusable"):
+            self.refuse(item.id, f"{report.reason}; nothing was moved out of the library")
+            return
         if report.outcome != "verified":
             self.note(item.id, report.reason)
             return
@@ -326,6 +353,9 @@ class Engine:
             self.note(item.id, "the receipts are not all committed yet")
             return
         self.confirm(item, still, video, rows)
+
+    def held_reason(self, hold: str) -> str:
+        return f"{managed_metadata.REASONS.get(hold, hold)}; nothing was moved out of the library"
 
     def resources(self, item: TransferItem, still: immich.Asset, video: immich.Asset | None, names: dict[str, tuple[Path, int]],
                   handles: list[BinaryIO]) -> list[managed_metadata.Resource] | None:
@@ -337,12 +367,16 @@ class Engine:
             path, size = names[half.id]
             tags = self.tools.read([path]).get(path)
             if tags is None or "Error" in tags:
-                self.refuse(item.id, "the original could not be read for its metadata")
+                self.note(item.id, "the original could not be read for its metadata; it is tried again later")
                 return None
             _, seen = self.readers.source.extracted(half.id)
             kind: managed_metadata.Kind = "VIDEO" if half.kind == "VIDEO" else "IMAGE"
             intended = carried(managed_metadata.intend(tags, google_like(seen), kind, role, corrects=False, owner=owner_values(seen)), seen)
             planned.append(Half(half, role, f"{KEY}{item.id}:{role}" if video is not None else f"{KEY}{item.id}", size, intended))
+        held = next((entry.intended.hold for entry in planned if entry.intended.hold in managed_metadata.HELD_BEFORE_UPLOAD), None)
+        if held is not None:
+            self.refuse(item.id, self.held_reason(held))
+            return None
         intent = intent_for(self.opened, self.target, self.now)
         key = f"{LIVE_KEY}{item.id}" if video is not None else f"{KEY}{item.id}"
         db.write_lock(self.opened)
@@ -417,29 +451,28 @@ class Engine:
                 return
         self.move(item.id, ("planned",), state="verified", reason=None)
 
-    def confirmed_pair(self, item: TransferItem) -> list[tuple[str, str, str]]:
+    def confirmed_pair(self, item: TransferItem) -> list[tuple[str, str, str, int]]:
         rows = self.receipts(item)
         by_id = {row.id: row for row in rows}
-        found: list[tuple[str, str, str]] = []
+        found: list[tuple[str, str, str, int]] = []
         for asset_id, sha1, receipt_id in ((item.source_asset_id, item.source_sha1, item.still_receipt_id), (item.video_asset_id, item.video_sha1, item.video_receipt_id)):
             if asset_id is None:
                 continue
             row = by_id.get(receipt_id) if receipt_id is not None else None
             if row is None or row.state != "committed" or row.asset_id is None or row.source_sha1 != sha1:
                 raise NotConfirmed("a copy in the other library is not committed")
-            found.append((asset_id, sha1, row.asset_id))
+            found.append((asset_id, sha1, row.asset_id, row.expected_bytes))
         if not found:
             raise NotConfirmed("the photo has no copy in the other library")
         return found
 
-    def copies_intact(self, halves: list[tuple[str, str, str]]) -> None:
-        assets = [self.readers.target.get_asset(target_id) for _, _, target_id in halves]
-        for (_, sha1, _), copy in zip(halves, assets, strict=True):
-            if copy.sha1 != sha1:
-                raise NotConfirmed("a copy in the other library holds other bytes than the original")
+    def copies_intact(self, halves: list[tuple[str, str, str, int]]) -> None:
+        for _, sha1, target_id, size in halves:
+            self.readers.target.verify_stored(target_id, sha1, size)
+        assets = [self.readers.target.get_asset(target_id) for _, _, target_id, _ in halves]
         if len(assets) == 2 and not (assets[0].live_video_id == assets[1].id and assets[1].visibility == "hidden" and assets[0].kind == "IMAGE" and assets[1].kind == "VIDEO"):
             raise NotConfirmed("the copies of the Live Photo are not linked in the other library")
-        for asset_id, _, target_id in halves:
+        for asset_id, _, target_id, _ in halves:
             if self.readers.source.is_in_trash(asset_id):
                 continue
             _, seen_source = self.readers.source.extracted(asset_id)
@@ -447,17 +480,26 @@ class Engine:
             if not matches_source(seen_source, seen_copy):
                 raise Drifted(DRIFTED)
 
-    def drifted(self, item: TransferItem, halves: list[tuple[str, str, str]]) -> None:
-        if any(self.readers.source.is_in_trash(asset_id) for asset_id, _, _ in halves):
+    def drifted(self, item: TransferItem, halves: list[tuple[str, str, str, int]]) -> None:
+        if any(self.readers.source.is_in_trash(asset_id) for asset_id, _, _, _ in halves):
             self.note(item.id, DRIFTED_AFTER_A_HALF)
             events.record(self.opened, self.now, "transfer_item_drifted", self.source.slug, f"to {self.target.slug}, one half already in the trash")
         elif self.move(item.id, ("verified", "trash_requested"), state="refused", reason=DRIFTED):
             events.record(self.opened, self.now, "transfer_item_drifted", self.source.slug, f"to {self.target.slug}")
         self.opened.commit()
 
+    def pixel_dependents(self, item: TransferItem) -> bool:
+        assets = [found for found in (item.source_asset_id, item.video_asset_id) if found is not None]
+        query = (select(ManagedPixelSource.id).join(PixelCopy, PixelCopy.id == ManagedPixelSource.copy_id)
+                 .where(ManagedPixelSource.person_id == self.source.id, ManagedPixelSource.asset_id.in_(assets), PixelCopy.state.in_(("queued", "placed"))).limit(1))
+        return self.opened.execute(query).first() is not None
+
     def request(self, item: TransferItem) -> None:
+        halves: list[tuple[str, str, str, int]] = []
         try:
             halves = self.confirmed_pair(item)
+            if self.pixel_dependents(item):
+                raise NotConfirmed(PIXEL_HOLD)
             self.copies_intact(halves)
             self.custody(item)
         except Drifted:
@@ -468,21 +510,32 @@ class Engine:
             return
         self.move(item.id, ("verified",), state="trash_requested", trash_requested_at=self.now, reason=None)
 
+    def source_unchanged(self, item: TransferItem, asset_id: str, sha1: str) -> None:
+        current = self.readers.source.get_asset(asset_id)
+        is_still = asset_id == item.source_asset_id
+        if current.sha1 != sha1 or current.kind != ("IMAGE" if is_still else "VIDEO"):
+            raise NotConfirmed("the photo in the library changed since it was verified")
+        if (is_still and (current.visibility == "hidden" or current.live_video_id != item.video_asset_id)) or (not is_still and current.visibility != "hidden"):
+            raise NotConfirmed("the photo in the library is not shown the way it was when it was verified")
+
     def trash(self, item: TransferItem) -> None:
-        halves: list[tuple[str, str, str]] = []
+        halves: list[tuple[str, str, str, int]] = []
         try:
             halves = self.confirmed_pair(item)
-            for asset_id, sha1, _ in halves:
+            if self.pixel_dependents(item):
+                raise NotConfirmed(PIXEL_HOLD)
+            for asset_id, sha1, _, _ in halves:
+                if not self.readers.source.is_in_trash(asset_id):
+                    self.source_unchanged(item, asset_id, sha1)
+            for asset_id, sha1, _, _ in halves:
                 if self.readers.source.is_in_trash(asset_id):
                     continue
                 self.copies_intact(halves)
-                current = self.readers.source.get_asset(asset_id)
-                if current.sha1 != sha1:
-                    raise NotConfirmed("the photo in the library changed since it was verified")
+                self.source_unchanged(item, asset_id, sha1)
                 self.readers.source.transfer_trash(asset_id)
                 if not self.readers.source.is_in_trash(asset_id):
                     raise NotConfirmed("Immich did not report the photo as moved to its trash")
-            if not all(self.readers.source.is_in_trash(asset_id) for asset_id, _, _ in halves):
+            if not all(self.readers.source.is_in_trash(asset_id) for asset_id, _, _, _ in halves):
                 raise NotConfirmed("a half of the photo is not in Immich's trash")
         except Drifted:
             self.drifted(item, halves)
@@ -521,8 +574,9 @@ def run_transfer(opened: Session, settings: config.Settings, transfer_id: int, n
         summary.waiting += 1
         summary.reasons.append(type(error).__name__)
         return summary
-    waiting = opened.execute(select(TransferItem.id).where(TransferItem.transfer_id == transfer_id, TransferItem.state.not_in(TERMINAL))
-                             .order_by(TransferItem.updated_at, TransferItem.id).limit(limit)).scalars().all()
+    queued = opened.execute(select(TransferItem.id, TransferItem.attempts, TransferItem.updated_at).where(TransferItem.transfer_id == transfer_id, TransferItem.state.not_in(TERMINAL))
+                            .order_by(TransferItem.updated_at, TransferItem.id)).all()
+    waiting = [row.id for row in queued if now >= row.updated_at + wait_after(row.attempts)][:limit]
     for item_id in waiting:
         try:
             before = engine.item(item_id).state

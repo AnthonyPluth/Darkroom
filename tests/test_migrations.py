@@ -1026,12 +1026,17 @@ class MigrationTests(unittest.TestCase):
         self.start_at("0071")
         config = db.alembic_config(self.engine)
         with self.engine.begin() as connection:
-            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
-            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (2, 'Sam', 'sam', 'o2', 'g2', 1.0)")
-            connection.exec_driver_sql("INSERT INTO google_accounts (id, email, default_person_id, created) VALUES (1, 'a@x.test', 1, 1.0)")
+            seed_pixel_source_parents(connection)
             connection.exec_driver_sql("INSERT INTO exports (id, account_id, kind) VALUES (1, 1, 'manual')")
-            connection.exec_driver_sql("INSERT INTO managed_import_intents (id, person_id, export_id, owner_id, resource_manifest, created_at) VALUES (1, 1, 1, 'owner', '{}', 1.0)")
-            before = snapshot(connection, ("people", "managed_import_intents"), " ORDER BY id")
+            connection.exec_driver_sql("INSERT INTO managed_import_intents (id, person_id, export_id, owner_id, resource_manifest, created_at) VALUES (1, 1, 1, 'owner-a', ' { } ', -0.125)")
+            connection.execute(text("INSERT INTO managed_import_receipts (id, intent_id, resource_key, compound_key, source_sha1, expected_bytes, expected_metadata, state, "
+                                    "asset_id, upload_outcome, verified_sha1, verified_bytes, bytes_verified_at, metadata_evidence, metadata_verified_at, committed_at, updated_at) "
+                                    "VALUES (1, 1, 'generated-resource', 'generated-group', :sha1, :bytes, ' { } ', 'committed', 'asset-a', 'created', :sha1, :bytes, 1.0, "
+                                    "' { } ', 1.0, 1.0, 1.125)"), {"sha1": "a" * 40, "bytes": 5 * 1024 ** 4 + 17})
+            connection.execute(text("INSERT INTO managed_asset_origins (version_id, person_id, owner_id, asset_id, sha1, kind, source_key, intent_id, receipt_id, receipt_state, "
+                                    "evidence_snapshot, recorded_at) VALUES (1, 1, 'owner-a', 'asset-a', :sha1, 'takeout', 'generated-takeout', 1, 1, 'committed', ' { } ', -0.125)"),
+                               {"sha1": "a" * 40})
+            before = snapshot(connection, ("people", "managed_import_intents", "managed_import_receipts", "managed_asset_versions", "managed_asset_origins", "pixel_copies"), " ORDER BY id")
         insert = "INSERT INTO managed_import_intents (person_id, export_id, kind, owner_id, resource_manifest, created_at) VALUES (2, {export}, '{kind}', 'sam', '{{}}', 2.0)"
         with self.assertRaises(IntegrityError), self.engine.begin() as connection:
             connection.exec_driver_sql(insert.format(export="NULL", kind="transfer"))

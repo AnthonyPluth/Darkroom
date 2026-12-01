@@ -13,7 +13,8 @@ from darkroom.domain import backfill, immich_reconcile, managed_metadata, transf
 from darkroom.providers import immich
 from darkroom.server import jobs
 from darkroom.storage import secretbox
-from darkroom.storage.models import Event, ManagedAssetVersion, ManagedImportIntent, ManagedImportReceipt, MediaItem, Person, Transfer, TransferItem
+from darkroom.storage.models import (Event, GoogleAccount, ManagedAssetVersion, ManagedImportIntent, ManagedImportReceipt, ManagedPixelSource, MediaItem, Person, Pixel,
+                                     PixelCopy, Transfer, TransferItem)
 from tests.fakes.immich import FakeAsset, FakeImmich, FakePerson, extract
 from tests.fixtures import media as fixtures
 from tests.fixtures.media import TINY_VIDEO
@@ -265,7 +266,7 @@ class NotConfirmedTests(TransferWorld):
         self.assertEqual(self.states(), ["planned"])
         self.untouched(source)
         self.fake.state.intercept = None
-        self.finish()
+        self.finish(at=NOW + 100000)
         self.assertEqual(self.states(), ["trashed"])
 
     def test_metadata_that_does_not_arrive_leaves_the_source_untouched(self):
@@ -346,7 +347,7 @@ class NotConfirmedTests(TransferWorld):
         self.assertEqual(self.states(), ["trash_requested"])
         self.untouched(source)
         self.fake.state.admins = ("jo",)
-        self.finish()
+        self.finish(at=NOW + 100000)
         self.assertEqual(self.states(), ["trashed"])
 
 
@@ -561,9 +562,7 @@ class SpoolTests(TransferWorld):
         self.untouched(source)
 
 
-class DriftTests(TransferWorld):
-    EDITS = {"date": {"dateTimeOriginal": "2021-03-01T09:00:30.000Z"}, "place": {"latitude": 10.0, "longitude": 10.0}, "description": {"description": "edited later"}}
-
+class Reaching(TransferWorld):
     def reach(self, state, *assets):
         self.plan(*assets)
         for _ in range(10):
@@ -574,6 +573,10 @@ class DriftTests(TransferWorld):
 
     def edit(self, asset, **fields):
         asset.exif = dict(asset.exif) | fields
+
+
+class DriftTests(Reaching):
+    EDITS = {"date": {"dateTimeOriginal": "2021-03-01T09:00:30.000Z"}, "place": {"latitude": 10.0, "longitude": 10.0}, "description": {"description": "edited later"}}
 
     def refused(self, *sources):
         self.assertEqual(self.states(), ["refused"])
@@ -643,6 +646,184 @@ class DriftTests(TransferWorld):
         self.tick(2)
         self.assertEqual(self.states(), ["trashed"])
         self.assertTrue(source.trashed)
+
+
+class PreTrashTests(Reaching):
+    def stays(self, *sources, state="trash_requested"):
+        self.tick(3)
+        self.assertEqual(self.deletes(), [])
+        self.assertEqual(self.fake.state.trashes, [])
+        self.assertEqual(self.states(), [state])
+        self.assertFalse(any(source.trashed for source in sources))
+
+    def test_a_target_copy_that_is_trashed_gone_or_changed_after_the_request_stops_the_delete(self):
+        changes = {"trashed": lambda copy: setattr(copy, "trashed", True), "other bytes": lambda copy: setattr(copy, "data", b"not the original"),
+                   "other owner": lambda copy: setattr(copy, "owner_id", OWNER), "other size": lambda copy: setattr(copy, "reported_size", 3),
+                   "in a library": lambda copy: setattr(copy, "library_id", "lib-sam"), "offline": lambda copy: setattr(copy, "offline", True),
+                   "gone": lambda copy: self.fake.state.assets.remove(copy)}
+        for label, change in changes.items():
+            with self.subTest(label=label):
+                self.setUp()
+                source = self.photo()
+                self.reach("trash_requested", source)
+                (copy,) = self.owned(RECEIVER)
+                change(copy)
+                self.stays(source)
+
+    def test_a_source_that_changed_after_the_request_stops_the_delete(self):
+        changes = {"other bytes": lambda source: setattr(source, "data", b"another file"), "other owner": lambda source: setattr(source, "owner_id", RECEIVER),
+                   "in a library": lambda source: setattr(source, "library_id", "lib-jo"), "hidden": lambda source: setattr(source, "visibility", "hidden"),
+                   "offline": lambda source: setattr(source, "offline", True)}
+        for label, change in changes.items():
+            with self.subTest(label=label):
+                self.setUp()
+                source = self.photo()
+                self.reach("trash_requested", source)
+                change(source)
+                self.tick(3)
+                self.assertEqual(self.deletes(), [])
+                self.assertNotEqual(self.states(), ["trashed"])
+                self.assertFalse(source.trashed)
+
+    def test_a_source_that_the_owner_already_trashed_is_not_trashed_again_by_darkroom(self):
+        source = self.photo()
+        self.reach("trash_requested", source)
+        source.trashed = True
+        self.tick(3)
+        self.assertEqual((self.deletes(), self.states()), ([], ["trashed"]))
+
+    def test_the_key_losing_the_administrator_right_after_the_request_sends_no_delete(self):
+        source = self.photo()
+        self.reach("trash_requested", source)
+        self.fake.state.admins = ()
+        self.stays(source)
+
+    def test_a_pair_with_one_half_no_longer_verified_trashes_neither_half(self):
+        changes = {"video trashed": lambda copies: setattr(copies["VIDEO"], "trashed", True), "video other bytes": lambda copies: setattr(copies["VIDEO"], "data", b"x"),
+                   "still other bytes": lambda copies: setattr(copies["IMAGE"], "data", b"x"), "unlinked": lambda copies: setattr(copies["IMAGE"], "live_video_id", None),
+                   "video shown": lambda copies: setattr(copies["VIDEO"], "visibility", "timeline")}
+        for label, change in changes.items():
+            with self.subTest(label=label):
+                self.setUp()
+                still, video = self.live()
+                self.reach("trash_requested", still)
+                change({asset.kind: asset for asset in self.owned(RECEIVER)})
+                self.stays(still, video)
+
+    def test_a_pair_whose_video_source_changed_after_the_request_trashes_neither_half(self):
+        still, video = self.live()
+        self.reach("trash_requested", still)
+        video.visibility = "timeline"
+        self.tick(3)
+        self.assertEqual(self.deletes(), [])
+        self.assertFalse(still.trashed or video.trashed)
+
+    def test_a_copy_that_goes_between_the_two_trash_calls_of_a_pair_keeps_the_second_half(self):
+        still, video = self.live()
+        self.reach("trash_requested", still)
+        real = immich.Client.trash_asset
+        calls = 0
+        copies = {asset.kind: asset for asset in self.owned(RECEIVER)}
+
+        def lose_the_copy_after_the_first(client, key, asset_id):
+            nonlocal calls
+            real(client, key, asset_id)
+            calls += 1
+            if calls == 1:
+                copies["VIDEO"].trashed = True
+        with mock.patch.object(immich.Client, "trash_asset", lose_the_copy_after_the_first):
+            self.tick(3)
+        self.assertEqual((calls, self.states(), sorted((still.trashed, video.trashed))), (1, ["trash_requested"], [False, True]))
+        self.assertIsNotNone(self.items()[0].reason)
+
+    def test_a_photo_that_a_pixel_still_depends_on_is_not_trashed_until_that_copy_is_gone(self):
+        source = self.photo()
+        self.reach("verified", source)
+        with self.engine.begin() as connection:
+            connection.execute(insert(GoogleAccount).values(id=1, email="jo@example.test", default_person_id=1, created=1.0))
+            connection.execute(insert(Pixel).values(id=1, name="Pixel", google_account_id=1, created=1.0))
+            connection.execute(insert(MediaItem).values(id=1, person_id=1, source="phone", path="jo/originals/immich/IMG.JPG", sha1=sha1(source.data), bytes=len(source.data), indexed_at=1.0))
+            connection.execute(insert(PixelCopy).values(id=1, pixel_id=1, item_id=1, person_id=1, state="placed", sha1=sha1(source.data), bytes=len(source.data), queued_at=1.0))
+            connection.execute(insert(ManagedAssetVersion).values(id=1, person_id=1, owner_id=OWNER, asset_id=source.id, sha1=sha1(source.data), bytes=len(source.data), kind="IMAGE",
+                                                                   state="bytes_verified", metadata_snapshot="{}", seen_at=1.0, bytes_verified_at=1.0))
+            connection.execute(insert(ManagedPixelSource).values(copy_id=1, pixel_id=1, item_id=1, person_id=1, version_id=1, owner_id=OWNER, asset_id=source.id,
+                                                                  sha1=sha1(source.data), bytes=len(source.data), generation=0, google_account_id=1, destination_email="jo@example.test",
+                                                                  copy_snapshot="{}", recorded_at=1.0))
+        self.tick(3, at=NOW + 10)
+        self.assertEqual((self.states(), self.deletes()), (["verified"], []))
+        self.assertEqual(self.items()[0].reason, transfer_engine.PIXEL_HOLD)
+        with self.engine.begin() as connection:
+            connection.execute(update(PixelCopy).values(state="pruned"))
+        self.finish(at=NOW + 100000)
+        self.assertEqual(self.states(), ["trashed"])
+
+
+class HoldTests(TransferWorld):
+    def no_offset(self):
+        source = self.photo(data=self.jpeg(offset=None, gps=None))
+        source.exif = dict(source.exif) | {"timeZone": None}
+        return source
+
+    def downloads(self):
+        return len(self.fake.state.served)
+
+    def test_a_photo_with_no_offset_and_no_place_is_refused_once_and_its_original_is_not_downloaded_again(self):
+        source = self.no_offset()
+        self.plan(source)
+        self.tick()
+        after_first = self.downloads()
+        self.assertEqual(self.states(), ["refused"])
+        self.assertIn("offset", self.items()[0].reason)
+        self.assertIn("nothing was moved", self.items()[0].reason)
+        self.tick(5, at=NOW + 7200)
+        self.assertEqual((self.downloads(), self.deletes(), self.fake.state.trashes), (after_first, [], []))
+        self.assertNotIn(("POST", "/api/assets"), self.fake.requests())
+        self.opened.expire_all()
+        self.assertEqual(self.opened.execute(select(Transfer.state)).scalar_one(), "finished")
+        self.assertFalse(source.trashed)
+
+    def test_a_live_photo_whose_still_has_no_offset_is_refused_whole_and_downloaded_once(self):
+        still, video = self.live()
+        self.edit_zone(still)
+        self.plan(still)
+        self.tick()
+        after_first = self.downloads()
+        self.assertEqual(self.states(), ["refused"])
+        self.tick(5, at=NOW + 7200)
+        self.assertEqual((self.downloads(), self.deletes()), (after_first, []))
+        self.assertEqual(self.owned(RECEIVER), [])
+        self.assertFalse(still.trashed or video.trashed)
+
+    def edit_zone(self, still):
+        data = self.jpeg(offset=None, gps=None)
+        still.data, still.exif = data, dict(extract(data, None)) | {"timeZone": None}
+
+    def test_an_exiftool_failure_is_tried_again_and_does_not_refuse_the_photo_for_good(self):
+        source = self.photo()
+        self.plan(source)
+        broken = transfer_engine.Tools(read=lambda paths: {path: {"Error": "x"} for path in paths}, pause=lambda seconds: None)
+        transfer_engine.run_all(self.opened, self.settings, NOW, self.client, broken)
+        self.assertEqual(self.states(), ["planned"])
+        self.assertIsNotNone(self.items()[0].reason)
+        self.finish(at=NOW + 100000)
+        self.assertEqual(self.states(), ["trashed"])
+
+    def test_a_step_that_keeps_failing_waits_longer_and_longer_downloads_a_bounded_number_of_times_and_gives_up(self):
+        source = self.photo()
+        self.plan(source)
+        self.fake.state.intercept = lambda method, path, slug: 500 if (method, path, slug) == ("POST", "/api/assets", "sam") else None
+        self.tick(10)
+        self.assertEqual(self.downloads(), transfer_engine.QUICK_ATTEMPTS)
+        self.assertEqual(self.states(), ["planned"])
+        at = NOW
+        for _ in range(transfer_engine.MAX_ATTEMPTS * 2):
+            at += 4000
+            self.tick(at=at)
+        self.assertEqual(self.states(), ["refused"])
+        self.assertIn("gave up", self.items()[0].reason)
+        self.assertLessEqual(self.downloads(), transfer_engine.MAX_ATTEMPTS)
+        self.assertEqual(self.deletes(), [])
+        self.assertFalse(source.trashed)
 
 
 class JobTests(TransferWorld):
