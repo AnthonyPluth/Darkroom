@@ -8,7 +8,7 @@ from datetime import date
 from pathlib import Path
 from unittest import mock
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from darkroom import tls
 from darkroom.dates import utc_now
@@ -19,10 +19,10 @@ from darkroom.server.api import parity
 from darkroom.server.common import Principal
 from darkroom.storage import db
 from darkroom.storage.paths import Photos
-from darkroom.storage.models import ManagedAssetVersion, ManagedBackfillItem, Person, User
+from darkroom.storage.models import Export, ManagedAssetVersion, ManagedBackfillItem, Person, TakeoutEntry, User
 from tests.privacy import no_leaks
 from tests.shared import fetch, own_database, settings_from, start_server
-from tests.test_managed_parity import clean_world, dump
+from tests.test_managed_parity import ImportWorld, ParityWorld, clean_world, dump, three
 
 JO = "jo@example.com"
 SAM = "sam@example.com"
@@ -463,3 +463,49 @@ class WholeBatchBudgetTests(unittest.TestCase):
     def test_a_library_one_record_over_the_budget_is_capped(self):
         report = self.run_with(197, 200)
         self.assertEqual((sum(report.checked.values()), report.capped is not None), (200, True))
+
+
+class DistinctPhotoTests(unittest.TestCase):
+    def counts(self, world):
+        rows = managed_parity.listed(world.opened, world.jo())
+        return rows, managed_parity.waiting_photos(world.opened, world.jo(), rows)
+
+    def test_a_backfill_same_shot_photo_with_its_pending_hold_counts_once(self):
+        world = ParityWorld.prepared(self, "seeded")[0]
+        world.backfill()
+        rows, waiting = self.counts(world)
+        groups = {(row.group, row.code): row.count for row in rows}
+        self.assertEqual((groups[("backfill", "same_shot")], groups[("same-shot", "same_shot")]), (1, 1))
+        self.assertEqual((sum(groups.values()), waiting), (7, 6))
+
+    def test_each_groups_own_count_is_unchanged_by_the_distinct_total(self):
+        world = ParityWorld.prepared(self, "seeded")[0]
+        world.backfill()
+        before = [(row.group, row.code, row.count) for row in managed_parity.listed(world.opened, world.jo())]
+        self.counts(world)
+        self.assertEqual([(row.group, row.code, row.count) for row in managed_parity.listed(world.opened, world.jo())], before)
+
+    def test_an_unsettled_photo_inside_an_unfinished_export_counts_once(self):
+        world = ImportWorld.ran(self, three, 1)[0]
+        world.opened.execute(update(Export).values(status="importing"))
+        entry = world.opened.execute(select(TakeoutEntry).where(TakeoutEntry.kind == "media")).scalars().first()
+        world.opened.execute(update(TakeoutEntry).where(TakeoutEntry.id == entry.id).values(outcome="failed"))
+        world.opened.commit()
+        rows, waiting = self.counts(world)
+        groups = {(row.group, row.code): row.count for row in rows}
+        self.assertEqual((groups[("exports", "export_unfinished")], groups[("exports", "entry_unsettled")], waiting), (1, 1, 1))
+
+    def test_an_unfinished_export_with_no_unsettled_photo_still_counts_as_one(self):
+        world = ImportWorld.ran(self, three, 1)[0]
+        world.opened.execute(update(Export).values(status="importing"))
+        world.opened.commit()
+        rows, waiting = self.counts(world)
+        self.assertEqual(({(row.group, row.code): row.count for row in rows}, waiting), ({("exports", "export_unfinished"): 1}, 1))
+
+    def test_the_page_total_is_the_distinct_count_and_each_section_keeps_its_own(self):
+        world = ParityWorld.prepared(self, "seeded")[0]
+        world.backfill()
+        rows, waiting = self.counts(world)
+        found = managed_parity_command.Facts(False, "on", managed_parity.Report(), rows, None, 0, 0, 0, waiting)
+        view = managed_parity_view.build(found, 1.0)
+        self.assertEqual((view.exception_total, sum(section.count for section in view.sections)), (6, 7))

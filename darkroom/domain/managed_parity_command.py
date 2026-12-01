@@ -50,6 +50,7 @@ class Facts:
     versions: int
     receipts: int
     compounds: int
+    waiting: int | None = None
 
     def mismatched(self) -> int:
         return sum(self.report.mismatches.values())
@@ -88,10 +89,12 @@ def open_reader(settings: config.Settings, person: Person, client: immich.Client
 
 
 def facts(opened: Session, person: Person, reader: immich.ManagedReader, started_after: managed_parity.Cursor | None = None, limit: int | None = None,
-          read_back: bool = True) -> Facts:
+          read_back: bool = True, distinct: bool = False) -> Facts:
     report = managed_parity.run(opened, person, reader, started_after, read_back, limit)
-    return Facts(managed_backfill_command.is_on(person), managed_backfill_command.imports_state(person), report, managed_parity.listed(opened, person), started_after,
-                 *counts(opened, person))
+    rows = managed_parity.listed(opened, person)
+    versions, receipts, compounds = counts(opened, person)
+    return Facts(managed_backfill_command.is_on(person), managed_backfill_command.imports_state(person), report, rows, started_after, versions, receipts, compounds,
+                 managed_parity.waiting_photos(opened, person, rows) if distinct else None)
 
 
 def compare(opened: Session, settings: config.Settings, person: Person, after: str | None = None, client: immich.Client | None = None) -> Outcome:

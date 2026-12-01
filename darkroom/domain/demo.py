@@ -431,8 +431,9 @@ def parity_facts(opened: Session, person: Person) -> managed_parity_command.Fact
     report.mismatch("gone", "v1")
     if state == "stopped":
         report.stopped = managed_parity.Cursor("v", 0)
-    return managed_parity_command.Facts(managed_backfill_command.is_on(person), managed_backfill_command.imports_state(person), report,
-                                        managed_parity.listed(opened, person), None, versions, receipts, compounds)
+    rows = managed_parity.listed(opened, person)
+    return managed_parity_command.Facts(managed_backfill_command.is_on(person), managed_backfill_command.imports_state(person), report, rows, None, versions, receipts,
+                                        compounds, managed_parity.waiting_photos(opened, person, rows))
 
 
 def immich_state(opened: Session, slug: str, state: str, now: float) -> bool:

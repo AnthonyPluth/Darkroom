@@ -7,7 +7,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Final
 
-from sqlalchemy import ColumnElement, String, and_, cast, exists, func, or_, select
+from sqlalchemy import ColumnElement, Select, String, and_, cast, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from darkroom.domain import backfill, managed_metadata, managed_upload, same_shot_resolution, transfer_ledger
@@ -366,6 +366,65 @@ def phone_originals(person: Person) -> ColumnElement[bool]:
     return and_(MediaItem.source == "phone", MediaItem.path.startswith(f"{person.slug}/originals/{backfill.IMMICH_FOLDER}/"))
 
 
+def counted(opened: Session, statement: Select[int, int]) -> int:
+    return opened.scalar(select(func.count()).select_from(statement.subquery())) or 0
+
+
+def unsettled_entries(person: Person) -> Select[int, int]:
+    return (select(TakeoutEntry.id, TakeoutEntry.export_id).join(ManagedImportIntent, ManagedImportIntent.export_id == TakeoutEntry.export_id)
+            .where(ManagedImportIntent.person_id == person.id, ManagedImportIntent.kind == "import", TakeoutEntry.kind == "media",
+                   TakeoutEntry.outcome.in_(("failed", "waiting_sidecar", "waiting_export"))))
+
+
+def unsent_entries(person: Person) -> Select[int, int]:
+    root = TakeoutEntry
+    keyed = "takeout-entry:" + cast(root.id, String)
+    sent = exists(select(ManagedImportReceipt.id).where(ManagedImportReceipt.intent_id == ManagedImportIntent.id, ManagedImportReceipt.resource_key == keyed))
+    framed = exists(select(ManagedCompoundMember.id).where(ManagedCompoundMember.intent_id == ManagedImportIntent.id, ManagedCompoundMember.resource_key == keyed))
+    return (select(root.id, root.export_id).join(ManagedImportIntent, ManagedImportIntent.export_id == root.export_id).join(DedupeDecision, DedupeDecision.id == root.decision_id)
+            .where(ManagedImportIntent.person_id == person.id, ManagedImportIntent.kind == "import", root.kind == "media", root.outcome != "failed",
+                   root.sha1.is_not(None), DedupeDecision.export_id == root.export_id, DedupeDecision.person_id == person.id, DedupeDecision.tier == 5,
+                   DedupeDecision.decided_by == "auto", DedupeDecision.reversed_at.is_(None), DedupeDecision.takeout_item_id.is_(None), ~sent, ~framed))
+
+
+def photo_key(resource_key: str, receipt_id: int) -> tuple[str, int]:
+    for prefix, kind in (("takeout-entry:", "e"), ("backfill:media-item:", "m")):
+        tail = resource_key.removeprefix(prefix)
+        if tail != resource_key and tail.isdigit():
+            return kind, int(tail)
+    return "r", receipt_id
+
+
+def waiting_photos(opened: Session, person: Person, rows: Sequence[Listed]) -> int:
+    seen: list[tuple[str, int]] = []
+    in_person = ManagedImportIntent.person_id == person.id
+    for item_id, receipt_id, resource_key in opened.execute(
+            select(ManagedBackfillItem.item_id, ManagedBackfillItem.receipt_id, ManagedImportReceipt.resource_key).outerjoin(ManagedImportReceipt, ManagedImportReceipt.id == ManagedBackfillItem.receipt_id)
+            .where(ManagedBackfillItem.person_id == person.id, ManagedBackfillItem.reason.is_not(None))):
+        seen.append(("m", item_id) if resource_key is None else photo_key(resource_key, receipt_id or 0))
+    receipts = (select(ManagedImportReceipt.id, ManagedImportReceipt.resource_key).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id).where(in_person))
+    held = receipts.join(ManagedSameShotHold, ManagedSameShotHold.receipt_id == ManagedImportReceipt.id).where(ManagedSameShotHold.status == "pending")
+    resolved = receipts.join(ManagedHoldResolution, ManagedHoldResolution.receipt_id == ManagedImportReceipt.id).where(ManagedHoldResolution.state == "recorded")
+    open_ones = receipts.where(ManagedImportIntent.kind == "import", ManagedImportReceipt.state != RECEIPT_COMMITTED,
+                               or_(ManagedImportReceipt.metadata_hold.is_(None), ManagedImportReceipt.metadata_hold != managed_upload.SAME_SHOT_HOLD))
+    for statement in (held, resolved, open_ones):
+        seen.extend(photo_key(resource_key, receipt_id) for receipt_id, resource_key in opened.execute(statement))
+    seen.extend(("c", compound_id) for compound_id in opened.scalars(select(ManagedCompound.id).join(ManagedImportIntent, ManagedImportIntent.id == ManagedCompound.intent_id)
+                                                                   .where(in_person, ManagedCompound.committed_at.is_(None))))
+    for decision_id, entry_id in opened.execute(select(ReviewItem.decision_id, TakeoutEntry.id).join(DedupeDecision, DedupeDecision.id == ReviewItem.decision_id)
+                                                .outerjoin(TakeoutEntry, TakeoutEntry.decision_id == ReviewItem.decision_id)
+                                                .where(DedupeDecision.person_id == person.id, ReviewItem.status == "pending")):
+        seen.append(("d", decision_id) if entry_id is None else ("e", entry_id))
+    exports_with_entries: list[int] = []
+    for entries_query in (unsettled_entries(person), unsent_entries(person)):
+        for entry_id, export_id in opened.execute(entries_query):
+            seen.append(("e", entry_id))
+            exports_with_entries.append(export_id)
+    unfinished = set(opened.scalars(select(Export.id).join(ManagedImportIntent, ManagedImportIntent.export_id == Export.id)
+                                    .where(in_person, ManagedImportIntent.kind == "import", Export.status != "imported")))
+    return len(set(seen)) + len(unfinished - set(exports_with_entries)) + sum(row.count for row in rows if row.group == "unmapped")
+
+
 def listed(opened: Session, person: Person) -> tuple[Listed, ...]:
     rows: list[Listed] = []
     items = opened.execute(select(ManagedBackfillItem.reason, func.count(ManagedBackfillItem.id)).where(ManagedBackfillItem.person_id == person.id,
@@ -406,21 +465,10 @@ def listed(opened: Session, person: Person) -> tuple[Listed, ...]:
                             .where(ManagedImportIntent.person_id == person.id, ManagedImportIntent.kind == "import", Export.status != "imported")) or 0
     if exports:
         rows.append(Listed("exports", "export_unfinished", exports, EXCEPTIONS["export_unfinished"]))
-    entries = opened.scalar(select(func.count(TakeoutEntry.id)).join(ManagedImportIntent, ManagedImportIntent.export_id == TakeoutEntry.export_id)
-                            .where(ManagedImportIntent.person_id == person.id, ManagedImportIntent.kind == "import", TakeoutEntry.kind == "media",
-                                   TakeoutEntry.outcome.in_(("failed", "waiting_sidecar", "waiting_export")))) or 0
+    entries = counted(opened, unsettled_entries(person))
     if entries:
         rows.append(Listed("exports", "entry_unsettled", entries, EXCEPTIONS["entry_unsettled"]))
-    root = TakeoutEntry
-    keyed = "takeout-entry:" + cast(root.id, String)
-    sent = exists(select(ManagedImportReceipt.id).where(ManagedImportReceipt.intent_id == ManagedImportIntent.id, ManagedImportReceipt.resource_key == keyed))
-    framed = exists(select(ManagedCompoundMember.id).where(ManagedCompoundMember.intent_id == ManagedImportIntent.id, ManagedCompoundMember.resource_key == keyed))
-    unsent = opened.scalar(select(func.count(root.id)).join(ManagedImportIntent, ManagedImportIntent.export_id == root.export_id)
-                           .join(DedupeDecision, DedupeDecision.id == root.decision_id)
-                           .where(ManagedImportIntent.person_id == person.id, ManagedImportIntent.kind == "import", root.kind == "media", root.outcome != "failed",
-                                  root.sha1.is_not(None), DedupeDecision.export_id == root.export_id, DedupeDecision.person_id == person.id, DedupeDecision.tier == 5,
-                                  DedupeDecision.decided_by == "auto", DedupeDecision.reversed_at.is_(None), DedupeDecision.takeout_item_id.is_(None),
-                                  ~sent, ~framed)) or 0
+    unsent = counted(opened, unsent_entries(person))
     if unsent:
         rows.append(Listed("exports", "no_receipt", unsent, EXCEPTIONS["no_receipt"]))
     unmapped = ~exists(select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == MediaItem.id))

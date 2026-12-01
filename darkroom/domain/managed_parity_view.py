@@ -172,7 +172,7 @@ def build(found: managed_parity_command.Facts, at: float) -> View:
         grouped.setdefault(row.group, []).append(Line(row.code, describe(row.group, row.code), row.count, link_of(row.code)))
     sections = tuple(Section(group, EXCEPTION_TITLE.get(group, group), sum(line.count for line in lines), tuple(lines)) for group, lines in grouped.items())
     return View(found.receipts, found.versions, found.compounds, found.backfill_on, found.imports_state, sum(report.checked.values()), sum(report.verified.values()),
-                report.capped is not None, report.stopped is not None, len(report.bad), mismatches, found.left(), sections, at)
+                report.capped is not None, report.stopped is not None, len(report.bad), mismatches, found.left() if found.waiting is None else found.waiting, sections, at)
 
 
 class Cache:
@@ -211,4 +211,4 @@ class Cache:
 
 
 def web_facts(opened: Session, person: Person, reader: immich.ManagedReader) -> managed_parity_command.Facts:
-    return managed_parity_command.facts(opened, person, reader, None, WEB_LIMIT, False)
+    return managed_parity_command.facts(opened, person, reader, None, WEB_LIMIT, False, True)
