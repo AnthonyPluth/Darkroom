@@ -466,6 +466,50 @@ class ListingThroughTheRoutesTests(base.TransferCase):
             self.cameras()
             self.assertEqual(len(self.searches()), 3)
 
+    def counts(self):
+        found = self.fake.requests()
+        return found.count(("GET", "/api/users/me")), found.count(("GET", "/api/api-keys/me"))
+
+    def test_the_key_is_checked_once_per_request_on_a_hit_and_on_a_miss(self):
+        for label, change in (("a miss", lambda: None), ("a hit", lambda: None), ("another hit", lambda: None)):
+            with self.subTest(label):
+                before = self.counts()
+                searched = len(self.searches())
+                change()
+                self.assertEqual(self.cameras()[0], 200)
+                after = self.counts()
+                self.assertEqual((after[0] - before[0], after[1] - before[1]), (1, 1))
+                self.assertEqual(len(self.searches()) - searched, 1 if label == "a miss" else 0)
+        camera = self.cameras()[1]["cameras"][0]["id"]
+        before = self.counts()
+        self.assertEqual(self.call("GET", f"/api/transfer/cameras/{camera}/photos")[0], 200)
+        self.assertEqual(tuple(b - a for a, b in zip(before, self.counts(), strict=True)), (1, 1))
+
+    def test_a_key_changed_after_the_listing_was_cached_is_refused_with_no_metadata(self):
+        status, listed = self.cameras()
+        camera = listed["cameras"][0]["id"]
+        self.assertEqual((status, bool(listed["cameras"])), (200, True))
+        self.assertEqual(self.call("GET", f"/api/transfer/cameras/{camera}/photos")[0], 200)
+        self.fake.state.key_permissions[base.KEY] = (*base.GRANTS, "asset.delete")
+        searched = len(self.searches())
+        for path in ("/api/transfer/cameras", f"/api/transfer/cameras/{camera}/photos"):
+            with self.subTest(path):
+                status, body = self.call("GET", path)
+                self.assertEqual(status, 502)
+                self.assertIn("permissions", body["error"])
+                self.assertEqual(set(body), {"error"})
+        self.assertEqual(len(self.searches()), searched)
+        self.fake.state.key_permissions.pop(base.KEY)
+        self.assertEqual(self.cameras()[0], 200)
+
+    def test_a_key_that_immich_now_refuses_is_refused_for_the_cached_listing_too(self):
+        self.cameras()
+        self.fake.mode("401")
+        status, body = self.cameras()
+        self.assertEqual(status, 502)
+        self.assertEqual(set(body), {"error"})
+        self.assertNotIn(base.KEY, body["error"])
+
     def test_a_photo_added_in_immich_shows_after_an_invalidation(self):
         before = self.cameras()[1]["cameras"][0]["count"]
         self.add(30)
@@ -533,6 +577,28 @@ class ThumbThroughTheRoutesTests(base.TransferCase):
                 asset.trashed, asset.owner_id, asset.library_id, asset.kind = before
         self.assertEqual(self.get(base.asset_id(1))[0], 200)
         self.assertEqual(len(self.fake.downloads()), 1)
+
+    def test_a_key_changed_after_caching_gets_neither_the_cached_picture_nor_a_304(self):
+        first = self.get(base.asset_id(1))[2]
+        self.assertTrue(first)
+        self.fake.state.key_permissions[base.KEY] = (*base.GRANTS, "asset.delete")
+        for headers in (None, {"If-None-Match": f'"{self.sha}"'}):
+            with self.subTest(headers):
+                status, found, data = self.get(base.asset_id(1), headers)
+                self.assertEqual(status, 502)
+                self.assertNotEqual(data, first)
+                self.assertIsNone(found.get("ETag"))
+                self.assertNotIn(b"JFIF", data)
+        self.fake.state.key_permissions.pop(base.KEY)
+        self.fake.mode("401")
+        self.assertEqual(self.get(base.asset_id(1), {"If-None-Match": f'"{self.sha}"'})[0], 502)
+
+    def test_the_key_is_checked_once_for_a_cached_picture_and_for_a_new_one(self):
+        for wanted in (base.asset_id(1), base.asset_id(1), base.asset_id(2)):
+            before = (self.fake.requests().count(("GET", "/api/users/me")), self.fake.requests().count(("GET", "/api/api-keys/me")))
+            self.assertEqual(self.get(wanted)[0], 200)
+            after = (self.fake.requests().count(("GET", "/api/users/me")), self.fake.requests().count(("GET", "/api/api-keys/me")))
+            self.assertEqual((after[0] - before[0], after[1] - before[1]), (1, 1))
 
     def test_an_asset_whose_bytes_change_gets_a_new_picture_and_a_new_etag(self):
         self.get(base.asset_id(1))

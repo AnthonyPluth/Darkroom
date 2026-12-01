@@ -123,6 +123,7 @@ class ImmichSource:
     cache: thumb_cache.ThumbCache | None = None
 
     def shots(self) -> immich.LibraryShots:
+        self.reader.check_access()
         return LISTINGS.get(self.person_id, self.reader.owner_id, self.reader.key, self.reader.library_shots)
 
     def cached(self, asset_id: str, sha1: str) -> bytes | None:
