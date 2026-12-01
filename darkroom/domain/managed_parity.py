@@ -10,7 +10,7 @@ from typing import Final
 from sqlalchemy import ColumnElement, String, and_, cast, exists, func, or_, select
 from sqlalchemy.orm import Session
 
-from darkroom.domain import backfill, managed_metadata, managed_upload, same_shot_resolution
+from darkroom.domain import backfill, managed_metadata, managed_upload, same_shot_resolution, transfer_ledger
 from darkroom.providers import immich
 from darkroom.storage.models import (DedupeDecision, Export, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution,
                                      ManagedImportIntent, ManagedImportReceipt, ManagedSameShotHold, MediaItem, Person, ReviewItem, TakeoutEntry, known_contents)
@@ -239,7 +239,8 @@ def check_receipts(opened: Session, person: Person, reader: immich.ManagedReader
                    ManagedImportReceipt.verified_sha1, ManagedImportReceipt.verified_bytes, ManagedImportReceipt.compound_key, ManagedImportReceipt.resource_key,
                    ManagedImportReceipt.expected_metadata)
             .join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
-            .where(ManagedImportIntent.person_id == person.id, ManagedImportReceipt.state == RECEIPT_COMMITTED, ManagedImportReceipt.id > last)
+            .where(ManagedImportIntent.person_id == person.id, ManagedImportReceipt.state == RECEIPT_COMMITTED, ManagedImportReceipt.id > last,
+                   ~transfer_ledger.covers_asset(person.id, ManagedImportReceipt.asset_id))
             .order_by(ManagedImportReceipt.id).limit(BATCH)).all()
         if not rows:
             return True
@@ -264,7 +265,7 @@ def check_versions(opened: Session, person: Person, reader: immich.ManagedReader
     by_receipt = exists(select(ManagedAssetOrigin.id).where(ManagedAssetOrigin.version_id == ManagedAssetVersion.id, ManagedAssetOrigin.receipt_id.is_not(None)))
     while True:
         rows = opened.scalars(select(ManagedAssetVersion).where(ManagedAssetVersion.person_id == person.id, ManagedAssetVersion.state != "superseded",
-                                                                ~by_receipt, ManagedAssetVersion.id > last).order_by(ManagedAssetVersion.id).limit(BATCH)).all()
+                                                                ~by_receipt, ~transfer_ledger.covers_asset(person.id, ManagedAssetVersion.asset_id), ManagedAssetVersion.id > last).order_by(ManagedAssetVersion.id).limit(BATCH)).all()
         if not rows:
             return True
         origins = dict(opened.execute(select(ManagedAssetOrigin.version_id, func.count(ManagedAssetOrigin.id))
@@ -291,7 +292,9 @@ def check_compounds(opened: Session, person: Person, reader: immich.ManagedReade
         if not rows:
             return True
         for compound_id, intent_id, compound_key, hold, committed_at in rows:
-            if hold is None and committed_at is not None:
+            moved = opened.execute(select(ManagedImportReceipt.id).where(ManagedImportReceipt.intent_id == intent_id, ManagedImportReceipt.compound_key == compound_key,
+                                                                         transfer_ledger.covers_asset(person.id, ManagedImportReceipt.asset_id)).limit(1)).first()
+            if hold is None and committed_at is not None and moved is None:
                 try:
                     code = compound_fault(opened, reader, compound_id, intent_id, compound_key)
                 except immich.ImmichFailed:

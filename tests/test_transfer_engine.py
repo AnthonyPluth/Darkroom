@@ -13,7 +13,7 @@ from darkroom.domain import backfill, immich_reconcile, managed_metadata, transf
 from darkroom.providers import immich
 from darkroom.server import jobs
 from darkroom.storage import secretbox
-from darkroom.storage.models import ManagedAssetVersion, ManagedImportIntent, ManagedImportReceipt, MediaItem, Person, Transfer, TransferItem
+from darkroom.storage.models import Event, ManagedAssetVersion, ManagedImportIntent, ManagedImportReceipt, MediaItem, Person, Transfer, TransferItem
 from tests.fakes.immich import FakeAsset, FakeImmich, FakePerson, extract
 from tests.fixtures import media as fixtures
 from tests.fixtures.media import TINY_VIDEO
@@ -559,6 +559,90 @@ class SpoolTests(TransferWorld):
         self.assertNotEqual(self.states(), ["trashed"])
         self.assertEqual(self.owned(RECEIVER), [])
         self.untouched(source)
+
+
+class DriftTests(TransferWorld):
+    EDITS = {"date": {"dateTimeOriginal": "2021-03-01T09:00:30.000Z"}, "place": {"latitude": 10.0, "longitude": 10.0}, "description": {"description": "edited later"}}
+
+    def reach(self, state, *assets):
+        self.plan(*assets)
+        for _ in range(10):
+            if self.states() == [state]:
+                return
+            self.tick()
+        self.fail(f"never reached {state}: {self.states()}")
+
+    def edit(self, asset, **fields):
+        asset.exif = dict(asset.exif) | fields
+
+    def refused(self, *sources):
+        self.assertEqual(self.states(), ["refused"])
+        self.assertEqual(self.items()[0].reason, transfer_engine.DRIFTED)
+        self.untouched(*sources)
+        self.tick(3)
+        self.assertEqual(self.states(), ["refused"])
+        self.untouched(*sources)
+        self.opened.expire_all()
+        self.assertEqual(self.opened.execute(select(Event.type).where(Event.type == "transfer_item_drifted")).all(), [("transfer_item_drifted",)])
+
+    def test_a_source_edited_after_it_was_verified_is_never_trashed_whatever_was_edited(self):
+        for state in ("verified", "trash_requested"):
+            for name, fields in self.EDITS.items():
+                with self.subTest(state=state, edited=name):
+                    self.setUp()
+                    source = self.photo()
+                    self.reach(state, source)
+                    self.edit(source, **fields)
+                    self.tick(3)
+                    self.refused(source)
+
+    def test_a_target_edited_after_it_was_verified_is_never_trashed(self):
+        for name, fields in self.EDITS.items():
+            with self.subTest(edited=name):
+                self.setUp()
+                source = self.photo()
+                self.reach("verified", source)
+                (copy,) = self.owned(RECEIVER)
+                self.edit(copy, **fields)
+                self.tick(3)
+                self.refused(source)
+
+    def test_a_pair_member_edited_after_it_was_verified_trashes_neither_half(self):
+        for member in ("video", "still"):
+            with self.subTest(member=member):
+                self.setUp()
+                still, video = self.live()
+                self.reach("verified", still)
+                self.edit(video if member == "video" else still, **self.EDITS["date"])
+                self.tick(3)
+                self.refused(still, video)
+
+    def test_a_pair_member_edited_between_the_two_trash_calls_keeps_the_second_half_and_never_loops_silently(self):
+        still, video = self.live()
+        self.reach("trash_requested", still)
+        real = immich.Client.trash_asset
+        calls = 0
+
+        def edit_after_the_first(client, key, asset_id):
+            nonlocal calls
+            real(client, key, asset_id)
+            calls += 1
+            if calls == 1:
+                self.edit(video, **self.EDITS["description"])
+        with mock.patch.object(immich.Client, "trash_asset", edit_after_the_first):
+            self.tick(3)
+        self.assertEqual(self.states(), ["trash_requested"])
+        self.assertEqual(self.items()[0].reason, transfer_engine.DRIFTED_AFTER_A_HALF)
+        self.assertEqual((calls, sorted((still.trashed, video.trashed))), (1, [False, True]))
+        self.tick(3)
+        self.assertEqual(calls, 1)
+
+    def test_an_unchanged_photo_still_trashes_after_the_recheck(self):
+        source = self.photo()
+        self.reach("trash_requested", source)
+        self.tick(2)
+        self.assertEqual(self.states(), ["trashed"])
+        self.assertTrue(source.trashed)
 
 
 class JobTests(TransferWorld):

@@ -50,6 +50,14 @@ class NotConfirmed(RuntimeError):
     pass
 
 
+class Drifted(NotConfirmed):
+    pass
+
+
+DRIFTED = "the photo's date, place or description changed in Immich after it was copied, so nothing was moved out of the library; start the transfer again"
+DRIFTED_AFTER_A_HALF = "the date, place or description of the second half of a Live Photo changed after the first half was moved; the second half stays in the library"
+
+
 @dataclass(frozen=True)
 class Tools:
     read: xmp.Reader = exiftool.read
@@ -431,18 +439,37 @@ class Engine:
                 raise NotConfirmed("a copy in the other library holds other bytes than the original")
         if len(assets) == 2 and not (assets[0].live_video_id == assets[1].id and assets[1].visibility == "hidden" and assets[0].kind == "IMAGE" and assets[1].kind == "VIDEO"):
             raise NotConfirmed("the copies of the Live Photo are not linked in the other library")
+        for asset_id, _, target_id in halves:
+            if self.readers.source.is_in_trash(asset_id):
+                continue
+            _, seen_source = self.readers.source.extracted(asset_id)
+            _, seen_copy = self.readers.target.extracted(target_id)
+            if not matches_source(seen_source, seen_copy):
+                raise Drifted(DRIFTED)
+
+    def drifted(self, item: TransferItem, halves: list[tuple[str, str, str]]) -> None:
+        if any(self.readers.source.is_in_trash(asset_id) for asset_id, _, _ in halves):
+            self.note(item.id, DRIFTED_AFTER_A_HALF)
+            events.record(self.opened, self.now, "transfer_item_drifted", self.source.slug, f"to {self.target.slug}, one half already in the trash")
+        elif self.move(item.id, ("verified", "trash_requested"), state="refused", reason=DRIFTED):
+            events.record(self.opened, self.now, "transfer_item_drifted", self.source.slug, f"to {self.target.slug}")
+        self.opened.commit()
 
     def request(self, item: TransferItem) -> None:
         try:
             halves = self.confirmed_pair(item)
             self.copies_intact(halves)
             self.custody(item)
+        except Drifted:
+            self.drifted(item, halves)
+            return
         except (NotConfirmed, Refused, immich.ImmichFailed) as error:
             self.note(item.id, str(error))
             return
         self.move(item.id, ("verified",), state="trash_requested", trash_requested_at=self.now, reason=None)
 
     def trash(self, item: TransferItem) -> None:
+        halves: list[tuple[str, str, str]] = []
         try:
             halves = self.confirmed_pair(item)
             for asset_id, sha1, _ in halves:
@@ -457,6 +484,9 @@ class Engine:
                     raise NotConfirmed("Immich did not report the photo as moved to its trash")
             if not all(self.readers.source.is_in_trash(asset_id) for asset_id, _, _ in halves):
                 raise NotConfirmed("a half of the photo is not in Immich's trash")
+        except Drifted:
+            self.drifted(item, halves)
+            return
         except NotConfirmed as error:
             self.note(item.id, str(error))
             return

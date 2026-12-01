@@ -9,7 +9,7 @@ import uuid
 from pathlib import Path
 from unittest import mock
 
-from sqlalchemy import MetaData, delete, select, update
+from sqlalchemy import MetaData, delete, func, insert, select, update
 
 import run
 from darkroom.domain import backfill, managed_ingest, managed_parity, managed_parity_command, review
@@ -17,7 +17,7 @@ from darkroom.domain.ingest import finish_export
 from darkroom.providers import immich
 from darkroom.storage import db
 from darkroom.storage.models import (Event, ManagedAssetOrigin, ManagedAssetVersion, ManagedCompoundMember, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt,
-                                     ManagedSameShotHold, MediaItem, Person, ReviewItem, TakeoutEntry, Export)
+                                     ManagedSameShotHold, MediaItem, Person, ReviewItem, TakeoutEntry, Export, Transfer, TransferItem)
 from tests.import_world import NOW, tree
 from tests.privacy import no_leaks
 from tests.test_backfill import BackfillWorld, live_only
@@ -136,6 +136,80 @@ class CleanTests(unittest.TestCase):
         done = world.parity(after="x1")
         self.assertEqual((done.code, done.refused), (managed_parity_command.NOT_RUN, True))
         self.assertIn(managed_parity_command.BAD_AFTER, done.lines[0])
+
+
+class TransferredTests(unittest.TestCase):
+    def moved(self, world, asset, video=None, state="trashed", trash=True):
+        data = hashlib.sha1(asset.data, usedforsecurity=False).hexdigest()
+        world.opened.execute(insert(Transfer).values(id=1, source_person_id=world.ids["jo"], target_person_id=world.ids["sam"], created_at=NOW, updated_at=NOW))
+        world.opened.execute(insert(TransferItem).values(
+            transfer_id=1, source_person_id=world.ids["jo"], source_asset_id=asset.id, source_sha1=data, state=state, trash_requested_at=NOW,
+            trashed_at=NOW if state == "trashed" else None, reason="refused" if state == "refused" else None, video_asset_id=None if video is None else video.id,
+            video_sha1=None if video is None else hashlib.sha1(video.data, usedforsecurity=False).hexdigest(), created_at=NOW, updated_at=NOW))
+        world.opened.commit()
+        if trash:
+            asset.trashed = True
+            if video is not None:
+                video.trashed = True
+
+    def test_a_moved_receipt_backed_source_and_a_moved_phone_original_stay_at_parity(self):
+        world = clean_world(self)
+        self.moved(world, world.asset_of("IMG_5001.JPG"))
+        self.assertEqual(world.parity().code, managed_parity_command.COMPLETE)
+        world = clean_world(self)
+        self.moved(world, world.phone_asset("IMG_7002.JPG"), world.phone_asset("IMG_7002.MOV"))
+        self.assertEqual(world.parity().code, managed_parity_command.COMPLETE)
+        other = clean_world(self)
+        other.phone_asset("IMG_7002.JPG").trashed = True
+        self.assertEqual(other.parity().code, managed_parity_command.NOT_COMPLETE)
+
+    def test_a_moved_receipt_backed_source_is_skipped_while_its_historical_receipt_stays(self):
+        world = clean_world(self)
+        asset = world.asset_of("IMG_5001.JPG")
+        self.moved(world, asset)
+        for state in ("trash_requested", "trashed"):
+            world.opened.execute(update(TransferItem).values(state=state, trashed_at=NOW if state == "trashed" else None))
+            world.opened.commit()
+            done = world.parity()
+            self.assertEqual(done.code, managed_parity_command.COMPLETE, state)
+            self.assertIn("  Committed receipts (sent or mapped by an import or the backfill): 1 at parity of 1 checked", done.lines)
+        self.assertEqual(world.opened.execute(select(func.count(ManagedImportReceipt.id)).where(ManagedImportReceipt.asset_id == asset.id)).scalar_one(), 1)
+
+    def test_a_moved_takeout_live_photo_compound_is_skipped(self):
+        world = ParityWorld.prepared(self, "mapped", with_live_photo, 1, False)[0]
+        still = next(asset for asset in world.fake.state.assets if asset.live_video_id is not None)
+        video = next(asset for asset in world.fake.state.assets if asset.id == still.live_video_id)
+        self.moved(world, still, video)
+        still.live_video_id = None
+        done = world.parity()
+        self.assertEqual((done.code, done.lines[-1]), (managed_parity_command.COMPLETE, "Parity: complete"))
+        self.assertNotIn("  Live Photo compounds: 1 at parity of 1 checked", done.lines)
+
+    def test_a_restored_source_stays_skipped(self):
+        world = clean_world(self)
+        asset = world.asset_of("IMG_5001.JPG")
+        self.moved(world, asset)
+        asset.trashed = False
+        self.assertEqual(world.parity().code, managed_parity_command.COMPLETE)
+
+    def test_a_planned_or_refused_transfer_does_not_excuse_a_trashed_asset(self):
+        for state in ("planned", "verified", "refused"):
+            with self.subTest(state=state):
+                world = clean_world(self)
+                self.moved(world, world.asset_of("IMG_5001.JPG"), state=state)
+                self.assertEqual(world.mismatches(), (managed_parity_command.NOT_COMPLETE, {"trashed": 1}))
+
+    def test_a_trashed_asset_that_was_not_transferred_still_reports_and_another_persons_ledger_does_not_excuse_it(self):
+        world = clean_world(self)
+        world.asset_of("IMG_5001.JPG").trashed = True
+        self.assertEqual(world.mismatches(), (managed_parity_command.NOT_COMPLETE, {"trashed": 1}))
+        other = clean_world(self)
+        asset = other.asset_of("IMG_5001.JPG")
+        self.moved(other, asset)
+        other.opened.execute(update(TransferItem).values(source_person_id=other.ids["sam"]))
+        other.opened.execute(update(Transfer).values(source_person_id=other.ids["sam"], target_person_id=other.ids["jo"]))
+        other.opened.commit()
+        self.assertEqual(other.mismatches(), (managed_parity_command.NOT_COMPLETE, {"trashed": 1}))
 
 
 class MismatchTests(unittest.TestCase):
