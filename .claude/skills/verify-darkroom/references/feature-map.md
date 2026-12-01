@@ -256,12 +256,12 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Expects to see:** `8 photos to Blair Example`, `Moving to Blair Example`, `Failed`, `Moving out of your library`, `Moved to Casey Example`.
 - **Drive it:** `tools/control flow transfer-progress`; or `poetry run python tools/verify.py run --flow transfer-progress`.
 
-## Same-shot photos (`same-shot`)
+## same-shot (`same-shot`)
 
-- **Reach it:** the navigation's Same-shot photos, at `/same-shot`; control `tools/control goto same-shot`.
+- **Reach it:** `/same-shot`; control `tools/control goto same-shot`.
 - **Drive it:** `tools/control goto same-shot`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="same-shot"`.
 
-### Flows on Same-shot photos
+### Flows on same-shot
 
 #### `same-shot-already-in-immich`
 

@@ -24,7 +24,8 @@ def routes(text: str) -> dict[str, str]:
 
 
 def nav_labels(nav: str) -> dict[str, str]:
-    return {path: label for path, label in re.findall(r'\{ path: "([^"]+)", label: "([^"]+)" \}', nav)}
+    listed = nav.split("export const PAGES", 1)[-1].split("];", 1)[0]
+    return {path: label for path, label in re.findall(r'\{ path: "([^"]+)", label: "([^"]+)" \}', listed)}
 
 
 def flows(directory: Path) -> list[dict]:

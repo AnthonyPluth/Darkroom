@@ -8,7 +8,7 @@ Uses only the tokens and classes of the signed-off set (`card`, `btn`, `btn-prim
 
 ## Where it is reached
 
-The page is at `/same-shot`, outside the main navigation like Move photos. On the People page, in a person's Immich card, the line for the `same_shot` exception reads "49 Looks like a photo Immich already holds with other bytes, so nothing was uploaded until you decide it. A Live Photo that looks like a phone original with other bytes is left out for now." (the backend text no longer names the command), and for the signed-in person's own card it is followed by a link, "Decide these photos".
+The page is at `/same-shot` and is not in the main navigation or the phone tab bar (Move photos is in the navigation; this page is reached from the People page). On the People page, in a person's Immich card, the line for the `same_shot` exception reads "49 Looks like a photo Immich already holds with other bytes, so nothing was uploaded until you decide it. A Live Photo that looks like a phone original with other bytes is left out for now." (the backend text no longer names the command), and for the signed-in person's own card it is followed by a link, "Decide these photos". When the card has no such line (the holds come only from imports), the same link sits beside the "Same-shot photos held" count, which covers pending holds from imports and the backfill (approved by the owner on 2026-12-01, relayed by the coordinating session from an in-session answer; images `flow-same-shot-held-count-held-count-phone.png` and `-desktop.png`, flow `same-shot-held-count`). With the line, the one link stays on the line.
 
 ## Screens
 

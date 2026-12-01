@@ -101,7 +101,7 @@ The receipt itself keeps `state = 'prepared'`, `send_attempts = 0` and `metadata
 
 ### What the hold does
 
-- **Nothing is sent.** `Uploads.send` returns before `complete_receipt` while `metadata_hold` is `same_shot`, and so does the backfill. A pending hold is never released by age, by the candidate disappearing or by a later reconcile. Only the owner releases it.
+- **Nothing is sent.** `Uploads.send` returns before `complete_receipt` while `metadata_hold` is `same_shot`, and so does the backfill. A pending hold is never released by age, by the candidate disappearing or by a later reconcile. Only the owner releases it: on the command, or, since the owner's approval of 2026-12-01 (relayed by the coordinating session), each signed-in person for their own holds on the Same-shot photos page.
 - **The source is pinned.** The photo's inbox copy (or, for #554, its `google-only/` file, which the backfill never writes or removes anyway) is pinned like an unresolved review item (section 4 of the managed-storage design). Cleanup and part freeing already never remove a managed export's inbox copies. Cleanup also leaves a held copy alone after the hold is resolved, until the receipt's own outcome lets it go.
 - **The export finishes with an alert.** An export whose only open items are holds completes with one alert per export and person: "N photos look like ones already in Immich and wait for you". The alert has a fixed text and a count, and the person's slug in its key. It closes when the export has no pending hold left.
 - **No reassignment or reversal while pending.** Reassigning the photo or reversing its decision answers 409 with a fixed reason until the hold is resolved, as reassignment already does for a photo the backfill may have sent. A pending hold never moves to another person's owner.
@@ -123,7 +123,7 @@ The `takeout` origin from **Already in Immich** follows section 7 of the managed
 
 A web screen is approved in [web/10-same-shot.md](web/10-same-shot.md) (2026-12-01); it shows the Immich pictures from the approved `asset.download` read, so it needs no `asset.view` grant, and it shares the command's code.
 
-There is no web screen until a design for one is signed off (promise 6; `AGENTS.md`, "No design ships without sign-off"). Until then, the owner uses a command that `run.py` adds, in the same way as `managed-imports` and the opt-in command (#544):
+Until the web screen was signed off (promise 6; `AGENTS.md`, "No design ships without sign-off"; approved 2026-12-01, see the paragraph above), the owner used a command that `run.py` adds, in the same way as `managed-imports` and the opt-in command (#544):
 
 ```
 python run.py same-shot list --person <slug>
@@ -185,7 +185,7 @@ The owner answered all six on 2026-11-27. The answers are on #546 in a comment p
 1. **Tolerance.** Answered (SSH-1): 1 second. The design's own value stands.
 2. **Trashed and external candidates.** Answered (SSH-2): hold trashed, offline and external candidates, as designed.
 3. **Interim command.** Answered (SSH-3): `run.py same-shot list` and `resolve` are the interim way to resolve holds. Built.
-4. **Bulk tier 2 action for #554.** Answered (SSH-4): `same-shot resolve --tier2 --action represented`, run by the owner only, as section 7 step 4 describes. Not built yet; it is part of #554.
+4. **Bulk tier 2 action for #554.** Answered (SSH-4): `same-shot resolve --tier2 --action represented`, run by the owner only, as section 7 step 4 describes. Not built yet; it is part of #554. Since 2026-12-01 the Same-shot photos page also has this step, for each signed-in person's own holds, never automatically.
 5. **Google proof.** Answered (SSH-5): **Already in Immich** is not proof of Google backup, as designed.
 6. **The review screen.** Answered (SSH-6): the screen shows a thumbnail, so `asset.view` has to be added to the approved grants. The grant is not in `immich.MANAGED_READ_PERMISSIONS` today, so adding it is a change to the approved key grants and needs its own design and the owner's sign-off, with the screen's own signed-off design (promise 6). The answer does not say who creates the key with the extra grant or whether it applies to every person's key; those are not decided.
 
