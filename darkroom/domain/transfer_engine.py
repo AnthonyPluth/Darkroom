@@ -30,6 +30,7 @@ SAME_INSTANT_SECONDS = 1.0
 SAME_PLACE_DEGREES = 1e-5
 MAX_ATTEMPTS = 20
 QUICK_ATTEMPTS = 3
+MAX_EXPONENT = 10
 LONGEST_WAIT = 3600.0
 POLL_SECONDS = 3600.0
 PIXEL_HOLD = "a Pixel still holds a copy that is checked against this photo in Immich; it moves once that copy is gone"
@@ -91,7 +92,7 @@ class Readers:
 
 
 def wait_after(attempts: int) -> float:
-    return 0.0 if attempts < QUICK_ATTEMPTS else min(60.0 * 2 ** (attempts - QUICK_ATTEMPTS), LONGEST_WAIT)
+    return 0.0 if attempts < QUICK_ATTEMPTS else min(60.0 * 2 ** min(attempts - QUICK_ATTEMPTS, MAX_EXPONENT), LONGEST_WAIT)
 
 
 def ready_reason(person: Person) -> str | None:
@@ -472,6 +473,7 @@ class Engine:
 
     def opener(self, source: immich.UploadSource) -> Callable[[], immich.UploadSource]:
         def original() -> immich.UploadSource:
+            source.reader.seek(0)
             return source
         return original
 

@@ -685,6 +685,44 @@ class ReplanTests(Reaching):
         self.assertEqual((third.transfer, third.moves, third.refused, third.skipped), (None, 0, 0, 1))
 
 
+class RetryTests(Reaching):
+    def test_the_backoff_is_capped_for_any_attempt_count(self):
+        self.assertEqual([transfer_engine.wait_after(count) for count in (0, 2)], [0.0, 0.0])
+        for count in (3, 9, 1027, 5000, 10 ** 9):
+            self.assertLessEqual(transfer_engine.wait_after(count), transfer_engine.LONGEST_WAIT)
+        self.assertEqual((transfer_engine.wait_after(1027), transfer_engine.wait_after(10 ** 9)), (transfer_engine.LONGEST_WAIT, transfer_engine.LONGEST_WAIT))
+
+    def test_an_item_with_an_enormous_attempt_count_does_not_stop_the_run(self):
+        first, second = self.photo(), self.photo()
+        self.plan(first)
+        self.tick()
+        self.opened.execute(update(TransferItem).values(attempts=10 ** 6, reason="stuck"))
+        self.opened.commit()
+        self.plan(second)
+        self.tick(3, at=NOW + 10 ** 6)
+        self.assertIn("trashed", self.states())
+
+    def test_a_retry_in_the_same_call_resends_the_whole_original(self):
+        source = self.photo()
+        self.plan(source)
+        failed = 0
+
+        def first_upload_answers_500(method, path, slug):
+            nonlocal failed
+            if (method, path, slug) == ("POST", "/api/assets", "sam") and failed == 0:
+                failed += 1
+                return 500
+            return None
+        self.fake.state.intercept = first_upload_answers_500
+        self.tick()
+        self.assertEqual(failed, 1)
+        uploads = [request for request in self.fake.requests() if request == ("POST", "/api/assets")]
+        self.assertEqual(len(uploads), 2)
+        (copy,) = self.owned(RECEIVER)
+        self.assertEqual(sha1(copy.data), sha1(source.data))
+        self.assertEqual(self.states(), ["verified"])
+
+
 class BindingTests(Reaching):
     def rebind_target_to_source(self):
         with self.engine.begin() as connection:
