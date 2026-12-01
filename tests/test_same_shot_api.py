@@ -335,6 +335,17 @@ class BulkTests(SameShotWorld):
         self.assertEqual(self.row(left_out)[0], "pending")
         self.assertEqual(self.row(self.others)[0], "pending")
 
+    def test_another_persons_hold_id_in_the_list_is_ignored(self):
+        def eligible(opened, person, hold):
+            return FIRST if hold.person_id == person.id else None
+
+        found = immich.Asset(FIRST, OWNER, None, SHA, "x.jpg", "IMAGE", "timeline", None, False, False)
+        with mock.patch.object(resolution, "tier2_asset", side_effect=eligible), mock.patch.object(resolution, "read_back", return_value=(found, 5)):
+            status, body = self.decide(0, {"hold_ids": [self.others, self.held]}, path="/api/same-shot/bulk")
+        self.assertEqual((status, body), (200, {"resolved": 1, "left": 0, "unavailable": 0}))
+        self.assertEqual(self.row(self.others), ("pending", None, None, same_shot.HOLD))
+        self.assertEqual(self.row(self.held)[0], "represented")
+
     def test_it_is_the_commands_bulk_action_and_acts_only_for_the_signed_in_person(self):
         with mock.patch.object(resolution, "tier2", wraps=resolution.tier2) as bulk:
             self.decide(0, {"hold_ids": [self.held]}, path="/api/same-shot/bulk")

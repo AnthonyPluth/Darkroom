@@ -581,6 +581,7 @@ Approved by the owner on 2026-12-01 as shown (all screens and copy, the bulk "Ma
 | Copy | The backfill's `same_shot` text no longer names the command | Owner request relayed |
 | Status | Approved as built; the screens are in `docs/design/web/10-same-shot.md` (promise 6) | Owner approval relayed, 2026-12-01 |
 | Bulk scope | The bulk step settles only the photo ids the page counted in its confirmation (at most 100), each re-checked, never every pending hold | #683 review |
+| Failed bulk | After a failed bulk request the page reloads the list and says "<server reason> The list has been reloaded, because some photos may already have been decided."; the owner approved this string on 2026-12-01, relayed by the coordinating session from an in-session answer, not the owner's own text | #683 review |
 | Held by | `tests/test_same_shot_api.py`, `tests/test_every_route.py`, `frontend/src/pages/SameShot.svelte.test.ts` | |
 
 ## The held-photo offset entry takes whole hours and starts at minus 0 (2026-12-01, approved)
