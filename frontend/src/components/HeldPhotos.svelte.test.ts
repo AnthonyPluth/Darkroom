@@ -146,6 +146,69 @@ it("brings the card back when Undo is pressed after the offset was saved", async
   expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument();
 });
 
+async function saveOffset(name: string) {
+  const card = screen.getByRole("article", { name });
+  await userEvent.click(within(card).getByRole("button", { name: "Supply the offset" }));
+  await userEvent.click(within(card).getByRole("button", { name: "Save offset" }));
+  await waitFor(() => expect(screen.queryByRole("article", { name })).not.toBeInTheDocument());
+}
+
+function twoPhotos(undo: (id: number) => unknown) {
+  const second: HoldView = { ...base, id: 3, name: "IMG_2000.HEIC" };
+  const rows = [base, second];
+  const gone = new Set<number>();
+  const server = show({
+    "GET /api/holds": () => ({ holds: rows.filter((row) => !gone.has(row.id)), total: rows.filter((row) => !gone.has(row.id)).length }),
+    "POST /api/holds/7/resolve": () => { gone.add(7); return { resolution: resolution() }; },
+    "POST /api/holds/3/resolve": () => { gone.add(3); return { resolution: resolution({ id: 12, receipt_id: 3 }) }; },
+    "POST /api/holds/7/undo": () => { const out = undo(7); if (out === undefined) gone.delete(7); return out ?? { resolution: resolution({ state: "undone", can_undo: false }) }; },
+    "POST /api/holds/3/undo": () => { const out = undo(3); if (out === undefined) gone.delete(3); return out ?? { resolution: resolution({ id: 12, receipt_id: 3, state: "undone", can_undo: false }) }; },
+  });
+  return { server, second };
+}
+
+it("keeps an Undo line for each saved photo and undoes only the one pressed, bringing its card back", async () => {
+  const { server, second } = twoPhotos(() => undefined);
+  await screen.findByRole("article", { name: base.name! });
+  await saveOffset(base.name!);
+  await saveOffset(second.name!);
+  const lines = await screen.findAllByRole("status");
+  expect(lines.map((line) => line.textContent?.replace(/\s+/g, " ").trim())).toEqual(["Saved for IMG_1082.HEIC. Undo", "Saved for IMG_2000.HEIC. Undo"]);
+  await userEvent.click(within(lines[0]).getByRole("button", { name: "Undo" }));
+  expect(await screen.findByRole("article", { name: base.name! })).toBeInTheDocument();
+  expect(server.sent("POST /api/holds/7/undo")).toHaveLength(1);
+  expect(server.sent("POST /api/holds/3/undo")).toHaveLength(0);
+  const left = screen.getAllByRole("status");
+  expect(left).toHaveLength(1);
+  expect(left[0]).toHaveTextContent("Saved for IMG_2000.HEIC. Undo");
+  expect(screen.queryByRole("article", { name: second.name! })).not.toBeInTheDocument();
+});
+
+it("keeps the Undo line and shows the error when the undo fails, so it can be tried again", async () => {
+  let fail = true;
+  const { server } = twoPhotos(() => fail ? reply(500, { error: "Couldn’t undo." }) : undefined);
+  await screen.findByRole("article", { name: base.name! });
+  await saveOffset(base.name!);
+  await userEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t undo.");
+  expect(screen.getByRole("status")).toHaveTextContent("Saved for IMG_1082.HEIC. Undo");
+  expect(screen.queryByRole("article", { name: base.name! })).not.toBeInTheDocument();
+  fail = false;
+  await userEvent.click(screen.getByRole("button", { name: "Undo" }));
+  expect(await screen.findByRole("article", { name: base.name! })).toBeInTheDocument();
+  expect(server.sent("POST /api/holds/7/undo")).toHaveLength(2);
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
+});
+
+it("drops the Undo line when the server says the decision is already settled", async () => {
+  twoPhotos(() => reply(409, { error: "This decision can no longer be undone." }));
+  await screen.findByRole("article", { name: base.name! });
+  await saveOffset(base.name!);
+  await userEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("This decision can no longer be undone.");
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
+});
+
 it("keeps the card and its error when saving the offset fails, and removes nothing", async () => {
   const server = show({ "POST /api/holds/7/resolve": reply(500, { error: "Couldn’t save." }) });
   await userEvent.click(await screen.findByRole("button", { name: "Supply the offset" }));

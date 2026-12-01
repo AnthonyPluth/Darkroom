@@ -2,6 +2,7 @@
   import { onMount, tick } from "svelte";
   import type { Holds, PersonView } from "$lib/api-types";
   import { act } from "$lib/act";
+  import { ApiError } from "$lib/api";
   import { apiCall } from "$lib/contract";
   import { Loader } from "$lib/loader.svelte";
   import { personName } from "$lib/review";
@@ -13,7 +14,7 @@
   let after: number | null = null;
   let more = $state(false);
   let conflict = $state("");
-  let saved = $state<{ id: number; name: string } | null>(null);
+  let saved = $state<{ id: number; name: string }[]>([]);
   let heading = $state<HTMLElement>();
   let list = $state<HTMLElement>();
   const loader: Loader<Holds & { hasMore: boolean }> = new Loader(async () => {
@@ -31,7 +32,7 @@
     conflict = message;
     after = null;
     if (justSaved) {
-      saved = justSaved;
+      saved = [...saved.filter((entry) => entry.id !== justSaved.id), justSaved];
       await remove(justSaved.id);
     }
     await loader.load(loader.current.kind === "ready");
@@ -49,15 +50,18 @@
     (target ?? heading)?.focus();
   }
 
-  async function undoSaved(): Promise<void> {
-    if (saved === null) return;
-    const { id } = saved;
+  async function undoSaved(entry: { id: number; name: string }): Promise<void> {
     let failure = "";
-    const ok = await act(() => apiCall<"POST /api/holds/{id}/undo">(`/api/holds/${id}/undo`, { method: "POST" }), { onError: (reason) => (failure = reason) });
-    if (ok || failure) {
-      saved = null;
-      await refresh(failure);
-    }
+    let gone = false;
+    const ok = await act(() => apiCall<"POST /api/holds/{id}/undo">(`/api/holds/${entry.id}/undo`, { method: "POST" }), {
+      onError: (reason, error) => {
+        failure = reason;
+        gone = error instanceof ApiError && [404, 409].includes(error.status);
+      },
+    });
+    if (ok || gone) saved = saved.filter((kept) => kept.id !== entry.id);
+    if (ok || gone) await refresh(failure);
+    else conflict = failure;
   }
 
   async function loadMore(): Promise<void> {
@@ -76,9 +80,9 @@
 <section class="card scroll-mt-4 md:p-5 max-md:[&_.btn]:min-h-[44px] max-md:[&_.input]:min-h-[44px]" id="held-photos" aria-labelledby="held-photos-heading">
   <h2 id="held-photos-heading" class="text-md font-semibold outline-none" tabindex="-1" bind:this={heading}>Held photos</h2>
   <FormError message={conflict} />
-  {#if saved}
-    <p role="status">Saved for {saved.name}. <button type="button" class="underline underline-offset-4 max-md:min-h-[44px]" onclick={undoSaved}>Undo</button></p>
-  {/if}
+  {#each saved as entry (entry.id)}
+    <p role="status">Saved for {entry.name}. <button type="button" class="underline underline-offset-4 max-md:min-h-[44px]" onclick={() => undoSaved(entry)}>Undo</button></p>
+  {/each}
   {#if loader.current.kind === "loading"}
     <p role="status" class="text-ink-muted">Loading held photos…</p>
   {:else if loader.current.kind === "error"}
