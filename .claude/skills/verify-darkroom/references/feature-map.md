@@ -37,7 +37,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 - **Starts at:** `status`.
 - **Widths:** phone, desktop.
-- **Expects to see:** `waiting in 1 export.`, `Export of 11 Jun 2026`.
+- **Expects to see:** `waiting in 1 export.`, `Export of 9 Jun 2026`.
 - **Drive it:** `tools/control flow status-retention`; or `poetry run python tools/verify.py run --flow status-retention`.
 
 #### `status-syncthing`

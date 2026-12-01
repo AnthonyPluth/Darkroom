@@ -580,7 +580,7 @@ The owner's decisions are those of slice 2a above (upload to the receiver then t
 | Unchanged | `POST /api/holds/{id}/resolve` still takes `offset_minutes` as a multiple of 15 from -720 to 840 (older clients, `hold_resolutions.offset_of`), the automatic offset release, and every other hold action | Owner request relayed |
 | Held by | `frontend/src/components/HeldPhotos.svelte.test.ts` (the pre-filled values, nothing sent until Save, the refusals), with `tests/test_managed_hold_resolutions.py` for the API | Owner request relayed |
 
-## Files waiting to be freed, on Status instead of the command line (proposed, awaiting sign-off)
+## Files waiting to be freed, on Status instead of the command line (#685, proposed, awaiting sign-off)
 
 | Item | Decision | Source |
 | --- | --- | --- |
