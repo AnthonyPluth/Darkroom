@@ -285,6 +285,18 @@ describe("recent moves and the progress page", () => {
     expect(await screen.findByRole("region", { name: "Progress" })).toBeInTheDocument();
   });
 
+  it("shows a failed recent-moves request with its message and a way to try again, while the cameras still show", async () => {
+    let attempts = 0;
+    show({ "GET /api/transfer/transfers": () => (++attempts === 1 ? reply(503, { error: "Immich could not be reached" }) : recent) });
+    const list = await screen.findByRole("region", { name: "Recent moves" });
+    expect(await within(list).findByRole("alert")).toHaveTextContent("Immich could not be reached");
+    expect(screen.getByRole("button", { name: /Example DemoPhone 1/ })).toBeInTheDocument();
+    await userEvent.click(within(list).getByRole("button", { name: "Try again" }));
+    const again = await screen.findByRole("region", { name: "Recent moves" });
+    expect(await within(again).findByRole("button", { name: /3 photos to Sam Example/ })).toBeInTheDocument();
+    expect(within(again).queryByRole("alert")).toBeNull();
+  });
+
   it("shows no recent moves section when there are none", async () => {
     show({ "GET /api/transfer/transfers": { transfers: [] } });
     await screen.findByRole("button", { name: /Example DemoPhone 1/ });

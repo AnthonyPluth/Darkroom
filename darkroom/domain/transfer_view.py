@@ -65,6 +65,10 @@ def detail(opened: Session, person: Person, transfer_id: int) -> dict[str, objec
     return {"transfer": summary_of(opened, transfer), "items": items}
 
 
+def ledger_sha1(opened: Session, person: Person, asset_id: str) -> str | None:
+    return opened.execute(select(TransferItem.source_sha1).where(TransferItem.source_person_id == person.id, TransferItem.source_asset_id == asset_id)).scalar_one_or_none()
+
+
 def checked(asset_ids: list[str]) -> list[str]:
     if not asset_ids:
         raise CannotStart(REFUSED, NO_PHOTOS)

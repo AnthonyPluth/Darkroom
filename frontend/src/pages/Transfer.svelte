@@ -141,7 +141,12 @@
           {#if !data.complete}<p class="text-sm text-warn">{PARTIAL}</p>{/if}
         {/if}
       </section>
-      {#if recent.current.kind === "ready" && recent.current.data.transfers.length > 0}
+      {#if recent.current.kind === "error"}
+        <section class="flex flex-col gap-3" aria-label="Recent moves">
+          <h2 class="label">{RECENT}</h2>
+          <LoadFailed message={recent.current.message} retry={() => recent.load()} />
+        </section>
+      {:else if recent.current.kind === "ready" && recent.current.data.transfers.length > 0}
         <section class="flex flex-col gap-3" aria-label="Recent moves">
           <h2 class="label">{RECENT}</h2>
           <ul class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">

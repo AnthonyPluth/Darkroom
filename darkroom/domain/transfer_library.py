@@ -44,6 +44,8 @@ class Source(Protocol):
 
     def thumbnail(self, asset_id: str, known_tags: frozenset[str] = frozenset()) -> thumbs.Thumb: ...
 
+    def kept(self, asset_id: str, sha1: str, known_tags: frozenset[str] = frozenset()) -> thumbs.Thumb: ...
+
 
 @dataclass
 class ListingEntry:
@@ -160,6 +162,17 @@ class ImmichSource:
         if self.cache is not None:
             self.cache.write(self.person_id, asset_id, asset.sha1, picture)
         return thumbs.Thumb(asset.sha1, picture)
+
+    def kept(self, asset_id: str, sha1: str, known_tags: frozenset[str] = frozenset()) -> thumbs.Thumb:
+        if not immich.is_canonical_id(asset_id):
+            raise NoSuchPhoto("no such photo")
+        self.reader.check_access()
+        found = self.cached(asset_id, sha1)
+        if found is not None and sha1 in known_tags:
+            return thumbs.Thumb(sha1, None)
+        if found is None:
+            return thumbs.Thumb(None, thumbs.placeholder())
+        return thumbs.Thumb(sha1, found)
 
     def download(self, asset: immich.Asset) -> bytes | None:
         data = bytearray()

@@ -9,7 +9,7 @@ from unittest import mock
 
 from sqlalchemy import func, select
 
-from darkroom.domain import demo, transfer_engine, transfer_library, transfer_view
+from darkroom.domain import demo, thumbs, transfer_engine, transfer_library, transfer_view
 from darkroom.providers import immich
 from darkroom import tls
 from darkroom.dates import utc_now
@@ -152,6 +152,94 @@ class StartTests(StartCase):
             found = opened.execute(select(Event).where(Event.type == "transfer_planned")).scalars().all()
         self.assertEqual(len(found), 1)
         self.assertNotIn("IMG_", found[0].detail)
+
+
+class KeptThumbnailTests(StartCase):
+    def thumb(self, wanted):
+        status, headers, data = fetch(self.base, "GET", f"/api/transfer/photos/{wanted}/thumb")
+        self.replies.append(data)
+        return status, headers, data
+
+    def moved(self, warm=True):
+        asset = self.photo()
+        if warm:
+            self.assertEqual(self.thumb(asset.id)[0], 200)
+        self.start([asset])
+        self.tick(times=8)
+        self.assertTrue(asset.trashed)
+        return asset
+
+    def test_a_trashed_source_still_shows_its_cached_picture(self):
+        asset = self.photo()
+        live = self.thumb(asset.id)
+        self.start([asset])
+        self.tick(times=8)
+        self.assertTrue(asset.trashed)
+        status, headers, data = self.thumb(asset.id)
+        self.assertEqual((status, data, headers["ETag"]), (200, live[2], live[1]["ETag"]))
+
+    def test_a_trashed_source_with_no_cached_picture_shows_the_placeholder_not_an_error(self):
+        asset = self.moved(warm=False)
+        status, headers, data = self.thumb(asset.id)
+        self.assertEqual((status, data, headers.get("ETag")), (200, thumbs.placeholder(), None))
+
+    def test_a_trashed_source_answers_a_matching_etag_with_304(self):
+        asset = self.photo()
+        tag = self.thumb(asset.id)[1]["ETag"]
+        self.start([asset])
+        self.tick(times=8)
+        status, _, data = fetch(self.base, "GET", f"/api/transfer/photos/{asset.id}/thumb", {"If-None-Match": tag})
+        self.assertEqual((status, data), (304, b""))
+
+    def test_another_persons_transfer_item_is_not_served(self):
+        theirs = self.photo(owner=cameras.OTHER)
+        self.thumb(theirs.id)
+        with db.session(self.engine, writing=True) as opened:
+            stranger = Transfer(source_person_id=self.sam["id"], target_person_id=self.jo["id"], created_at=1.0, updated_at=1.0)
+            opened.add(stranger)
+            opened.flush()
+            opened.add(TransferItem(transfer_id=stranger.id, source_person_id=self.sam["id"], source_asset_id=theirs.id, source_sha1="1" * 40, state="trashed",
+                                    trash_requested_at=1.0, trashed_at=1.0, created_at=1.0, updated_at=1.0))
+        self.assertEqual(self.thumb(theirs.id)[0], 404)
+
+    def test_an_id_that_is_in_none_of_the_persons_items_is_a_404(self):
+        self.assertEqual(self.thumb(str(uuid.uuid4()))[0], 404)
+        asset = self.moved()
+        self.assertEqual(self.thumb(str(uuid.uuid4()))[0], 404)
+        self.assertEqual(self.thumb(asset.id)[0], 200)
+
+    def test_a_photo_that_is_still_readable_is_served_as_before(self):
+        asset = self.photo()
+        self.start([asset])
+        status, headers, data = self.thumb(asset.id)
+        self.assertEqual((status, data[:2], bool(headers["ETag"])), (200, b"\xff\xd8", True))
+
+    def test_the_key_is_checked_before_a_kept_picture_is_served(self):
+        asset = self.moved()
+        self.fake.mode("401")
+        status, _, data = self.thumb(asset.id)
+        self.assertEqual(status, 502)
+        self.assertNotIn(b"\xff\xd8", data)
+
+    def test_a_kept_picture_is_not_served_to_a_sign_in_that_matches_no_person(self):
+        asset = self.moved()
+        with db.session(self.engine, writing=True) as opened:
+            opened.get(User, cameras.EMAIL).email_verified = False
+        self.assertEqual(self.thumb(asset.id)[0], 409)
+
+    def test_a_cached_picture_that_no_longer_decodes_is_the_placeholder(self):
+        asset = self.moved()
+        folder = self.settings.data_dir / "cache" / "transfer-thumbs"
+        for found in folder.rglob("*.jpg"):
+            found.write_bytes(b"not a picture")
+        status, _, data = self.thumb(asset.id)
+        self.assertEqual((status, data), (200, thumbs.placeholder()))
+
+    def test_the_demo_source_has_no_kept_pictures(self):
+        with self.assertRaises(LookupError):
+            demo.TransferSource().kept(demo.transfer_shots()[0].asset.id, "1" * 40)
+        with self.assertRaises(transfer_library.NoSuchPhoto):
+            transfer_library.ImmichSource(mock.Mock()).kept("not-an-id", "1" * 40)
 
 
 class RefusedStartTests(StartCase):

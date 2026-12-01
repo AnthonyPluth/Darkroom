@@ -4,7 +4,7 @@ from datetime import date
 from typing import Annotated
 
 from darkroom import validate
-from darkroom.domain import review, transfer_cameras, transfer_library, transfer_view
+from darkroom.domain import review, thumbs, transfer_cameras, transfer_library, transfer_view
 from darkroom.providers import immich
 from darkroom.server import contract
 from darkroom.server.api.review import who
@@ -102,13 +102,25 @@ def camera_photos(request: Request) -> Annotated[Response, contract.TransferPhot
                           "recipients": [{"id": other.id, "name": other.name} for other in others]})
 
 
+def kept_thumbnail(request: Request, source: transfer_library.Source, wanted: str, known: frozenset[str]) -> thumbs.Thumb:
+    with db.session(engine_of(request)) as opened:
+        mine = signed_in(opened, request)
+        sha1 = None if mine is None else transfer_view.ledger_sha1(opened, mine, wanted)
+    if sha1 is None:
+        raise LookupError(NO_PHOTO)
+    return source.kept(wanted, sha1, known)
+
+
 def photo_thumb(request: Request) -> Response:
     wanted = request.params.get("asset", "")
     if not immich.is_canonical_id(wanted):
         return error_response(NO_PHOTO, 404)
     try:
         source, _ = source_of(request)
-        found = source.thumbnail(wanted, tags_of(header(request, "If-None-Match")))
+        try:
+            found = source.thumbnail(wanted, tags_of(header(request, "If-None-Match")))
+        except LookupError:
+            found = kept_thumbnail(request, source, wanted, tags_of(header(request, "If-None-Match")))
     except transfer_library.NotReady as waiting:
         return error_response(str(waiting), 409)
     except LookupError:
