@@ -1155,3 +1155,26 @@ rules:
                 <... darkroom.domain.legacy.person_lock(...) ...>
     paths:
       include: ["/darkroom/domain/immich_reconcile.py"]
+
+  - id: darkroom-transfer-plan-one-caller
+    message: >-
+      A transfer is planned only by darkroom/domain/transfer_view.py, which the start route reaches: it checks that the receiver is
+      another person with an Immich key before it calls transfer_engine.plan (#669, slice 2b).
+    severity: ERROR
+    languages: [python]
+    pattern-either:
+      - pattern: transfer_engine.plan(...)
+      - pattern: $E.plan($OPENED, $SOURCE, $TARGET, $IDS, $READERS, $NOW)
+    paths:
+      include: ["/darkroom/", "/darkroom_browser/", "/run.py"]
+      exclude: ["/darkroom/domain/transfer_view.py", "/darkroom/domain/transfer_engine.py"]
+
+  - id: darkroom-transfer-engine-not-from-routes
+    message: >-
+      The transfer routes in darkroom/server/api/ read and plan through darkroom/domain/transfer_view.py and never use the transfer
+      engine: only the transfers.tick job runs it (#669, slice 2b).
+    severity: ERROR
+    languages: [generic]
+    pattern-regex: \btransfer_engine\b
+    paths:
+      include: ["/darkroom/server/api/"]

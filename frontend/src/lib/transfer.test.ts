@@ -46,7 +46,8 @@ describe("ticks", () => {
 
   it("words the confirmation", () => {
     expect(confirmTitle(2, "Sam Example")).toBe("Move 2 photos to Sam Example?");
-    expect(confirmSentence(1, "Sam Example")).toBe("1 photo move to Sam Example, leave your library and are kept in your Immich trash.");
+    expect(confirmSentence(1, "Sam Example")).toBe("1 photo moves to Sam Example, leaves your library and is kept in your Immich trash.");
+    expect(confirmSentence(2, "Sam Example")).toBe("2 photos move to Sam Example, leave your library and are kept in your Immich trash.");
     expect(recentLine({ id: 1, recipient: "Sam Example", state: "active", started: 0, counts: { planned: 0, verified: 0, trash_requested: 0, trashed: 0, refused: 0, held: 0, total: 4 } })).toBe("4 photos to Sam Example");
   });
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.orm import Session
 
 from darkroom import config
@@ -51,7 +51,7 @@ def summary_of(opened: Session, transfer: Transfer) -> dict[str, object]:
 
 
 def listing(opened: Session, person: Person) -> list[dict[str, object]]:
-    found = opened.execute(select(Transfer).where(Transfer.source_person_id == person.id).order_by(Transfer.id.desc()).limit(RECENT)).scalars()
+    found = opened.execute(select(Transfer).where(Transfer.source_person_id == person.id, exists(select(TransferItem.id).where(TransferItem.transfer_id == Transfer.id))).order_by(Transfer.id.desc()).limit(RECENT)).scalars()
     return [summary_of(opened, transfer) for transfer in found]
 
 

@@ -135,9 +135,14 @@ class StartTests(StartCase):
     def test_a_photo_that_was_refused_is_planned_again_when_asked(self):
         other = self.photo(owner=cameras.OTHER)
         self.start([other])
+        first = self.call("GET", "/api/transfer/transfers")[1]["transfers"]
+        self.assertEqual([found["counts"]["total"] for found in first], [1])
         other.owner_id = cameras.OWNER
         status, body = self.start([other])
         self.assertEqual((status, body["reopened"], body["planned"]), (201, 1, 0))
+        listed = self.call("GET", "/api/transfer/transfers")[1]["transfers"]
+        self.assertEqual([found["counts"]["total"] for found in listed], [1])
+        self.assertEqual(listed[0]["id"], body["transfer"]["id"])
 
     def test_starting_drops_the_cached_camera_list_so_the_next_one_is_read_fresh(self):
         self.add(1)

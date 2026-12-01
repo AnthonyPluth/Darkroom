@@ -52,6 +52,7 @@ export function confirmTitle(selected: number, recipient: string): string {
 }
 
 export function confirmSentence(selected: number, recipient: string): string {
+  if (selected === 1) return `1 photo moves to ${recipient}, leaves your library and is kept in your Immich trash.`;
   return `${photoCount(selected)} move to ${recipient}, leave your library and are kept in your Immich trash.`;
 }
 
