@@ -8,14 +8,12 @@ from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.orm import Session
 
 from darkroom import dates
-from darkroom.domain import managed_ingest, review
+from darkroom.domain import managed_ingest, managed_metadata, review
 from darkroom.domain.ingest import metadata as ingest_metadata
 from darkroom.storage.models import HOLD_ACTIONS, DedupeDecision, ManagedImportIntent, ManagedImportReceipt, MediaItem, ReviewItem, TakeoutEntry
 
 SOURCES: Final = ("import", "kept", "backfill")
 LIST_LIMIT: Final = 100
-EARLIEST_INSTANT: Final = -2208988800.0
-DAY_SECONDS: Final = 24 * 3600.0
 FACT_KEYS: Final = ("wall_clock", "file_utc", "google_utc", "place_known", "description_length", "description_unwritable", "kind", "differs",
                     "immich_taken", "immich_offset", "intended_taken", "intended_offset")
 CAUSES: Final = {
@@ -75,13 +73,8 @@ def name_of(opened: Session, source: str, resource_key: str) -> str | None:
     return None if media_item is None else review.name_of(media_item.path)
 
 
-def number_of(value: object) -> float | None:
-    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
-
-
 def usable_google_instant(value: object, now: float) -> float | None:
-    found = number_of(value)
-    return found if found is not None and EARLIEST_INSTANT <= found <= now + DAY_SECONDS else None
+    return managed_metadata.usable_google_instant(value, now)
 
 
 def offers_google_time(facts: dict[str, object] | None, now: float) -> bool:
@@ -91,7 +84,7 @@ def offers_google_time(facts: dict[str, object] | None, now: float) -> bool:
     if google is None:
         return False
     wall = facts.get("wall_clock")
-    file_utc = number_of(facts.get("file_utc"))
+    file_utc = managed_metadata.number_of(facts.get("file_utc"))
     try:
         moment = datetime.fromtimestamp(google, UTC)
         if isinstance(wall, str):

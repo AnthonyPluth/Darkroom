@@ -6,8 +6,8 @@ from typing import Final
 from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.orm import Session
 
-from darkroom import config, monitoring
-from darkroom.domain import alerts, events, hold_resolutions, holds, managed_ingest, managed_metadata, xmp
+from darkroom import config, dates, monitoring
+from darkroom.domain import alerts, events, hold_resolutions, holds, managed_ingest, managed_metadata, media, xmp
 from darkroom.domain.ingest import hold_apply, run
 from darkroom.providers import immich
 from darkroom.storage import db
@@ -29,14 +29,26 @@ def derivable(raw: str | None) -> bool:
     return managed_metadata.agreed_offset(wall, xmp.GoogleMetadata(None, None, float(google), None), True) is not None
 
 
-def held_due(opened: Session) -> list[int]:
+def google_derivable(raw: str | None, snapshot: str, now: float) -> bool:
+    facts = holds.facts_of(raw) or {}
+    intended = managed_metadata.intended_of(snapshot)
+    instant = managed_metadata.automatic_google_instant(facts.get("google_utc"), now)
+    if intended is None or intended.role != "single" or instant is None:
+        return False
+    if "wall_clock" not in facts or facts["wall_clock"] is not None or facts.get("file_utc") is not None:
+        return False
+    return media.wall_clock_at(instant, intended.latitude, intended.longitude)[1] in (None, managed_metadata.GOOGLE_OFFSET)
+
+
+def held_due(opened: Session, now: float | None = None) -> list[int]:
+    at = dates.utc_now().timestamp() if now is None else now
     receipt = ManagedImportReceipt
-    query = (select(receipt.id, receipt.hold_facts).where(receipt.metadata_hold == HOLD, receipt.state == "prepared", receipt.send_attempts == 0,
+    query = (select(receipt.id, receipt.hold_facts, receipt.expected_metadata).where(receipt.metadata_hold == HOLD, receipt.state == "prepared", receipt.send_attempts == 0,
                                                           receipt.send_lease_until.is_(None), receipt.resource_key == receipt.compound_key,
                                                           ~exists().where(ManagedHoldResolution.receipt_id == receipt.id,
                                                                           ManagedHoldResolution.state.in_(hold_resolutions.OPEN)))
              .order_by(receipt.id))
-    return [receipt_id for receipt_id, facts in opened.execute(query).all() if derivable(facts)]
+    return [receipt_id for receipt_id, facts, snapshot in opened.execute(query).all() if derivable(facts) or google_derivable(facts, snapshot, at)]
 
 
 PENDING_PREFIX: Final = "managed:release-pending:"
@@ -68,7 +80,8 @@ def close_alerts(opened: Session, now: float) -> int:
 
 def derived_unsent(raw: str) -> bool:
     intended = managed_metadata.intended_of(raw)
-    return intended is not None and intended.role == "single" and intended.taken_from == "sidecar_offset" and intended.latitude is None
+    return (intended is not None and intended.role == "single"
+            and (intended.taken_from == "google" or (intended.taken_from == "sidecar_offset" and intended.latitude is None)))
 
 
 def unsent_due(opened: Session) -> list[int]:
@@ -96,7 +109,10 @@ def clear(opened: Session, receipt: ManagedImportReceipt, intent: ManagedImportI
     if opened.connection().execute(query).rowcount != 1:
         opened.rollback()
         return False
-    events.record(opened, now, RELEASED_EVENT, f"receipt {receipt.id}", RELEASED_TEXT)
+    if intended.taken_from == "google":
+        managed_ingest.record_google_time(opened, receipt.id, intended, now)
+    else:
+        events.record(opened, now, RELEASED_EVENT, f"receipt {receipt.id}", RELEASED_TEXT)
     hold_apply.revisit(opened, receipt, intent, person, None, now)
     opened.commit()
     return True
@@ -153,7 +169,7 @@ def release_one(opened: Session, settings: config.Settings, photos: Photos, rece
 
 
 def released_at(opened: Session, receipt_id: int) -> float | None:
-    return opened.scalar(select(func.min(Event.time)).where(Event.type == RELEASED_EVENT, Event.subject == f"receipt {receipt_id}"))
+    return opened.scalar(select(func.min(Event.time)).where(Event.type.in_((RELEASED_EVENT, managed_ingest.AUTO_GOOGLE_EVENT)), Event.subject == f"receipt {receipt_id}"))
 
 
 def waiting(opened: Session, settings: config.Settings, receipt: ManagedImportReceipt, intent: ManagedImportIntent, now: float, tools: run.Tools) -> None:
@@ -196,7 +212,7 @@ def alert_stuck(opened: Session, settings: config.Settings, receipt_id: int, now
 
 
 def apply(opened: Session, settings: config.Settings, photos: Photos, now: float, tools: run.Tools, import_source: hold_apply.ImportSource) -> None:
-    for receipt_id in held_due(opened):
+    for receipt_id in held_due(opened, now):
         try:
             release_one(opened, settings, photos, receipt_id, now, tools, import_source)
         except (hold_apply.UnreadableSource, *hold_apply.SOURCE_ERRORS):

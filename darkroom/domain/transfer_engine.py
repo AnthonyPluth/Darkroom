@@ -429,7 +429,7 @@ class Engine:
                 return None
             _, seen = self.readers.source.extracted(half.id)
             kind: managed_metadata.Kind = "VIDEO" if half.kind == "VIDEO" else "IMAGE"
-            intended = carried(managed_metadata.intend(tags, google_like(seen), kind, role, corrects=False, owner=owner_values(seen)), seen)
+            intended = carried(managed_metadata.intend(tags, google_like(seen), kind, role, corrects=False, owner=owner_values(seen), google_clock=False), seen)
             planned.append(Half(half, role, f"{KEY}{item.id}.{item.transfer_id}:{role}" if video is not None else f"{KEY}{item.id}.{item.transfer_id}", size, intended))
         held = next((entry.intended.hold for entry in planned if entry.intended.hold in managed_metadata.HELD_BEFORE_UPLOAD), None)
         if held is not None:

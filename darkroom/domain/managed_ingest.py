@@ -12,7 +12,7 @@ from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
-from darkroom.domain import alerts, immich_reconcile, managed_compound, managed_manifest, managed_metadata, managed_upload, media, same_shot, transfer_ledger, xmp
+from darkroom.domain import alerts, events, immich_reconcile, managed_compound, managed_manifest, managed_metadata, managed_upload, media, same_shot, transfer_ledger, xmp
 from darkroom.domain.ingest import place, unpack
 from darkroom.domain.managed_upload import Report
 from darkroom.providers import exiftool, immich
@@ -28,6 +28,8 @@ NOT_SETTLED: Final = "not_settled"
 UNUSABLE: Final = managed_upload.UNUSABLE
 TERMINAL: Final = (*managed_metadata.HELD_BEFORE_UPLOAD, "not_enriched", NOT_SETTLED, same_shot.HOLD, UNUSABLE)
 KEPT: Final = "review:"
+AUTO_GOOGLE_EVENT: Final = "managed_hold_auto_google"
+AUTO_GOOGLE_TEXT: Final = "no clock in the file, Google's time used as UTC"
 LIVE_PARTIAL: Final = "live_partial: the Live Photo's other half is not available to keep"
 LIVE_UNREADABLE: Final = "the Live Photo's copies no longer match the export or could not be read"
 
@@ -162,6 +164,7 @@ class Uploads:
                                          updated_at=self.now)
             self.opened.add(found)
             self.opened.flush()
+            record_google_time(self.opened, found.id, intended, self.now)
         receipt_id = found.id
         self.opened.commit()
         return receipt_id
@@ -389,9 +392,11 @@ def keep_for_immich(opened: Session, photos: Photos, export: Export, review: Rev
     intended = managed_metadata.intend(tags, xmp.GoogleMetadata.of(review.sidecar_json), kind, corrects=not review.sidecar_from_still)
     if intended.hold is not None:
         raise Refused(f"the photo cannot go to Immich as it is ({managed_metadata.REASONS[intended.hold]}), so the pair stays in review and its copy is kept")
-    opened.add(ManagedImportReceipt(intent_id=intent.id, resource_key=f"{KEPT}{review.id}", compound_key=f"{KEPT}{review.id}", source_sha1=sha1,
-                                    expected_bytes=size, expected_metadata=managed_metadata.snapshot(intended), updated_at=now))
+    kept = ManagedImportReceipt(intent_id=intent.id, resource_key=f"{KEPT}{review.id}", compound_key=f"{KEPT}{review.id}", source_sha1=sha1,
+                                expected_bytes=size, expected_metadata=managed_metadata.snapshot(intended), updated_at=now)
+    opened.add(kept)
     opened.flush()
+    record_google_time(opened, kept.id, intended, now)
 
 
 def send_one(opened: Session, settings: config.Settings, photos: Photos, receipt_id: int, now: float, client: immich.Client | None) -> bool:
@@ -530,6 +535,12 @@ def send_kept(opened: Session, settings: config.Settings, photos: Photos, now: f
     if sent:
         monitoring.log("kept photos sent to Immich", committed=sent)
     return sent
+
+
+def record_google_time(opened: Session, receipt_id: int, intended: managed_metadata.Intended, now: float) -> None:
+    if intended.taken_from == "google":
+        events.record(opened, now, AUTO_GOOGLE_EVENT, f"receipt {receipt_id}", AUTO_GOOGLE_TEXT)
+        monitoring.log("a photo with no clock was given Google's time", receipt=receipt_id)
 
 
 def once(opened: Session, settings: config.Settings, key: str, subject: str, message: str, now: float, notifier: alerts.Notifier | None, about: alerts.About) -> None:

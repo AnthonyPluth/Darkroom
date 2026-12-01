@@ -464,6 +464,7 @@ class Backfill:
                                        hold_facts=managed_metadata.held_facts(tags, google, intended), updated_at=self.now)
             self.opened.add(row)
             self.opened.flush()
+            managed_ingest.record_google_time(self.opened, row.id, intended, self.now)
             found = row.id
         self.opened.commit()
         return found

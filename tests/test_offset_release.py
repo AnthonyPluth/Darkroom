@@ -663,9 +663,11 @@ class EditedCopyTests(unittest.TestCase):
 
 UNDATED = "IMG_4102.JPG"
 GOOGLE_UNDATED = datetime(2016, 4, 24, 17, 1, 8, tzinfo=UTC).timestamp()
+UNUSABLE_GOOGLE = datetime(2999, 4, 24, 17, 1, 8, tzinfo=UTC).timestamp()
+UNUSABLE_WALL = "2999-04-24T17:01:08"
 
 
-def undated_photo(tags):
+def undated_photo(tags, taken=GOOGLE_UNDATED):
     def build(builder):
         path = builder.root / "scratch-undated.jpg"
         fixtures.make_jpeg(path, size=(32, 24), colour=(builder.random.randrange(256), 9, 9))
@@ -673,7 +675,7 @@ def undated_photo(tags):
             fixtures.set_tags(path, tags)
         data = path.read_bytes()
         path.unlink()
-        builder.photo(UNDATED, data=data, gps=None, taken=int(GOOGLE_UNDATED))
+        builder.photo(UNDATED, data=data, gps=None, taken=None if taken is None else int(taken))
     return build
 
 
@@ -682,7 +684,7 @@ class NoClockTests(unittest.TestCase):
 
     def held(self, tags):
         world = ManagedWorld(self)
-        world.run_managed(undated_photo(tags), parts=1)
+        world.run_managed(undated_photo(tags, UNUSABLE_GOOGLE), parts=1)
         receipt = world.opened.scalars(select(ManagedImportReceipt)).one()
         self.assertEqual((receipt.state, receipt.metadata_hold), ("prepared", "unknown_offset"))
         self.assertEqual(world.fake.state.assets, [])
@@ -697,7 +699,7 @@ class NoClockTests(unittest.TestCase):
             with self.subTest(name):
                 world, receipt_id = self.held(tags)
                 facts = self.facts(world, receipt_id)
-                self.assertEqual((facts["wall_clock"], facts["file_utc"], facts["google_utc"], facts["place_known"]), (None, None, GOOGLE_UNDATED, False))
+                self.assertEqual((facts["wall_clock"], facts["file_utc"], facts["google_utc"], facts["place_known"]), (None, None, UNUSABLE_GOOGLE, False))
                 self.assertEqual(offset_release.held_due(world.opened), [])
 
     def test_a_file_with_no_clock_is_not_read_again_by_the_release_tick(self):
@@ -716,7 +718,7 @@ class NoClockTests(unittest.TestCase):
         for name, tags in self.CASES:
             with self.subTest(name):
                 world, receipt_id = self.held(tags)
-                old = {**self.facts(world, receipt_id), "wall_clock": "2016-04-24T17:01:08"}
+                old = {**self.facts(world, receipt_id), "wall_clock": UNUSABLE_WALL}
                 world.opened.execute(update(ManagedImportReceipt).where(ManagedImportReceipt.id == receipt_id).values(hold_facts=json.dumps(old, sort_keys=True)))
                 world.opened.commit()
                 self.assertEqual(offset_release.held_due(world.opened), [receipt_id])
@@ -735,7 +737,7 @@ class NoClockTests(unittest.TestCase):
 
     def stale(self, tags):
         world, receipt_id = self.held(tags)
-        old = json.dumps({**self.facts(world, receipt_id), "wall_clock": "2016-04-24T17:01:08"}, sort_keys=True)
+        old = json.dumps({**self.facts(world, receipt_id), "wall_clock": UNUSABLE_WALL}, sort_keys=True)
         world.opened.execute(update(ManagedImportReceipt).where(ManagedImportReceipt.id == receipt_id).values(hold_facts=old))
         world.opened.commit()
         return world, receipt_id, old
@@ -789,3 +791,196 @@ class NoClockTests(unittest.TestCase):
         world.run_managed(lambda builder: clock_photo(builder, google=GOOGLE_UNDATED - 5 * 3600), parts=1)
         receipt = world.opened.scalars(select(ManagedImportReceipt)).one()
         self.assertEqual((receipt.state, receipt.metadata_hold), ("committed", None))
+
+
+LEGACY_HOLD = mock.patch.object(managed_metadata, "automatic_google_instant", return_value=None)
+AUTOMATIC_TEXT = managed_ingest.AUTO_GOOGLE_TEXT
+
+
+class AutomaticGoogleTimeTests(unittest.TestCase):
+    CASES = NoClockTests.CASES
+
+    def events(self, world):
+        world.opened.expire_all()
+        return [tuple(row) for row in world.opened.execute(select(Event.subject, Event.detail).where(Event.type == managed_ingest.AUTO_GOOGLE_EVENT)).all()]
+
+    def receipt(self, world):
+        world.opened.expire_all()
+        return world.opened.scalars(select(ManagedImportReceipt)).one()
+
+    def listed(self, world):
+        return holds.listing(world.opened, None, None, None, NOW)[0]
+
+    def assert_sent_with_googles_time(self, world, receipt):
+        intended = managed_metadata.intended_of(receipt.expected_metadata)
+        self.assertEqual((receipt.state, receipt.metadata_hold, receipt.hold_facts), ("committed", None, None))
+        self.assertEqual((intended.taken_from, intended.offset, intended.taken_utc, intended.hold), ("google", 0, GOOGLE_UNDATED, None))
+        self.assertEqual(len(world.fake.state.assets), 1)
+        sidecar = world.fake.state.assets[0].sidecar
+        self.assertIn(b'exif:DateTimeOriginal="2016-04-24T17:01:08+00:00"', sidecar)
+        self.assertIn(b'photoshop:DateCreated="2016-04-24T17:01:08+00:00"', sidecar)
+        self.assertEqual(self.listed(world), [])
+
+    def test_a_photo_with_no_clock_and_a_usable_google_time_is_sent_with_it_at_once_and_never_held_for_review(self):
+        for name, tags in self.CASES:
+            with self.subTest(name):
+                world = ManagedWorld(self)
+                with no_leaks(self, UNDATED, KEY, SECRET, world.fake.url):
+                    world.run_managed(undated_photo(tags), parts=1)
+                receipt = self.receipt(world)
+                self.assert_sent_with_googles_time(world, receipt)
+                self.assertEqual(self.events(world), [(f"receipt {receipt.id}", AUTOMATIC_TEXT)])
+                self.assertEqual(world.opened.scalars(select(Event).where(Event.type == offset_release.RELEASED_EVENT)).all(), [])
+                self.assertEqual(offset_release.held_due(world.opened), [])
+
+    def test_the_automatic_time_is_distinguishable_from_a_persons_choice(self):
+        world = ManagedWorld(self)
+        world.run_managed(undated_photo({}), parts=1)
+        self.assertEqual(managed_metadata.intended_of(self.receipt(world).expected_metadata).taken_from, "google")
+        self.assertEqual(world.opened.scalars(select(ManagedHoldResolution)).all(), [])
+
+    def held_before(self, tags=None):
+        world = ManagedWorld(self)
+        with LEGACY_HOLD:
+            world.run_managed(undated_photo({} if tags is None else tags), parts=1)
+        receipt = self.receipt(world)
+        self.assertEqual((receipt.state, receipt.metadata_hold, world.fake.state.assets), ("prepared", "unknown_offset", []))
+        self.assertTrue(holds.no_clock(receipt.metadata_hold, holds.facts_of(receipt.hold_facts)))
+        self.assertEqual(self.events(world), [])
+        return world, receipt.id
+
+    def tick(self, world, now=NOW + 100):
+        finish_export.finish_ready(world.opened, world.settings, now, world.tools)
+        world.opened.expire_all()
+
+    def test_a_photo_already_held_with_no_clock_and_googles_time_is_released_by_the_next_tick(self):
+        for name, tags in self.CASES:
+            with self.subTest(name):
+                world, receipt_id = self.held_before(tags)
+                self.assertEqual(offset_release.held_due(world.opened), [receipt_id])
+                before = world.files()
+                with no_leaks(self, UNDATED, KEY, SECRET, world.fake.url):
+                    self.tick(world)
+                self.assert_sent_with_googles_time(world, self.receipt(world))
+                self.assertEqual(self.events(world), [(f"receipt {receipt_id}", AUTOMATIC_TEXT)])
+                self.assertEqual(world.files(), before)
+
+    def test_the_sweep_is_safe_to_repeat(self):
+        world, receipt_id = self.held_before()
+        for step in range(4):
+            self.tick(world, NOW + 100 + step)
+        self.assertEqual((len(world.fake.state.assets), self.events(world), offset_release.held_due(world.opened)), (1, [(f"receipt {receipt_id}", AUTOMATIC_TEXT)], []))
+        self.assertEqual(world.fake.requests().count(("POST", "/api/assets")), 1)
+        self.assert_sent_with_googles_time(world, self.receipt(world))
+
+    def test_an_upload_that_failed_after_the_release_is_resumed_without_a_second_event(self):
+        world, receipt_id = self.held_before()
+        with mock.patch.object(hold_apply, "send", return_value=False):
+            self.tick(world)
+        receipt = self.receipt(world)
+        self.assertEqual((receipt.state, receipt.metadata_hold, world.fake.state.assets), ("prepared", None, []))
+        self.assertEqual(offset_release.unsent_due(world.opened), [receipt_id])
+        self.tick(world, NOW + 200)
+        self.assert_sent_with_googles_time(world, self.receipt(world))
+        self.assertEqual(self.events(world), [(f"receipt {receipt_id}", AUTOMATIC_TEXT)])
+
+    def test_a_clock_without_an_offset_is_still_held_for_review_with_googles_button(self):
+        world = ManagedWorld(self)
+        world.run_managed(lambda builder: clock_photo(builder, google=DISAGREEING), parts=1)
+        receipt = self.receipt(world)
+        self.assertEqual((receipt.state, receipt.metadata_hold, world.fake.state.assets, self.events(world)), ("prepared", "unknown_offset", [], []))
+        self.tick(world)
+        self.assertEqual((self.receipt(world).metadata_hold, world.fake.state.assets, self.events(world)), ("unknown_offset", [], []))
+        found = self.listed(world)
+        self.assertEqual((len(found), "use_google" in found[0]["actions"], found[0]["reason"] == holds.NO_CLOCK_CAUSE), (1, True, False))
+
+    def test_a_file_with_no_clock_and_no_google_time_is_still_held_for_review(self):
+        world = ManagedWorld(self)
+        world.run_managed(lambda builder: builder.photo(UNDATED, form=None), parts=1)
+        receipt = self.receipt(world)
+        self.assertEqual((receipt.state, receipt.metadata_hold, world.fake.state.assets, self.events(world)), ("prepared", "no_instant", [], []))
+        self.tick(world)
+        self.assertEqual((self.receipt(world).metadata_hold, world.fake.state.assets, self.events(world), len(self.listed(world))), ("no_instant", [], [], 1))
+
+    def test_a_google_time_that_is_zero_or_out_of_range_is_never_used_and_the_no_clock_card_stays(self):
+        for name, taken, hold in (("zero", 0, "no_instant"), ("far future", UNUSABLE_GOOGLE, "unknown_offset"),
+                                  ("before 1900", datetime(1850, 1, 1, tzinfo=UTC).timestamp(), "unknown_offset")):
+            with self.subTest(name):
+                world = ManagedWorld(self)
+                world.run_managed(undated_photo({}, taken), parts=1)
+                receipt = self.receipt(world)
+                self.assertEqual((receipt.state, receipt.metadata_hold, world.fake.state.assets, self.events(world)), ("prepared", hold, [], []))
+                self.tick(world)
+                self.assertEqual((self.receipt(world).metadata_hold, world.fake.state.assets, self.events(world), offset_release.held_due(world.opened)), (hold, [], [], []))
+                found = self.listed(world)
+                self.assertEqual((len(found), "use_google" in found[0]["actions"]), (1, False))
+                if hold == "unknown_offset":
+                    self.assertEqual(found[0]["reason"], holds.NO_CLOCK_CAUSE)
+
+    def test_a_persons_earlier_choice_is_never_overwritten(self):
+        for action, offset in (("offset", -300), ("use_google", None), ("skip", None)):
+            with self.subTest(action):
+                world, receipt_id = self.held_before()
+                hold_resolutions.resolve(world.opened, receipt_id, action, offset, None, None, NOW + 50)
+                world.opened.commit()
+                self.assertEqual(offset_release.held_due(world.opened), [])
+                self.tick(world)
+                self.tick(world, NOW + 200)
+                receipt = self.receipt(world)
+                intended = managed_metadata.intended_of(receipt.expected_metadata)
+                self.assertEqual(self.events(world), [])
+                if action == "skip":
+                    self.assertEqual((receipt.state, receipt.metadata_hold, world.fake.state.assets, intended.taken_from), ("prepared", "unknown_offset", [], None))
+                else:
+                    self.assertEqual((receipt.state, intended.taken_from, intended.offset), ("committed", "owner", -300 if offset else 0))
+
+    def test_a_photo_that_started_to_send_or_is_leased_is_not_released_with_googles_time(self):
+        for change in ({"send_attempts": 1}, {"send_lease_until": NOW + 9999}):
+            with self.subTest(change):
+                world, receipt_id = self.held_before()
+                world.opened.execute(update(ManagedImportReceipt).where(ManagedImportReceipt.id == receipt_id).values(**change))
+                world.opened.commit()
+                self.assertEqual(offset_release.held_due(world.opened), [])
+                self.tick(world)
+                self.assertEqual((self.events(world), world.fake.state.assets), ([], []))
+
+    def test_a_live_photo_half_and_a_transfer_never_take_googles_time(self):
+        for role, kind in (("live_still", "IMAGE"), ("live_video", "VIDEO")):
+            intended = managed_metadata.intend({}, xmp.GoogleMetadata(None, None, GOOGLE_UNDATED, None), kind, role)
+            self.assertEqual((intended.hold, intended.taken_from), ("unknown_offset", None))
+        carried = managed_metadata.intend({}, xmp.GoogleMetadata(None, None, GOOGLE_UNDATED, None), "IMAGE", google_clock=False)
+        self.assertEqual((carried.hold, carried.taken_from), ("unknown_offset", None))
+
+    def test_dropping_an_unwritable_description_keeps_googles_time_automatic(self):
+        google = xmp.GoogleMetadata(None, None, GOOGLE_UNDATED, "private\x01description")
+        before = managed_metadata.intend({}, google, "IMAGE")
+        self.assertEqual((before.hold, before.taken_from, before.offset), ("unwritable", "google", 0))
+        row = ManagedHoldResolution(receipt_id=1, hold="unwritable", action="drop_description", state="recorded", decided_at=NOW)
+        after = hold_resolutions.plan(row, before, {}, google)
+        self.assertEqual((after.hold, after.taken_from, after.offset, after.taken_utc, after.description), (None, "google", 0, GOOGLE_UNDATED, None))
+
+    def test_a_backfilled_copy_with_no_clock_is_sent_with_googles_time_and_never_held(self):
+        world = BackfillWorld(self)
+        world.run_managed(undated_photo({}), parts=1)
+        world.backfill()
+        receipt = self.receipt(world)
+        self.assertEqual((receipt.metadata_hold, receipt.hold_facts), (None, None))
+        self.assertEqual(self.events(world), [(f"receipt {receipt.id}", AUTOMATIC_TEXT)])
+        self.assertEqual(self.listed(world), [])
+        world.backfill(at=NOW + 200)
+        self.assert_sent_with_googles_time(world, self.receipt(world))
+
+    def test_a_kept_pair_with_no_clock_is_sent_with_googles_time_and_never_held(self):
+        world = ManagedWorld(self)
+        world.run_managed()
+        held = world.opened.scalars(select(ReviewItem)).one()
+        google = xmp.GoogleMetadata.of(held.sidecar_json).taken_utc
+
+        def read(found):
+            return {path: {} for path in found}
+
+        review.resolve(world.opened, world.photos, held.id, "keep_both", NOW + 5, review.FileEffects(), read)
+        receipt = world.opened.scalars(select(ManagedImportReceipt).where(ManagedImportReceipt.resource_key == f"review:{held.id}")).one()
+        intended = managed_metadata.intended_of(receipt.expected_metadata)
+        self.assertEqual((intended.taken_from, intended.offset, intended.taken_utc, intended.hold), ("google", 0, google, None))
+        self.assertEqual(self.events(world), [(f"receipt {receipt.id}", AUTOMATIC_TEXT)])
