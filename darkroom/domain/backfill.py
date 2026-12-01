@@ -37,6 +37,7 @@ RETRIED: Final = ("pending", "mismatch", "export_unfinished")
 EARLIER_SKIPS: Final = ("no_gps",)
 REVISIT: Final = (*RETRIED, "live_photo", *EARLIER_SKIPS)
 UNVERIFIED: Final = ("returned", "bytes_verified")
+UNSETTLED: Final = ("mismatch", "not_linked")
 DECIDED: Final = ("upload", "represented")
 CHUNK: Final = 1024 * 1024
 LIVE_SECONDS: Final = 1.0
@@ -80,12 +81,15 @@ class Summary:
     queued: int = 0
     handled: int = 0
     sent: int = 0
+    failed: int = 0
+    cleared: int = 0
     unverified: int = 0
     exceptions: Counter[str] = field(default_factory=Counter)
 
     def add(self, other: Summary) -> None:
         self.mapped, self.queued = self.mapped + other.mapped, self.queued + other.queued
         self.handled, self.sent, self.unverified = self.handled + other.handled, self.sent + other.sent, self.unverified + other.unverified
+        self.failed, self.cleared = self.failed + other.failed, self.cleared + other.cleared
         self.exceptions.update(other.exceptions)
 
 
@@ -470,7 +474,7 @@ class Backfill:
     def takeout(self, item: MediaItem, track: bool = True) -> None:
         self.held_receipt = None
         reason = self.takeout_problem(item)
-        waiting = (track and reason == "pending" and self.held_receipt is not None
+        waiting = (track and reason in ("pending", *UNSETTLED) and self.held_receipt is not None
                    and managed_upload.fresh(self.opened, self.held_receipt).state in UNVERIFIED)
         if waiting and self.held_receipt is not None:
             self.awaiting[item.id] = self.held_receipt
@@ -685,11 +689,14 @@ class Backfill:
             def original() -> immich.UploadSource:
                 handle.seek(0)
                 return immich.UploadSource(handle, item.bytes, item.sha1)
-            before = managed_upload.fresh(self.opened, receipt_id).state
+            unsent = managed_upload.fresh(self.opened, receipt_id).asset_id is None
             report = managed_metadata.complete_receipt(self.opened, self.reader, managed_metadata.Resource(receipt_id, original, name), self.now,
                                                        self.tools.pause, polls=1, last=False)
-            if before == "prepared" and managed_upload.fresh(self.opened, receipt_id).state != "prepared":
+            after = managed_upload.fresh(self.opened, receipt_id)
+            if unsent and after.asset_id is not None:
                 self.report.sent += 1
+            elif unsent and after.state == "outcome_unknown":
+                self.report.failed += 1
             return receipt_id, report
 
     def map_exact_duplicate(self, receipt_id: int) -> bool:
@@ -796,7 +803,11 @@ class Backfill:
             if refused and written:
                 self.report.exceptions[refused] += 1
 
+    def left(self) -> int:
+        return int(self.opened.scalar(select(func.count()).select_from(MediaItem).where(*left_to_do(self.person))) or 0)
+
     def run(self, limit: int) -> Summary:
+        remaining = self.left()
         self.convert_deferred()
         row = ManagedBackfillItem
         mine = and_(row.item_id == MediaItem.id, row.person_id == self.person.id)
@@ -839,6 +850,7 @@ class Backfill:
             else:
                 self.takeout(item)
         self.settle()
+        self.report.cleared = max(remaining - self.left(), 0)
         self.report.handled, self.report.unverified = len(waiting), len(self.awaiting)
         return self.report
 
@@ -1045,13 +1057,13 @@ def run_person(opened: Session, settings: config.Settings, photos: Photos, perso
     opened.commit()
     alert(opened, settings, person, report, now, notifier)
     monitoring.log("Immich backfill ran", person=person.id, mapped=report.mapped, queued=report.queued, exceptions=sum(report.exceptions.values()))
-    monitoring.log("backfill batch", person=person.id, items=report.handled, mapped=report.mapped, sent=report.sent, unverified=report.unverified,
+    monitoring.log("backfill batch", person=person.id, items=report.handled, mapped=report.mapped, sent=report.sent, failed=report.failed, unverified=report.unverified,
                    seconds=round(time.monotonic() - started))
     return report
 
 
 def progressed(report: Summary) -> bool:
-    return bool(report.mapped or report.sent or any(count for reason, count in report.exceptions.items() if reason not in REVISIT))
+    return bool(report.mapped or report.sent or report.cleared)
 
 
 def run_all(opened: Session, settings: config.Settings, photos: Photos, now: float, client: immich.Client | None = None, tools: Tools | None = None,
@@ -1079,7 +1091,7 @@ def run_all(opened: Session, settings: config.Settings, photos: Photos, now: flo
                 continue
             batches += 1
             total.add(report)
-            if drain is not None and report.handled >= limit and progressed(report):
+            if drain is not None and report.handled >= limit and progressed(report) and not (report.failed and not report.sent):
                 again.append(person)
         active, first = again, False
     return total

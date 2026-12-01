@@ -10,7 +10,7 @@ from sqlalchemy import select
 from darkroom.domain import backfill, immich_reconcile, managed_metadata, managed_upload
 from darkroom.providers import immich
 from darkroom.server import jobs
-from darkroom.storage.models import ManagedAssetVersion, ManagedBackfillItem, ManagedImportReceipt
+from darkroom.storage.models import ManagedAssetVersion, ManagedBackfillItem, ManagedImportReceipt, MediaItem
 from tests.privacy import no_leaks
 from tests.shared import own_database, settings_from
 from tests.import_world import NOW
@@ -101,6 +101,8 @@ class DrainTests(unittest.TestCase):
         cases = (
             ("a partial batch", {1: [partial(), full()]}, {}, [1]),
             ("no progress", {1: [full(), full(mapped=0), full()]}, {}, [1, 1]),
+            ("exceptions recorded again", {1: [full(), backfill.Summary(handled=FULL, exceptions=Counter(same_shot=2, pixel_refused=1)), full()]}, {}, [1, 1]),
+            ("every upload failed", {1: [full(), backfill.Summary(handled=FULL, failed=900, cleared=1), full()]}, {}, [1, 1]),
             ("only retried exceptions", {1: [full(), backfill.Summary(handled=FULL, exceptions=Counter(pending=3)), full()]}, {}, [1, 1]),
             ("the batch cap", {1: [full()] * 10}, {"batches": 4}, [1, 1, 1, 1]),
             ("the nothing-more-to-do batch", {1: [full(), backfill.Summary()]}, {}, [1, 1]),
@@ -110,8 +112,8 @@ class DrainTests(unittest.TestCase):
                 calls, _ = self.drive(scripts, self.drain(**kept))
                 self.assertEqual(calls, expected)
 
-    def test_a_settled_exception_counts_as_progress(self):
-        calls, _ = self.drive({1: [backfill.Summary(handled=FULL, exceptions=Counter(changed=2)), partial(mapped=0)]}, self.drain())
+    def test_an_item_that_left_the_waiting_set_counts_as_progress(self):
+        calls, _ = self.drive({1: [backfill.Summary(handled=FULL, cleared=2), partial(mapped=0)]}, self.drain())
         self.assertEqual(calls, [1, 1])
 
     def test_a_sent_upload_counts_as_progress(self):
@@ -359,7 +361,7 @@ class VerificationTests(unittest.TestCase):
         lines = [call for call in logged.call_args_list if call.args == ("backfill batch",)]
         self.assertEqual(len(lines), 1)
         fields = lines[0].kwargs
-        self.assertEqual(sorted(fields), ["items", "mapped", "person", "seconds", "sent", "unverified"])
+        self.assertEqual(sorted(fields), ["failed", "items", "mapped", "person", "seconds", "sent", "unverified"])
         self.assertEqual((fields["items"], fields["mapped"], fields["sent"], fields["unverified"]), (3, 0, 3, 3))
         self.assertTrue(all(isinstance(value, int) for value in fields.values()))
 
@@ -438,6 +440,66 @@ class VerificationTests(unittest.TestCase):
         world.opened.commit()
         backfill.run_all(world.opened, world.settings, world.photos, NOW + 200, tools=Pauses().tools(), drain=drain, limit=1)
         self.assertEqual((self.states(world), len(world.uploads())), (Counter(committed=3), 3))
+
+    def drained(self, world, limit):
+        calls = []
+        real = backfill.run_person
+
+        def run(*args, **kwargs):
+            report = real(*args, **kwargs)
+            calls.append(report)
+            return report
+        with mock.patch.object(backfill, "run_person", run):
+            backfill.run_all(world.opened, world.settings, world.photos, NOW + 100, tools=Pauses().tools(), limit=limit,
+                             drain=backfill.Drain(stop=lambda: False, proceed=lambda: True))
+        return calls
+
+    def test_refused_or_failed_uploads_are_not_sent_and_stop_the_drain(self):
+        for status in (413, 500):
+            with self.subTest(status=status):
+                world = self.world()
+                jo = world.jo()
+                jo.managed_backfill = backfill.ON
+                world.opened.commit()
+                world.fake.state.intercept = lambda method, path, slug, status=status: status if (method, path) == ("POST", "/api/assets") else None
+                calls = self.drained(world, 1)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual((calls[0].sent, calls[0].failed > 0, calls[0].mapped), (0, True, 0))
+                world.opened.expire_all()
+                rows = world.opened.execute(select(ManagedImportReceipt)).scalars().all()
+                self.assertEqual({row.asset_id for row in rows}, {None})
+                self.assertEqual(len(world.fake.state.assets), 0)
+
+    def test_revisited_items_alone_make_the_drain_stop_after_one_batch(self):
+        world = BackfillWorld(self)
+        jo = world.jo()
+        jo.managed_backfill = backfill.ON
+        rows = [MediaItem(person_id=jo.id, source="takeout", path=f"jo/google-only/2030/01/IMG_{number:04d}.JPG", sha1=f"{number:040x}", bytes=1,
+                          sidecar_from_still=False, indexed_at=NOW) for number in range(1, 9)]
+        world.opened.add_all(rows)
+        world.opened.flush()
+        world.opened.add_all(ManagedBackfillItem(person_id=jo.id, item_id=row.id, outcome="exception", reason="pending", checked_at=NOW, since=NOW) for row in rows)
+        world.opened.commit()
+        calls = self.drained(world, 2)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual((calls[0].handled, calls[0].sent, calls[0].cleared), (2, 0, 0))
+
+    def test_a_mismatch_hold_has_its_facts_refreshed_when_the_difference_changes(self):
+        world = self.world()
+
+        def one(found):
+            return immich.Extracted(found.taken, found.zone, found.latitude, found.longitude, "another description")
+
+        def two(found):
+            return immich.Extracted(found.taken, found.zone, 0.5, 0.5, "another description")
+        facts = []
+        for seen, at in ((one, NOW + 100), (two, NOW + 200)):
+            with self.late(world, seen):
+                world.backfill(at=at, tools=Pauses().tools())
+            world.opened.expire_all()
+            facts.append(sorted(row.hold_facts for row in world.opened.execute(select(ManagedImportReceipt)).scalars()))
+        self.assertTrue(all(value is not None for value in facts[0] + facts[1]))
+        self.assertNotEqual(facts[0], facts[1])
 
     def test_the_pending_count_is_taken_after_the_batch_pass(self):
         world = self.world()
