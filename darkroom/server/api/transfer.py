@@ -18,7 +18,7 @@ NO_CAMERA = "no such camera"
 NO_TRANSFER = "no such transfer"
 MAX_BODY = 100_000
 MAX_DIGITS = 12
-THUMB_HEADERS = {"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline"}
+THUMB_HEADERS = {"Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline"}
 
 
 class BadDay(ValueError):

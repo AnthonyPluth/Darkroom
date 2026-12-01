@@ -103,6 +103,7 @@ class DrainTests(unittest.TestCase):
             ("no progress", {1: [full(), full(mapped=0), full()]}, {}, [1, 1]),
             ("exceptions recorded again", {1: [full(), backfill.Summary(handled=FULL, exceptions=Counter(same_shot=2, pixel_refused=1)), full()]}, {}, [1, 1]),
             ("every upload failed", {1: [full(), backfill.Summary(handled=FULL, failed=900, cleared=1), full()]}, {}, [1, 1]),
+            ("items settled without Immich while others wait on it", {1: [full(), backfill.Summary(handled=FULL, cleared=1, exceptions=Counter(pending=3)), full()]}, {}, [1, 1]),
             ("only retried exceptions", {1: [full(), backfill.Summary(handled=FULL, exceptions=Counter(pending=3)), full()]}, {}, [1, 1]),
             ("the batch cap", {1: [full()] * 10}, {"batches": 4}, [1, 1, 1, 1]),
             ("the nothing-more-to-do batch", {1: [full(), backfill.Summary()]}, {}, [1, 1]),
@@ -114,6 +115,10 @@ class DrainTests(unittest.TestCase):
 
     def test_an_item_that_left_the_waiting_set_counts_as_progress(self):
         calls, _ = self.drive({1: [backfill.Summary(handled=FULL, cleared=2), partial(mapped=0)]}, self.drain())
+        self.assertEqual(calls, [1, 1])
+
+    def test_a_mapped_item_is_progress_even_while_others_wait_on_immich(self):
+        calls, _ = self.drive({1: [backfill.Summary(handled=FULL, mapped=1, exceptions=Counter(pending=3)), partial(mapped=0)]}, self.drain())
         self.assertEqual(calls, [1, 1])
 
     def test_a_sent_upload_counts_as_progress(self):

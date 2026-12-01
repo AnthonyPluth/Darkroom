@@ -61,6 +61,7 @@ class ListingCache:
     clock: Callable[[], float] = time.monotonic
     entries: OrderedDict[tuple[int, str], ListingEntry] = field(default_factory=OrderedDict)
     lock: threading.Lock = field(default_factory=threading.Lock)
+    invalidations: int = 0
 
     def get(self, person_id: int, owner_id: str, key: str, load: Callable[[], immich.LibraryShots]) -> immich.LibraryShots:
         fingerprint = hashlib.sha256(key.encode("utf-8")).hexdigest()
@@ -74,19 +75,26 @@ class ListingCache:
                 self.entries.move_to_end((person_id, owner_id))
                 return held.shots
             self.entries.pop((person_id, owner_id), None)
+            seen = self.invalidations
         shots = load()
         with self.lock:
-            self.entries[(person_id, owner_id)] = ListingEntry(self.clock(), fingerprint, shots)
-            while len(self.entries) > self.limit:
-                self.entries.popitem(last=False)
+            if self.invalidations == seen:
+                self.entries[(person_id, owner_id)] = ListingEntry(self.clock(), fingerprint, shots)
+                while len(self.entries) > self.limit:
+                    self.entries.popitem(last=False)
         return shots
 
     def drop_stale(self, now: float) -> None:
         for slot in [slot for slot, entry in self.entries.items() if now - entry.stamp >= self.ttl]:
             del self.entries[slot]
 
+    def drop_expired(self) -> None:
+        with self.lock:
+            self.drop_stale(self.clock())
+
     def invalidate(self, person_id: int | None = None) -> None:
         with self.lock:
+            self.invalidations += 1
             for slot in [slot for slot in self.entries if person_id is None or slot[0] == person_id]:
                 del self.entries[slot]
 
@@ -99,6 +107,10 @@ THUMB_CACHES_LOCK = threading.Lock()
 
 def invalidate_library(person_id: int | None = None) -> None:
     LISTINGS.invalidate(person_id)
+
+
+def drop_expired_listings() -> None:
+    LISTINGS.drop_expired()
 
 
 def thumb_cache_of(data_dir: Path) -> thumb_cache.ThumbCache:
