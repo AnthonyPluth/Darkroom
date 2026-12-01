@@ -16,7 +16,7 @@ from darkroom.storage.models import HOLD_RESOLUTION_OFFSET_ACTIONS, ManagedHoldR
 RESOLVED_EVENT: Final = "managed_hold_resolved"
 UNDONE_EVENT: Final = "managed_hold_undone"
 APPLIED_EVENT: Final = "managed_hold_applied"
-OPEN: Final = ("recorded", "applied")
+OPEN: Final = holds.OPEN_RESOLUTION_STATES
 PRE_UPLOAD: Final = ("offset", "use_google", "capture_time", "drop_description")
 POST_UPLOAD: Final = ("accept", "record_offset", "recheck")
 POST_UPLOAD_STATES: Final = ("returned", "bytes_verified", "metadata_verified")

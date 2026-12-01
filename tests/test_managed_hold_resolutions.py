@@ -269,14 +269,36 @@ class ResolveTests(ResolutionWorld):
         self.assertEqual(self.call("POST", "/api/holds/1/resolve", raw=b" " * 2000)[0], 400)
         self.assertEqual(self.rows(), [])
 
-    def test_the_list_shows_the_open_resolution_and_whether_it_can_be_undone(self):
-        self.assertEqual(self.resolve(1, {"action": "offset", "offset_minutes": 120})[0], 200)
+    def test_the_list_shows_a_skip_with_whether_it_can_be_undone(self):
+        self.assertEqual(self.resolve(1, {"action": "skip"})[0], 200)
         by_id = {row["id"]: row for row in self.listed()["holds"]}
-        self.assertEqual((by_id[1]["resolution"]["action"], by_id[1]["resolution"]["state"], by_id[1]["resolution"]["can_undo"], by_id[1]["resolution"]["offset_minutes"]),
-                         ("offset", "recorded", True, 120))
+        self.assertEqual((by_id[1]["resolution"]["action"], by_id[1]["resolution"]["state"], by_id[1]["resolution"]["can_undo"]), ("skip", "recorded", True))
         self.assertIsNone(by_id[2]["resolution"])
         self.undo(1)
         self.assertIsNone({row["id"]: row for row in self.listed()["holds"]}[1]["resolution"])
+
+    def test_a_photo_with_a_recorded_offset_leaves_the_list_and_the_count_and_comes_back_when_undone(self):
+        before = self.listed()
+        for receipt_id, body in ((1, {"action": "offset", "offset_minutes": 120}), (8, {"action": "capture_time", "taken_local": "2019-07-04T12:30:15", "offset_minutes": 0})):
+            self.assertEqual(self.resolve(receipt_id, body)[0], 200)
+            now = self.listed()
+            self.assertNotIn(receipt_id, [row["id"] for row in now["holds"]])
+            self.assertIn(receipt_id, [row["id"] for row in before["holds"]])
+        after = self.listed()
+        self.assertEqual(after["total"], before["total"] - 2)
+        self.assertEqual(self.listed("?after=100")["total"], after["total"])
+        self.undo(1)
+        self.assertIn(1, [row["id"] for row in self.listed()["holds"]])
+        self.assertEqual(self.listed()["total"], before["total"] - 1)
+
+    def test_a_refused_offset_leaves_the_photo_listed(self):
+        before = self.listed()
+        self.assertEqual(self.resolve(1, {"action": "offset", "offset_minutes": 7})[0], 422)
+        self.assertEqual(self.listed(), before)
+
+    def test_a_skip_or_use_googles_time_keeps_the_photo_listed(self):
+        self.assertEqual(self.resolve(1, {"action": "skip"})[0], 200)
+        self.assertIn(1, [row["id"] for row in self.listed()["holds"]])
 
     def test_the_decision_names_who_made_it(self):
         with Session(self.engine) as opened:
@@ -422,14 +444,20 @@ class UndoTests(ResolutionWorld):
                                                "send_lease_until = NULL, metadata_hold = 'unknown_offset', hold_facts = NULL WHERE id = 1")
 
     def test_the_list_says_an_applied_resolution_that_was_sent_cannot_be_undone(self):
-        self.apply(1, "offset", offset_minutes=60)
+        self.apply(9, "drop_description")
         with self.engine.begin() as connection:
-            connection.exec_driver_sql("UPDATE managed_import_receipts SET metadata_hold = 'unknown_offset', send_attempts = 1 WHERE id = 1")
-        row = {row["id"]: row for row in self.listed()["holds"]}[1]["resolution"]
+            connection.exec_driver_sql("UPDATE managed_import_receipts SET metadata_hold = 'unwritable', send_attempts = 1 WHERE id = 9")
+        row = {row["id"]: row for row in self.listed()["holds"]}[9]["resolution"]
         self.assertEqual((row["state"], row["can_undo"], row["result"]), ("applied", False, "cleared"))
         with self.engine.begin() as connection:
-            connection.exec_driver_sql("UPDATE managed_import_receipts SET send_attempts = 0 WHERE id = 1")
-        self.assertTrue({row["id"]: row for row in self.listed()["holds"]}[1]["resolution"]["can_undo"])
+            connection.exec_driver_sql("UPDATE managed_import_receipts SET send_attempts = 0 WHERE id = 9")
+        self.assertTrue({row["id"]: row for row in self.listed()["holds"]}[9]["resolution"]["can_undo"])
+
+    def test_an_applied_offset_stays_off_the_list_even_when_its_hold_is_set_again(self):
+        self.apply(1, "offset", offset_minutes=60)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("UPDATE managed_import_receipts SET metadata_hold = 'unknown_offset' WHERE id = 1")
+        self.assertNotIn(1, [row["id"] for row in self.listed()["holds"]])
 
     def test_an_applied_resolution_whose_saved_metadata_cannot_be_read_is_not_undone(self):
         for saved in (None, "not json", "[1]", json.dumps({"metadata_hold": None}), json.dumps({"expected_metadata": 5}),
