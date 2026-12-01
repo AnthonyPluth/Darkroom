@@ -100,6 +100,32 @@ describe("the same-shot exception of a person", () => {
     expect(first.queryByRole("link", { name: "Decide these photos" })).toBeNull();
   });
 
+  const held = [{ kind: "not edited", count: 2 }];
+
+  it("links a person whose held photos come only from imports, where there is no exception line, from the held count", async () => {
+    session.current = { kind: "signed-in", me: { sub: "u-1", email: "jo@example.com", name: "Jo", groups: [] } };
+    show([immichFor(1, {}, { held }), immichFor(2)]);
+    const first = await card("Jo Example");
+    expect(first.getByText(/Same-shot photos held/).nextElementSibling).toHaveTextContent("2 (not edited: 2)");
+    expect(first.getAllByRole("link", { name: "Decide these photos" })).toHaveLength(1);
+  });
+
+  it("keeps one link, on the exception line, when the photos come from the backfill too", async () => {
+    session.current = { kind: "signed-in", me: { sub: "u-1", email: "jo@example.com", name: "Jo", groups: [] } };
+    show([immichFor(1, {}, { held, exceptions: [sameShot] }), immichFor(2)]);
+    const first = await card("Jo Example");
+    expect(first.getAllByRole("link", { name: "Decide these photos" })).toHaveLength(1);
+    expect(first.getByText(/Looks like a photo Immich already holds/).closest("li")).toContainElement(first.getByRole("link", { name: "Decide these photos" }));
+  });
+
+  it("shows no link when nothing is held, and none on another person's card", async () => {
+    session.current = { kind: "signed-in", me: { sub: "u-1", email: "jo@example.com", name: "Jo", groups: [] } };
+    show([immichFor(1), immichFor(2, {}, { held, exceptions: [sameShot] })]);
+    expect((await card("Jo Example")).queryByRole("link", { name: "Decide these photos" })).toBeNull();
+    expect((await card("Sam Example")).queryByRole("link", { name: "Decide these photos" })).toBeNull();
+    expect((await card("Sam Example")).getByText(/Same-shot photos held/)).toBeInTheDocument();
+  });
+
   it("gives no link on a line for another reason, even to the person", async () => {
     session.current = { kind: "signed-in", me: { sub: "u-1", email: "jo@example.com", name: "Jo", groups: [] } };
     show([immichFor(1, {}, { exceptions: [{ reason: "missing", text: "gone", count: 1 }] }), immichFor(2)]);

@@ -487,6 +487,13 @@ class ImportPhotoTests(SameShotWorld):
     def test_a_held_copy_of_an_import_is_shown(self):
         self.assertEqual(self.photo(self.imported), 200)
 
+    def test_the_peoples_card_counts_held_photos_from_both_sources_and_only_the_persons_own(self):
+        with self.as_person("jo@example.com"):
+            status, body = self.call("GET", "/api/immich/people")
+        self.assertEqual(status, 200)
+        held = {each["person_id"]: sum(row["count"] for row in each["backfill"]["held"]) for each in body["people"]}
+        self.assertEqual((held[self.ids["jo"]], held[self.ids["sam"]]), (2, 1))
+
     def test_a_held_copy_that_is_missing_foreign_or_malformed_is_not_shown(self):
         for held in (None, "_inbox/sam/held/export-1/" + self.name, "_inbox/jo/held/export-2/" + self.name, "elsewhere/jo/held/export-1/" + self.name, "_inbox/jo/held/export-1/../x.jpg"):
             with self.subTest(held):

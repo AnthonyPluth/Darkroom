@@ -255,7 +255,8 @@
       ],
       "tests": [
         "tests/test_every_route.py",
-        "tests/test_immich_controls_api.py"
+        "tests/test_immich_controls_api.py",
+        "tests/test_same_shot_api.py"
       ]
     },
     {
