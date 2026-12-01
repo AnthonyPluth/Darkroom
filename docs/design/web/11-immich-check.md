@@ -1,6 +1,6 @@
-# Immich check (proposed, awaiting sign-off)
+# Immich check (approved 2026-12-01, relayed)
 
-Proposed, awaiting the owner's sign-off (promise 6). Nothing here is signed off until the owner says so on the pull request. `frontend/src/pages/ImmichCheck.svelte` is built to it, and `frontend/src/lib/parity.ts` holds the copy.
+Approved by the owner on 2026-12-01 as shown (the page, the Status card and all the copy; own photos only; the capped quick check, with the full check staying on the command line), answering a direct question in the coordinating session, relayed by it and not the owner's own text. No per-photo lists for now. A full check as a background job is a separate follow-up and is not built here. `frontend/src/pages/ImmichCheck.svelte` is built to it, and `frontend/src/lib/parity.ts` holds the copy.
 
 The page is at `/immich-check`. It is not in the main navigation or the phone tab bar (the phone bar has seven tabs already); it is reached from a card on Status. Images from `make verify` on demo data: `docs/screenshots/immich-check-desktop.png` and `docs/screenshots/immich-check-phone.png`, with the states in the `immich-check` flow. It uses only the existing tokens and classes (`card`, `btn`, `label`, the `ink`, `raised` and chip tones); no token was added or changed.
 

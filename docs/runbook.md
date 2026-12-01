@@ -324,7 +324,7 @@ The backfill is independent of whether a person's managed imports are switched o
 
 ## Immich parity report
 
-The Immich check page (`/immich-check`, linked from Status, proposed and awaiting the owner's sign-off) shows the signed-in person's own report in plain words as a quick check: at most 200 records, no download of any original, cached for 60 seconds. It is not the cutover's proof of parity; only the command below, which reads every record and downloads every original, is.
+The Immich check page (`/immich-check`, linked from Status, approved 2026-12-01, relayed) shows the signed-in person's own report in plain words as a quick check: at most 200 records, no download of any original, cached for 60 seconds. It is not the cutover's proof of parity; only the command below, which reads every record and downloads every original, is.
 
 `python run.py managed-parity --person <slug> [--after r<N>|v<N>|c<N>]` compares, for one person, what Darkroom believes is in Immich with Immich itself (#652, a prerequisite of the cutover, #536). It is read-only: it calls only Immich's read routes with the person's own key (the key check, one read of each asset's record and one download of each original), uploads, trashes, updates and deletes nothing, writes no file, records no event and changes no database row. Run it as often as you like; on a large library it is slow, because it downloads every mapped original again, one at a time and in batches of 100 records, so it never holds a library in memory.
 
