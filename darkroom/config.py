@@ -168,7 +168,6 @@ class Settings:
     syncthing_key: str = field(default="", repr=False)
     alerts_off: tuple[str, ...] = ()
     build: Build = Build()
-    managed_release: bool = False
 
 
 SECRET_KEY_FILE = "secret-key"
@@ -218,7 +217,6 @@ def load() -> Settings:
         timezone=env("TZ", "UTC"),
         pixel_folder_cap_gb=whole_number(env("PIXEL_FOLDER_CAP_GB", "50")),
         pixel_immich_source=env_flag("DARKROOM_PIXEL_IMMICH_SOURCE"),
-        managed_release=env_flag("DARKROOM_MANAGED_RELEASE_VERIFIED"),
         import_stall_minutes=whole_number(env("DARKROOM_IMPORT_STALL_MINUTES", str(IMPORT_STALL_DEFAULT))),
         resend_api_key=env("RESEND_API_KEY"),
         alert_email_from=env("ALERT_EMAIL_FROM"),
@@ -493,6 +491,15 @@ SYNCTHING_SWITCH_IGNORED = ("DARKROOM_SYNCTHING is no longer supported and is ig
 def syncthing_switch_set_off() -> bool:
     value = env("DARKROOM_SYNCTHING")
     return bool(value) and value != "1"
+
+
+MANAGED_RELEASE_SWITCH = "DARKROOM_MANAGED_RELEASE_VERIFIED"
+MANAGED_RELEASE_IGNORED = ("DARKROOM_MANAGED_RELEASE_VERIFIED is no longer supported and is ignored: a managed export's Takeout ZIP is always released once its "
+                           "photos are extracted and each is either confirmed in Immich or copied to the held store, so remove it (docs/deploy/one-container.md)")
+
+
+def managed_release_switch_set() -> bool:
+    return bool(env(MANAGED_RELEASE_SWITCH))
 
 
 def ignored_browser_note(names: tuple[str, ...]) -> str:

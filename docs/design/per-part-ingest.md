@@ -219,7 +219,7 @@ Today the same skipped Takeout copies are deleted 14 days after completion, so t
 - **Phase 1 (no promise changes):** ingest each part as it downloads; no staging copy; keep every zip to today's 14-day rule after the export completes. The scratch batch is the only new deletion, and it deletes a copy of bytes the zip still holds.
 - **Phase 2 (the owner amended promise 2, decisions 1 and 4 on #424; #487):** free a part's zip on its proof, as above, and free the held store when the export is finished, once every held item's outcome is verified again.
 - Never free a zip with a failed, unknown or pinned entry, or while its export has another export of the same account waiting ahead of it.
-- Under the #259 target, the proof's "placed" becomes "committed, verified receipt", and freeing also needed the backup recovery-point proof of that design's section 4. Superseded on 2026-11-29: with `DARKROOM_MANAGED_RELEASE_VERIFIED=1` a managed export's zip is freed once its import is finished and a fresh Immich read confirms every photo from it, with no recovery point (docs/DECISIONS.md).
+- Under the #259 target, the proof's "placed" becomes "committed, verified receipt", and freeing also needed the backup recovery-point proof of that design's section 4. Superseded on 2026-11-29 and 2026-12-01: a managed export's zip is freed once its import is finished and each photo in it is either confirmed by a fresh Immich read or copied first into the held store with its SHA-1 checked, with no recovery point and no switch (docs/DECISIONS.md).
 
 ## 6. The promises
 

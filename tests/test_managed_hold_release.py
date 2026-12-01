@@ -111,26 +111,21 @@ class ReviewHoldReleaseTests(HoldReleaseFixture):
         self.assertEqual(self.tick(at=NOW + 70).holds, 1)
         self.assertFalse(hold.exists())
 
-    def test_a_pending_review_keeps_the_zip_and_a_resolved_one_lets_it_go(self):
+    def test_a_pending_review_lets_its_zip_go_while_its_hold_stays_and_a_resolved_one_lets_the_hold_go(self):
         hold = self.hold_file()
-        kept = self.tick()
-        self.assertEqual((kept.parts, kept.holds, kept.kept), (0, 0, 1))
-        self.assertTrue(self.zip.is_file() and hold.is_file())
-        self.assertEqual(self.reasons(), ["part 1: held_for_review"])
-        self.resolve()
+        before = hold.read_bytes()
         freed = self.tick()
-        self.assertEqual((freed.parts, freed.holds), (1, 1))
-        self.assertFalse(self.zip.exists() or hold.exists())
-
-    def test_the_setting_off_keeps_the_hold_and_makes_no_immich_request(self):
-        self.resolve()
-        hold = self.hold_file()
-        start = len(self.world.fake.requests())
-        self.assertEqual(self.tick(enabled=False).holds, 0)
+        self.assertEqual((freed.parts, freed.holds, freed.held), (1, 0, 0))
+        self.assertFalse(self.zip.exists())
+        self.assertEqual(hold.read_bytes(), before)
+        self.assertEqual(self.journal(), (None, self.item().hold_path))
+        self.assertEqual(self.world.opened.scalars(select(Event.detail).where(Event.type == "export_held_copied")).all(), [])
+        self.assertEqual(self.tick().holds, 0)
         self.assertTrue(hold.is_file())
-        self.assertEqual(self.world.fake.requests()[start:], [])
-        self.assertEqual(self.journal()[:1], (None,))
-        self.assertIn(f"review {self.review_id}: release_off", self.hold_reasons())
+        self.resolve()
+        released = self.tick()
+        self.assertEqual((released.parts, released.holds), (0, 1))
+        self.assertFalse(hold.exists())
 
     def test_a_receipt_that_is_not_committed_keeps_the_hold(self):
         review.resolve(self.world.opened, self.world.photos, self.review_id, "keep_both", NOW + 5, review.FileEffects())
@@ -242,13 +237,13 @@ class ReviewHoldReleaseTests(HoldReleaseFixture):
         self.assertEqual(self.journal()[:1], ("freeing",))
         self.assertFalse(hold.exists())
         with mock.patch.object(paths, "inbox_entry_absent", side_effect=FileNotFoundError):
-            unread = self.tick(enabled=False)
+            unread = self.tick()
         self.assertEqual((unread.holds, unread.failed), (0, 1))
         self.assertEqual(self.world.opened.scalars(select(Event.detail).where(Event.type == "export_hold_free_failed")).all(),
                          [f"review {self.review_id}: FileNotFoundError"])
         self.assertEqual(self.journal()[:1], ("freeing",))
         self.assertIsNotNone(self.journal()[1])
-        self.assertEqual(self.tick(enabled=False).holds, 1)
+        self.assertEqual(self.tick().holds, 1)
         self.assertEqual(self.journal(), ("freed", None))
 
     def test_a_crash_after_the_unlink_finishes_on_the_next_run_without_a_new_immich_read(self):
@@ -264,7 +259,7 @@ class ReviewHoldReleaseTests(HoldReleaseFixture):
             self.tick()
         self.world.opened.rollback()
         start = len(self.world.fake.requests())
-        self.assertEqual(self.tick(enabled=False).holds, 1)
+        self.assertEqual(self.tick().holds, 1)
         self.assertEqual(self.journal(), ("freed", None))
         self.assertEqual(self.world.fake.requests()[start:], [])
 
@@ -282,7 +277,9 @@ class ReviewHoldReleaseTests(HoldReleaseFixture):
             self.tick()
         self.world.opened.rollback()
         self.assertFalse(hold.exists())
-        self.assertEqual(self.tick(enabled=False).holds, 0)
+        refused = retention_gate.Confirmation(retention_gate.IMMICH_UNCONFIRMED)
+        with mock.patch.object(retention_gate, "confirm_release", return_value=refused):
+            self.assertEqual(self.tick().holds, 0)
         self.assertEqual(hold.read_bytes()[:2], b"\xff\xd8")
         self.assertEqual(self.tick().holds, 1)
         self.assertFalse(hold.exists())
