@@ -84,6 +84,14 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Expects to see:** `Darkroom is sharing Pixel 6's folder with it.`, `No photo or file is deleted.`, `Not paired`.
 - **Drive it:** `tools/control flow pixel-unpair`; or `poetry run python tools/verify.py run --flow pixel-unpair`.
 
+#### `same-shot-held-count`
+
+- **Starts at:** `people`.
+- **Widths:** phone, desktop.
+- **Touches:** `section[aria-label='Immich, Avery Example'] a:has-text('Decide these photos')`.
+- **Expects to see:** `Same-shot photos held`, `Decide these photos`, `Same-shot photos`.
+- **Drive it:** `tools/control flow same-shot-held-count`; or `poetry run python tools/verify.py run --flow same-shot-held-count`.
+
 #### `same-shot-line`
 
 - **Starts at:** `people`.

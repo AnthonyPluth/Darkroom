@@ -810,14 +810,19 @@ def seed_phone_match(opened: Session, person: Person, owner: str, export: Export
     return phone
 
 
-SAME_SHOT_STATES: tuple[str, ...] = ("reset", "asset_gone", "asset_back")
+SAME_SHOT_STATES: tuple[str, ...] = ("reset", "asset_gone", "asset_back", "imports_only")
 ASSET_GONE: dict[str, bool] = {"down": False}
 
 
 def same_shot_state(opened: Session, state: str, now: float) -> None:
     ASSET_GONE["down"] = state == "asset_gone"
+    if state == "imports_only":
+        opened.execute(delete(ManagedBackfillItem).where(ManagedBackfillItem.reason == "same_shot"))
+        opened.commit()
+        return
     if state != "reset":
         return
+    restore_exception_rows(opened, now)
     for hold in opened.scalars(select(ManagedSameShotHold).where(ManagedSameShotHold.status != "pending").order_by(ManagedSameShotHold.id)).all():
         person = opened.get(Person, hold.person_id)
         if person is None:
@@ -831,6 +836,16 @@ def same_shot_state(opened: Session, state: str, now: float) -> None:
                 opened.delete(origin)
             hold.status, hold.resolved_at, hold.resolved_by, hold.asset_id = "pending", None, None, None
             opened.commit()
+
+
+def restore_exception_rows(opened: Session, now: float) -> None:
+    for hold in opened.scalars(select(ManagedSameShotHold)).all():
+        receipt = opened.get(ManagedImportReceipt, hold.receipt_id)
+        item_id = None if receipt is None or not receipt.resource_key.startswith(same_shot.BACKFILL_KEY) else int(receipt.resource_key.removeprefix(same_shot.BACKFILL_KEY))
+        if item_id is not None and opened.scalar(select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == item_id)) is None:
+            opened.add(ManagedBackfillItem(person_id=hold.person_id, item_id=item_id, outcome="exception", reason="same_shot", receipt_id=hold.receipt_id, checked_at=now - HOUR,
+                                           since=now - 5 * HOUR))
+    opened.commit()
 
 
 def same_shot_read_back(settings: Settings, client: immich.Client | None, person: Person, hold: ManagedSameShotHold, asset_id: str,

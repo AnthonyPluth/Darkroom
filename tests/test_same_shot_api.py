@@ -600,6 +600,18 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(self.send("POST", "/api/demo/same-shot", {"state": "asset_back"})[0], 200)
         self.assertEqual(self.send("POST", f"/api/same-shot/{row['id']}/resolve", {"action": "represented", "asset_id": row["candidates"][0]["asset_id"]})[0], 200)
 
+    def test_the_imports_only_state_takes_the_exception_line_away_and_reset_brings_it_back(self):
+        def lines():
+            with db.session(self.engine) as opened:
+                return opened.query(ManagedBackfillItem).filter(ManagedBackfillItem.reason == "same_shot").count()
+
+        before = lines()
+        self.assertEqual(before, len(demo.SAME_SHOTS))
+        self.assertEqual(self.send("POST", "/api/demo/same-shot", {"state": "imports_only"})[0], 200)
+        self.assertEqual((lines(), self.listed()["total"]), (0, len(demo.SAME_SHOTS)))
+        self.assertEqual(self.send("POST", "/api/demo/same-shot", {"state": "reset"})[0], 200)
+        self.assertEqual(lines(), before)
+
     def test_the_demo_switch_refuses_what_it_does_not_know(self):
         for body in ({}, {"state": "sideways"}):
             self.assertEqual(self.send("POST", "/api/demo/same-shot", body)[0], 400)

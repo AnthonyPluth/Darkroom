@@ -120,7 +120,7 @@ export interface DemoImmichBody {
 }
 
 export interface DemoSameShotBody {
-  state: "reset" | "asset_gone" | "asset_back";
+  state: "reset" | "asset_gone" | "asset_back" | "imports_only";
 }
 
 export interface DemoSyncthingBody {

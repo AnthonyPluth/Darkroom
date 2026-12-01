@@ -610,7 +610,8 @@
             "enum": [
               "reset",
               "asset_gone",
-              "asset_back"
+              "asset_back",
+              "imports_only"
             ]
           }
         },

@@ -97,7 +97,7 @@ class DemoSyncthingBody(TypedDict):
 
 
 class DemoSameShotBody(TypedDict):
-    state: Literal["reset", "asset_gone", "asset_back"]
+    state: Literal["reset", "asset_gone", "asset_back", "imports_only"]
 
 
 class DemoTransfersBody(TypedDict):

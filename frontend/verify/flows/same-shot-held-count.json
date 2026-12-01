@@ -1,0 +1,15 @@
+{
+  "name": "same-shot-held-count",
+  "page": "people",
+  "steps": [
+    { "demo_post": { "path": "/api/demo/same-shot", "body": { "state": "imports_only" } } },
+    { "reload": true },
+    { "expect_text": { "selector": "section[aria-label='Immich, Avery Example']", "text": "Same-shot photos held" } },
+    { "expect_text": { "selector": "section[aria-label='Immich, Avery Example']", "text": "Decide these photos" } },
+    { "scroll_to": "section[aria-label='Immich, Avery Example']" },
+    { "screenshot": "held-count" },
+    { "click": "section[aria-label='Immich, Avery Example'] a:has-text('Decide these photos')" },
+    { "expect_text": { "selector": "h1", "text": "Same-shot photos" } },
+    { "demo_post": { "path": "/api/demo/same-shot", "body": { "state": "reset" } } }
+  ]
+}
