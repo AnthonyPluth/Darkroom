@@ -36,6 +36,7 @@ NEAR_TIERS: Final = (2, 3, 4)
 RETRIED: Final = ("pending", "mismatch", "export_unfinished")
 EARLIER_SKIPS: Final = ("no_gps",)
 REVISIT: Final = (*RETRIED, "live_photo", *EARLIER_SKIPS)
+UNVERIFIED: Final = ("returned", "bytes_verified")
 DECIDED: Final = ("upload", "represented")
 CHUNK: Final = 1024 * 1024
 LIVE_SECONDS: Final = 1.0
@@ -44,6 +45,10 @@ IMPORTED: Final = "imported"
 ENDED: Final = ("failed", "expired")
 STUCK_SECONDS: Final = 24 * 3600.0
 BATCH: Final = 1000
+DRAIN_BATCHES: Final = 30
+DRAIN_SECONDS: Final = 1200.0
+VERIFY_ROUNDS: Final = 3
+ROUND_SECONDS: Final = 3.0
 REASONS: Final[dict[str, str]] = {
     "missing": "the file is not a plain file in the person's folder any more",
     "changed": "the file's bytes are not the ones Darkroom recorded",
@@ -73,10 +78,14 @@ REASONS: Final[dict[str, str]] = {
 class Summary:
     mapped: int = 0
     queued: int = 0
+    handled: int = 0
+    sent: int = 0
+    unverified: int = 0
     exceptions: Counter[str] = field(default_factory=Counter)
 
     def add(self, other: Summary) -> None:
         self.mapped, self.queued = self.mapped + other.mapped, self.queued + other.queued
+        self.handled, self.sent, self.unverified = self.handled + other.handled, self.sent + other.sent, self.unverified + other.unverified
         self.exceptions.update(other.exceptions)
 
 
@@ -84,6 +93,15 @@ class Summary:
 class Tools:
     read: xmp.Reader = exiftool.read
     pause: Callable[[float], None] = time.sleep
+
+
+@dataclass(frozen=True)
+class Drain:
+    stop: Callable[[], bool]
+    proceed: Callable[[], bool]
+    batches: int = DRAIN_BATCHES
+    seconds: float = DRAIN_SECONDS
+    clock: Callable[[], float] = time.monotonic
 
 
 @dataclass(frozen=True)
@@ -233,6 +251,7 @@ class Backfill:
         self.report = Summary()
         self.handled: set[int] = set()
         self.held_receipt: int | None = None
+        self.awaiting: dict[int, int] = {}
 
     def mapped(self, item: MediaItem, version: ManagedAssetVersion, reason: str | None, receipt_id: int | None, queue: bool) -> None:
         version_id = version.id
@@ -446,9 +465,11 @@ class Backfill:
     def edited(self, item: MediaItem) -> bool:
         return item.id in edited_copies(self.opened, [item], [candidate(self.opened, item)])
 
-    def takeout(self, item: MediaItem) -> None:
+    def takeout(self, item: MediaItem, track: bool = True) -> None:
         self.held_receipt = None
         reason = self.takeout_problem(item)
+        if track and reason == "pending" and self.held_receipt is not None and managed_upload.fresh(self.opened, self.held_receipt).state in UNVERIFIED:
+            self.awaiting[item.id] = self.held_receipt
         if reason is not None and reason != MOVED:
             self.exception(item, reason, self.held_receipt if reason == same_shot.HOLD else None)
 
@@ -660,8 +681,12 @@ class Backfill:
             def original() -> immich.UploadSource:
                 handle.seek(0)
                 return immich.UploadSource(handle, item.bytes, item.sha1)
-            return receipt_id, managed_metadata.complete_receipt(self.opened, self.reader, managed_metadata.Resource(receipt_id, original, name), self.now,
-                                                                 self.tools.pause)
+            before = managed_upload.fresh(self.opened, receipt_id).state
+            report = managed_metadata.complete_receipt(self.opened, self.reader, managed_metadata.Resource(receipt_id, original, name), self.now,
+                                                       self.tools.pause, polls=1)
+            if before == "prepared" and managed_upload.fresh(self.opened, receipt_id).state != "prepared":
+                self.report.sent += 1
+            return receipt_id, report
 
     def map_exact_duplicate(self, receipt_id: int) -> bool:
         row = managed_upload.fresh(self.opened, receipt_id)
@@ -709,6 +734,34 @@ class Backfill:
         origin(self.opened, version, "takeout" if export is not None else "other", item, row, self.now)
         self.mapped(item, version, None if export is not None else "no_source_account", row.id, export is not None)
         return None
+
+    def checked(self, receipt_id: int) -> bool:
+        row = managed_upload.fresh(self.opened, receipt_id)
+        if row.metadata_hold in managed_ingest.TERMINAL:
+            return True
+        if row.state == "returned" and row.asset_id is not None:
+            managed_upload.read_back(self.opened, self.reader, row, self.now, self.tools.pause, polls=1)
+            row = managed_upload.fresh(self.opened, receipt_id)
+        if row.state == "bytes_verified":
+            intended = managed_metadata.intended_of(row.expected_metadata)
+            if intended is not None:
+                managed_metadata.verify_metadata(self.opened, self.reader, row.id, intended, self.now, self.tools.pause, None, polls=1)
+            row = managed_upload.fresh(self.opened, receipt_id)
+        return row.state in managed_upload.VERIFIED or row.metadata_hold in managed_ingest.TERMINAL
+
+    def settle(self) -> None:
+        for turn in range(VERIFY_ROUNDS):
+            if not self.awaiting:
+                break
+            if turn:
+                self.tools.pause(ROUND_SECONDS)
+            for item_id, receipt_id in list(self.awaiting.items()):
+                if not self.checked(receipt_id):
+                    continue
+                del self.awaiting[item_id]
+                item = self.opened.get(MediaItem, item_id, populate_existing=True)
+                if item is not None:
+                    self.takeout(item, track=False)
 
     def convert_deferred(self) -> None:
         if not self.settings.pixel_immich_source:
@@ -772,6 +825,8 @@ class Backfill:
                 self.exception(item, recorded.holds.get(item.id, "live_photo"))
             else:
                 self.takeout(item)
+        self.settle()
+        self.report.handled, self.report.unverified = len(waiting), len(self.awaiting)
         return self.report
 
 
@@ -971,20 +1026,40 @@ def run_person(opened: Session, settings: config.Settings, photos: Photos, perso
         return Summary()
     key = immich_reconcile.person_key(settings, person)
     reader = immich.ManagedReader(client or immich.Client.at(settings), key, str(person.immich_user_id), access="import")
+    started = time.monotonic()
     report = Backfill(opened, settings, photos, person, reader, now, tools or Tools()).run(limit)
     events.record(opened, now, "managed_backfill_run", person.slug, f"mapped {report.mapped}, exceptions {sum(report.exceptions.values())}")
     opened.commit()
     alert(opened, settings, person, report, now, notifier)
     monitoring.log("Immich backfill ran", person=person.id, mapped=report.mapped, queued=report.queued, exceptions=sum(report.exceptions.values()))
+    monitoring.log("backfill batch", person=person.id, items=report.handled, mapped=report.mapped, sent=report.sent, unverified=report.unverified,
+                   seconds=round(time.monotonic() - started))
     return report
 
 
-def run_all(opened: Session, settings: config.Settings, photos: Photos, now: float, client: immich.Client | None = None, tools: Tools | None = None) -> Summary:
+def progressed(report: Summary) -> bool:
+    return bool(report.mapped or report.sent or any(count for reason, count in report.exceptions.items() if reason not in REVISIT))
+
+
+def run_all(opened: Session, settings: config.Settings, photos: Photos, now: float, client: immich.Client | None = None, tools: Tools | None = None,
+            drain: Drain | None = None, limit: int = BATCH) -> Summary:
     total = Summary()
-    for person in due(opened):
-        try:
-            total.add(run_person(opened, settings, photos, person, now, client, tools))
-        except (immich.ImmichFailed, immich_reconcile.NotReady, OSError) as error:
-            opened.rollback()
-            monitoring.log("Immich backfill postponed", person=person.id, error=type(error).__name__)
+    active = due(opened)
+    batches, started, first = 0, drain.clock() if drain is not None else 0.0, True
+    while active:
+        again: list[Person] = []
+        for person in active:
+            if drain is not None and (drain.stop() or (not first and (batches >= drain.batches or drain.clock() - started >= drain.seconds or not drain.proceed()))):
+                return total
+            try:
+                report = run_person(opened, settings, photos, person, now, client, tools, limit)
+            except (immich.ImmichFailed, immich_reconcile.NotReady, OSError) as error:
+                opened.rollback()
+                monitoring.log("Immich backfill postponed", person=person.id, error=type(error).__name__)
+                continue
+            batches += 1
+            total.add(report)
+            if drain is not None and report.handled >= limit and progressed(report):
+                again.append(person)
+        active, first = again, False
     return total

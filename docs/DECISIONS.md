@@ -463,3 +463,15 @@ Everything else about what is deleted and how (paths, the one remover, XMP and o
 | Logging | One `job finished` line with the job name and rounded seconds for each job's first run after startup and for any run of 5 seconds or more; no paths or secrets | #672, owner request relayed |
 | Risk | Jobs overlap, so SQLite reports "busy" more often; the existing postponement handles it and the job runs at its next tick | #672, owner request relayed |
 | Held by | `tests/test_jobs.py` | #672, owner request relayed |
+
+## Backfill drain mode and batched verification (#536, 2026-12-01)
+
+**Owner request, relayed by the coordinating session, not the owner's own text:** the backfill to Immich moved about one 1,000-item batch per 15-minute tick with about 90,000 items left; speed it up without weakening any guarantee.
+
+| Item | Decision | Source |
+| --- | --- | --- |
+| Drain mode | `backfill.run_all` takes a `Drain`. After a person's full batch that made progress, the next batch runs at once, round-robin across people, up to 30 batches or 20 minutes per job run. It stops for everyone when a batch makes no progress, the share check fails or the scheduler is stopping, and for one person when Immich is unavailable, not ready or postponed that person. The reconcile runs once first. `BATCH` stays 1000. Without a `Drain` (the tests' and the command's calls) one batch per person runs, as before | Owner request relayed |
+| One read-back per upload | The backfill's single-photo uploads pass `polls=1` to `complete_receipt`, so an upload is read once; a size Immich has not reported yet leaves the receipt `returned`, never verified, committed or released, and the loop does not sleep per photo | Owner request relayed |
+| Batch pass | After the batch the still unverified receipts are checked in up to 3 rounds with a 3 second pause between rounds; a receipt that verifies is finished in the same batch by the same path as a resume; the rest wait for the next run's resume | Owner request relayed |
+| Unchanged | The checks for `bytes_verified` and `metadata_verified`, the ZIP retention gate, `finish_ready`, parity, the hold rules and the managed import (its `polls` stay `managed_upload.POLLS`) | Owner request relayed |
+| Held by | `tests/test_backfill_drain.py`, with `tests/test_backfill.py` and `tests/test_managed_stored_check.py` | Owner request relayed |

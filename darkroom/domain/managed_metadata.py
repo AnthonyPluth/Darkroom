@@ -327,10 +327,10 @@ def evidence(asset: immich.Asset, seen: immich.Extracted | None) -> str:
 
 
 def verify_metadata(opened: Session, reader: immich.ManagedReader, receipt_id: int, intended: Intended, now: float,
-                    pause: Callable[[float], None], video_id: str | None) -> Report:
+                    pause: Callable[[float], None], video_id: str | None, polls: int = POLLS) -> Report:
     found = "not_extracted"
     shown: tuple[immich.Extracted, str | None] | None = None
-    for attempt in range(POLLS):
+    for attempt in range(polls):
         if attempt:
             pause(POLL_SECONDS)
         row = managed_upload.fresh(opened, receipt_id)
@@ -361,7 +361,7 @@ def verify_metadata(opened: Session, reader: immich.ManagedReader, receipt_id: i
 
 
 def complete_receipt(opened: Session, reader: immich.ManagedReader, resource: Resource, now: float,
-                     pause: Callable[[float], None] = time.sleep, live_video_id: str | None = None) -> Report:
+                     pause: Callable[[float], None] = time.sleep, live_video_id: str | None = None, polls: int = POLLS) -> Report:
     row = managed_upload.fresh(opened, resource.receipt_id)
     intended = intended_of(row.expected_metadata)
     if intended is None:
@@ -381,12 +381,12 @@ def complete_receipt(opened: Session, reader: immich.ManagedReader, resource: Re
     def body() -> immich.MultipartUpload:
         return immich.MultipartUpload(resource.original(), resource.filename, taken, taken, sidecar_source(intended), live_video_id)
     try:
-        uploaded = managed_upload.upload_receipt(opened, reader, row.id, body, now, expected_metadata=row.expected_metadata, pause=pause)
+        uploaded = managed_upload.upload_receipt(opened, reader, row.id, body, now, expected_metadata=row.expected_metadata, pause=pause, polls=polls)
     except (immich.ImmichFailed, OSError):
         return Report("pending", "the upload could not be built from the source")
     if uploaded.outcome != "verified":
         return uploaded
-    return verify_metadata(opened, reader, row.id, intended, now, pause, live_video_id)
+    return verify_metadata(opened, reader, row.id, intended, now, pause, live_video_id, polls)
 
 
 def members(opened: Session, intent_id: int, compound_key: str) -> list[ManagedImportReceipt]:
