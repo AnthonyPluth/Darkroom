@@ -57,9 +57,8 @@ class RetentionWorld(unittest.TestCase):
         self.addCleanup(data.cleanup)
         self.environment = {"DARKROOM_PHOTOS_ROOT": data.name, "DARKROOM_DATA_DIR": data.name, "DATABASE_URL": self.engine.url.render_as_string(hide_password=False)}
 
-    def retention(self, *argv, release=False):
-        environment = self.environment | ({"DARKROOM_MANAGED_RELEASE_VERIFIED": "1"} if release else {})
-        with mock.patch.dict(os.environ, environment, clear=True), contextlib.redirect_stdout(io.StringIO()) as out, \
+    def retention(self, *argv):
+        with mock.patch.dict(os.environ, self.environment, clear=True), contextlib.redirect_stdout(io.StringIO()) as out, \
                 contextlib.redirect_stderr(io.StringIO()) as err:
             code = run.main(["retention", *argv])
         return code, out.getvalue(), err.getvalue()
@@ -89,9 +88,22 @@ class ProofWorld(RetentionWorld):
         with self.engine.begin() as connection:
             connection.execute(update(model).values(**values))
 
-    def reason(self, *, unit=ExportPart, release_enabled=True):
+    def reason(self, *, unit=ExportPart):
         with db.session(self.engine) as opened:
-            return retention_gate.refusal(opened, opened.get_one(unit, 1), release_enabled=release_enabled)
+            return retention_gate.refusal(opened, opened.get_one(unit, 1))
+
+    def release(self, *, unit=ExportPart):
+        with db.session(self.engine) as opened:
+            return retention_gate.release_check(opened, opened.get_one(unit, 1), confirm_metadata_live=True)
+
+    def assertHeldForTheZip(self, ids=frozenset({1}), *, entry_reason="receipt_not_committed"):
+        found = self.release()
+        self.assertIsInstance(found, retention_gate.Release)
+        self.assertEqual(found.unfinished, frozenset(ids))
+        self.assertEqual(found.needs, frozenset())
+        self.assertIsNone(self.reason())
+        if entry_reason is not None:
+            self.assertEqual(self.reason(unit=TakeoutEntry), entry_reason)
 
     def receipt(self, state="committed", key="takeout-entry:1", at=3.0, hold=None, size=2, *, group=None, asset=ASSET, digest=DIGEST):
         with db.session(self.engine, writing=True) as opened:
@@ -135,12 +147,12 @@ class FinishedImportTests(ProofWorld):
         self.assertIsNone(self.reason())
         self.assertIsNone(self.reason(unit=TakeoutEntry))
 
-    def test_the_import_must_be_finished_before_the_release_setting_is_looked_at(self):
+    def test_a_run_that_is_not_done_keeps_both_files(self):
         self.receipt()
         with db.session(self.engine, writing=True) as opened:
             opened.add(ImportRun(id=2, export_id=1, started=NOW - 30.0, status="running"))
-        self.assertEqual(self.reason(release_enabled=False), "import_not_finished")
         self.assertEqual(self.reason(), "import_not_finished")
+        self.assertEqual(self.reason(unit=TakeoutEntry), "import_not_finished")
         self.update(ImportRun, status="done")
         self.update(ImportRun, status="running", finished=None)
         self.assertEqual(self.reason(), "import_not_finished")
@@ -158,11 +170,6 @@ class FinishedImportTests(ProofWorld):
             connection.execute(delete(ImportRun))
         self.assertEqual(self.reason(), "import_not_finished")
 
-    def test_the_release_setting_off_keeps_files_that_would_otherwise_go(self):
-        self.receipt()
-        self.assertEqual(self.reason(release_enabled=False), "release_off")
-        self.assertEqual(self.reason(unit=TakeoutEntry, release_enabled=False), "release_off")
-
     def test_no_age_is_needed_after_the_run_finished(self):
         self.receipt()
         self.update(ImportRun, finished=NOW - 1.0)
@@ -170,25 +177,25 @@ class FinishedImportTests(ProofWorld):
 
 
 class ReceiptTests(ProofWorld):
-    def test_a_missing_receipt_and_a_metadata_verified_receipt_keep_both_files(self):
+    def test_a_missing_receipt_and_a_metadata_verified_receipt_keep_the_held_copy_and_hold_the_photo_for_the_zip(self):
         for found in (None, "metadata_verified"):
             if found is not None:
                 self.receipt(state=found)
-            self.assertEqual(self.reason(), "receipt_not_committed")
-            self.assertEqual(self.reason(unit=TakeoutEntry), "receipt_not_committed")
+            self.assertHeldForTheZip()
 
-    def test_a_held_receipt_and_a_receipt_for_other_bytes_are_refused(self):
+    def test_a_held_receipt_and_a_receipt_for_other_bytes_hold_the_photo_for_the_zip(self):
         self.receipt(hold="not_enriched")
-        self.assertEqual(self.reason(), "receipt_not_committed")
+        self.assertHeldForTheZip()
         self.update(ManagedImportReceipt, metadata_hold=None)
         self.update(TakeoutEntry, bytes=10)
-        self.assertEqual(self.reason(), "receipt_not_committed")
+        self.assertHeldForTheZip()
 
-    def test_one_uncommitted_receipt_anywhere_in_the_export_keeps_every_file(self):
+    def test_one_uncommitted_receipt_anywhere_in_the_export_keeps_every_held_copy_but_no_zip(self):
         self.receipt()
         self.receipt(state="metadata_verified", key="takeout-entry:other", asset="other-asset", digest="c" * 40)
-        self.assertEqual(self.reason(), "receipt_not_committed")
         self.assertEqual(self.reason(unit=TakeoutEntry), "receipt_not_committed")
+        found = self.release()
+        self.assertEqual((found.unfinished, {need.asset_id for need in found.needs}), (frozenset(), {ASSET}))
 
     def test_an_import_intent_whose_owner_changed_cannot_prove_custody(self):
         self.receipt()
@@ -205,19 +212,19 @@ class DependencyTests(ProofWorld):
         self.update(ExportPart, entries=2)
         self.assertEqual(self.reason(), "keeper_not_managed")
 
-    def test_a_tier_1_keeper_in_an_old_folder_pins_the_zip(self):
+    def test_a_tier_1_keeper_in_an_old_folder_holds_the_photo_for_the_zip(self):
         self.keeper(mapped=False)
-        self.assertEqual(self.reason(), "keeper_not_managed")
+        self.assertHeldForTheZip(entry_reason="keeper_not_managed")
 
-    def test_a_keeper_version_of_another_owner_or_wrong_checksum_pins_the_zip(self):
+    def test_a_keeper_version_of_another_owner_or_wrong_checksum_holds_the_photo_for_the_zip(self):
         self.keeper(owner="other-owner")
-        self.assertEqual(self.reason(), "keeper_not_managed")
+        self.assertHeldForTheZip(entry_reason="keeper_not_managed")
         self.update(ManagedAssetVersion, owner_id=OWNER, sha1="2" * 40)
-        self.assertEqual(self.reason(), "keeper_not_managed")
+        self.assertHeldForTheZip(entry_reason="keeper_not_managed")
 
-    def test_an_unverified_keeper_version_pins_the_zip(self):
+    def test_an_unverified_keeper_version_holds_the_photo_for_the_zip(self):
         self.keeper(state="observed")
-        self.assertEqual(self.reason(), "keeper_not_managed")
+        self.assertHeldForTheZip(entry_reason="keeper_not_managed")
 
     def test_a_keeper_without_all_google_values_keeps_the_zip(self):
         self.keeper()
@@ -233,23 +240,59 @@ class DependencyTests(ProofWorld):
         self.update(TakeoutSidecar, text="broken")
         self.assertEqual(self.reason(), "metadata_not_in_immich")
 
-    def test_a_keeper_without_google_metadata_can_pass_and_a_missing_sidecar_cannot(self):
+    def test_a_keeper_without_google_metadata_can_pass_and_a_missing_sidecar_holds_the_photo_for_the_zip(self):
         self.keeper(snapshot="{}")
         self.assertIsNone(self.reason())
         self.google(json.dumps({"title": "generated"}))
         self.assertIsNone(self.reason())
+        self.assertEqual(self.release().unfinished, frozenset())
         with self.engine.begin() as connection:
             connection.execute(delete(TakeoutSidecar))
-        self.assertEqual(self.reason(), "metadata_not_in_immich")
+        self.assertHeldForTheZip(entry_reason="metadata_not_in_immich")
+
+    def second_photo(self, outcome="placed", digest="d" * 40, **values):
+        with db.session(self.engine, writing=True) as opened:
+            opened.get_one(ExportPart, 1).entries = 2
+            opened.add(TakeoutEntry(id=2, export_id=1, part_number=1, name="second-canary.jpg", kind="media", bytes=3, crc32=0, outcome=outcome,
+                                    decision_id=1, sha1=digest, listed_at=1.0, **values))
+
+    def test_a_confirmed_photo_is_read_in_immich_and_only_the_unfinished_one_is_held_for_the_zip(self):
+        self.receipt()
+        self.second_photo()
+        found = self.release()
+        self.assertEqual((found.unfinished, {need.asset_id for need in found.needs}), (frozenset({2}), {ASSET}))
+        self.receipt(key="takeout-entry:2", asset="second-asset", digest="d" * 40, size=3)
+        found = self.release()
+        self.assertEqual((found.unfinished, {need.asset_id for need in found.needs}), (frozenset(), {ASSET, "second-asset"}))
+
+    def test_a_failed_or_unlisted_photo_still_pins_the_zip_whatever_else_is_held(self):
+        self.second_photo()
+        self.assertEqual(self.release().unfinished, frozenset({1, 2}))
+        for outcome in ("failed", "listed", "waiting_sidecar", "waiting_export"):
+            with self.subTest(outcome=outcome):
+                self.update(TakeoutEntry, outcome="placed")
+                with self.engine.begin() as connection:
+                    connection.execute(update(TakeoutEntry).where(TakeoutEntry.id == 2).values(outcome=outcome))
+                self.assertEqual(self.reason(), "keeper_not_managed")
+
+    def test_a_photo_with_no_recorded_checksum_cannot_be_held_so_it_pins_the_zip(self):
+        self.update(TakeoutEntry, sha1=None)
+        self.assertEqual(self.reason(), "keeper_not_managed")
+
+    def test_a_copy_of_a_photo_in_another_part_is_held_through_its_root(self):
+        self.second_photo(outcome="copy", copy_of_id=1, digest=DIGEST, held_path=None)
+        found = self.release()
+        self.assertEqual(found.unfinished, frozenset({1}))
 
     def test_a_copy_requires_the_matching_root_and_uses_its_receipt(self):
         with db.session(self.engine, writing=True) as opened:
             opened.get_one(ExportPart, 1).entries = 2
             opened.add(TakeoutEntry(id=2, export_id=1, part_number=1, name="copy.jpg", kind="media", bytes=2, crc32=0,
                                     outcome="copy", copy_of_id=1, sha1=DIGEST, listed_at=1.0))
-        self.assertEqual(self.reason(), "receipt_not_committed")
+        self.assertHeldForTheZip(entry_reason=None)
         self.receipt()
         self.assertIsNone(self.reason())
+        self.assertEqual(self.release().unfinished, frozenset())
         with self.engine.begin() as connection:
             connection.execute(update(TakeoutEntry).where(TakeoutEntry.id == 2).values(sha1="b" * 40))
         self.assertEqual(self.reason(), "keeper_not_managed")
@@ -258,7 +301,7 @@ class DependencyTests(ProofWorld):
         group, video_asset, video_digest = "live-pair", "video-asset", "b" * 40
         self.receipt(group=group)
         self.receipt(key="takeout-entry:2", group=group, asset=video_asset, digest=video_digest)
-        self.assertEqual(self.reason(), "receipt_not_committed")
+        self.assertHeldForTheZip(entry_reason=None)
         with db.session(self.engine, writing=True) as opened:
             opened.add(ManagedCompound(id=1, intent_id=1, compound_key=group, kind="live_photo", frozen_at=1.0, committed_at=3.0))
             opened.flush()
@@ -267,14 +310,26 @@ class DependencyTests(ProofWorld):
                 ManagedCompoundMember(compound_id=1, intent_id=1, resource_key="takeout-entry:2", role="live_video", source_sha1=video_digest, expected_bytes=2),
             ])
         self.assertIsNone(self.reason())
+        self.assertEqual(self.release().unfinished, frozenset())
         self.update(ManagedImportReceipt, state="metadata_verified", committed_at=None)
-        self.assertEqual(self.reason(), "receipt_not_committed")
+        self.assertHeldForTheZip(entry_reason=None)
 
-    def test_a_pending_review_keeps_the_zip_and_is_not_itself_a_release_candidate(self):
+    def test_a_pending_review_is_kept_by_its_hold_so_the_zip_may_go_and_it_is_not_itself_a_release_candidate(self):
         self.review()
-        self.assertEqual(self.reason(), "held_for_review")
+        found = self.release()
+        self.assertEqual((found.unfinished, found.needs), (frozenset(), frozenset()))
         self.assertEqual(self.reason(unit=ReviewItem), "import_not_finished")
+
+    def test_a_pending_review_whose_hold_is_gone_or_for_other_bytes_still_keeps_the_zip(self):
+        self.review()
         self.update(ReviewItem, hold_path=None)
+        self.assertEqual(self.reason(), "keeper_not_managed")
+        self.update(ReviewItem, hold_path="review-path-canary", hold_sha1="b" * 40)
+        self.assertEqual(self.reason(), "keeper_not_managed")
+
+    def test_a_pending_review_in_a_ledger_that_does_not_name_its_hold_keeps_the_zip(self):
+        self.review()
+        self.update(TakeoutEntry, sha1="c" * 40)
         self.assertEqual(self.reason(), "keeper_not_managed")
 
     def test_an_undone_review_keeps_the_zip(self):
@@ -313,7 +368,7 @@ class StatusTests(ProofWorld):
     def test_status_and_cleanup_use_the_current_refusal_and_only_safe_counts(self):
         photos = Photos(Path(self.environment["DARKROOM_PHOTOS_ROOT"]))
         with db.session(self.engine, writing=True) as opened:
-            self.assertEqual(retention_gate.export_refusals(opened, 1), Counter({"receipt_not_committed": 2}))
+            self.assertEqual(retention_gate.export_refusals(opened, 1), Counter({"release_pending": 1, "held_copy_needed": 1, "receipt_not_committed": 1}))
             report = cleanup.CleanupReport()
             cleanup.clean_export(opened, photos, opened.get_one(Export, 1), NOW, report)
             cleanup.clean_export(opened, photos, opened.get_one(Export, 1), NOW, report)
@@ -324,22 +379,26 @@ class StatusTests(ProofWorld):
         with db.session(self.engine, writing=True) as opened:
             cleanup.clean_export(opened, photos, opened.get_one(Export, 1), NOW, cleanup.CleanupReport())
             statuses = [event.detail for event in opened.execute(select(Event).where(Event.type == "cleanup_kept").order_by(Event.id)).scalars()]
-            self.assertEqual(statuses, ["receipt_not_committed", "release_off"])
-            self.assertEqual(retention_gate.release_status(opened), ["Managed files waiting:", "  release_off: 2"])
+            self.assertEqual(statuses, ["receipt_not_committed"])
+            self.assertEqual(retention_gate.release_status(opened), ["Managed files waiting:", "  release_pending: 2"])
         with no_leaks(self, OWNER, ASSET, DIGEST, "held-path-canary", "generated-canary.jpg"):
             code, out, err = self.retention("status")
             self.assertEqual((code, err), (0, ""))
-            self.assertIn("  release_off: 2", out)
-            self.assertIn(run.RETENTION_KEPT, out)
+            self.assertIn("  release_pending: 2", out)
+            self.assertIn(run.RETENTION_RULE, out)
 
-    def test_status_with_release_on_says_what_the_rule_is_and_counts_the_files_that_can_go(self):
-        self.receipt()
+    def test_status_says_what_the_rule_is_and_counts_the_files_that_can_go_and_the_photos_to_copy(self):
         with db.session(self.engine) as opened:
-            self.assertEqual(retention_gate.release_status(opened, release_enabled=True), ["Managed files waiting:", "  release_pending: 2"])
-        code, out, err = self.retention("status", release=True)
+            self.assertEqual(retention_gate.release_status(opened), ["Managed files waiting:", "  receipt_not_committed: 1", "  release_pending: 1", "  held_copy_needed: 1"])
+        code, out, err = self.retention("status")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("  held_copy_needed: 1", out)
+        self.assertIn(run.RETENTION_RULE, out)
+        self.receipt()
+        code, out, err = self.retention("status")
         self.assertEqual((code, err), (0, ""))
         self.assertIn("  release_pending: 2", out)
-        self.assertIn(run.RETENTION_ENABLED, out)
+        self.assertNotIn("held_copy_needed", out)
 
     def test_an_unmigrated_database_is_refused_cleanly_without_creating_anything(self):
         blank = Path(self.environment["DARKROOM_DATA_DIR"]) / "blank.db"
@@ -356,7 +415,7 @@ class StatusTests(ProofWorld):
             code = run.main(["retention", "status"])
         self.assertEqual(code, 0)
         self.assertIn(run.RETENTION_OLD_SWITCH, out.getvalue())
-        self.assertIn(run.RETENTION_KEPT, out.getvalue())
+        self.assertIn(run.RETENTION_RULE, out.getvalue())
 
     def test_the_old_retention_commands_are_gone(self):
         for argv in (("record-rehearsal",), ("accept-boundary",), ("withdraw", "rehearsal")):
@@ -365,40 +424,36 @@ class StatusTests(ProofWorld):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()), mock.patch.dict(os.environ, self.environment, clear=True):
             run.main(["recovery-point", "begin"])
 
-    def test_a_covered_resolved_hold_counts_as_release_pending_only_with_release_on(self):
+    def test_a_covered_resolved_hold_counts_as_release_pending(self):
         self.review(status="kept_both")
         self.receipt(key="review:1")
         photos = Photos(Path(self.environment["DARKROOM_PHOTOS_ROOT"]))
         with db.session(self.engine, writing=True) as opened:
-            self.assertEqual(retention_gate.export_refusals(opened, 1), Counter({"release_off": 3}))
-            self.assertEqual(retention_gate.export_refusals(opened, 1, release_enabled=True), Counter({"release_pending": 3}))
-            self.assertIsNone(retention_gate.cleanup_detail(opened, 1, release_enabled=True))
-            self.assertEqual(retention_gate.cleanup_detail(opened, 1), "release_off")
-            self.assertEqual(retention_gate.release_status(opened, release_enabled=True), ["Managed files waiting:", "  release_pending: 3"])
-            self.assertEqual(retention_gate.release_status(opened), ["Managed files waiting:", "  release_off: 3"])
+            self.assertEqual(retention_gate.export_refusals(opened, 1), Counter({"release_pending": 3}))
+            self.assertIsNone(retention_gate.cleanup_detail(opened, 1))
+            self.assertEqual(retention_gate.release_status(opened), ["Managed files waiting:", "  release_pending: 3"])
             report = cleanup.CleanupReport()
-            cleanup.clean_export(opened, photos, opened.get_one(Export, 1), NOW, report, release_enabled=True)
+            cleanup.clean_export(opened, photos, opened.get_one(Export, 1), NOW, report)
             self.assertEqual((report.kept, report.holds, report.parts), (1, 0, 0))
             self.assertEqual(opened.execute(select(Event.detail).where(Event.type == "cleanup_kept")).all(), [])
 
-    def test_a_hold_is_counted_by_its_own_refusal_with_release_on(self):
+    def test_a_hold_is_counted_by_its_own_refusal_and_its_zip_is_kept_by_the_hold(self):
         self.review(status="kept_both")
         with db.session(self.engine, writing=True) as opened:
-            self.assertEqual(retention_gate.export_refusals(opened, 1, release_enabled=True), Counter({"receipt_not_committed": 3}))
+            self.assertEqual(retention_gate.export_refusals(opened, 1), Counter({"release_pending": 1, "receipt_not_committed": 2}))
         self.receipt(key="review:1")
         self.update(ReviewItem, resolved_at=None)
         with db.session(self.engine, writing=True) as opened:
-            self.assertEqual(retention_gate.export_refusals(opened, 1, release_enabled=True), Counter({"release_pending": 2, "import_not_finished": 1}))
+            self.assertEqual(retention_gate.export_refusals(opened, 1), Counter({"release_pending": 2, "import_not_finished": 1}))
 
-    def test_a_skipped_review_with_a_keeper_missing_googles_place_is_pending_with_release_on_and_held_back_with_it_off(self):
+    def test_a_skipped_review_with_a_keeper_missing_googles_place_is_pending_because_immich_is_read_live(self):
         self.keeper(snapshot="{}")
         self.review(status="skipped")
         self.update(ReviewItem, sidecar_json=json.dumps(SIDECAR))
         with db.session(self.engine, writing=True) as opened:
-            on = retention_gate.export_refusals(opened, 1, release_enabled=True)
-            off = retention_gate.export_refusals(opened, 1)
-        self.assertEqual(on, Counter({"release_pending": 3}))
-        self.assertEqual(off, Counter({"metadata_not_in_immich": 3}))
+            found = retention_gate.export_refusals(opened, 1)
+        self.assertEqual(found, Counter({"release_pending": 3}))
+        self.assertEqual(self.reason(unit=ReviewItem), "metadata_not_in_immich")
 
 
 if __name__ == "__main__":

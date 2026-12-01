@@ -149,7 +149,7 @@ class FreeingTests(unittest.TestCase):
         twin.run_import(found)
         self.assertEqual(self.world.comparable(), twin.comparable())
 
-    def test_a_managed_import_never_frees_a_zip_or_a_held_copy(self):
+    def test_a_managed_import_whose_release_proof_does_not_hold_frees_no_zip_or_held_copy(self):
         self.world.opened.add(ManagedImportIntent(person_id=self.world.ids["jo"], export_id=self.export.id, owner_id="u-jo", resource_manifest="{}", created_at=NOW))
         self.world.opened.commit()
         zips = self.world.zips()

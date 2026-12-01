@@ -1,6 +1,7 @@
 import base64
+import errno
 import json
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from pathlib import Path
 import unittest
 from unittest import mock
@@ -8,7 +9,7 @@ from unittest import mock
 from sqlalchemy import select
 
 from darkroom.domain import alerts, retention_gate
-from darkroom.domain.ingest import part_free, part_reader, unpack
+from darkroom.domain.ingest import part_free, part_ingest, part_reader, unpack
 from darkroom.providers import immich
 from darkroom.storage import db, paths
 from darkroom.storage.models import Alert, DedupeDecision, Event, Export, ImportRun, ManagedAssetVersion, ManagedBackfillItem, ManagedImportReceipt, MediaItem
@@ -20,6 +21,7 @@ from tests.test_part_free import swap
 from tests.test_part_ingest import Crash
 
 PHOTO = "IMG_9137.JPG"
+OTHER = "IMG_9138.JPG"
 RELEASE_AT = NOW + 600.0
 
 
@@ -37,9 +39,9 @@ class ReleaseFixture(unittest.TestCase):
         self.part = self.world.part(self.export, 1)
         self.zip = Path(self.export.inbox_dir) / self.part.filename
 
-    def tick(self, *, enabled=True, at=RELEASE_AT):
+    def tick(self, *, at=RELEASE_AT):
         self.world.opened.expire_all()
-        return part_free.free_ready(self.world.opened, replace(self.world.settings, managed_release=enabled), at)
+        return part_free.free_ready(self.world.opened, self.world.settings, at)
 
     def reasons(self):
         return list(self.world.opened.scalars(select(Event.detail).where(Event.type.in_((part_free.KEPT, part_free.HELD_KEPT))).order_by(Event.id)))
@@ -104,16 +106,6 @@ class ReleaseTests(ReleaseFixture):
         self.assertEqual(self.journal(), ("freed", "freed"))
         self.assertEqual(self.world.fake.requests()[start:], [])
 
-    def test_the_setting_off_keeps_both_files_and_makes_no_immich_requests(self):
-        held = self.hold()
-        start = len(self.world.fake.requests())
-        kept = self.tick(enabled=False)
-        self.assertEqual((kept.parts, kept.held, kept.kept), (0, 0, 2))
-        self.assertEqual(self.journal(), (None, None))
-        self.assertTrue(self.zip.is_file() and held.is_file())
-        self.assertEqual(self.world.fake.requests()[start:], [])
-        self.assertEqual(self.reasons(), ["part 1: release_off", "held copy: release_off"])
-
     def test_an_import_that_is_not_finished_keeps_both_files(self):
         held = self.hold()
         self.world.opened.add(ImportRun(export_id=self.export.id, started=NOW + 1.0, status="running"))
@@ -156,15 +148,17 @@ class ReleaseTests(ReleaseFixture):
                 self.kept_untouched(held)
         self.assertEqual(self.reasons(), ["part 1: immich_unconfirmed", "held copy: immich_unconfirmed"])
 
-    def test_a_receipt_held_for_metadata_keeps_both_files(self):
+    def test_a_receipt_held_for_metadata_frees_the_zip_on_the_held_copy_and_keeps_the_held_copy(self):
         held = self.hold()
         receipt = self.world.opened.scalars(select(ManagedImportReceipt)).one()
         receipt.metadata_hold = "not_enriched"
         self.world.opened.commit()
         kept = self.tick()
-        self.assertEqual((kept.parts, kept.held, kept.kept), (0, 0, 2))
-        self.kept_untouched(held)
-        self.assertEqual(self.reasons(), ["part 1: receipt_not_committed", "held copy: receipt_not_committed"])
+        self.assertEqual((kept.parts, kept.held, kept.kept), (1, 0, 1))
+        self.assertEqual(self.journal(), ("freed", None))
+        self.assertFalse(self.zip.exists())
+        self.assertEqual(held.read_bytes(), self.asset.data)
+        self.assertEqual(self.reasons(), ["held copy: receipt_not_committed"])
 
     def test_a_failed_or_unaccounted_photo_in_the_zip_keeps_it(self):
         for outcome in ("failed", "listed"):
@@ -271,7 +265,7 @@ class ReleaseTests(ReleaseFixture):
         self.assertTrue(self.zip.is_file())
         self.assertEqual(self.journal()[0], None)
         self.assertEqual(self.world.fake.requests()[start:], [])
-        self.assertEqual(self.reasons(), ["part 1: receipt_not_committed"])
+        self.assertEqual(self.reasons(), ["part 1: changed"])
 
     def test_a_crash_before_unlink_requires_fresh_custody_when_retried(self):
         with mock.patch.object(paths, "remove_part_zip", side_effect=Crash), self.assertRaises(Crash):
@@ -296,7 +290,7 @@ class ReleaseTests(ReleaseFixture):
         self.assertEqual(self.journal(), ("freeing", None))
         self.assertFalse(self.zip.exists())
         start = len(self.world.fake.requests())
-        self.assertEqual(self.tick(enabled=False).parts, 1)
+        self.assertEqual(self.tick().parts, 1)
         self.assertEqual(self.journal(), ("freed", None))
         self.assertEqual(self.world.fake.requests()[start:], [])
 
@@ -341,7 +335,6 @@ class ReleaseTests(ReleaseFixture):
         self.assertEqual(self.journal(), ("freed", None))
 
     def test_held_copy_crash_after_unlink_recovers_only_after_confirming_absence(self):
-        self.assertEqual(self.tick(enabled=False).parts, 0)
         held = self.hold()
         delete = paths.remove_held_copy
 
@@ -354,8 +347,355 @@ class ReleaseTests(ReleaseFixture):
         self.world.opened.rollback()
         self.assertEqual(self.journal(), ("freed", "freeing"))
         self.assertFalse(held.exists())
-        self.assertEqual(self.tick(enabled=False).held, 1)
+        self.assertEqual(self.tick().held, 1)
         self.assertEqual(self.journal(), ("freed", "freed"))
+
+
+def pair(first, second):
+    def build(world):
+        def made(builder):
+            builder.photo(first, gps=(45.4, 12.3), description="A made-up quay", part=0)
+            builder.photo(second, gps=(45.5, 12.4), description="Another made-up quay", part=0)
+        return made
+    return build
+
+
+class UnfinishedPhotoTests(ReleaseFixture):
+    def setUp(self):
+        self.imported("pair", pair(PHOTO, OTHER))
+        self.first = self.world.entry(f"Photos from 2019/{PHOTO}")
+        self.second = self.world.entry(f"Photos from 2019/{OTHER}")
+        self.assertEqual(sorted(self.world.receipts()), [PHOTO, OTHER])
+        self.assertNotEqual(self.first.sha1, self.second.sha1)
+        self.assertTrue(all(state == "committed" for state, _, _ in self.world.receipts().values()))
+        self.person = self.world.jo().slug
+        self.staging = unpack.staging_name(self.export)
+
+    def hold_receipt(self, entry, hold="not_enriched"):
+        receipt = self.world.opened.scalars(select(ManagedImportReceipt).where(ManagedImportReceipt.resource_key == f"takeout-entry:{entry.id}")).one()
+        receipt.metadata_hold = hold
+        self.world.opened.commit()
+
+    def asset_of(self, entry):
+        return next(found for found in self.world.fake.state.assets if found.name == Path(entry.name).name)
+
+    def held_file(self, entry):
+        return paths.held_copy_path(self.world.photos, self.person, self.staging, part_reader.scratch_name(entry))
+
+    def held_files(self):
+        folder = self.world.photos.held(self.person, self.staging)
+        return sorted(path.name for path in folder.iterdir()) if folder.is_dir() else []
+
+    def journal(self):
+        self.world.opened.expire_all()
+        return (self.part.free_state, self.first.held_state, self.first.held_path is not None, self.second.held_path is not None)
+
+    def copied(self):
+        return self.world.opened.scalars(select(Event.detail).where(Event.type == part_free.HELD_COPIED)).all()
+
+    def assert_nothing_freed(self, held_recorded=False):
+        self.assertTrue(self.zip.is_file())
+        self.assertEqual(self.journal(), (None, None, held_recorded, False))
+        self.assertEqual(self.world.opened.scalars(select(Event.id).where(Event.type == "export_part_freed")).all(), [])
+
+    def test_an_unfinished_photo_is_copied_with_its_checksum_and_the_zip_goes_while_a_confirmed_one_is_not_copied(self):
+        self.hold_receipt(self.first)
+        with no_leaks(self, PHOTO, OTHER, KEY):
+            freed = self.tick()
+        self.assertEqual((freed.parts, freed.held, freed.failed), (1, 0, 0), self.reasons())
+        self.assertEqual(self.journal(), ("freed", None, True, False))
+        self.assertFalse(self.zip.exists())
+        held = self.held_file(self.first)
+        self.assertEqual(held.read_bytes(), self.asset_of(self.first).data)
+        self.assertEqual(paths.inbox_sha1(self.world.photos, held), self.first.sha1)
+        self.assertEqual(self.first.held_path, held.relative_to(self.world.root).as_posix())
+        self.assertEqual(self.held_files(), [held.name])
+        self.assertEqual(self.copied(), ["part 1: 1 photos copied to the held store"])
+        self.assertEqual(self.reasons(), ["held copy: receipt_not_committed"])
+
+    def test_the_copy_is_made_before_the_zip_is_journalled_and_the_zip_is_not_touched_until_it_is_proved(self):
+        self.hold_receipt(self.first)
+        order = []
+        write, remove = paths.write_held, paths.remove_part_zip
+
+        def writing(*args, **kwargs):
+            order.append("copy")
+            self.assertEqual(self.part.free_state, None)
+            self.assertTrue(self.zip.is_file())
+            return write(*args, **kwargs)
+
+        def removing(*args, **kwargs):
+            order.append("remove")
+            self.assertTrue(self.held_file(self.first).is_file())
+            self.assertEqual(self.part.free_state, "freeing")
+            return remove(*args, **kwargs)
+
+        with mock.patch.object(paths, "write_held", side_effect=writing), mock.patch.object(paths, "remove_part_zip", side_effect=removing):
+            self.assertEqual(self.tick().parts, 1)
+        self.assertEqual(order, ["copy", "remove"])
+
+    def test_the_held_copy_goes_only_after_its_photo_is_confirmed_and_then_through_the_existing_path_after_a_fresh_read(self):
+        self.hold_receipt(self.first)
+        self.assertEqual(self.tick().parts, 1)
+        held = self.held_file(self.first)
+        calls = []
+        read, delete = retention_gate.confirm_release, paths.remove_held_copy
+
+        def reading(*args):
+            calls.append("read")
+            return read(*args)
+
+        def removing(*args):
+            calls.append("remove")
+            return delete(*args)
+
+        with mock.patch.object(retention_gate, "confirm_release", side_effect=reading), mock.patch.object(paths, "remove_held_copy", side_effect=removing):
+            for at in (RELEASE_AT + 60, RELEASE_AT + 120):
+                kept = self.tick(at=at)
+                self.assertEqual((kept.parts, kept.held), (0, 0))
+                self.assertTrue(held.is_file())
+                self.assertEqual(calls, [])
+            self.hold_receipt(self.first, None)
+            asset = self.asset_of(self.first)
+            with mock.patch.object(asset, "trashed", True):
+                self.assertEqual(self.tick(at=RELEASE_AT + 180).held, 0)
+            self.assertTrue(held.is_file())
+            self.assertEqual(calls, ["read"])
+            calls.clear()
+            self.assertEqual(self.tick(at=RELEASE_AT + 240).held, 1)
+        self.assertEqual(calls, ["read", "remove"])
+        self.assertFalse(held.exists())
+        self.assertEqual(self.journal(), ("freed", "freed", True, False))
+        self.assertEqual(self.world.opened.scalars(select(Event.detail).where(Event.type == "export_held_freed")).all(), ["1 held copy"])
+
+    def test_the_held_copy_is_what_a_later_resolution_reads_once_the_zip_is_gone(self):
+        self.hold_receipt(self.first)
+        self.assertEqual(self.tick().parts, 1)
+        self.world.opened.expire_all()
+        with part_ingest.resolution_copy(self.world.photos, self.export, self.part, self.world.jo(), self.first) as source:
+            self.assertEqual(source, self.held_file(self.first))
+            self.assertEqual(source.read_bytes(), self.asset_of(self.first).data)
+
+    def test_status_counts_the_photo_to_copy_before_and_the_held_copy_waiting_after(self):
+        self.hold_receipt(self.first)
+        opened = self.world.opened
+        self.assertEqual(retention_gate.release_status(opened), ["Managed files waiting:", "  release_pending: 1", "  held_copy_needed: 1"])
+        self.assertEqual(self.tick().parts, 1)
+        self.assertEqual(retention_gate.release_status(opened), ["Managed files waiting:", "  receipt_not_committed: 1"])
+
+    def test_two_unfinished_photos_are_both_copied_and_a_second_tick_copies_nothing_more(self):
+        self.hold_receipt(self.first)
+        self.hold_receipt(self.second, "unknown_offset")
+        self.assertEqual(self.tick().parts, 1)
+        self.assertEqual(len(self.held_files()), 2)
+        self.assertEqual(self.copied(), ["part 1: 2 photos copied to the held store"])
+        with mock.patch.object(paths, "write_held", side_effect=AssertionError("copied again")):
+            self.assertEqual(self.tick(at=RELEASE_AT + 60).parts, 0)
+
+    def test_a_copy_that_does_not_hash_to_the_ledger_keeps_the_zip_and_leaves_nothing_in_the_held_store(self):
+        self.hold_receipt(self.first)
+        self.first.sha1 = "0" * 40
+        self.world.opened.commit()
+        kept = self.tick()
+        self.assertEqual((kept.parts, kept.kept), (0, 1))
+        self.assert_nothing_freed()
+        self.assertEqual(self.held_files(), [])
+        self.assertEqual(self.reasons(), ["part 1: held_differs"])
+
+    def test_a_short_read_keeps_the_zip_and_records_no_held_copy(self):
+        self.hold_receipt(self.first)
+
+        def short(archive, infos, entry, number):
+            data = self.asset_of(self.first).data
+            yield data[: len(data) // 2]
+
+        with mock.patch.object(part_free, "entry_chunks", side_effect=short):
+            self.assertEqual(self.tick().parts, 0)
+        self.assert_nothing_freed()
+        self.assertEqual(self.held_files(), [])
+        self.assertEqual(self.reasons(), ["part 1: held_differs"])
+
+    def test_a_partial_write_or_a_full_disk_while_copying_keeps_the_zip_and_removes_the_partial_file(self):
+        self.hold_receipt(self.first)
+        for failure in (errno.EIO, errno.ENOSPC):
+            def broken(archive, infos, entry, number, failure=failure):
+                yield self.asset_of(self.first).data[:10]
+                raise OSError(failure, "generated failure")
+
+            with self.subTest(failure=errno.errorcode[failure]), mock.patch.object(part_free, "entry_chunks", side_effect=broken):
+                self.assertEqual(self.tick().parts, 0)
+            self.assert_nothing_freed()
+            self.assertEqual(self.held_files(), [])
+        self.assertEqual(set(self.reasons()), {"part 1: held_failed"})
+
+    def test_an_unreadable_zip_entry_keeps_the_zip(self):
+        self.hold_receipt(self.first)
+
+        def unreadable(archive, infos, entry, number):
+            raise part_reader.PartRefused("bytes_differ", "generated failure")
+            yield b""
+
+        with mock.patch.object(part_free, "entry_chunks", side_effect=unreadable):
+            self.assertEqual(self.tick().parts, 0)
+        self.assert_nothing_freed()
+        self.assertEqual(self.held_files(), [])
+
+    def test_too_little_free_space_keeps_the_zip_and_starts_no_copy_but_a_part_that_needs_no_copy_still_goes(self):
+        self.hold_receipt(self.first)
+        with mock.patch.object(paths.Photos, "free_bytes", return_value=self.first.bytes + part_free.HELD_MARGIN - 1), \
+                mock.patch.object(paths, "write_held", side_effect=AssertionError("started copying")):
+            self.assertEqual(self.tick().parts, 0)
+        self.assert_nothing_freed()
+        self.assertEqual(self.held_files(), [])
+        self.assertEqual(self.reasons(), ["part 1: no_space"])
+        with mock.patch.object(paths.Photos, "free_bytes", side_effect=OSError("unreadable")):
+            self.assertEqual(self.tick(at=RELEASE_AT + 60).parts, 0)
+        self.assert_nothing_freed()
+        self.hold_receipt(self.first, None)
+        with mock.patch.object(paths.Photos, "free_bytes", return_value=0):
+            self.assertEqual(self.tick(at=RELEASE_AT + 120).parts, 1)
+
+    def test_a_zip_replaced_during_the_copy_keeps_the_replacement_and_frees_nothing(self):
+        self.hold_receipt(self.first)
+        write = paths.write_held
+        replacement = b"unrelated generated file"
+
+        def write_then_swap(*args, **kwargs):
+            found = write(*args, **kwargs)
+            swap(self.zip, replacement)
+            return found
+
+        with mock.patch.object(paths, "write_held", side_effect=write_then_swap):
+            self.assertEqual(self.tick().parts, 0)
+        self.assertEqual(self.zip.read_bytes(), replacement)
+        self.assertEqual(self.journal()[:2], (None, None))
+        self.assertEqual(self.held_file(self.first).read_bytes(), self.asset_of(self.first).data)
+        self.assertEqual(self.world.opened.scalars(select(Event.id).where(Event.type == "export_part_freed")).all(), [])
+
+    def test_a_zip_replaced_before_the_copy_opens_it_keeps_the_zip_even_when_its_bytes_are_the_same(self):
+        self.hold_receipt(self.first)
+        real = paths.open_inbox_file
+        opened = []
+
+        def swapping(*args, **kwargs):
+            opened.append(1)
+            if len(opened) == 2:
+                swap(self.zip, self.zip.read_bytes())
+            return real(*args, **kwargs)
+
+        with mock.patch.object(paths, "open_inbox_file", side_effect=swapping):
+            self.assertEqual(self.tick().parts, 0)
+        self.assertEqual(self.reasons(), ["part 1: zip_changed"])
+        self.assert_nothing_freed()
+        self.assertEqual(self.held_files(), [])
+
+    def test_a_crash_after_the_copy_and_before_it_is_recorded_is_finished_by_the_next_tick(self):
+        self.hold_receipt(self.first)
+        write = paths.write_held
+
+        def write_then_crash(*args, **kwargs):
+            write(*args, **kwargs)
+            raise Crash()
+
+        with mock.patch.object(paths, "write_held", side_effect=write_then_crash), self.assertRaises(Crash):
+            self.tick()
+        self.world.opened.rollback()
+        self.assertEqual(self.held_files(), [self.held_file(self.first).name])
+        self.assert_nothing_freed()
+        freed = self.tick(at=RELEASE_AT + 60)
+        self.assertEqual((freed.parts, freed.failed), (1, 0), self.reasons())
+        self.assertEqual(self.journal(), ("freed", None, True, False))
+        self.assertEqual(self.held_file(self.first).read_bytes(), self.asset_of(self.first).data)
+
+    def test_a_crash_after_the_copy_is_recorded_and_before_the_journal_does_not_copy_again(self):
+        self.hold_receipt(self.first)
+        with mock.patch.object(part_free, "hash_first", side_effect=Crash), self.assertRaises(Crash):
+            self.tick()
+        self.world.opened.rollback()
+        self.assert_nothing_freed(held_recorded=True)
+        with mock.patch.object(paths, "write_held", side_effect=AssertionError("copied again")):
+            freed = self.tick(at=RELEASE_AT + 60)
+        self.assertEqual((freed.parts, freed.failed), (1, 0), self.reasons())
+        self.assertEqual(self.journal(), ("freed", None, True, False))
+
+    def test_a_crash_after_the_journal_and_before_the_unlink_is_proved_again_from_the_held_copy(self):
+        self.hold_receipt(self.first)
+        with mock.patch.object(paths, "remove_part_zip", side_effect=Crash), self.assertRaises(Crash):
+            self.tick()
+        self.world.opened.rollback()
+        self.assertEqual(self.journal(), ("freeing", None, True, False))
+        held = self.held_file(self.first)
+        swap(held, b"a different file")
+        kept = self.tick(at=RELEASE_AT + 60)
+        self.assertEqual((kept.parts, kept.kept), (0, 2))
+        self.assertTrue(self.zip.is_file())
+        self.assertEqual(self.journal()[0], None)
+        self.assertEqual(self.reasons()[0], "part 1: hash_differs")
+        swap(held, self.asset_of(self.first).data)
+        self.assertEqual(self.tick(at=RELEASE_AT + 120).parts, 1)
+        self.assertEqual(self.held_file(self.first).read_bytes(), self.asset_of(self.first).data)
+
+    def test_a_crash_after_the_unlink_is_recorded_freed_and_the_held_copy_stays(self):
+        self.hold_receipt(self.first)
+        delete = paths.remove_part_zip
+
+        def remove_then_crash(*args):
+            delete(*args)
+            raise Crash()
+
+        with mock.patch.object(paths, "remove_part_zip", side_effect=remove_then_crash), self.assertRaises(Crash):
+            self.tick()
+        self.world.opened.rollback()
+        self.assertEqual(self.journal()[0], "freeing")
+        start = len(self.world.fake.requests())
+        self.assertEqual(self.tick(at=RELEASE_AT + 60).parts, 1)
+        self.assertEqual(self.journal(), ("freed", None, True, False))
+        self.assertEqual(self.world.fake.requests()[start:], [])
+        self.assertTrue(self.held_file(self.first).is_file())
+
+    def test_a_held_copy_that_went_missing_before_the_proof_is_copied_again_or_keeps_the_zip(self):
+        self.hold_receipt(self.first)
+        with mock.patch.object(part_free, "hash_first", side_effect=Crash), self.assertRaises(Crash):
+            self.tick()
+        self.world.opened.rollback()
+        self.held_file(self.first).unlink()
+        self.assertEqual(self.tick(at=RELEASE_AT + 60).parts, 1)
+        self.assertEqual(self.held_file(self.first).read_bytes(), self.asset_of(self.first).data)
+
+    def test_nothing_is_copied_while_the_owner_is_moving_or_dropping_a_photo(self):
+        self.hold_receipt(self.first)
+        with mock.patch.object(part_free, "owner_action", return_value=True), mock.patch.object(paths, "write_held", side_effect=AssertionError("copied")):
+            self.assertEqual(self.tick().parts, 0)
+        self.assert_nothing_freed()
+        self.assertEqual(self.reasons(), ["part 1: owner_action"])
+        self.assertEqual(self.tick(at=RELEASE_AT + 60).parts, 1)
+
+    def test_nothing_is_copied_for_a_part_that_is_not_settled_or_an_import_that_is_not_finished(self):
+        self.hold_receipt(self.first)
+        self.world.opened.add(ImportRun(export_id=self.export.id, started=NOW + 1.0, status="running"))
+        self.world.opened.commit()
+        with mock.patch.object(paths, "write_held", side_effect=AssertionError("copied")):
+            self.assertEqual(self.tick().parts, 0)
+            self.assertEqual(self.tick(at=NOW - 10.0).parts, 0)
+        self.assert_nothing_freed()
+
+    def test_a_failed_photo_beside_an_unfinished_one_keeps_the_zip_and_copies_nothing(self):
+        self.hold_receipt(self.first)
+        self.second.outcome = "failed"
+        self.world.opened.commit()
+        self.assertEqual(self.tick().parts, 0)
+        self.assert_nothing_freed()
+        self.assertEqual(self.held_files(), [])
+
+    def test_the_immich_read_still_decides_for_the_confirmed_photo_next_to_a_copied_one(self):
+        self.hold_receipt(self.first)
+        with mock.patch.object(self.asset_of(self.second), "trashed", True):
+            kept = self.tick()
+        self.assertEqual((kept.parts, kept.kept), (0, 2))
+        self.assertTrue(self.zip.is_file())
+        self.assertEqual(self.reasons(), ["part 1: immich_unconfirmed", "held copy: receipt_not_committed"])
+        self.assertEqual(self.journal()[:2], (None, None))
+        self.assertEqual(self.tick(at=RELEASE_AT + 60).parts, 1)
 
 
 class LiveReleaseTests(ReleaseFixture):

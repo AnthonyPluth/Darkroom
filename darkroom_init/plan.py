@@ -14,6 +14,9 @@ ONE_CONTAINER = "DARKROOM_ONE_CONTAINER"
 SYNCTHING_SWITCH = "DARKROOM_SYNCTHING"
 SYNCTHING_SWITCH_IGNORED = ("DARKROOM_SYNCTHING is no longer supported and is ignored: Darkroom's Syncthing is always on in the one container, so remove it "
                             "(docs/deploy/one-container.md)")
+MANAGED_RELEASE_SWITCH = "DARKROOM_MANAGED_RELEASE_VERIFIED"
+MANAGED_RELEASE_IGNORED = ("DARKROOM_MANAGED_RELEASE_VERIFIED is no longer supported and is ignored: a managed export's Takeout ZIP is always released once its "
+                           "photos are extracted and each is either confirmed in Immich or copied to the held store, so remove it (docs/deploy/one-container.md)")
 SYNCTHING_MODULE = "darkroom_init.syncthing"
 FD_VARIABLES = frozenset({TOKEN_FD, VIEWER_FD, SYNCTHING_KEY_FD})
 VIEWER_PLUGIN = "darkroom_init.viewer_auth.SecretOnPipe"
@@ -29,7 +32,7 @@ WEBSOCKIFY = "/usr/bin/websockify"
 
 APP_SETTINGS = (
     "ALERT_EMAIL_FROM", "ALERT_EMAIL_TO", "DARKROOM_ALERTS_OFF", "DARKROOM_ALLOWED_HOSTS", "DARKROOM_ALLOW_NO_AUTH", "DARKROOM_BROWSER_ROOT", "DARKROOM_DATA_DIR", "DARKROOM_DEMO", "DARKROOM_HOST",
-    "DARKROOM_IMPORT_STALL_MINUTES", "DARKROOM_MANAGED_RELEASE_VERIFIED",
+    "DARKROOM_IMPORT_STALL_MINUTES",
     "DARKROOM_PHOTOS_ROOT", "DARKROOM_PIXEL_IMMICH_SOURCE", "DARKROOM_PORT", "DARKROOM_PUBLIC_URL", "DARKROOM_SECRET_KEY", "DARKROOM_WIZARD", "DATABASE_URL", "IMMICH_ADMIN_KEY", "IMMICH_URL",
     "NTFY_TOKEN", "NTFY_TOPIC", "NTFY_URL", "OIDC_ALLOWED_EMAILS", "OIDC_ALLOWED_GROUPS", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET", "OIDC_ISSUER", "PIXEL_FOLDER_CAP_GB", "RESEND_API_KEY", "TZ",
 )
@@ -60,6 +63,10 @@ def picked(given: Mapping[str, str], names: tuple[str, ...]) -> dict[str, str]:
 def syncthing_switch_set_off(given: Mapping[str, str]) -> bool:
     value = given.get(SYNCTHING_SWITCH, "").strip()
     return bool(value) and value != "1"
+
+
+def managed_release_switch_set(given: Mapping[str, str]) -> bool:
+    return bool(given.get(MANAGED_RELEASE_SWITCH, "").strip())
 
 
 def syncthing_home(given: Mapping[str, str]) -> str:
