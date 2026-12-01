@@ -535,11 +535,11 @@ Everything else about what is deleted and how (paths, the one remover, XMP and o
 | Unchanged | The custody check (own asset, not external, not trashed, not offline, image) runs on every request before a cached picture or a 304 is given; Darkroom sends Immich no new call and the allowlist is as before | #670 second review advisory, owner request relayed |
 | Held by | `tests/test_transfer_caches.py` | #670 second review advisory, owner request relayed |
 
-## The held-photo offset entry takes whole hours and starts at minus 0 (2026-12-01)
+## The held-photo offset entry takes whole hours and starts at minus 0 (2026-12-01, approved)
 
 | Item | Decision | Source |
 | --- | --- | --- |
-| Request | "can we get rid of the minute offset on the review page and default to '-' sign and 0 hour offset?" | Owner request relayed by the coordinating session, not the owner's own text; the design sign-off is pending |
+| Request | "can we get rid of the minute offset on the review page and default to '-' sign and 0 hour offset?" | Owner request relayed by the coordinating session, not the owner's own text; the owner approved the design as built on 2026-12-01 in their answers in the coordinating session (AskUserQuestion), relayed by it, including the dropped minute zones and the "Saved for <name>. Undo" line |
 | Form | The offset entry on a held-photo card (Supply the offset, Record an offset in Darkroom, and the offset beside the capture time) is a sign and whole hours only, with no minutes field; it opens with the sign "−" and 0 hours | Owner request relayed |
 | A default only fills the control | Opening the form, leaving it alone, cancelling or reopening records nothing; an offset is recorded only when the person presses Save offset or Save capture time, and the date and the local time of a capture time stay blank | Rule from the review of #667 |
 | A saved offset removes the card | The owner's second request: "when an offset has been set, stop showing a card for that photo/video - remove it from the page so we can review other items". The card leaves the page as soon as Save offset or Save capture time succeeds, focus moves to the next card (or to the section heading when none is left, which then reads "No held photos."), and `GET /api/holds` leaves out a hold with a recorded or applied offset, capture time or Darkroom offset decision, in the list and in the count, so a reload does not bring it back. A failed save keeps the card and its error. A line "Saved for <name>. Undo" stays above the list until the page is reloaded, since the card's own Undo is gone; Undo then lists the card again. Skip and Use Google's time keep their cards as before | Owner request relayed |
