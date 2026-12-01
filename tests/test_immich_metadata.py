@@ -175,7 +175,7 @@ class ManagedMetadataTests(unittest.TestCase):
         bare, bare_tags = photo("bare")
         cases = [("wall clock only", clock, clock_tags, xmp.GoogleMetadata(None, None, utc("2021-03-04T09:13:07"), None), "unknown_offset"),
                  ("wall clock and no Google time", clock + b"\x01", clock_tags, xmp.GoogleMetadata(None, None, None, None), "unknown_offset"),
-                 ("google date without a place", bare, bare_tags, xmp.GoogleMetadata(None, None, utc("2021-03-04T05:06:07"), None), "unknown_offset"),
+                 ("google date out of range", bare, bare_tags, xmp.GoogleMetadata(None, None, utc("2999-03-04T05:06:07"), None), "unknown_offset"),
                  ("no date at all", bare + b"\x00", bare_tags, xmp.GoogleMetadata(*ROME, None, DESCRIBED), "no_instant")]
         for name, data, tags, google, hold in cases:
             with self.subTest(name):
@@ -268,12 +268,16 @@ class ManagedMetadataTests(unittest.TestCase):
         self.assertEqual(self.complete(self.resource("part/date-created", data, intended)).outcome, "verified")
         conflicting = intend(created, xmp.GoogleMetadata(*ROME, SUMMER + 3 * 86400, None), "IMAGE")
         self.assertEqual((conflicting.taken_utc, conflicting.offset, conflicting.taken_from), (SUMMER + 3 * 86400, 120, "sidecar"))
-        for own, google, hold in ((created, xmp.GoogleMetadata(None, None, SUMMER, None), "unknown_offset"),
-                                  ({"IPTC:DateCreated": "2019:07:04"}, xmp.GoogleMetadata(None, None, SUMMER, None), "unknown_offset"),
+        for own, google, hold in ((created, xmp.GoogleMetadata(None, None, utc("2999-07-04T12:30:15"), None), "unknown_offset"),
+                                  ({"IPTC:DateCreated": "2019:07:04"}, xmp.GoogleMetadata(None, None, 0.0, None), "unknown_offset"),
                                   ({"IPTC:DateCreated": "2019:07:04"}, xmp.GoogleMetadata(*ROME, None, None), "no_instant")):
             with self.subTest(own=own, placed=google.lat is not None):
                 found = intend(own, google, "IMAGE")
                 self.assertEqual((found.hold, found.offset, found.taken_utc), (hold, None, None))
+        for own in (created, {"IPTC:DateCreated": "2019:07:04"}):
+            with self.subTest(own=own, automatic=True):
+                found = intend(own, xmp.GoogleMetadata(None, None, SUMMER, None), "IMAGE")
+                self.assertEqual((found.hold, found.offset, found.taken_utc, found.taken_from), (None, 0, SUMMER, "google"))
 
     def test_a_time_resolved_at_a_position_is_held_when_the_place_immich_sees_is_in_another_zone(self):
         near = (45.4400, 12.3300)

@@ -328,6 +328,9 @@ def disagreeing_clock(world):
     return build
 
 
+HELD_BEFORE_AUTOMATIC = mock.patch.object(managed_metadata, "automatic_google_instant", return_value=None)
+
+
 class UseGoogleTimeApplyTests(unittest.TestCase):
     def imports(self):
         world = ManagedWorld(self)
@@ -365,7 +368,8 @@ class UseGoogleTimeApplyTests(unittest.TestCase):
                     builder.photo(NAME, data=data, gps=None, taken=HANDSET_GOOGLE_TAKEN, part=0)
 
                 world = ManagedWorld(self)
-                world.run_managed(build, parts=1)
+                with HELD_BEFORE_AUTOMATIC:
+                    world.run_managed(build, parts=1)
                 receipt = world.opened.scalars(select(ManagedImportReceipt)).one()
                 facts = json.loads(receipt.hold_facts)
                 self.assertEqual((receipt.state, receipt.metadata_hold, facts["wall_clock"], facts["file_utc"], facts["google_utc"]),
@@ -378,6 +382,9 @@ class UseGoogleTimeApplyTests(unittest.TestCase):
                 self.tick(world)
                 self.assertEqual(world.opened.get(ManagedImportReceipt, receipt.id).state, "committed")
                 self.assertIn(b'photoshop:DateCreated="2009-05-06T07:08:09+00:00"', world.fake.state.assets[0].sidecar)
+                intended = managed_metadata.intended_of(world.opened.get(ManagedImportReceipt, receipt.id).expected_metadata)
+                self.assertEqual(intended.taken_from, "owner")
+                self.assertEqual(world.opened.scalars(select(Event).where(Event.type == managed_ingest.AUTO_GOOGLE_EVENT)).all(), [])
 
     def test_the_import_tick_uploads_googles_instant_as_utc_ignoring_the_clock_and_never_touches_the_media(self):
         world, receipt_id = self.imports()
