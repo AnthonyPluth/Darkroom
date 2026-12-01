@@ -639,8 +639,8 @@ class TransferSource:
     def shots(self) -> immich.LibraryShots:
         return immich.LibraryShots(transfer_shots(), True)
 
-    def thumbnail(self, asset_id: str) -> bytes:
+    def thumbnail(self, asset_id: str, known_tags: frozenset[str] = frozenset()) -> thumbs.Thumb:
         for shot in transfer_shots():
             if shot.asset.id == asset_id:
-                return transfer_picture(int(asset_id[-12:]))
+                return thumbs.Thumb(None, transfer_picture(int(asset_id[-12:])))
         raise LookupError("no such photo")

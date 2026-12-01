@@ -1,7 +1,13 @@
 from __future__ import annotations
 
+import hashlib
 import io
-from dataclasses import dataclass
+import threading
+import time
+from collections import OrderedDict
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Protocol
 
 from PIL import Image, UnidentifiedImageError
@@ -11,12 +17,16 @@ from sqlalchemy.orm import Session
 from darkroom import config
 from darkroom.domain import demo, immich_reconcile, thumbs
 from darkroom.providers import immich
+from darkroom.storage import thumb_cache
 from darkroom.storage.models import Person
 
 MAX_ORIGINAL = 64 * 1024 * 1024
 NO_KEY = "Add your Immich key on the People page, then come back here."
 NO_PERSON = "Darkroom does not know which person you are: your sign-in email must match a person's email on the People page."
 NO_IMMICH = "Darkroom is not connected to Immich yet."
+LISTING_TTL = 120.0
+LISTING_ENTRIES = 32
+DOWNLOADS_AT_ONCE = 3
 
 
 class NotReady(RuntimeError):
@@ -32,39 +42,141 @@ class NoSuchPhoto(LookupError):
 class Source(Protocol):
     def shots(self) -> immich.LibraryShots: ...
 
-    def thumbnail(self, asset_id: str) -> bytes: ...
+    def thumbnail(self, asset_id: str, known_tags: frozenset[str] = frozenset()) -> thumbs.Thumb: ...
+
+
+@dataclass
+class ListingEntry:
+    stamp: float
+    fingerprint: str
+    shots: immich.LibraryShots
+
+
+@dataclass
+class ListingCache:
+    ttl: float = LISTING_TTL
+    limit: int = LISTING_ENTRIES
+    clock: Callable[[], float] = time.monotonic
+    entries: OrderedDict[tuple[int, str], ListingEntry] = field(default_factory=OrderedDict)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def get(self, person_id: int, owner_id: str, key: str, load: Callable[[], immich.LibraryShots]) -> immich.LibraryShots:
+        fingerprint = hashlib.sha256(key.encode("utf-8")).hexdigest()
+        now = self.clock()
+        with self.lock:
+            self.drop_stale(now)
+            for other in [slot for slot in self.entries if slot[0] == person_id and slot[1] != owner_id]:
+                del self.entries[other]
+            held = self.entries.get((person_id, owner_id))
+            if held is not None and held.fingerprint == fingerprint:
+                self.entries.move_to_end((person_id, owner_id))
+                return held.shots
+            self.entries.pop((person_id, owner_id), None)
+        shots = load()
+        with self.lock:
+            self.entries[(person_id, owner_id)] = ListingEntry(self.clock(), fingerprint, shots)
+            while len(self.entries) > self.limit:
+                self.entries.popitem(last=False)
+        return shots
+
+    def drop_stale(self, now: float) -> None:
+        for slot in [slot for slot, entry in self.entries.items() if now - entry.stamp >= self.ttl]:
+            del self.entries[slot]
+
+    def invalidate(self, person_id: int | None = None) -> None:
+        with self.lock:
+            for slot in [slot for slot in self.entries if person_id is None or slot[0] == person_id]:
+                del self.entries[slot]
+
+
+LISTINGS = ListingCache()
+DOWNLOADS = threading.BoundedSemaphore(DOWNLOADS_AT_ONCE)
+THUMB_CACHES: dict[Path, thumb_cache.ThumbCache] = {}
+THUMB_CACHES_LOCK = threading.Lock()
+
+
+def invalidate_library(person_id: int | None = None) -> None:
+    LISTINGS.invalidate(person_id)
+
+
+def thumb_cache_of(data_dir: Path) -> thumb_cache.ThumbCache:
+    with THUMB_CACHES_LOCK:
+        found = THUMB_CACHES.get(data_dir)
+        if found is None:
+            found = THUMB_CACHES[data_dir] = thumb_cache.ThumbCache(data_dir)
+        return found
+
+
+def decodes(data: bytes) -> bool:
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            image.load()
+        return True
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+        return False
 
 
 @dataclass(frozen=True)
 class ImmichSource:
     reader: immich.ManagedReader
+    person_id: int = 0
+    cache: thumb_cache.ThumbCache | None = None
 
     def shots(self) -> immich.LibraryShots:
-        return self.reader.library_shots()
+        self.reader.check_access()
+        return LISTINGS.get(self.person_id, self.reader.owner_id, self.reader.key, self.reader.library_shots)
 
-    def thumbnail(self, asset_id: str) -> bytes:
+    def cached(self, asset_id: str, sha1: str) -> bytes | None:
+        if self.cache is None:
+            return None
+        return self.cache.read(self.person_id, asset_id, sha1, decodes)
+
+    def thumbnail(self, asset_id: str, known_tags: frozenset[str] = frozenset()) -> thumbs.Thumb:
         if not immich.is_canonical_id(asset_id):
             raise NoSuchPhoto("no such photo")
         try:
             asset = self.reader.get_asset(asset_id)
             if asset.kind != "IMAGE":
                 raise NoSuchPhoto("no such photo")
-            data = bytearray()
-            for chunk in self.reader.original_chunks(asset_id, asset.sha1):
-                data += chunk
-                if len(data) > MAX_ORIGINAL:
-                    return thumbs.placeholder()
+            if asset.sha1 in known_tags:
+                return thumbs.Thumb(asset.sha1, None)
+            found = self.cached(asset_id, asset.sha1)
+            if found is not None:
+                return thumbs.Thumb(asset.sha1, found)
+            with DOWNLOADS:
+                found = self.cached(asset_id, asset.sha1)
+                if found is not None:
+                    return thumbs.Thumb(asset.sha1, found)
+                data = self.download(asset)
         except (immich.NotCustody, immich.NotVisible):
             raise NoSuchPhoto("no such photo") from None
         except immich.ImmichFailed as failure:
             if failure.status == 404:
                 raise NoSuchPhoto("no such photo") from None
             raise
+        picture = self.scale(data)
+        if picture is None:
+            return thumbs.Thumb(None, thumbs.placeholder())
+        if self.cache is not None:
+            self.cache.write(self.person_id, asset_id, asset.sha1, picture)
+        return thumbs.Thumb(asset.sha1, picture)
+
+    def download(self, asset: immich.Asset) -> bytes | None:
+        data = bytearray()
+        for chunk in self.reader.original_chunks(asset.id, asset.sha1):
+            data += chunk
+            if len(data) > MAX_ORIGINAL:
+                return None
+        return bytes(data)
+
+    def scale(self, data: bytes | None) -> bytes | None:
+        if data is None:
+            return None
         try:
             with Image.open(io.BytesIO(data)) as image:
                 return thumbs.scaled(image)
         except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
-            return thumbs.placeholder()
+            return None
 
 
 @dataclass(frozen=True)
@@ -86,7 +198,7 @@ def open_source(settings: config.Settings, person: Person) -> Source:
     try:
         key = immich_reconcile.person_key(settings, person)
         client = immich.Client.at(settings)
-        return ImmichSource(immich.ManagedReader(client, key, person.immich_user_id, access="read_or_import"))
+        return ImmichSource(immich.ManagedReader(client, key, person.immich_user_id, access="read_or_import"), person.id, thumb_cache_of(settings.data_dir))
     except immich.NotConfigured:
         raise NotReady("no_immich", NO_IMMICH) from None
     except immich.ImmichFailed as failure:

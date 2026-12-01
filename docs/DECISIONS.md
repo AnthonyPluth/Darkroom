@@ -519,3 +519,13 @@ Everything else about what is deleted and how (paths, the one remover, XMP and o
 | Batch pass | After the batch the still unverified receipts are checked in up to 3 rounds with a 3 second pause between rounds; a receipt that verifies is finished in the same batch by the same path as a resume; the rest wait for the next run's resume | Owner request relayed |
 | Unchanged | The checks for `bytes_verified` and `metadata_verified`, the ZIP retention gate, `finish_ready`, parity, the hold rules and the managed import (its `polls` stay `managed_upload.POLLS`) | Owner request relayed |
 | Held by | `tests/test_backfill_drain.py`, with `tests/test_backfill.py` and `tests/test_managed_stored_check.py` | Owner request relayed |
+
+## Transfer slice 1 caches the library listing and the thumbnails (2026-12-01)
+
+| Item | Decision | Source |
+| --- | --- | --- |
+| Cause | Each camera list or grid load re-listed the whole Immich library (up to 400 pages of 250) and each thumbnail downloaded the whole original (up to 64 MiB) with no cache | #670 second review advisory, owner request relayed |
+| Listing | A per-person in-process cache for 120 seconds, keyed by person and Immich owner, at most 32 entries, dropped when the person's key or owner changes; `transfer_library.invalidate_library` is the hook a later transfer change calls | #670 second review advisory, owner request relayed |
+| Thumbnails | Derived data under `<data dir>/cache/transfer-thumbs/<person>/<asset>-<sha1>.jpg`, written through a temporary file and a rename, capped at 256 MiB with the oldest removed first, a corrupt or partial file ignored and rebuilt; `ETag` is the checksum and a matching `If-None-Match` gets a 304; at most 3 originals download at once | #670 second review advisory, owner request relayed |
+| Unchanged | The custody check (own asset, not external, not trashed, not offline, image) runs on every request before a cached picture or a 304 is given; Darkroom sends Immich no new call and the allowlist is as before | #670 second review advisory, owner request relayed |
+| Held by | `tests/test_transfer_caches.py` | #670 second review advisory, owner request relayed |

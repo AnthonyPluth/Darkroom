@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import io
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -12,6 +13,12 @@ from darkroom.domain import media
 from darkroom.providers import exiftool
 from darkroom.storage import paths
 from darkroom.storage.paths import Photos
+
+@dataclass(frozen=True)
+class Thumb:
+    etag: str | None
+    data: bytes | None
+
 
 SIZE = 640
 QUALITY = 82
