@@ -58,13 +58,21 @@ describe("the Immich check", () => {
     expect(held).toHaveTextContent("Held photos, 3");
   });
 
-  it("links a held photo to Review and shows no link to a page that does not exist", async () => {
+  it("links a held photo to Review and a same-shot photo to the Same-shot photos page", async () => {
     show(messy);
     await screen.findByLabelText("Match Immich");
-    const review = screen.getByRole("link", { name: "Open Review" });
-    await userEvent.click(review);
+    await userEvent.click(screen.getByRole("link", { name: "Open Same-shot photos" }));
+    expect(router.path).toBe("/same-shot");
+    await userEvent.click(screen.getByRole("link", { name: "Open Review" }));
     expect(router.path).toBe("/review");
-    expect(screen.queryByRole("link", { name: /Same-shot photos/ })).toBeNull();
+  });
+
+  it("shows no link to a page that does not exist", async () => {
+    const line = { code: "same_shot", text: "Some reason", count: 1, link: { path: "/nowhere", label: "Nowhere" } };
+    show({ ...messy, sections: [{ group: "x", title: "A group", count: 1, lines: [line] }] });
+    await screen.findByLabelText("Match Immich");
+    expect(screen.getByText("Some reason")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Nowhere/ })).toBeNull();
   });
 
   it("says everything matches when nothing disagrees or waits, with the quick-check and command notes", async () => {

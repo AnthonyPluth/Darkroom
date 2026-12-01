@@ -100,6 +100,10 @@ class DemoParityBody(TypedDict):
     state: Literal["disagreements", "stopped", "no_key"]
 
 
+class DemoSameShotBody(TypedDict):
+    state: Literal["reset", "asset_gone", "asset_back", "imports_only"]
+
+
 class DemoTransfersBody(TypedDict):
     state: Literal["seeded"]
 
@@ -741,6 +745,63 @@ class TransferPhotos(TypedDict):
     total: int
     complete: bool
     recipients: list[TransferRecipient]
+
+
+SameShotSource = Literal["import", "backfill"]
+SameShotStatus = Literal["pending", "upload", "represented"]
+
+
+class SameShotCandidate(TypedDict):
+    asset_id: str
+    library: Literal["managed", "external", "offline", "trashed"]
+    kind: Literal["IMAGE", "VIDEO"]
+    camera: bool
+    size: bool
+    more_pixels: bool
+    locked: bool
+
+
+class SameShotView(TypedDict):
+    id: int
+    taken: str | None
+    edited: bool
+    crowded: bool
+    source: SameShotSource | None
+    bulk: bool
+    candidates: list[SameShotCandidate]
+
+
+class SameShotList(TypedDict):
+    ready: bool
+    reason: str | None
+    holds: list[SameShotView]
+    total: int
+    bulk: int
+    immich_url: str | None
+
+
+class SameShotBody(TypedDict):
+    action: Literal["upload", "represented", "undo"]
+    asset_id: NotRequired[str]
+
+
+class SameShotDecided(TypedDict):
+    id: int
+    status: SameShotStatus
+
+
+class SameShotReply(TypedDict):
+    hold: SameShotDecided
+
+
+class SameShotBulkBody(TypedDict):
+    hold_ids: list[int]
+
+
+class SameShotBulkReply(TypedDict):
+    resolved: int
+    left: int
+    unavailable: int
 
 
 class TransferStartBody(TypedDict):

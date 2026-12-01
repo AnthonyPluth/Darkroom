@@ -42,9 +42,9 @@ MISMATCHES: Final[dict[str, str]] = {
 }
 EXCEPTIONS: Final[dict[str, str]] = {
     "same_shot": ("held: the same shot as an asset already in Immich with other bytes; nothing is sent until the owner decides "
-                  "(python run.py same-shot list)"),
+                  "(the Same-shot photos page, or python run.py same-shot list)"),
     "same_shot_edited": ("held: an edited copy of a shot already in Immich; nothing is sent until the owner decides "
-                         "(python run.py same-shot list)"),
+                         "(the Same-shot photos page, or python run.py same-shot list)"),
     "resolution_recorded": "the owner decided a held photo's metadata, but the decision is not applied yet",
     "pending_enrichment": managed_metadata.REASONS["not_enriched"],
     "compound_held": "a Live Photo is held and has not been sent as one compound",

@@ -61,7 +61,7 @@ REASONS: Final[dict[str, str]] = {
     "embedded_motion": "the still already contains motion video",
     "compound_conflict": "Immich already holds conflicting parts of the Live Photo",
     "no_gps": "an earlier version skipped this photo because it has no location; the next backfill run uploads it like any other",
-    "same_shot": ("looks like a photo Immich already holds with other bytes, so nothing was uploaded; decide it with `python run.py same-shot list` and `resolve`. "
+    "same_shot": ("looks like a photo Immich already holds with other bytes, so nothing was uploaded until you decide it. "
                   "A Live Photo that looks like a phone original with other bytes is left out for now"),
     "export_unfinished": ("its Takeout export failed or expired before it was imported, so its companions may be unknown; retry a failed export's import "
                           "from the Exports page and it is backfilled once that import finishes; an expired export cannot finish, so its photos stay listed"),
