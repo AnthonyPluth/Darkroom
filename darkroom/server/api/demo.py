@@ -60,6 +60,20 @@ def transfers_state(request: Annotated[Request, contract.DemoTransfersBody]) -> 
     return json_response({"ok": True})
 
 
+def parity_state(request: Annotated[Request, contract.DemoParityBody]) -> Annotated[Response, contract.Ok]:
+    if not demo_allowed(request.settings):
+        return error_response(NOT_DEMO, 404)
+    try:
+        body = validate.json_object(request.body, limit=MAX_BODY)
+        state = validate.text(body, "state", limit=40)
+    except validate.Invalid as error:
+        return error_response(str(error), 400)
+    if state not in demo.PARITY_STATES:
+        return error_response(f"state must be one of {', '.join(demo.PARITY_STATES)}", 400)
+    demo.parity_state(state)
+    return json_response({"ok": True})
+
+
 def same_shot_state(request: Annotated[Request, contract.DemoSameShotBody]) -> Annotated[Response, contract.Ok]:
     if not demo_allowed(request.settings):
         return error_response(NOT_DEMO, 404)

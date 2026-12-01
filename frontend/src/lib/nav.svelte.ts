@@ -10,7 +10,10 @@ export const PAGES: readonly Page[] = [
   { path: "/transfer", label: "Move photos" },
 ];
 
-export const UNLISTED: readonly Page[] = [{ path: "/same-shot", label: "Same-shot photos" }];
+export const UNLISTED: readonly Page[] = [
+  { path: "/same-shot", label: "Same-shot photos" },
+  { path: "/immich-check", label: "Immich check" },
+];
 
 export const SETUP_PATH = "/setup";
 

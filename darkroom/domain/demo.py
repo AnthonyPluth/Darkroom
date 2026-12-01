@@ -16,8 +16,8 @@ from sqlalchemy.orm import Session
 
 from darkroom import oidc
 from darkroom.config import Settings, viewer_link
-from darkroom.domain import (alerts, backfill, browser_jobs, events, index, managed_metadata, media, pixel_check, renewal, same_shot, same_shot_resolution, share_check, thumbs, transport,
-                             transport_status)
+from darkroom.domain import (alerts, backfill, browser_jobs, events, index, managed_backfill_command, managed_metadata, managed_parity, managed_parity_command, media, pixel_check,
+                             renewal, same_shot, same_shot_resolution, share_check, thumbs, transport, transport_status)
 from darkroom.providers import immich, syncthing
 from darkroom.storage import db
 from darkroom.storage.models import (Alert, BrowserJob, DedupeDecision, Export, ExportPart, GoogleAccount, ImportRun, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem, ManagedImportIntent, ManagedImportReceipt,
@@ -434,6 +434,28 @@ def seed_immich_controls(opened: Session, people: dict[str, Person], now: float)
 
 
 IMMICH_STATES: tuple[str, ...] = ("not_ready", "pausing", "on")
+PARITY_STATES: tuple[str, ...] = ("disagreements", "stopped", "no_key")
+PARITY_STATE = ["disagreements"]
+
+
+def parity_state(state: str) -> None:
+    PARITY_STATE[0] = state
+
+
+def parity_facts(opened: Session, person: Person) -> managed_parity_command.Facts | managed_parity_command.Refusal:
+    state = PARITY_STATE[0]
+    if state == "no_key":
+        return managed_parity_command.Refusal("no_key", managed_parity_command.NO_KEY)
+    report = managed_parity.Report(read_back=False, limit=200)
+    versions, receipts, compounds = managed_parity_command.counts(opened, person)
+    report.checked.update({"r": 2, "v": versions})
+    report.verified.update({"r": 2})
+    report.mismatch("gone", "v1")
+    if state == "stopped":
+        report.stopped = managed_parity.Cursor("v", 0)
+    rows = managed_parity.listed(opened, person)
+    return managed_parity_command.Facts(managed_backfill_command.is_on(person), managed_backfill_command.imports_state(person), report, rows, None, versions, receipts,
+                                        compounds, managed_parity.waiting_photos(opened, person, rows))
 
 
 def immich_state(opened: Session, slug: str, state: str, now: float) -> bool:

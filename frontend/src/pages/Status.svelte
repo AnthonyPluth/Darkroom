@@ -137,6 +137,12 @@
       {/if}
     </section>
 
+    <section class="card" aria-label="Immich check">
+      <h2 class="text-md font-semibold">Immich check</h2>
+      <p>See how the photos in your Immich library compare with Darkroom's records.</p>
+      <a class="self-start font-semibold underline" href="/immich-check" onclick={(e) => followLink(e, "/immich-check")}>Open Immich check</a>
+    </section>
+
     <RetentionWaiting />
 
     <section class="card" aria-label="Syncthing">

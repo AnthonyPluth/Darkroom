@@ -1,0 +1,25 @@
+{
+  "name": "immich-check",
+  "page": "immich-check",
+  "steps": [
+    { "expect_text": { "selector": "h1", "text": "Immich check" } },
+    { "expect_text": { "selector": "[aria-label='Disagree']", "text": "1" } },
+    { "expect_text": { "selector": "section[aria-label='Where Immich disagrees']", "text": "Immich has no such photo that you can read" } },
+    { "expect_text": { "selector": "article[aria-label='Held photos']", "text": "The time zone is not known" } },
+    { "screenshot": "disagreements" },
+    { "click": "a[href='/review'] >> visible=true" },
+    { "expect_text": { "selector": "h1", "text": "Review" } },
+    { "goto": "/immich-check" },
+    { "demo_post": { "path": "/api/demo/parity", "body": { "state": "stopped" } } },
+    { "click": "button:has-text('Check again')" },
+    { "expect_text": { "selector": "[role=status]", "text": "Immich stopped answering partway through" } },
+    { "screenshot": "stopped" },
+    { "demo_post": { "path": "/api/demo/parity", "body": { "state": "no_key" } } },
+    { "reload": true },
+    { "expect_text": { "selector": "section[aria-label='Nothing to compare yet']", "text": "no Immich user and key saved, so there is nothing to compare" } },
+    { "screenshot": "no-key" },
+    { "demo_post": { "path": "/api/demo/parity", "body": { "state": "disagreements" } } },
+    { "reload": true },
+    { "expect_text": { "selector": "[aria-label='Disagree']", "text": "1" } }
+  ]
+}

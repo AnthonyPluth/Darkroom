@@ -608,3 +608,17 @@ Approved by the owner on 2026-12-01 as shown (all screens and copy, the bulk "Ma
 | Placement | A card on Status after People, no navigation item | Approved by the owner on 2026-12-01, relayed, for the placement and all the copy (`docs/design/web/README.md`) |
 | Not shown | The reasons a tick kept a ZIP while copying (`no_space`, `held_failed`, `held_differs`, `zip_changed`, `owner_action`) are events, not part of `retention status`, and stay in Recent events | #685, 2026-12-01 |
 
+## The Immich parity report as a page (follow-up to #652, approved 2026-12-01, relayed)
+
+| Item | Decision | Source |
+| --- | --- | --- |
+| Request | Stop needing the command line for `python run.py managed-parity`: show the same report as a read-only page | Owner request relayed by the coordinating session, not the owner's own text |
+| Status | Approved by the owner on 2026-12-01 as shown (page, Status card, all copy, own photos only, the capped quick check; the full check stays on the command line), answering a direct question in the coordinating session, relayed by it and not the owner's own text. No per-photo lists for now; a full check as a background job is a separate follow-up, not built here | Owner approval relayed |
+| One implementation | `GET /api/parity` and the command both call `managed_parity_command.facts` over `managed_parity.run` and `managed_parity.listed`; `managed_parity_view.py` only turns the result into plain sentences. The command's output is unchanged | This change |
+| Scope | The signed-in person's own photos only (the session's email names one person, as on Move photos); the command takes any person by `--person` on the server. The route has no person parameter, and a query naming another person changes nothing | This change |
+| Quick check | A request never downloads an original and never reads more than 200 records (`managed_parity_view.WEB_LIMIT`, in batches of 100): the page says "Showing the first 200 records" when the library is bigger and never says parity. Only the command reads every record and every original back | This change |
+| Cached | One answer per person for 60 seconds, one comparison at a time per person (concurrent requests wait for it), a refusal or an error never stored; "Check again" inside the minute shows the same answer. A demo server does not cache | This change |
+| Read-only | Immich read routes only, no database write, no file written. Checked by `tests/test_parity_api.py` (only GETs, no download, equal tables before and after, no file name or checksum in a reply, another person's rows never read) | This change |
+| Failures | No person for the sign-in, no key, or Immich refusing the key: a plain card (200). Immich unreachable: 503 with its message and Try again. Immich stopping partway: "Incomplete", never a match | This change |
+| Held by | `tests/test_parity_api.py`, `tests/test_every_route.py`, `tests/test_managed_parity.py` (unchanged), `frontend/src/pages/ImmichCheck.svelte.test.ts` | This change |
+

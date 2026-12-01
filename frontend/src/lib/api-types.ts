@@ -119,6 +119,10 @@ export interface DemoImmichBody {
   state: "not_ready" | "pausing" | "on";
 }
 
+export interface DemoParityBody {
+  state: "disagreements" | "stopped" | "no_key";
+}
+
 export interface DemoSameShotBody {
   state: "reset" | "asset_gone" | "asset_back" | "imports_only";
 }
@@ -510,6 +514,46 @@ export type OnScreenBody = Record<string, never>;
 
 export interface OwnDevice {
   device_id: string;
+}
+
+export interface ParityLine {
+  code: string;
+  text: string;
+  count: number;
+  link: ParityLink | null;
+}
+
+export interface ParityLink {
+  path: string;
+  label: string;
+}
+
+export interface ParityReport {
+  ready: boolean;
+  code: "no_person" | "no_key" | "refused" | null;
+  reason: string | null;
+  receipts: number;
+  versions: number;
+  compounds: number;
+  backfill_on: boolean;
+  imports_state: string;
+  checked: number;
+  at_parity: number;
+  limit: number;
+  capped: boolean;
+  stopped: boolean;
+  mismatch_total: number;
+  mismatches: ParityLine[];
+  exception_total: number;
+  sections: ParitySection[];
+  checked_at: number | null;
+}
+
+export interface ParitySection {
+  group: string;
+  title: string;
+  count: number;
+  lines: ParityLine[];
 }
 
 export interface PartBody {
@@ -979,6 +1023,7 @@ export interface Endpoints {
   "POST /api/demo/immich": { body: DemoImmichBody; reply: Ok };
   "POST /api/demo/same-shot": { body: DemoSameShotBody; reply: Ok };
   "POST /api/demo/transfers": { body: DemoTransfersBody; reply: Ok };
+  "POST /api/demo/parity": { body: DemoParityBody; reply: Ok };
   "GET /api/people": { body: never; reply: People };
   "POST /api/people": { body: PersonCreateBody; reply: PersonReply };
   "PATCH /api/people/{id}": { body: PersonPatchBody; reply: PersonReply };
@@ -1018,6 +1063,7 @@ export interface Endpoints {
   "GET /api/holds": { body: never; reply: Holds };
   "POST /api/holds/{id}/resolve": { body: HoldResolveBody; reply: HoldReply };
   "POST /api/holds/{id}/undo": { body: never; reply: HoldReply };
+  "GET /api/parity": { body: never; reply: ParityReport };
   "GET /api/same-shot": { body: never; reply: SameShotList };
   "POST /api/same-shot/{id}/resolve": { body: SameShotBody; reply: SameShotReply };
   "POST /api/same-shot/bulk": { body: SameShotBulkBody; reply: SameShotBulkReply };

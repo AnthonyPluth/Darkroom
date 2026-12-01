@@ -96,6 +96,10 @@ class DemoSyncthingBody(TypedDict):
     state: Literal["running", "down", "share_check_failed"]
 
 
+class DemoParityBody(TypedDict):
+    state: Literal["disagreements", "stopped", "no_key"]
+
+
 class DemoSameShotBody(TypedDict):
     state: Literal["reset", "asset_gone", "asset_back", "imports_only"]
 
@@ -950,6 +954,49 @@ class SetupSignInBody(TypedDict):
 
 class SetupTestStart(TypedDict):
     location: str
+
+
+class ParityLink(TypedDict):
+    path: str
+    label: str
+
+
+class ParityLine(TypedDict):
+    code: str
+    text: str
+    count: int
+    link: ParityLink | None
+
+
+class ParitySection(TypedDict):
+    group: str
+    title: str
+    count: int
+    lines: list[ParityLine]
+
+
+ParityCode = Literal["no_person", "no_key", "refused"]
+
+
+class ParityReport(TypedDict):
+    ready: bool
+    code: ParityCode | None
+    reason: str | None
+    receipts: int
+    versions: int
+    compounds: int
+    backfill_on: bool
+    imports_state: str
+    checked: int
+    at_parity: int
+    limit: int
+    capped: bool
+    stopped: bool
+    mismatch_total: int
+    mismatches: list[ParityLine]
+    exception_total: int
+    sections: list[ParitySection]
+    checked_at: float | None
 
 
 class RetentionReason(TypedDict):

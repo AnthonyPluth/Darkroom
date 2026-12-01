@@ -14,6 +14,11 @@ describe("pages", () => {
     expect(pageFor("/transfer")?.label).toBe("Move photos");
     expect(PAGES.some((p) => p.path === "/transfer")).toBe(true);
   });
+  it("keep the Immich check out of the seven but find it by its address", () => {
+    expect(PAGES.some((p) => p.path === "/immich-check")).toBe(false);
+    expect(pageFor("/immich-check")?.label).toBe("Immich check");
+    expect(pageFor("/immich-check/")?.label).toBe("Immich check");
+  });
   it("route to the unlisted Same-shot photos page without adding it to the tabs", () => {
     expect(pageFor("/same-shot")?.label).toBe("Same-shot photos");
     expect(PAGES.some((p) => p.path === "/same-shot")).toBe(false);

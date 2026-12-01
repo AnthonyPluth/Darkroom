@@ -195,6 +195,16 @@
       ]
     },
     {
+      "route": "POST /api/demo/parity",
+      "auth": "session",
+      "handler": "darkroom.server.api.demo.parity_state",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_parity_api.py"
+      ]
+    },
+    {
       "route": "GET /api/people",
       "auth": "session",
       "handler": "darkroom.server.api.people.list_people",
@@ -743,6 +753,18 @@
       "tests": [
         "tests/test_every_route.py",
         "tests/test_managed_hold_resolutions.py"
+      ]
+    },
+    {
+      "route": "GET /api/parity",
+      "auth": "session",
+      "handler": "darkroom.server.api.parity.report",
+      "frontend": [
+        "frontend/src/pages/ImmichCheck.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_parity_api.py"
       ]
     },
     {

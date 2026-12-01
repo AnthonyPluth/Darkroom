@@ -7,15 +7,16 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Final
 
-from sqlalchemy import ColumnElement, String, and_, cast, exists, func, or_, select
+from sqlalchemy import ColumnElement, Select, String, and_, cast, exists, func, or_, select
 from sqlalchemy.orm import Session
 
-from darkroom.domain import backfill, managed_metadata, managed_upload, same_shot_resolution, transfer_ledger
+from darkroom.domain import backfill, backfill_live, managed_compound, managed_metadata, managed_upload, same_shot, same_shot_resolution, transfer_ledger
 from darkroom.providers import immich
 from darkroom.storage.models import (DedupeDecision, Export, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution,
                                      ManagedImportIntent, ManagedImportReceipt, ManagedSameShotHold, MediaItem, Person, ReviewItem, TakeoutEntry, known_contents)
 
 BATCH: Final = 100
+MEMBER_CHUNK: Final = 500
 SAMPLE: Final = 10
 ORDER: Final = ("r", "v", "c")
 TOKEN: Final = re.compile(r"([rvc])([0-9]{1,18})")
@@ -88,13 +89,29 @@ class Report:
     checked: Counter[str] = field(default_factory=Counter)
     verified: Counter[str] = field(default_factory=Counter)
     mismatches: Counter[str] = field(default_factory=Counter)
+    bad: dict[str, None] = field(default_factory=dict)
     samples: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))
     read_back: bool = True
     read_back_done: int = 0
     stopped: Cursor | None = None
+    capped: Cursor | None = None
+    limit: int | None = None
+
+    def full(self) -> bool:
+        return self.limit is not None and sum(self.checked.values()) >= self.limit
+
+    def room(self) -> int:
+        return BATCH if self.limit is None else max(1, min(BATCH, self.limit - sum(self.checked.values())))
+
+    def cap(self, group: str, last: int) -> bool:
+        if not self.full():
+            return False
+        self.capped = Cursor(group, last)
+        return True
 
     def mismatch(self, code: str, token: str) -> None:
         self.mismatches[code] += 1
+        self.bad[token] = None
         if len(self.samples[code]) < SAMPLE:
             self.samples[code].append(token)
 
@@ -241,9 +258,11 @@ def check_receipts(opened: Session, person: Person, reader: immich.ManagedReader
             .join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
             .where(ManagedImportIntent.person_id == person.id, ManagedImportReceipt.state == RECEIPT_COMMITTED, ManagedImportReceipt.id > last,
                    ~transfer_ledger.covers_asset(person.id, ManagedImportReceipt.asset_id))
-            .order_by(ManagedImportReceipt.id).limit(BATCH)).all()
+            .order_by(ManagedImportReceipt.id).limit(report.room())).all()
         if not rows:
             return True
+        if report.cap("r", last):
+            return False
         versions = {(row.owner_id, row.asset_id, row.sha1): row for row in opened.scalars(
             select(ManagedAssetVersion).where(ManagedAssetVersion.person_id == person.id, ManagedAssetVersion.asset_id.in_([str(row.asset_id) for row in rows])))}
         claims = [Claim(f"r{row.id}", str(row.asset_id), row.owner_id, row.source_sha1, row.expected_bytes, versions.get((row.owner_id, row.asset_id, row.source_sha1)), None,
@@ -265,9 +284,11 @@ def check_versions(opened: Session, person: Person, reader: immich.ManagedReader
     by_receipt = exists(select(ManagedAssetOrigin.id).where(ManagedAssetOrigin.version_id == ManagedAssetVersion.id, ManagedAssetOrigin.receipt_id.is_not(None)))
     while True:
         rows = opened.scalars(select(ManagedAssetVersion).where(ManagedAssetVersion.person_id == person.id, ManagedAssetVersion.state != "superseded",
-                                                                ~by_receipt, ~transfer_ledger.covers_asset(person.id, ManagedAssetVersion.asset_id), ManagedAssetVersion.id > last).order_by(ManagedAssetVersion.id).limit(BATCH)).all()
+                                                                ~by_receipt, ~transfer_ledger.covers_asset(person.id, ManagedAssetVersion.asset_id), ManagedAssetVersion.id > last).order_by(ManagedAssetVersion.id).limit(report.room())).all()
         if not rows:
             return True
+        if report.cap("v", last):
+            return False
         origins = dict(opened.execute(select(ManagedAssetOrigin.version_id, func.count(ManagedAssetOrigin.id))
                                       .where(ManagedAssetOrigin.version_id.in_([row.id for row in rows])).group_by(ManagedAssetOrigin.version_id)).all())
         claims = [Claim(f"v{row.id}", row.asset_id, row.owner_id, row.sha1, row.bytes or 0, row, origins.get(row.id, 0)) for row in rows]
@@ -288,13 +309,17 @@ def check_compounds(opened: Session, person: Person, reader: immich.ManagedReade
     while True:
         rows = opened.execute(select(ManagedCompound.id, ManagedCompound.intent_id, ManagedCompound.compound_key, ManagedCompound.hold, ManagedCompound.committed_at)
                               .join(ManagedImportIntent, ManagedImportIntent.id == ManagedCompound.intent_id)
-                              .where(ManagedImportIntent.person_id == person.id, ManagedCompound.id > last).order_by(ManagedCompound.id).limit(BATCH)).all()
+                              .where(ManagedImportIntent.person_id == person.id, ManagedCompound.id > last).order_by(ManagedCompound.id).limit(report.room())).all()
         if not rows:
             return True
+        if report.cap("c", last):
+            return False
         for compound_id, intent_id, compound_key, hold, committed_at in rows:
-            moved = opened.execute(select(ManagedImportReceipt.id).where(ManagedImportReceipt.intent_id == intent_id, ManagedImportReceipt.compound_key == compound_key,
-                                                                         transfer_ledger.covers_asset(person.id, ManagedImportReceipt.asset_id)).limit(1)).first()
-            if hold is None and committed_at is not None and moved is None:
+            if hold is None and committed_at is not None:
+                moved = opened.execute(select(ManagedImportReceipt.id).where(ManagedImportReceipt.intent_id == intent_id, ManagedImportReceipt.compound_key == compound_key,
+                                                                             transfer_ledger.covers_asset(person.id, ManagedImportReceipt.asset_id)).limit(1)).first()
+                if moved is not None:
+                    continue
                 try:
                     code = compound_fault(opened, reader, compound_id, intent_id, compound_key)
                 except immich.ImmichFailed:
@@ -330,8 +355,8 @@ def compound_fault(opened: Session, reader: immich.ManagedReader, compound_id: i
     return link_fault(reader, seen, video.asset_id)
 
 
-def run(opened: Session, person: Person, reader: immich.ManagedReader, start: Cursor | None = None, read_back: bool = True) -> Report:
-    report = Report(read_back=read_back)
+def run(opened: Session, person: Person, reader: immich.ManagedReader, start: Cursor | None = None, read_back: bool = True, limit: int | None = None) -> Report:
+    report = Report(read_back=read_back, limit=limit)
     steps: dict[str, Callable[[Session, Person, immich.ManagedReader, Report, int], bool]] = {"r": check_receipts, "v": check_versions, "c": check_compounds}
     for group in ORDER:
         after = 0 if start is None else start.passed(group)
@@ -342,6 +367,129 @@ def run(opened: Session, person: Person, reader: immich.ManagedReader, start: Cu
 
 def phone_originals(person: Person) -> ColumnElement[bool]:
     return and_(MediaItem.source == "phone", MediaItem.path.startswith(f"{person.slug}/originals/{backfill.IMMICH_FOLDER}/"))
+
+
+def counted(opened: Session, statement: Select[int, int]) -> int:
+    return opened.scalar(select(func.count()).select_from(statement.subquery())) or 0
+
+
+def unsettled_entries(person: Person) -> Select[int, int]:
+    return (select(TakeoutEntry.id, TakeoutEntry.export_id).join(ManagedImportIntent, ManagedImportIntent.export_id == TakeoutEntry.export_id)
+            .where(ManagedImportIntent.person_id == person.id, ManagedImportIntent.kind == "import", TakeoutEntry.kind == "media",
+                   TakeoutEntry.outcome.in_(("failed", "waiting_sidecar", "waiting_export"))))
+
+
+def unsent_entries(person: Person) -> Select[int, int]:
+    root = TakeoutEntry
+    keyed = "takeout-entry:" + cast(root.id, String)
+    sent = exists(select(ManagedImportReceipt.id).where(ManagedImportReceipt.intent_id == ManagedImportIntent.id, ManagedImportReceipt.resource_key == keyed))
+    framed = exists(select(ManagedCompoundMember.id).where(ManagedCompoundMember.intent_id == ManagedImportIntent.id, ManagedCompoundMember.resource_key == keyed))
+    return (select(root.id, root.export_id).join(ManagedImportIntent, ManagedImportIntent.export_id == root.export_id).join(DedupeDecision, DedupeDecision.id == root.decision_id)
+            .where(ManagedImportIntent.person_id == person.id, ManagedImportIntent.kind == "import", root.kind == "media", root.outcome != "failed",
+                   root.sha1.is_not(None), DedupeDecision.export_id == root.export_id, DedupeDecision.person_id == person.id, DedupeDecision.tier == 5,
+                   DedupeDecision.decided_by == "auto", DedupeDecision.reversed_at.is_(None), DedupeDecision.takeout_item_id.is_(None), ~sent, ~framed))
+
+
+Token = tuple[str | int, ...]
+
+
+KEPT_KEY: Final = "review:"
+RESOURCE_PREFIXES: Final[tuple[tuple[str, str], ...]] = (
+    (managed_compound.TAKEOUT_ENTRY, "e"), (same_shot.BACKFILL_KEY, "m"), (backfill_live.MEDIA_KEY, "m"), (KEPT_KEY, "k"))
+
+
+def resource_token(resource_key: str) -> Token:
+    for prefix, kind in RESOURCE_PREFIXES:
+        tail = resource_key.removeprefix(prefix)
+        if tail != resource_key and tail.isascii() and tail.isdecimal() and len(tail) < 20:
+            return kind, int(tail)
+    return "u", resource_key
+
+
+class Identities:
+    def __init__(self) -> None:
+        self.parent: dict[Token, Token] = {}
+        self.counted: list[Token] = []
+        self.exports: list[int] = []
+
+    def find(self, token: Token) -> Token:
+        self.parent.setdefault(token, token)
+        while self.parent[token] != token:
+            self.parent[token] = self.parent[self.parent[token]]
+            token = self.parent[token]
+        return token
+
+    def link(self, first: Token, second: Token) -> None:
+        self.parent[self.find(first)] = self.find(second)
+
+    def receipt(self, receipt_id: int, resource_key: str, intent_id: int, compound_key: str, export_id: int | None) -> Token:
+        token: Token = ("r", receipt_id)
+        self.link(token, ("c", intent_id, compound_key))
+        self.link(token, resource_token(resource_key))
+        if export_id is not None:
+            self.exports.append(export_id)
+        return token
+
+    def count(self, token: Token) -> None:
+        self.counted.append(token)
+
+    def total(self) -> int:
+        return len({self.find(token) for token in self.counted})
+
+
+RECEIPT_COLUMNS: Final = (ManagedImportReceipt.id, ManagedImportReceipt.resource_key, ManagedImportReceipt.intent_id, ManagedImportReceipt.compound_key, ManagedImportIntent.export_id)
+
+
+def waiting_photos(opened: Session, person: Person, rows: Sequence[Listed]) -> int:
+    found = Identities()
+    in_person = ManagedImportIntent.person_id == person.id
+    for item_id, receipt_id, resource_key, intent_id, compound_key, export_id in opened.execute(
+            select(ManagedBackfillItem.item_id, ManagedBackfillItem.receipt_id, ManagedImportReceipt.resource_key, ManagedImportReceipt.intent_id, ManagedImportReceipt.compound_key,
+                   ManagedImportIntent.export_id)
+            .outerjoin(ManagedImportReceipt, ManagedImportReceipt.id == ManagedBackfillItem.receipt_id)
+            .outerjoin(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
+            .where(ManagedBackfillItem.person_id == person.id, ManagedBackfillItem.reason.is_not(None))):
+        token: Token = ("m", item_id)
+        if receipt_id is not None and resource_key is not None and intent_id is not None and compound_key is not None:
+            found.link(token, found.receipt(receipt_id, resource_key, intent_id, compound_key, export_id))
+        found.count(token)
+    receipts = select(*RECEIPT_COLUMNS).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id).where(in_person)
+    held = receipts.join(ManagedSameShotHold, ManagedSameShotHold.receipt_id == ManagedImportReceipt.id).where(ManagedSameShotHold.status == "pending")
+    resolved = receipts.join(ManagedHoldResolution, ManagedHoldResolution.receipt_id == ManagedImportReceipt.id).where(ManagedHoldResolution.state == "recorded")
+    open_ones = receipts.where(ManagedImportIntent.kind == "import", ManagedImportReceipt.state != RECEIPT_COMMITTED,
+                               or_(ManagedImportReceipt.metadata_hold.is_(None), ManagedImportReceipt.metadata_hold != managed_upload.SAME_SHOT_HOLD))
+    for receipts_query in (held, resolved, open_ones):
+        for receipt_id, resource_key, intent_id, compound_key, export_id in opened.execute(receipts_query):
+            found.count(found.receipt(receipt_id, resource_key, intent_id, compound_key, export_id))
+    open_compounds = (select(ManagedCompound.id, ManagedCompound.intent_id, ManagedCompound.compound_key, ManagedImportIntent.export_id)
+                      .join(ManagedImportIntent, ManagedImportIntent.id == ManagedCompound.intent_id).where(in_person, ManagedCompound.committed_at.is_(None)))
+    tokens: dict[int, Token] = {}
+    for compound_id, intent_id, compound_key, export_id in opened.execute(open_compounds):
+        tokens[compound_id] = ("c", intent_id, compound_key)
+        found.count(tokens[compound_id])
+        if export_id is not None:
+            found.exports.append(export_id)
+    wanted = list(tokens)
+    for start in range(0, len(wanted), MEMBER_CHUNK):
+        for compound_id, member_key in opened.execute(select(ManagedCompoundMember.compound_id, ManagedCompoundMember.resource_key)
+                                                      .where(ManagedCompoundMember.compound_id.in_(wanted[start:start + MEMBER_CHUNK]))):
+            found.link(tokens[compound_id], resource_token(member_key))
+    for decision_id, entry_id, export_id in opened.execute(select(ReviewItem.decision_id, TakeoutEntry.id, DedupeDecision.export_id)
+                                                           .join(DedupeDecision, DedupeDecision.id == ReviewItem.decision_id)
+                                                           .outerjoin(TakeoutEntry, TakeoutEntry.decision_id == ReviewItem.decision_id)
+                                                           .where(DedupeDecision.person_id == person.id, ReviewItem.status == "pending")):
+        token = ("d", decision_id)
+        if entry_id is not None:
+            found.link(token, ("e", entry_id))
+        found.count(token)
+        found.exports.append(export_id)
+    for entries_query in (unsettled_entries(person), unsent_entries(person)):
+        for entry_id, export_id in opened.execute(entries_query):
+            found.count(("e", entry_id))
+            found.exports.append(export_id)
+    unfinished = set(opened.scalars(select(Export.id).join(ManagedImportIntent, ManagedImportIntent.export_id == Export.id)
+                                    .where(in_person, ManagedImportIntent.kind == "import", Export.status != "imported")))
+    return found.total() + len(unfinished - set(found.exports)) + sum(row.count for row in rows if row.group == "unmapped")
 
 
 def listed(opened: Session, person: Person) -> tuple[Listed, ...]:
@@ -384,21 +532,10 @@ def listed(opened: Session, person: Person) -> tuple[Listed, ...]:
                             .where(ManagedImportIntent.person_id == person.id, ManagedImportIntent.kind == "import", Export.status != "imported")) or 0
     if exports:
         rows.append(Listed("exports", "export_unfinished", exports, EXCEPTIONS["export_unfinished"]))
-    entries = opened.scalar(select(func.count(TakeoutEntry.id)).join(ManagedImportIntent, ManagedImportIntent.export_id == TakeoutEntry.export_id)
-                            .where(ManagedImportIntent.person_id == person.id, ManagedImportIntent.kind == "import", TakeoutEntry.kind == "media",
-                                   TakeoutEntry.outcome.in_(("failed", "waiting_sidecar", "waiting_export")))) or 0
+    entries = counted(opened, unsettled_entries(person))
     if entries:
         rows.append(Listed("exports", "entry_unsettled", entries, EXCEPTIONS["entry_unsettled"]))
-    root = TakeoutEntry
-    keyed = "takeout-entry:" + cast(root.id, String)
-    sent = exists(select(ManagedImportReceipt.id).where(ManagedImportReceipt.intent_id == ManagedImportIntent.id, ManagedImportReceipt.resource_key == keyed))
-    framed = exists(select(ManagedCompoundMember.id).where(ManagedCompoundMember.intent_id == ManagedImportIntent.id, ManagedCompoundMember.resource_key == keyed))
-    unsent = opened.scalar(select(func.count(root.id)).join(ManagedImportIntent, ManagedImportIntent.export_id == root.export_id)
-                           .join(DedupeDecision, DedupeDecision.id == root.decision_id)
-                           .where(ManagedImportIntent.person_id == person.id, ManagedImportIntent.kind == "import", root.kind == "media", root.outcome != "failed",
-                                  root.sha1.is_not(None), DedupeDecision.export_id == root.export_id, DedupeDecision.person_id == person.id, DedupeDecision.tier == 5,
-                                  DedupeDecision.decided_by == "auto", DedupeDecision.reversed_at.is_(None), DedupeDecision.takeout_item_id.is_(None),
-                                  ~sent, ~framed)) or 0
+    unsent = counted(opened, unsent_entries(person))
     if unsent:
         rows.append(Listed("exports", "no_receipt", unsent, EXCEPTIONS["no_receipt"]))
     unmapped = ~exists(select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == MediaItem.id))
