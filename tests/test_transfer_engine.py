@@ -1169,6 +1169,18 @@ class HoldTests(TransferWorld):
         self.assertEqual(self.owned(RECEIVER), [])
         self.assertFalse(still.trashed or video.trashed)
 
+    def test_a_photo_with_no_clock_is_refused_not_given_googles_time_when_only_immichs_own_time_is_known(self):
+        data = self.jpeg(taken=None, offset=None, gps=None)
+        source = self.photo(data=data)
+        source.exif = dict(extract(data, None)) | {"dateTimeOriginal": "2021-03-05T10:00:00.000Z", "timeZone": None}
+        self.plan(source)
+        self.tick()
+        self.assertEqual(self.states(), ["refused"])
+        self.assertIn("offset", self.items()[0].reason)
+        self.assertEqual((self.deletes(), self.fake.state.trashes), ([], []))
+        self.assertNotIn(("POST", "/api/assets"), self.fake.requests())
+        self.assertFalse(source.trashed)
+
     def edit_zone(self, still):
         data = self.jpeg(offset=None, gps=None)
         still.data, still.exif = data, dict(extract(data, None)) | {"timeZone": None}

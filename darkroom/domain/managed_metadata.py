@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from darkroom import dates
 from darkroom.domain import managed_manifest, managed_upload, media, xmp
 from darkroom.domain.ingest import metadata as ingest_metadata
 from darkroom.domain.managed_upload import Report
@@ -25,19 +26,22 @@ from darkroom.storage.models import ManagedCompound, ManagedCompoundMember, Mana
 
 Role = Literal["single", "live_still", "live_video"]
 Kind = Literal["IMAGE", "VIDEO"]
-Source = Literal["media", "sidecar", "sidecar_offset", "owner"]
+Source = Literal["media", "sidecar", "sidecar_offset", "owner", "google"]
 Hold = Literal["unknown_offset", "no_instant", "unwritable", "mismatch", "not_enriched", "not_linked"]
 SCHEMA = 1
 NOT_A_CAPTURE_DATE = "DateCreated"
 ROLES = ("single", "live_still", "live_video")
 KINDS = ("IMAGE", "VIDEO")
 FILE_OR_GOOGLE_SOURCES = (None, "media", "sidecar", "sidecar_offset")
-SOURCES = (*FILE_OR_GOOGLE_SOURCES, "owner")
+SOURCES = (*FILE_OR_GOOGLE_SOURCES, "owner", "google")
 HELD_BEFORE_UPLOAD = ("unknown_offset", "no_instant", "unwritable")
 KEYS = {"schema", "role", "kind", "taken_utc", "offset", "taken_from", "latitude", "longitude", "place_from", "description", "description_from", "sidecar", "hold"}
 POLLS = managed_upload.POLLS
 POLL_SECONDS = managed_upload.POLL_SECONDS
 SAME_INSTANT_SECONDS = 1.0
+EARLIEST_INSTANT = -2208988800.0
+DAY_SECONDS = 24 * 3600.0
+GOOGLE_OFFSET = 0
 SAME_PLACE_DEGREES = 1e-5
 ZONE = re.compile(r"(?:UTC)?([+-])(\d{1,2})(?::?(\d{2}))?|UTC")
 REASONS = {
@@ -81,6 +85,31 @@ class OwnerValues:
     wall: datetime | None = None
     instant: float | None = None
     drop_description: bool = False
+
+
+def number_of(value: object) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
+
+
+def usable_google_instant(value: object, now: float) -> float | None:
+    found = number_of(value)
+    return found if found is not None and EARLIEST_INSTANT <= found <= now + DAY_SECONDS else None
+
+
+def automatic_google_instant(value: object, now: float) -> float | None:
+    found = usable_google_instant(value, now)
+    return None if found == 0 else found
+
+
+def google_time(own: dict[str, object], fields: dict[str, str], google: xmp.GoogleMetadata, place: tuple[float | None, float | None]
+                ) -> tuple[float | None, int | None, Source | None, Hold | None] | None:
+    own_lat, own_lon, _ = media.location(own)
+    utc, local, _, _ = media.capture(own, own_lat, own_lon)
+    instant = automatic_google_instant(google.taken_utc, dates.utc_now().timestamp())
+    if utc is not None or local is not None or instant is None:
+        return None
+    found = owner_time(own, fields, google, place, OwnerValues(GOOGLE_OFFSET, None, instant))
+    return None if found is None or found[3] is not None else (found[0], found[1], "google", None)
 
 
 def agreed_offset(local: str | None, google: xmp.GoogleMetadata, corrects: bool) -> int | None:
@@ -163,7 +192,7 @@ def owner_time(own: dict[str, object], fields: dict[str, str], google: xmp.Googl
 
 
 def intend(tags: dict[str, object], google: xmp.GoogleMetadata, kind: Kind, role: Role = "single", corrects: bool = True,
-           owner: OwnerValues = OwnerValues()) -> Intended:
+           owner: OwnerValues = OwnerValues(), google_clock: bool = True) -> Intended:
     own = {key: value for key, value in tags.items() if key.rsplit(":", 1)[-1] != NOT_A_CAPTURE_DATE}
     fields = xmp.gaps(own, {}, google, with_date=True, still=kind == "IMAGE", corrects=corrects)
     own_lat, own_lon, _ = media.location(own)
@@ -178,6 +207,8 @@ def intend(tags: dict[str, object], google: xmp.GoogleMetadata, kind: Kind, role
     if xmp.DESCRIPTION in fields:
         description, description_from = fields[xmp.DESCRIPTION], "sidecar"
     taken, offset, taken_from, hold = owner_time(own, fields, google, (lat, lon), owner) or taken_of(own, fields, (lat, lon), google, corrects)
+    if google_clock and role == "single" and owner.offset is None and hold == "unknown_offset":
+        taken, offset, taken_from, hold = google_time(own, fields, google, (lat, lon)) or (taken, offset, taken_from, hold)
     try:
         xmp.upload_sidecar(fields)
     except ValueError:
