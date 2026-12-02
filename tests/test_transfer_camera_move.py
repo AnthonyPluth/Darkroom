@@ -12,7 +12,7 @@ from darkroom.providers import immich
 from darkroom.storage import db
 from darkroom.storage.models import Transfer, TransferCameraMove, TransferHiddenCamera, TransferItem
 from tests import test_transfer_cameras as cameras
-from tests.test_transfer_start import NO_PAUSE, NOW, Statements, StartCase
+from tests.test_transfer_start import NO_PAUSE, NOW, UNHURRIED, StartCase, Statements
 
 SMALL = 2
 
@@ -101,7 +101,7 @@ class WholeCameraTests(MoveCase):
         self.begin(self.camera())
         self.job()
         with db.session(self.engine) as opened:
-            transfer_engine.run_all(opened, self.settings, NOW, immich.Client.at(self.settings), NO_PAUSE)
+            transfer_engine.run_all(opened, self.settings, NOW, immich.Client.at(self.settings), NO_PAUSE, budget=UNHURRIED)
         self.assertEqual(set(self.states()), {"planned"})
         self.assertEqual(self.deletes(), [])
         self.job(times=8)
@@ -196,7 +196,7 @@ class WholeCameraTests(MoveCase):
         self.job()
         self.assertEqual(self.move(second["id"])[1]["state"], "resolving")
         with db.session(self.engine) as opened:
-            transfer_engine.run_all(opened, self.settings, NOW, immich.Client.at(self.settings), NO_PAUSE)
+            transfer_engine.run_all(opened, self.settings, NOW, immich.Client.at(self.settings), NO_PAUSE, budget=UNHURRIED)
         self.assertEqual(set(self.states()), {"planned"})
         self.job(times=10)
         self.tick(times=3)
@@ -249,7 +249,7 @@ class LinkIsAtomicTests(MoveCase):
             self.assertEqual((row.transfer_id is not None, row.found, row.cursor is not None, row.state), (True, 2, True, "resolving"))
             self.assertEqual(len(self.states()), 2)
         with db.session(self.engine) as opened:
-            transfer_engine.run_all(opened, self.settings, NOW, immich.Client.at(self.settings), NO_PAUSE)
+            transfer_engine.run_all(opened, self.settings, NOW, immich.Client.at(self.settings), NO_PAUSE, budget=UNHURRIED)
         self.assertEqual(set(self.states()), {"planned"})
         self.job(times=10)
         self.assertEqual((len(self.states()), self.move(started["id"])[1]["state"]), (5, "done"))

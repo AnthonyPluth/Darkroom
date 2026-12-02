@@ -26,6 +26,7 @@ from tests.shared import fetch, settings_from, start_server
 
 GRANTS = ("asset.download", "asset.read", "asset.upload", "server.about", "user.read")
 NO_PAUSE = transfer_engine.Tools(pause=lambda seconds: None)
+UNHURRIED = 86400.0
 NOW = 1_800_000_000.0
 DELETE = ("DELETE", "/api/assets")
 
@@ -56,7 +57,7 @@ class StartCase(cameras.TransferCase):
     def tick(self, times=1):
         with db.session(self.engine) as opened:
             for step in range(times):
-                transfer_engine.run_all(opened, self.settings, NOW + step, immich.Client.at(self.settings), NO_PAUSE)
+                transfer_engine.run_all(opened, self.settings, NOW + step, immich.Client.at(self.settings), NO_PAUSE, budget=UNHURRIED)
 
     def count(self, model):
         with db.session(self.engine) as opened:
