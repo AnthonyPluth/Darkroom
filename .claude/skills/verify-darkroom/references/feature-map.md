@@ -284,7 +284,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Widths:** phone, desktop.
 - **Touches:** `button:has-text('The move stopped: Immich answered 502')`, `button:has-text('All cameras')`, `button:has-text('500 photos to Blair Example'):has-text('Finding photos')`.
 - **Expects to see:** `500 photos to Blair Example`, `Finding photos`, `Waiting, will try again: Immich could not be reached`, `The move stopped: Immich answered 502`, `Immich answered 502`, `Finding this camera's photos`, `could not read the moves still being prepared`.
-- **Console errors it expects:** `503`.
+- **Console errors it expects:** `409`.
 - **Drive it:** `tools/control flow transfer-unfinished`; or `poetry run python tools/verify.py run --flow transfer-unfinished`.
 
 ## immich-check (`immich-check`)
