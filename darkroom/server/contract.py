@@ -811,18 +811,15 @@ class TransferList(TypedDict):
     transfers: list[TransferSummary]
 
 
-class TransferItemView(TypedDict):
-    id: int
-    photo: str
-    live: bool
-    state: Literal["planned", "verified", "trash_requested", "trashed", "refused"]
-    reason: str | None
-    held: bool
+class TransferFailure(TypedDict):
+    reason: str
+    count: int
+    waiting: bool
 
 
 class TransferDetail(TypedDict):
     transfer: TransferSummary
-    items: list[TransferItemView]
+    failures: list[TransferFailure]
 
 
 class ResolveBody(TypedDict):

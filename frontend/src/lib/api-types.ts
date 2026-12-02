@@ -894,7 +894,13 @@ export interface TransferCounts {
 
 export interface TransferDetail {
   transfer: TransferSummary;
-  items: TransferItemView[];
+  failures: TransferFailure[];
+}
+
+export interface TransferFailure {
+  reason: string;
+  count: number;
+  waiting: boolean;
 }
 
 export interface TransferHidden {
@@ -905,15 +911,6 @@ export interface TransferHiddenCamera {
   id: string;
   label: string;
   count: number;
-}
-
-export interface TransferItemView {
-  id: number;
-  photo: string;
-  live: boolean;
-  state: "planned" | "verified" | "trash_requested" | "trashed" | "refused";
-  reason: string | null;
-  held: boolean;
 }
 
 export interface TransferList {

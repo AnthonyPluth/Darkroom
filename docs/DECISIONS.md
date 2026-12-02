@@ -706,3 +706,16 @@ This section adds to, and does not rewrite, the rows of "Move photos: a fast cam
 | The camera list cache | Dropped for both people once per run that moved something, not once per photo |
 | After a restart | Nothing is kept in memory: the first run after a start carries on every active transfer from the database |
 | Held by | `tests/test_transfer_engine.py`'s `OnePassTests` (one run from planned to trashed for a photo and a Live Photo, 12 photos in one run, a spent budget, two transfers sharing it, Immich unreachable, the cache, a restart, and a crash at every database step of one pass); the existing engine tests run one step per run (`steps=1`) and are unchanged |
+
+## Moves: the progress page shows counts, not photos (#669, 2026-12-02)
+
+**Owner decision, in the owner's own words in the session of 2026-12-02:** "when moving photos, we definitely shouldn't be showing every single photo to be moved over. It's fine that you need to 'find' every photo, but you don't need to show any in the UI during the find/move process". It changes the progress page signed off on 2026-12-01 (`docs/design/web/09-transfer.md`); nothing else on the Move photos page changes.
+
+| Item | As built |
+| --- | --- |
+| The page | The "Each photo" grid is gone. The Progress card keeps its heading, bar, trash note and the "A photo that failed stays in your library" line, and gains a plain list with one line per reason: "N photos failed: reason" or "N photos waiting: reason". No thumbnail is requested |
+| The reply | `GET /api/transfer/transfers/{id}` answers `transfer` (the summary and counts) and `failures` (`reason`, `count`, `waiting`), most photos first, at most `transfer_view.MOST_REASONS` (20) lines with the rest folded into "other reasons", failed and waiting photos apart. It carried one entry per photo before, which for a camera of thousands was sent again every 5 seconds |
+| The failure lines | Added without being asked for, so that a failed or waiting photo's reason is still visible; the owner was told in the session and did not object |
+| Counts | `transfer_view.counts_for` is one grouped query for any number of moves; the recent list and the detail run the same number of statements whatever the size |
+| What is lost | Which photo failed is no longer shown on the page; it is in the `transfer_items` table, and starting the camera's move again plans the refused photos again |
+| Held by | `tests/test_transfer_start.py` (`CountsTests`, `ReadTests`), `frontend/src/pages/Transfer.svelte.test.ts` ("shows counts and one line per reason, and no photo at all") and the `transfer-progress` flow |

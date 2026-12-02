@@ -3,8 +3,7 @@
   import type { TransferDetail } from "$lib/api-types";
   import { apiCall } from "$lib/contract";
   import { Loader } from "$lib/loader.svelte";
-  import { FAILED_STAYS, TRASH_NOTE, itemLabel, moveProgress, thumbUrl } from "$lib/transfer";
-  import Chip from "./Chip.svelte";
+  import { FAILED_STAYS, TRASH_NOTE, failureLine, moveProgress } from "$lib/transfer";
   import LoadFailed from "./LoadFailed.svelte";
   import ProgressBar from "./ProgressBar.svelte";
 
@@ -40,24 +39,13 @@
       <ProgressBar progress={moveProgress(found.transfer)} name="Photos moved" />
       <p class="text-sm text-ink-muted">{TRASH_NOTE}</p>
       {#if counts.refused > 0}<p class="text-sm text-warn">{FAILED_STAYS}</p>{/if}
-    </section>
-    <section class="flex flex-col gap-3" aria-label="Photos in this move">
-      <h2 class="label">Each photo</h2>
-      <ul class="grid grid-cols-2 gap-2.5 min-[480px]:grid-cols-3 md:grid-cols-5 xl:grid-cols-6">
-        {#each found.items as item (item.id)}
-          {@const label = itemLabel(item)}
-          <li class="flex flex-col gap-1">
-            <span class="relative block aspect-[4/3] overflow-hidden rounded-md border border-line bg-raised">
-              <img class="absolute inset-0 size-full object-cover {item.state === 'trashed' ? 'opacity-60' : ''}" src={thumbUrl(item.photo)} alt="" loading="lazy" />
-            </span>
-            <span class="flex flex-wrap items-center gap-1.5">
-              <Chip tone={label.tone} label={label.label} />
-              {#if item.live}<span class="text-xs text-ink-muted">Live Photo</span>{/if}
-            </span>
-            {#if item.reason !== null}<span class="text-xs text-ink-muted">{item.reason}</span>{/if}
-          </li>
-        {/each}
-      </ul>
+      {#if found.failures.length > 0}
+        <ul class="flex flex-col gap-1 text-sm text-ink-muted">
+          {#each found.failures as failure (`${failure.waiting}-${failure.reason}`)}
+            <li>{failureLine(failure)}</li>
+          {/each}
+        </ul>
+      {/if}
     </section>
   {/if}
 </div>

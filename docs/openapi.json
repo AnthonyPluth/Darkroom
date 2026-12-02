@@ -4586,9 +4586,9 @@
       "TransferDetail": {
         "additionalProperties": false,
         "properties": {
-          "items": {
+          "failures": {
             "items": {
-              "$ref": "#/components/schemas/TransferItemView"
+              "$ref": "#/components/schemas/TransferFailure"
             },
             "type": "array"
           },
@@ -4597,8 +4597,28 @@
           }
         },
         "required": [
-          "items",
+          "failures",
           "transfer"
+        ],
+        "type": "object"
+      },
+      "TransferFailure": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "waiting": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "count",
+          "reason",
+          "waiting"
         ],
         "type": "object"
       },
@@ -4631,51 +4651,6 @@
           "count",
           "id",
           "label"
-        ],
-        "type": "object"
-      },
-      "TransferItemView": {
-        "additionalProperties": false,
-        "properties": {
-          "held": {
-            "type": "boolean"
-          },
-          "id": {
-            "type": "integer"
-          },
-          "live": {
-            "type": "boolean"
-          },
-          "photo": {
-            "type": "string"
-          },
-          "reason": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "state": {
-            "enum": [
-              "planned",
-              "verified",
-              "trash_requested",
-              "trashed",
-              "refused"
-            ]
-          }
-        },
-        "required": [
-          "held",
-          "id",
-          "live",
-          "photo",
-          "reason",
-          "state"
         ],
         "type": "object"
       },
