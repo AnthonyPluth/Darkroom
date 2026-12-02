@@ -8,7 +8,7 @@ from sqlalchemy import ColumnElement, exists, func, select
 from sqlalchemy.orm import Session
 
 from darkroom import dates
-from darkroom.domain import managed_ingest, managed_metadata, review
+from darkroom.domain import hold_states, managed_ingest, managed_metadata, review
 from darkroom.domain.ingest import metadata as ingest_metadata
 from darkroom.storage.models import HOLD_ACTIONS, HOLD_RESOLUTION_OFFSET_ACTIONS, DedupeDecision, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, MediaItem, ReviewItem, TakeoutEntry
 
@@ -101,7 +101,7 @@ def allowed(hold: str, facts: dict[str, object] | None, now: float | None = None
             and (action != "use_google" or offers_google_time(facts, at))]
 
 
-OPEN_RESOLUTION_STATES: Final = ("recorded", "applied")
+OPEN_RESOLUTION_STATES: Final = hold_states.OPEN_RESOLUTION_STATES
 
 
 def held(person_id: int | None, source: str | None) -> list[ColumnElement[bool]]:

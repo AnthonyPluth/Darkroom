@@ -8,7 +8,7 @@
     { "expect_text": { "selector": "section[aria-label='Current export parts for avery.photos@example.com']", "text": "812 of 1,488 items" } },
     { "expect_text": { "selector": "section[aria-label='Current export parts for avery.photos@example.com']", "text": "Part 5: Darkroom couldn't safely read this part" } },
     { "expect_text": { "selector": "section[aria-label='Current export parts for avery.photos@example.com']", "text": "imports it as soon as it arrives" } },
-    { "expect_text": { "selector": "section[aria-label='Current export parts for casey.photos@example.com']", "text": "keeps the file until it is imported" } },
+    { "expect_text": { "selector": "section[aria-label='Current export parts for casey.photos@example.com']", "text": "imports it as soon as it arrives" } },
     { "scroll_to": "section[aria-label='Current export parts for avery.photos@example.com']" },
     { "screenshot": "parts" }
   ]

@@ -226,7 +226,7 @@ def view_of(opened: Session, person: Person, move_id: int) -> dict[str, object]:
     move = opened.get(TransferCameraMove, move_id)
     if move is None or move.source_person_id != person.id:
         raise LookupError("no such move")
-    transfer = None if move.transfer_id is None else transfer_view.detail(opened, person, move.transfer_id)["transfer"]
+    transfer = None if move.transfer_id is None else transfer_view.summary(opened, person, move.transfer_id)
     return {"id": move.id, "state": move.state, "found": move.found, "reason": move.reason,
             "code": "not_admin" if move.reason == transfer_engine.NOT_ADMIN else None, "transfer": transfer}
 

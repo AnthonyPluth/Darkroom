@@ -26,6 +26,7 @@ from tests.shared import fetch, settings_from, start_server
 
 GRANTS = ("asset.download", "asset.read", "asset.upload", "server.about", "user.read")
 NO_PAUSE = transfer_engine.Tools(pause=lambda seconds: None)
+UNHURRIED = 86400.0
 NOW = 1_800_000_000.0
 DELETE = ("DELETE", "/api/assets")
 
@@ -56,7 +57,7 @@ class StartCase(cameras.TransferCase):
     def tick(self, times=1):
         with db.session(self.engine) as opened:
             for step in range(times):
-                transfer_engine.run_all(opened, self.settings, NOW + step, immich.Client.at(self.settings), NO_PAUSE)
+                transfer_engine.run_all(opened, self.settings, NOW + step, immich.Client.at(self.settings), NO_PAUSE, budget=UNHURRIED)
 
     def count(self, model):
         with db.session(self.engine) as opened:
@@ -584,6 +585,13 @@ class CountsTests(StartCase):
         self.assertEqual(len(failures), transfer_view.MOST_REASONS + 1)
         self.assertEqual(failures[0], {"reason": "reason 00", "count": 2, "waiting": False})
         self.assertEqual(failures[-1], {"reason": transfer_view.OTHER_REASONS, "count": 5, "waiting": False})
+
+    def test_ties_are_broken_by_reason_then_waiting_and_a_waiting_photo_with_no_reason_is_not_in_the_folded_totals(self):
+        rows = [("refused", f"reason {number:02d}") for number in range(24)] + [("planned", "reason 00"), ("planned", None), ("planned", None)]
+        failures = self.call("GET", f"/api/transfer/transfers/{self.seeded(rows=rows)}")[1]["failures"]
+        self.assertEqual(failures[:3], [{"reason": "reason 00", "count": 1, "waiting": False}, {"reason": "reason 00", "count": 1, "waiting": True}, {"reason": "reason 01", "count": 1, "waiting": False}])
+        self.assertEqual(failures[-1], {"reason": transfer_view.OTHER_REASONS, "count": 5, "waiting": False})
+        self.assertEqual(len(failures), transfer_view.MOST_REASONS + 1)
 
     def test_folded_reasons_keep_waiting_photos_apart_from_failed_ones(self):
         rows = [("refused", f"reason {number:02d}") for number in range(22)] * 2 + [("planned", f"waiting {number}") for number in range(3)] + [("refused", "last")]
