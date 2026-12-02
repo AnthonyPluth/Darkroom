@@ -7,12 +7,13 @@ from unittest import mock
 from sqlalchemy import select
 
 from darkroom.domain import alerts, managed_ingest, review, same_shot, same_shot_resolution
-from darkroom.domain.ingest import finish_export
+from darkroom.domain.ingest import finish_export, same_shot_apply
 from darkroom.domain.managed_upload import Report
-from darkroom.storage.models import DedupeDecision, Event, ManagedImportReceipt, ManagedSameShotHold, MediaItem, TakeoutEntry
+from darkroom.storage.models import DedupeDecision, Event, ManagedCompound, ManagedCompoundMember, ManagedImportReceipt, ManagedSameShotHold, MediaItem, TakeoutEntry
 from tests.fakes.immich import FakeAsset
 from tests.import_world import NOW
 from tests.test_managed_ingest import OWNER, ManagedWorld, single
+from tests.test_managed_live_photo import LiveWorld, live
 
 INSTANT = 1500000000.0
 NAME = "CANARY_NEIGHBOUR_NAME.JPG"
@@ -151,6 +152,62 @@ class ReversalTests(unittest.TestCase, World):
             review.reassign(world.opened, world.photos, item.id, world.ids["sam"], NOW + 5, review.FileEffects())
         self.assertEqual(str(raised.exception), same_shot.WAITS_FOR_REASSIGNMENT)
         self.assertNotIn("IMG_", same_shot.WAITS_FOR_REVERSAL + same_shot.WAITS_FOR_REASSIGNMENT)
+
+
+class LiveHeld:
+    def held_still(self):
+        world, export = LiveWorld.prepared(self, "ingested", live, 1)
+        with mock.patch.object(managed_ingest.Uploads, "send_frozen", return_value="waiting"), mock.patch.object(managed_ingest.time, "sleep"):
+            world.finish(export)
+        still_key = world.opened.execute(select(ManagedCompoundMember.resource_key).where(ManagedCompoundMember.role == "live_still")).scalar_one()
+        still = world.opened.execute(select(ManagedImportReceipt).where(ManagedImportReceipt.resource_key == still_key)).scalar_one()
+        self.assertEqual((world.uploads(), world.count(ManagedImportReceipt)), (0, 2))
+        still.metadata_hold = same_shot.HOLD
+        world.opened.add(ManagedSameShotHold(person_id=world.ids["jo"], owner_id=OWNER, receipt_id=still.id, found_at=NOW,
+                                             candidates=json.dumps({"schema": 1, "edited": False, "crowded": False, "candidates": []})))
+        world.opened.commit()
+        return world, export, still
+
+
+class LivePhotoReleaseTests(unittest.TestCase, LiveHeld):
+    def test_a_released_live_photo_is_committed_once_as_a_compound_with_the_still_linked_to_the_hidden_video_and_its_alert_closed(self):
+        world, export, still = self.held_still()
+        (hold,) = holds(world)
+        key = same_shot_apply.upload_key(hold)
+        alerts.open_alert(world.opened, world.settings, key, "managed_same_shot_upload", "receipt 1", alerts.Wording("Same-shot upload", "could not complete"),
+                          None, NOW, notifier=None, about=alerts.person(world.ids["jo"]))
+        world.opened.commit()
+        world.fake.state.intercept = lambda method, path, slug: 503 if (method, path) == ("POST", "/api/assets") else None
+        with mock.patch.object(managed_ingest.time, "sleep"):
+            finish_export.finish_ready(world.opened, world.settings, NOW + 5, world.tools)
+        self.assertEqual((world.compound().committed_at, holds(world)[0].status), (None, "upload"))
+        self.assertIsNone(world.alert(key).closed)
+        world.fake.state.intercept = None
+        with mock.patch.object(managed_ingest.time, "sleep"):
+            finish_export.finish_ready(world.opened, world.settings, NOW + 10, world.tools)
+            finish_export.finish_ready(world.opened, world.settings, NOW + 11, world.tools)
+        self.assertEqual(world.compound().committed_at, NOW + 10)
+        still, video = world.asset_named("IMG_3001.HEIC"), world.asset_named("IMG_3001.MOV")
+        self.assertEqual((still.live_video_id, video.visibility, len(world.fake.state.assets)), (video.id, "hidden", 2))
+        self.assertEqual(world.count(ManagedCompound), 1)
+        self.assertIsNotNone(world.alert(key).closed)
+        self.assertEqual(world.status(export), ("imported", "done"))
+
+
+class NotUploadTests(unittest.TestCase, World, LiveHeld):
+    def test_a_hold_that_is_not_upload_when_its_turn_comes_is_not_sent_by_send_one(self):
+        world = ManagedWorld(self)
+        export = self.photo(world)
+        receipt = self.held(world, export)
+        same_shot_apply.send_one(world.opened, world.settings, world.photos, receipt.id, NOW + 5, world.tools, mock.Mock(side_effect=AssertionError))
+        self.assertEqual((len(self.posted(world)), [each.status for each in holds(world)]), (0, ["pending"]))
+
+    def test_a_hold_that_is_not_upload_when_its_turn_comes_is_not_sent_by_send_compound(self):
+        world, _, _ = self.held_still()
+        (hold,) = holds(world)
+        compound = world.compound()
+        same_shot_apply.send_compound(world.opened, world.settings, world.photos, compound.id, hold.id, NOW + 5, world.tools)
+        self.assertEqual((world.uploads(), world.compound().committed_at, [each.status for each in holds(world)]), (0, None, ["pending"]))
 
 
 if __name__ == "__main__":

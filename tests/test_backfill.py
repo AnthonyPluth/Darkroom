@@ -10,7 +10,7 @@ from unittest import mock
 
 from sqlalchemy import delete, select, update
 
-from darkroom.domain import backfill, managed_backfill_command, managed_metadata, managed_upload, pixel_folder, review, same_shot, xmp
+from darkroom.domain import backfill, dedupe, managed_backfill_command, managed_metadata, managed_upload, pixel_folder, review, same_shot, xmp
 from darkroom.domain.ingest import place
 from darkroom.providers import exiftool, immich
 from darkroom.server import jobs
@@ -864,6 +864,62 @@ class BackfillTests(unittest.TestCase):
         world.opened.commit()
         world.backfill()
         self.assertEqual((world.report(), world.uploads()), ({"changed": ["IMG_5001.JPG"]}, []))
+
+
+class LivePairSameShotTests(unittest.TestCase):
+    def pair(self):
+        world = BackfillWorld.ran(self, live_only, 1)[0]
+        return world, world.google_only_item("IMG_3001.HEIC"), world.google_only_item("IMG_3001.MOV")
+
+    def phone_twin(self, world, still):
+        world.opened.execute(update(MediaItem).where(MediaItem.id == still.id).values(captured_utc=1567578615.0, make="Apple", model="iPhone 11", width=64, height=48))
+        world.opened.add(MediaItem(person_id=still.person_id, source="phone", path="jo/originals/immich/2024/IMG_8001.HEIC", sha1="e" * 40, bytes=999, captured_utc=1567578615.0,
+                                   make="Apple", model="iPhone 11", width=64, height=48, indexed_at=NOW))
+        world.opened.commit()
+        twin = world.item("jo/originals/immich/2024/IMG_8001.HEIC")
+        self.assertTrue(dedupe.same_shot(dedupe.shot_of(world.opened.get(MediaItem, still.id)), dedupe.shot_of(twin)))
+
+    def assert_uploaded_once_as_a_linked_compound(self, world, still, listed=None):
+        summary = world.backfill()
+        self.assertEqual((summary.mapped, world.report(), world.count(ManagedSameShotHold)), (2, listed or {}, 0))
+        self.assertEqual(len(world.uploads()), 2)
+        video_asset = next(asset for asset in world.fake.state.assets if asset.kind == "VIDEO")
+        still_asset = next(asset for asset in world.fake.state.assets if asset.kind != "VIDEO")
+        self.assertEqual((still_asset.live_video_id, video_asset.visibility), (video_asset.id, "hidden"))
+        compound = world.opened.execute(select(ManagedCompound)).scalar_one()
+        self.assertEqual((compound.committed_at, compound.hold, compound.compound_key), (NOW + 100, None, f"backfill-live:{still.id}"))
+        self.assertEqual(world.count(ManagedCompound), 1)
+        self.assertEqual((world.backfill(at=NOW + 200).mapped, len(world.uploads()), world.count(ManagedSameShotHold)), (0, 2, 0))
+        self.assertFalse([row for row in world.opened.execute(select(ManagedBackfillItem.reason)).scalars() if row == "same_shot"])
+
+    def test_a_pair_whose_still_matches_a_phone_original_at_tier_2_is_uploaded_once_as_a_linked_compound_and_leaves_no_hold(self):
+        world, still, _ = self.pair()
+        self.phone_twin(world, still)
+        self.assert_uploaded_once_as_a_linked_compound(world, still, {"not_in_immich": ["IMG_8001.HEIC"]})
+
+    def test_an_edited_pair_is_uploaded_once_as_a_linked_compound_and_leaves_no_hold(self):
+        for evidence in ("ledger", "library name"):
+            with self.subTest(evidence=evidence):
+                world, still, _ = self.pair()
+                if evidence == "ledger":
+                    world.opened.execute(update(TakeoutEntry).where(TakeoutEntry.item_id == still.id).values(is_edited=True, edited_of="IMG_3000.HEIC"))
+                else:
+                    moved = str(PurePosixPath(still.path).with_name("IMG_3001-edited.HEIC"))
+                    (world.root / still.path).rename(world.root / moved)
+                    world.opened.execute(update(MediaItem).where(MediaItem.id == still.id).values(path=moved))
+                world.opened.commit()
+                self.assert_uploaded_once_as_a_linked_compound(world, still)
+
+    def test_a_pair_that_fails_the_kept_compound_checks_is_still_held_beside_a_phone_original(self):
+        world, still, _ = self.pair()
+        self.phone_twin(world, still)
+
+        def read(paths):
+            return {path: original | {"XMP:MotionPhoto": 1} for path, original in exiftool.read(paths).items()}
+
+        self.assertEqual(world.backfill(tools=backfill.Tools(read=read, pause=lambda seconds: None)).mapped, 0)
+        self.assertEqual((world.report(), world.uploads(), world.count(ManagedImportReceipt), world.count(ManagedSameShotHold)),
+                         ({"embedded_motion": ["IMG_3001.HEIC", "IMG_3001.MOV"], "not_in_immich": ["IMG_8001.HEIC"]}, [], 0, 0))
 
 
 class SameShotBackfillTests(unittest.TestCase):
