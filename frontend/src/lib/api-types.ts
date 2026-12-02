@@ -434,6 +434,58 @@ export interface Imports {
   imports: ImportView[];
 }
 
+export interface InProgressBackfill {
+  kind: "backfill";
+  id: number;
+  name: string;
+  done: number;
+  left: number;
+  exceptions: number;
+}
+
+export interface InProgressDownload {
+  kind: "download";
+  id: number;
+  created_at: number | null;
+  part: number;
+  parts: number;
+  bytes_done: number | null;
+  bytes: number | null;
+}
+
+export interface InProgressFinding {
+  kind: "finding";
+  id: number;
+  recipient: string;
+  found: number;
+  reason: string | null;
+}
+
+export interface InProgressHeld {
+  kind: "held";
+  released: number;
+}
+
+export interface InProgressImport {
+  kind: "import";
+  id: number;
+  created_at: number | null;
+  part: number | null;
+  parts: number;
+  photos_done: number | null;
+  photos: number | null;
+  finishing: FinishingView | null;
+}
+
+export interface InProgressTransfer {
+  kind: "transfer";
+  id: number;
+  recipient: string;
+  moved: number;
+  failed: number;
+  total: number;
+}
+
 export interface LibrarySide {
   name: string | null;
   path: string | null;
@@ -812,7 +864,7 @@ export interface SetupTestStart {
 export interface Status {
   worker_last_seen: number | null;
   people: PersonStatus[];
-  importing: ExportView[];
+  in_progress: (InProgressTransfer | InProgressFinding | InProgressImport | InProgressBackfill | InProgressHeld | InProgressDownload)[];
   alerts: AlertView[];
   syncthing: SyncthingCard;
 }

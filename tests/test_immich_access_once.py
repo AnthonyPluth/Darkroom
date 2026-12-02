@@ -68,6 +68,7 @@ EVERY_METHOD = {
     "can_trash": lambda reader: reader.can_trash(),
     "transfer_trash": lambda reader: reader.transfer_trash(ASSET),
     "is_in_trash": lambda reader: reader.is_in_trash(ASSET),
+    "unless_trashed": lambda reader: reader.unless_trashed(ASSET),
     "upload": lambda reader: reader.upload(upload_body(), lambda: None),
     "bulk_check": lambda reader: reader.bulk_check(SHA1),
     "managed_with_checksum": lambda reader: reader.managed_with_checksum(SHA1),

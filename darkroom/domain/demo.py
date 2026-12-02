@@ -366,6 +366,26 @@ def seed_kept_in_immich(opened: Session, people: dict[str, Person], now: float) 
     opened.flush()
     opened.add(ReviewItem(decision_id=decision.id, status="kept_both", resolved_at=now - 2 * HOUR))
     seed_managed_holds(opened, export, intent, now)
+    seed_released(opened, export, intent, now)
+
+
+RELEASED = ("IMG_4201.JPG", "IMG_4202.JPG", "IMG_4203.JPG")
+
+
+def released_snapshot(taken: float) -> str:
+    return json.dumps({"schema": 1, "role": "single", "kind": "IMAGE", "taken_utc": taken, "offset": -300, "taken_from": "sidecar_offset", "latitude": None,
+                       "longitude": None, "place_from": None, "description": None, "description_from": None, "sidecar": {}, "hold": None}, sort_keys=True)
+
+
+def seed_released(opened: Session, export: Export, intent: ManagedImportIntent, now: float) -> None:
+    for name in RELEASED:
+        entry = TakeoutEntry(export_id=export.id, part_number=1, name=f"Takeout/Google Photos/{name}", kind="media", bytes=42, crc32=0, outcome="recorded",
+                             listed_at=now - DAY)
+        opened.add(entry)
+        opened.flush()
+        key = f"takeout-entry:{entry.id}"
+        opened.add(ManagedImportReceipt(intent_id=intent.id, resource_key=key, compound_key=key, source_sha1="0" * 40, expected_bytes=entry.bytes,
+                                        expected_metadata=released_snapshot(now - 30 * DAY), updated_at=now - HOUR))
 
 
 WAITING_FILES: tuple[tuple[str, str], ...] = (("IMG_0201.JPG", "a"), ("IMG_0202.JPG", "b"), ("IMG_0203.JPG", "c"))
@@ -411,6 +431,7 @@ def seed_managed_holds(opened: Session, export: Export, intent: ManagedImportInt
 DEMO_SEALED_KEY = "demo-placeholder-not-a-sealed-key"
 IMMICH_USERS: dict[str, str] = {"avery": "00000000-0000-4000-8000-0000000000a1", "blair": "00000000-0000-4000-8000-0000000000b2", "casey": "00000000-0000-4000-8000-0000000000c3"}
 BACKFILL_EXCEPTIONS: tuple[tuple[str, int], ...] = (("live_partial", 2), ("missing", 1))
+BACKFILL_LEFT = 12
 
 
 def seed_immich_controls(opened: Session, people: dict[str, Person], now: float) -> None:
@@ -432,6 +453,9 @@ def seed_immich_controls(opened: Session, people: dict[str, Person], now: float)
     for item, reason in zip(rest, reasons, strict=False):
         opened.add(ManagedBackfillItem(person_id=avery.id, item_id=item.id, outcome="exception", reason=reason, checked_at=now - HOUR, since=now - HOUR))
     events.record(opened, now - 25 * 60, "managed_backfill_run", avery.slug, "mapped 1, exceptions 3")
+    for number in range(BACKFILL_LEFT):
+        opened.add(MediaItem(person_id=avery.id, source="takeout", path=f"{avery.slug}/google-only/Demo/IMG_{5101 + number}.JPG", sha1=f"{5101 + number:040x}",
+                             bytes=1000, gps_source="none", time_source="sidecar", indexed_at=now))
 
 
 IMMICH_STATES: tuple[str, ...] = ("not_ready", "pausing", "on")
@@ -486,10 +510,10 @@ def seed_download(opened: Session, now: float) -> None:
                     expires_at=now + 7 * DAY - 2 * HOUR, part_count=3, status="downloading", download_tries=0, owner_person_id=owner.id)
     opened.add(export)
     opened.flush()
-    opened.add(ExportPart(export_id=export.id, number=1, filename="takeout-demo-2-001.zip", bytes=3_200_000, bytes_done=3_200_000, downloads_used=1, attempts=1,
+    opened.add(ExportPart(export_id=export.id, number=1, filename="takeout-demo-2-001.zip", bytes=3_200_000_000, bytes_done=3_200_000_000, downloads_used=1, attempts=1,
                           status="done"))
-    opened.add(ExportPart(export_id=export.id, number=2, bytes=3_100_000, bytes_done=1_240_000, downloads_used=2, attempts=2, status="downloading"))
-    opened.add(ExportPart(export_id=export.id, number=3, bytes=1_800_000, status="pending"))
+    opened.add(ExportPart(export_id=export.id, number=2, bytes=3_100_000_000, bytes_done=1_240_000_000, downloads_used=2, attempts=2, status="downloading"))
+    opened.add(ExportPart(export_id=export.id, number=3, bytes=1_800_000_000, status="pending"))
 
 
 def seed_failed_download(opened: Session, now: float, slug: str = "blair", number: int = 3) -> None:
@@ -519,6 +543,16 @@ FREED_PART: dict[str, object] = {"free_state": "freed", "bytes_freed": 2_000_000
 FAILED_PART: dict[str, object] = {"ingest_failure": "files", "ingest_failure_type": "OSError"}
 
 
+PART_PHOTOS = (671, 1240)
+
+
+def seed_part_photos(opened: Session, export_id: int, number: int, now: float) -> None:
+    done, total = PART_PHOTOS
+    for position in range(total):
+        opened.add(TakeoutEntry(export_id=export_id, part_number=number, name=f"Takeout/Google Photos/Demo/photo-{number}-{position}.jpg", kind="media", bytes=1000,
+                                crc32=position, outcome="placed" if position < done else "listed", listed_at=now - 4 * HOUR))
+
+
 def seed_part_import(opened: Session, now: float) -> None:
     owner = opened.execute(select(Person).where(Person.slug == "avery")).scalar_one()
     account = opened.execute(select(GoogleAccount).where(GoogleAccount.default_person_id == owner.id)).scalar_one()
@@ -527,7 +561,7 @@ def seed_part_import(opened: Session, now: float) -> None:
     opened.add(export)
     opened.flush()
     for number, (state, entries, done, sidecar, whole, failed) in enumerate(PART_IMPORT, start=1):
-        opened.add(ExportPart(export_id=export.id, number=number, filename=f"takeout-demo-5-00{number}.zip", bytes=2_000_000, bytes_done=2_000_000, downloads_used=1,
+        opened.add(ExportPart(export_id=export.id, number=number, filename=f"takeout-demo-5-00{number}.zip", bytes=2_000_000_000, bytes_done=2_000_000_000, downloads_used=1,
                               attempts=1, status="done", ingest_state=state, ingest_queued_at=now - 5 * HOUR, entries=entries, entries_done=done,
                               held=sidecar + whole, failed_items=failed, **(FREED_PART if number == 1 else {}),
                               **(FAILED_PART if state == "failed" else {})))
@@ -535,7 +569,10 @@ def seed_part_import(opened: Session, now: float) -> None:
         for held in range(sidecar + whole):
             opened.add(TakeoutEntry(export_id=export.id, part_number=number, name=f"Takeout/Google Photos/Demo/held-{number}-{held}.jpg", kind="media", bytes=1000,
                                     crc32=held, outcome="waiting_sidecar" if held < sidecar else "waiting_export", listed_at=now - 4 * HOUR))
-    opened.add(ExportPart(export_id=export.id, number=len(PART_IMPORT) + 1, bytes=2_000_000, bytes_done=1_240_000, downloads_used=1, attempts=1, status="downloading"))
+        if state == "ingesting":
+            seed_part_photos(opened, export.id, number, now)
+    opened.add(ExportPart(export_id=export.id, number=len(PART_IMPORT) + 1, bytes=2_000_000_000, bytes_done=1_240_000_000, downloads_used=1, attempts=1,
+                          status="downloading"))
 
 
 def seed_finishing(opened: Session, now: float) -> None:

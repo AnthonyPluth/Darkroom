@@ -41,6 +41,14 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **What usually breaks:**
   - Starts on Status and follows the navigation to People: the tab bar at phone width, the sidebar at desktop.
 
+#### `status-in-progress`
+
+- **Starts at:** `status`.
+- **Widths:** phone, desktop.
+- **Touches:** `article[aria-label='Held photos waiting to upload'] a >> visible=true`.
+- **Expects to see:** `3 of 8 moved`, `1 failed`, `500 found so far`, `Waiting, will try again: Immich could not be reached`, `Part 3 of 8`, `671 of 1,240 photos`, `Finishing: Sending to Immich`, `1 of 20 done`, `16 left, 3 need a look`, `3 released, not yet in Immich`, `4.4 of 8.1 GB`, `15.2 of 16.0 GB`, `Review queue`.
+- **Drive it:** `tools/control flow status-in-progress`; or `poetry run python tools/verify.py run --flow status-in-progress`.
+
 #### `status-retention`
 
 - **Starts at:** `status`.
@@ -171,7 +179,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 - **Starts at:** `imports`; goes to: `/exports`, `/`.
 - **Widths:** phone, desktop.
-- **Expects to see:** `Finishing: Sending to Immich`, `1,200 of 4,000`, `Importing part 3`, `812 of 1,488 items, 3 of 8 parts`.
+- **Expects to see:** `Finishing: Sending to Immich`, `1,200 of 4,000`, `Importing part 3`, `812 of 1,488 items, 3 of 8 parts`, `Part 3 of 8`.
 - **Drive it:** `tools/control flow import-progress`; or `poetry run python tools/verify.py run --flow import-progress`.
 
 ## Review (`review`)

@@ -186,6 +186,30 @@ class ManagedAccessTests(unittest.TestCase):
                     list(self.reader.original_chunks(ASSET, SHA1))
         self.assertNotIn(("GET", f"/api/assets/{ASSET}/original"), self.fake.requests())
 
+    def test_one_read_says_the_asset_is_in_the_trash_or_returns_it_only_when_it_is_an_available_original(self):
+        raw = self.source.json()
+        self.assertEqual(self.reader.unless_trashed(ASSET)["id"], ASSET)
+        self.assertEqual(self.fake.requests().count(("GET", f"/api/assets/{ASSET}")), 1)
+        refused = ({"ownerId": OTHER}, {"ownerId": OTHER, "isTrashed": True}, {"id": OTHER}, {"libraryId": "external"}, {"libraryId": "external", "isTrashed": True},
+                   {"isOffline": True}, {"isTrashed": 0}, {"isTrashed": None}, {"type": "OTHER"}, {"livePhotoVideoId": "invalid"})
+        cases = [(raw | {"isTrashed": True}, None), (raw | {"isTrashed": True, "isOffline": True}, None)]
+        cases += [(raw | change, immich.NotCustody) for change in refused]
+        cases += [(None, immich.NotCustody), ([], immich.NotCustody), ({key: value for key, value in raw.items() if key != "isTrashed"}, immich.NotCustody)]
+        real = self.client.call
+        for answer, outcome in cases:
+            def replied(method, path, answer=answer, **kwargs):
+                return answer if path == f"/api/assets/{ASSET}" else real(method, path, **kwargs)
+            with self.subTest(answer=answer), mock.patch.object(immich.Client, "call", side_effect=replied):
+                if outcome is None:
+                    self.assertIsNone(self.reader.unless_trashed(ASSET))
+                else:
+                    with self.assertRaises(outcome):
+                        self.reader.unless_trashed(ASSET)
+        self.fake.state.requests.clear()
+        with self.assertRaisesRegex(immich.ImmichFailed, "not a managed asset id"):
+            self.reader.unless_trashed("../users")
+        self.assertEqual(self.fake.requests(), [])
+
     def test_changed_catalogue_checksum_prevents_download_and_bad_download_fails_verification(self):
         with self.assertRaisesRegex(immich.ChecksumMismatch, "changed since"):
             list(self.reader.original_chunks(ASSET, "a" * 40))

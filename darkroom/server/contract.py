@@ -80,10 +80,62 @@ class PersonStatus(TypedDict):
     alerts: list[AlertView]
 
 
+class InProgressTransfer(TypedDict):
+    kind: Literal["transfer"]
+    id: int
+    recipient: str
+    moved: int
+    failed: int
+    total: int
+
+
+class InProgressFinding(TypedDict):
+    kind: Literal["finding"]
+    id: int
+    recipient: str
+    found: int
+    reason: str | None
+
+
+class InProgressImport(TypedDict):
+    kind: Literal["import"]
+    id: int
+    created_at: float | None
+    part: int | None
+    parts: int
+    photos_done: int | None
+    photos: int | None
+    finishing: FinishingView | None
+
+
+class InProgressBackfill(TypedDict):
+    kind: Literal["backfill"]
+    id: int
+    name: str
+    done: int
+    left: int
+    exceptions: int
+
+
+class InProgressHeld(TypedDict):
+    kind: Literal["held"]
+    released: int
+
+
+class InProgressDownload(TypedDict):
+    kind: Literal["download"]
+    id: int
+    created_at: float | None
+    part: int
+    parts: int
+    bytes_done: int | None
+    bytes: int | None
+
+
 class Status(TypedDict):
     worker_last_seen: float | None
     people: list[PersonStatus]
-    importing: list[ExportView]
+    in_progress: list[InProgressTransfer | InProgressFinding | InProgressImport | InProgressBackfill | InProgressHeld | InProgressDownload]
     alerts: list[AlertView]
     syncthing: SyncthingCard
 

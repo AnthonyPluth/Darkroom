@@ -2315,6 +2315,253 @@
         ],
         "type": "object"
       },
+      "InProgressBackfill": {
+        "additionalProperties": false,
+        "properties": {
+          "done": {
+            "type": "integer"
+          },
+          "exceptions": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "kind": {
+            "const": "backfill"
+          },
+          "left": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "done",
+          "exceptions",
+          "id",
+          "kind",
+          "left",
+          "name"
+        ],
+        "type": "object"
+      },
+      "InProgressDownload": {
+        "additionalProperties": false,
+        "properties": {
+          "bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "bytes_done": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "integer"
+          },
+          "kind": {
+            "const": "download"
+          },
+          "part": {
+            "type": "integer"
+          },
+          "parts": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "bytes",
+          "bytes_done",
+          "created_at",
+          "id",
+          "kind",
+          "part",
+          "parts"
+        ],
+        "type": "object"
+      },
+      "InProgressFinding": {
+        "additionalProperties": false,
+        "properties": {
+          "found": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "kind": {
+            "const": "finding"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recipient": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "found",
+          "id",
+          "kind",
+          "reason",
+          "recipient"
+        ],
+        "type": "object"
+      },
+      "InProgressHeld": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "held"
+          },
+          "released": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "released"
+        ],
+        "type": "object"
+      },
+      "InProgressImport": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "finishing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FinishingView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "integer"
+          },
+          "kind": {
+            "const": "import"
+          },
+          "part": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parts": {
+            "type": "integer"
+          },
+          "photos": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "photos_done": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "created_at",
+          "finishing",
+          "id",
+          "kind",
+          "part",
+          "parts",
+          "photos",
+          "photos_done"
+        ],
+        "type": "object"
+      },
+      "InProgressTransfer": {
+        "additionalProperties": false,
+        "properties": {
+          "failed": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "kind": {
+            "const": "transfer"
+          },
+          "moved": {
+            "type": "integer"
+          },
+          "recipient": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "failed",
+          "id",
+          "kind",
+          "moved",
+          "recipient",
+          "total"
+        ],
+        "type": "object"
+      },
       "LibrarySide": {
         "additionalProperties": false,
         "properties": {
@@ -4184,9 +4431,28 @@
             },
             "type": "array"
           },
-          "importing": {
+          "in_progress": {
             "items": {
-              "$ref": "#/components/schemas/ExportView"
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/InProgressTransfer"
+                },
+                {
+                  "$ref": "#/components/schemas/InProgressFinding"
+                },
+                {
+                  "$ref": "#/components/schemas/InProgressImport"
+                },
+                {
+                  "$ref": "#/components/schemas/InProgressBackfill"
+                },
+                {
+                  "$ref": "#/components/schemas/InProgressHeld"
+                },
+                {
+                  "$ref": "#/components/schemas/InProgressDownload"
+                }
+              ]
             },
             "type": "array"
           },
@@ -4212,7 +4478,7 @@
         },
         "required": [
           "alerts",
-          "importing",
+          "in_progress",
           "people",
           "syncthing",
           "worker_last_seen"
