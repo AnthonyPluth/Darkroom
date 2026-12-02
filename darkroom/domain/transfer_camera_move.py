@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import date
 
@@ -7,12 +8,14 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from darkroom import config
-from darkroom.domain import events, transfer_engine, transfer_library, transfer_view
+from darkroom.domain import events, transfer_cameras, transfer_engine, transfer_library, transfer_view
 from darkroom.providers import immich
 from darkroom.storage import db
 from darkroom.storage.models import Person, Transfer, TransferCameraMove, TransferHiddenCamera
 
-NO_CAMERA = "that camera is no longer in your library"
+GIVE_UP_SECONDS = 86400.0
+WAITING = "Waiting, will try again: {reason}"
+GAVE_UP = "gave up after a day: {reason}"
 ALREADY = "a move of this camera is already being prepared"
 CAMERAS_PER_TICK = 10
 MOST_SLICES_AT_ONCE = 1000
@@ -51,17 +54,23 @@ def show(opened: Session, person: Person, camera_id: str) -> None:
     opened.commit()
 
 
-def begin(opened: Session, person: Person, recipient_id: int, camera_id: str, since: date | None, until: date | None, now: float) -> TransferCameraMove:
+def variants_of(move: TransferCameraMove) -> tuple[transfer_cameras.Variant, ...]:
+    return tuple(transfer_cameras.Variant(make, model, ()) for make, model in json.loads(move.variants))
+
+
+def begin(opened: Session, person: Person, recipient_id: int, camera: transfer_cameras.Camera, since: date | None, until: date | None, now: float) -> TransferCameraMove:
+    db.write_lock(opened)
     try:
         target = transfer_view.recipient_of(opened, person, recipient_id)
     except transfer_view.CannotStart as refusal:
         raise CannotMove(refusal.code, str(refusal)) from None
-    db.write_lock(opened)
+    camera_id = camera.id
     if opened.execute(select(TransferCameraMove.id).where(TransferCameraMove.source_person_id == person.id, TransferCameraMove.camera_id == camera_id,
                                                          TransferCameraMove.state == "resolving").limit(1)).first() is not None:
         raise CannotMove(transfer_view.REFUSED, ALREADY)
     move = TransferCameraMove(source_person_id=person.id, target_person_id=target.id, camera_id=camera_id, since=None if since is None else since.isoformat(),
-                              until=None if until is None else until.isoformat(), created_at=now, updated_at=now)
+                              until=None if until is None else until.isoformat(), created_at=now, updated_at=now,
+                              variants=json.dumps([[variant.make, variant.model] for variant in camera.variants]))
     opened.add(move)
     opened.flush()
     events.record(opened, now, "transfer_camera_move_started", person.slug, f"to {target.slug}")
@@ -71,6 +80,17 @@ def begin(opened: Session, person: Person, recipient_id: int, camera_id: str, si
 
 def fail(opened: Session, move: TransferCameraMove, reason: str, now: float) -> None:
     move.state, move.reason, move.updated_at = "failed", reason, now
+    opened.commit()
+
+
+def wait(opened: Session, move_id: int, reason: str, now: float) -> None:
+    held = opened.get(TransferCameraMove, move_id, populate_existing=True)
+    if held is None or held.state != "resolving":
+        return
+    if now - held.created_at >= GIVE_UP_SECONDS:
+        fail(opened, held, GAVE_UP.format(reason=reason), now)
+        return
+    held.reason, held.updated_at = WAITING.format(reason=reason), now
     opened.commit()
 
 
@@ -91,17 +111,18 @@ def advance(opened: Session, settings: config.Settings, move_id: int, now: float
     wanted = days_of(move)
     try:
         source = transfer_library.open_source(settings, person)
-        camera = next((found for found in source.cameras() if found.id == move.camera_id), None)
-        if camera is None:
-            fail(opened, move, NO_CAMERA, now)
-            return
-        page = source.id_page(camera, wanted.since, wanted.until, move.cursor)
-    except transfer_library.NotReady:
+        page = source.id_page(variants_of(move), wanted.since, wanted.until, move.cursor)
+    except transfer_library.NotReady as waiting:
+        opened.rollback()
+        wait(opened, move_id, str(waiting), now)
         return
-    except immich.Unavailable:
+    except immich.Unavailable as down:
+        opened.rollback()
+        wait(opened, move_id, str(down), now)
         return
     except (immich.ImmichFailed, ValueError) as failure:
-        fail(opened, move, str(failure), now)
+        opened.rollback()
+        fail_by_id(opened, move_id, str(failure), now)
         return
     def record(planned: Transfer | None) -> None:
         held = opened.get(TransferCameraMove, move_id, populate_existing=True)
@@ -111,6 +132,7 @@ def advance(opened: Session, settings: config.Settings, move_id: int, now: float
         held.cursor = page.following
         held.found += len(page.ids)
         held.state = "resolving" if page.following is not None else "done"
+        held.reason = None
         held.updated_at = now
 
     if not page.ids:
@@ -121,11 +143,14 @@ def advance(opened: Session, settings: config.Settings, move_id: int, now: float
         transfer_view.start(opened, settings, person, target.id, list(page.ids), now, client, into=move.transfer_id, before_commit=record)
     except transfer_view.CannotStart as refusal:
         opened.rollback()
-        if refusal.code != transfer_view.NOT_READY:
+        if refusal.code == transfer_view.NOT_READY:
+            wait(opened, move_id, str(refusal), now)
+        else:
             fail_by_id(opened, move_id, str(refusal), now)
         return
-    except immich.Unavailable:
+    except immich.Unavailable as down:
         opened.rollback()
+        wait(opened, move_id, str(down), now)
         return
     except immich.ImmichFailed as failure:
         opened.rollback()
@@ -135,7 +160,7 @@ def advance(opened: Session, settings: config.Settings, move_id: int, now: float
 
 
 def run_all(opened: Session, settings: config.Settings, now: float, client: immich.Client | None = None) -> int:
-    waiting = list(opened.execute(select(TransferCameraMove.id).where(TransferCameraMove.state == "resolving").order_by(TransferCameraMove.id).limit(CAMERAS_PER_TICK)).scalars())
+    waiting = list(opened.execute(select(TransferCameraMove.id).where(TransferCameraMove.state == "resolving").order_by(TransferCameraMove.updated_at, TransferCameraMove.id).limit(CAMERAS_PER_TICK)).scalars())
     for move_id in waiting:
         advance(opened, settings, move_id, now, client)
     return len(waiting)

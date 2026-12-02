@@ -293,6 +293,12 @@ describe("moving a whole camera", () => {
     expect(await screen.findByRole("region", { name: "Progress" })).toBeInTheDocument();
   });
 
+  it("shows why the listing is waiting, when it is", async () => {
+    await ready({ "GET /api/transfer/moves/4": moved({ state: "resolving", found: 500, transfer: summary(), reason: "Waiting, will try again: Immich could not be reached" }) });
+    await confirm();
+    expect(await screen.findByRole("region", { name: "Finding photos" })).toHaveTextContent("Waiting, will try again: Immich could not be reached");
+  });
+
   it("shows the prompt, and moves nothing, when the key is not an administrator's", async () => {
     const message = "Darkroom can move a photo to Immich's trash only when the person's Immich user is an administrator: make the person's Immich user an administrator, or move these photos in Immich itself";
     await ready({ "GET /api/transfer/moves/4": moved({ state: "failed", transfer: null, found: 0, reason: message, code: "not_admin" }) });

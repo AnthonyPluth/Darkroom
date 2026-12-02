@@ -34,6 +34,7 @@
       <section class="card md:p-5" aria-label="Finding photos">
         <p role="status">{FINDING}</p>
         <p class="text-sm text-ink-muted">{foundSoFar(found.found)}</p>
+        {#if found.reason !== null}<p class="text-sm text-warn">{found.reason}</p>{/if}
       </section>
     {:else if found.state === "failed"}
       <section class="card md:p-5" aria-label="The move stopped">

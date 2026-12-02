@@ -37,6 +37,7 @@ def upgrade() -> None:
         sa.Column("camera_id", sa.String(), nullable=False),
         sa.Column("since", sa.String(), nullable=True),
         sa.Column("until", sa.String(), nullable=True),
+        sa.Column("variants", sa.Text(), server_default="[]", nullable=False),
         sa.Column("state", sa.String(), server_default="resolving", nullable=False),
         sa.Column("cursor", sa.String(), nullable=True),
         sa.Column("transfer_id", sa.Integer(), nullable=True),

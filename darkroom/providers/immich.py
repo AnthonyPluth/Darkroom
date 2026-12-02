@@ -14,7 +14,7 @@ import time
 import urllib.error
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, BinaryIO, Literal, cast
 from urllib.parse import quote, urlsplit
 from uuid import UUID, uuid4
@@ -42,15 +42,13 @@ ManagedForm = Literal["scoped", "all"]
 ALL_PERMISSIONS = frozenset({"all"})
 ENRICH_BODY_FIELDS = frozenset({"description"})
 ALL_REFUSAL = "the Immich key must list exactly the all permission for enrichment"
-READ_WITH_COUNTING = MANAGED_READ_PERMISSIONS | {COUNTING_PERMISSION}
-IMPORT_WITH_COUNTING = MANAGED_IMPORT_PERMISSIONS | {COUNTING_PERMISSION}
 MANAGED_GRANTS: dict[str, tuple[tuple[frozenset[str], ...], str]] = {
-    "read": ((MANAGED_READ_PERMISSIONS, READ_WITH_COUNTING), "managed Immich reads require only the approved read permissions"),
-    "import": ((MANAGED_IMPORT_PERMISSIONS, IMPORT_WITH_COUNTING), "managed Immich imports require only the approved import permissions"),
-    "read_or_import": ((MANAGED_READ_PERMISSIONS, MANAGED_IMPORT_PERMISSIONS, READ_WITH_COUNTING, IMPORT_WITH_COUNTING),
+    "read": ((MANAGED_READ_PERMISSIONS,), "managed Immich reads require only the approved read permissions"),
+    "import": ((MANAGED_IMPORT_PERMISSIONS,), "managed Immich imports require only the approved import permissions"),
+    "read_or_import": ((MANAGED_READ_PERMISSIONS, MANAGED_IMPORT_PERMISSIONS),
                        "managed Immich reads require exactly the approved read or import permissions"),
-    "browse": ((MANAGED_READ_PERMISSIONS, MANAGED_IMPORT_PERMISSIONS, READ_WITH_COUNTING, IMPORT_WITH_COUNTING),
-               "browsing photos requires exactly the approved read or import permissions"),
+    "browse": ((MANAGED_READ_PERMISSIONS, MANAGED_IMPORT_PERMISSIONS, MANAGED_READ_PERMISSIONS | {COUNTING_PERMISSION}, MANAGED_IMPORT_PERMISSIONS | {COUNTING_PERMISSION}),
+               "browsing photos requires exactly the approved read or import permissions, with or without the Asset statistics permission"),
 }
 READ_ROUTES = frozenset({("GET", "/api/server/ping"), ("GET", "/api/server/about"), ("GET", "/api/users/me"),
                          ("GET", "/api/api-keys/me"), ("GET", "/api/libraries"), ("POST", "/api/search/metadata"),
@@ -422,9 +420,9 @@ class CameraSearch:
         if self.model is not None:
             found["model"] = self.model
         if self.since is not None:
-            found["takenAfter"] = f"{self.since.isoformat()}T00:00:00.000Z"
+            found["takenAfter"] = f"{(self.since - timedelta(days=1)).isoformat()}T00:00:00.000Z"
         if self.until is not None:
-            found["takenBefore"] = f"{self.until.isoformat()}T23:59:59.999Z"
+            found["takenBefore"] = f"{(self.until + timedelta(days=1)).isoformat()}T23:59:59.999Z"
         return found
 
 
@@ -847,7 +845,7 @@ class ManagedReader:
 
     def __post_init__(self) -> None:
         if not isinstance(self.access, str) or self.access not in MANAGED_GRANTS:
-            raise ImmichFailed("managed Immich access must be read, import or read_or_import")
+            raise ImmichFailed("managed Immich access must be read, import, read_or_import or browse")
         if self.form not in ("scoped", "all"):
             raise ImmichFailed("a managed Immich key is the scoped or the all form")
         if self.form == "all" and self.access != "read":

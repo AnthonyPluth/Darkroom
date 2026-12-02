@@ -4,6 +4,7 @@ from unittest import mock
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from darkroom.dates import utc_now
 from darkroom.domain import transfer_camera_move, transfer_cameras, transfer_engine, transfer_library, transfer_view
 from darkroom.providers import immich
 from darkroom.storage import db
@@ -29,7 +30,7 @@ class MoveCase(StartCase):
     def job(self, times=1):
         for step in range(times):
             with db.session(self.engine) as opened:
-                transfer_camera_move.run_all(opened, self.settings, NOW + step, immich.Client.at(self.settings))
+                transfer_camera_move.run_all(opened, self.settings, utc_now().timestamp() + step, immich.Client.at(self.settings))
 
     def move(self, move_id):
         return self.call("GET", f"/api/transfer/moves/{move_id}")
@@ -141,19 +142,59 @@ class WholeCameraTests(MoveCase):
         with db.session(self.engine) as opened:
             return transfer_camera_move.run_all(opened, self.settings, NOW, immich.Client.at(self.settings))
 
-    def test_a_camera_that_vanished_fails_the_move_and_keeps_what_was_planned(self):
+    def test_the_pages_are_read_from_the_variants_kept_on_the_move_not_from_a_new_survey_each_time(self):
         self.small_pages()
-        for number in range(1, 5):
+        for number in range(1, 6):
             self.add(number)
         _status, started = self.begin(self.camera())
+        with mock.patch.object(transfer_cameras, "survey", side_effect=AssertionError("surveyed")):
+            self.job(times=3)
+        self.assertEqual((self.move(started["id"])[1]["state"], len(self.states())), ("done", 5))
+
+    def test_a_range_is_the_local_days_the_person_picked(self):
+        taken = (("2016-03-06T07:30:00.000Z", "UTC-8"), ("2016-03-05T23:30:00.000Z", "UTC+9"), ("2016-03-05T12:00:00.000Z", "UTC"), ("2016-03-04T20:00:00.000Z", "UTC-8"))
+        for number, (when, zone) in enumerate(taken, 1):
+            self.fake.add_asset(cameras.FakeAsset(cameras.asset_id(number), cameras.OWNER, cameras.jpeg(), f"IMG_{number}.JPG",
+                                                  exif={**cameras.exif("Example", "DemoPhone 1", "2016-03-05"), "dateTimeOriginal": when, "timeZone": zone}))
+        _status, started = self.begin(self.camera(), since="2016-03-05", until="2016-03-05")
         self.job()
-        for asset in list(self.fake.state.assets):
-            asset.trashed = True
-        transfer_library.invalidate_library()
+        with db.session(self.engine) as opened:
+            planned = sorted(row.source_asset_id for row in opened.execute(select(TransferItem)).scalars())
+        self.assertEqual(planned, [cameras.asset_id(1), cameras.asset_id(3)])
+        self.assertEqual(self.move(started["id"])[1]["state"], "done")
+
+    def test_a_move_never_plans_another_persons_photo_even_when_the_search_returns_it(self):
+        self.add(1)
+        self.add(2)
+        self.add(3, owner=cameras.OTHER)
+        self.fake.state.shared.add(cameras.asset_id(3))
+        self.fake.state.search_shared = True
+        _status, started = self.begin(self.camera())
         self.job()
-        failed = self.move(started["id"])[1]
-        self.assertEqual((failed["state"], failed["reason"]), ("failed", transfer_camera_move.NO_CAMERA))
-        self.assertEqual(len(self.states()), 2)
+        with db.session(self.engine) as opened:
+            planned = sorted(row.source_asset_id for row in opened.execute(select(TransferItem)).scalars())
+        self.assertEqual(planned, [cameras.asset_id(1), cameras.asset_id(2)])
+        self.assertEqual(self.move(started["id"])[1]["found"], 2)
+
+    def test_the_engine_waits_for_every_transfer_of_a_person_while_any_of_their_camera_moves_is_still_listing(self):
+        self.small_pages()
+        for number in range(1, 4):
+            self.add(number)
+        self.add(10, model="Compact C3")
+        self.add(11, model="Compact C3")
+        self.add(12, model="Compact C3")
+        first = self.begin(self.camera("Example DemoPhone 1"))[1]
+        self.job(times=3)
+        self.assertEqual(self.move(first["id"])[1]["state"], "done")
+        second = self.begin(self.camera("Example Compact C3"))[1]
+        self.job()
+        self.assertEqual(self.move(second["id"])[1]["state"], "resolving")
+        with db.session(self.engine) as opened:
+            transfer_engine.run_all(opened, self.settings, NOW, immich.Client.at(self.settings), NO_PAUSE)
+        self.assertEqual(set(self.states()), {"planned"})
+        self.job(times=3)
+        self.tick(times=3)
+        self.assertNotEqual(set(self.states()), {"planned"})
 
     def test_the_route_refuses_what_it_should(self):
         self.add(1)
@@ -246,9 +287,24 @@ class FailurePathTests(MoveCase):
         return self.move(self.started["id"])[1]
 
     def test_an_immich_that_is_down_leaves_the_move_for_the_next_tick(self):
-        with mock.patch.object(transfer_library.ImmichSource, "cameras", side_effect=immich.Unavailable("down")):
+        with mock.patch.object(transfer_library.ImmichSource, "id_page", side_effect=immich.Unavailable("Immich could not be reached")):
             self.job()
-        self.assertEqual(self.stopped()["state"], "resolving")
+        stopped = self.stopped()
+        self.assertEqual((stopped["state"], stopped["reason"]), ("resolving", "Waiting, will try again: Immich could not be reached"))
+
+    def test_a_move_that_cannot_continue_for_a_day_stops_with_the_reason(self):
+        with mock.patch.object(transfer_library.ImmichSource, "id_page", side_effect=immich.Unavailable("Immich could not be reached")):
+            with db.session(self.engine) as opened:
+                transfer_camera_move.run_all(opened, self.settings, utc_now().timestamp() + transfer_camera_move.GIVE_UP_SECONDS + 10, immich.Client.at(self.settings))
+        stopped = self.stopped()
+        self.assertEqual(stopped["state"], "failed")
+        self.assertIn("gave up after a day", stopped["reason"])
+
+    def test_a_progress_that_follows_a_wait_clears_the_waiting_reason(self):
+        with mock.patch.object(transfer_library.ImmichSource, "id_page", side_effect=immich.Unavailable("down")):
+            self.job()
+        self.job()
+        self.assertEqual((self.stopped()["state"], self.stopped()["reason"]), ("done", None))
 
     def test_a_key_that_is_no_longer_usable_leaves_the_move_for_the_next_tick(self):
         with mock.patch.object(transfer_library, "open_source", side_effect=transfer_library.NotReady("no_key", "no key")):

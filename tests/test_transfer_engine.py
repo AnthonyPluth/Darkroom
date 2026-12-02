@@ -207,6 +207,21 @@ class MoveTests(TransferWorld):
         self.assertEqual(self.owned(RECEIVER), [])
 
 
+class IntoGuardTests(TransferWorld):
+    def test_a_page_is_never_planned_into_another_pairs_transfer(self):
+        other = Transfer(source_person_id=self.person("sam").id, target_person_id=self.person("jo").id, created_at=NOW, updated_at=NOW)
+        self.opened.add(other)
+        self.opened.commit()
+        asset = self.photo()
+        with self.assertRaisesRegex(transfer_engine.Refused, "belongs to other people"):
+            transfer_engine.plan(self.opened, self.person("jo"), self.person("sam"), [asset.id], self.readers(), NOW, into=other.id)
+        self.opened.rollback()
+        self.assertEqual(self.opened.execute(select(TransferItem)).scalars().all(), [])
+        self.assertEqual(self.opened.get(Transfer, other.id).state, "active")
+        with self.assertRaisesRegex(transfer_engine.Refused, "belongs to other people"):
+            transfer_engine.plan(self.opened, self.person("jo"), self.person("sam"), [asset.id], self.readers(), NOW, into=999_999)
+
+
 class RefusalTests(TransferWorld):
     def test_a_key_that_cannot_trash_refuses_the_whole_transfer_before_anything_is_sent(self):
         source = self.photo()

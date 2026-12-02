@@ -419,6 +419,36 @@ class GroupingTests(unittest.TestCase):
             with self.subTest(since=since, until=until):
                 self.assertEqual(len(transfer_cameras.chosen_from([late], camera, since, until)), expected)
 
+    def test_a_late_evening_photo_belongs_to_its_own_day_for_the_range(self):
+        shots = [self.shot(1, "A", "B", "2016-03-05")]
+        camera = transfer_cameras.cameras_from(shots)[0]
+        self.assertEqual(len(transfer_cameras.chosen_from(shots, camera, date(2016, 3, 5), date(2016, 3, 5))), 1)
+        self.assertEqual(transfer_cameras.chosen_from(shots, camera, date(2016, 3, 6), None), [])
+
+    def test_a_non_utc_evening_photo_is_in_its_own_days_range_and_not_the_next(self):
+        evening = self.shot(1, "A", "B", "2016-03-05", "UTC-5", "01:30:00")
+        camera = transfer_cameras.cameras_from([evening])[0]
+        self.assertEqual([shot.asset.id for shot in transfer_cameras.chosen_from([evening], camera, None, date(2016, 3, 4))], [asset_id(1)])
+        self.assertEqual(transfer_cameras.chosen_from([evening], camera, date(2016, 3, 5), None), [])
+        self.assertEqual(transfer_cameras.day_of(evening), "2016-03-04")
+
+    def test_both_date_inputs_on_the_same_day_select_that_local_day_not_the_utc_day(self):
+        late = self.shot(1, "A", "B", "2016-03-06", "UTC-8", "07:30:00")
+        early = self.shot(2, "A", "B", "2016-03-05", "UTC+5:30", "20:30:00")
+        unzoned = self.shot(3, "A", "B", "2016-03-05", None, "23:30:00")
+        shots = [late, early, unzoned]
+        camera = transfer_cameras.cameras_from(shots)[0]
+        for day, expected in (("2016-03-05", [asset_id(1), asset_id(3)]), ("2016-03-06", [asset_id(2)]), ("2016-03-07", [])):
+            with self.subTest(day=day):
+                found = transfer_cameras.chosen_from(shots, camera, date.fromisoformat(day), date.fromisoformat(day))
+                self.assertEqual(sorted(shot.asset.id for shot in found), expected)
+
+    def test_sorting_stays_on_the_utc_instant_while_days_are_local(self):
+        west = self.shot(1, "A", "B", "2016-03-06", "UTC-8", "07:30:00")
+        east = self.shot(2, "A", "B", "2016-03-06", "UTC+9", "01:00:00")
+        camera = transfer_cameras.cameras_from([east, west])[0]
+        self.assertEqual([shot.asset.id for shot in transfer_cameras.chosen_from([east, west], camera, None, None)], [asset_id(1), asset_id(2)])
+
     def test_the_preview_is_newest_first_and_counts_every_matching_photo(self):
         west = self.shot(1, "A", "B", "2016-03-06", "UTC-8", "07:30:00")
         east = self.shot(2, "A", "B", "2016-03-06", "UTC+9", "01:00:00")
@@ -528,13 +558,13 @@ class LocalDayThroughImmichTests(TransferCase):
             found["timeZone"] = zone
         return self.fake.add_asset(FakeAsset(asset_id(number), OWNER, jpeg(), f"IMG_{4100 + number}.JPG", exif=found, **extra))
 
-    def test_a_late_evening_photo_west_of_utc_is_on_its_local_day_in_the_summary_and_its_utc_day_in_the_filter(self):
+    def test_a_late_evening_photo_west_of_utc_is_on_its_local_day_in_the_summary_and_the_filter(self):
         self.zoned(1, "2016-03-06T07:30:00.000Z", "UTC-8")
         camera = self.cameras()[1]["cameras"][0]
         self.assertEqual((camera["first"], camera["last"], camera["approximate"]), ("2016-03-05", "2016-03-05", False))
         grid = f"/api/transfer/cameras/{camera['id']}/photos"
-        self.assertEqual(self.call("GET", f"{grid}?from=2016-03-06&to=2016-03-06")[1]["total"], 1)
-        self.assertEqual(self.call("GET", f"{grid}?from=2016-03-05&to=2016-03-05")[1]["total"], 0)
+        self.assertEqual(self.call("GET", f"{grid}?from=2016-03-05&to=2016-03-05")[1]["total"], 1)
+        self.assertEqual(self.call("GET", f"{grid}?from=2016-03-06&to=2016-03-06")[1]["total"], 0)
         body = self.call("GET", grid)[1]
         self.assertEqual((body["camera"]["first"], body["camera"]["approximate"], body["photos"][0]["taken"]), ("2016-03-05", False, "2016-03-06T07:30:00Z"))
 
@@ -546,7 +576,7 @@ class LocalDayThroughImmichTests(TransferCase):
         self.assertEqual(status, 200)
         (camera,) = body["cameras"]
         self.assertEqual((camera["count"], camera["first"], camera["last"], camera["approximate"]), (3, "0001-01-01", "9999-12-31", True))
-        status, grid = self.call("GET", f"/api/transfer/cameras/{camera['id']}/photos?from=2016-03-06&to=2016-03-06")
+        status, grid = self.call("GET", f"/api/transfer/cameras/{camera['id']}/photos?from=2016-03-05&to=2016-03-05")
         self.assertEqual((status, [photo["id"] for photo in grid["photos"]]), (200, [asset_id(1)]))
         self.assertEqual(self.call("GET", f"/api/transfer/cameras/{camera['id']}/photos")[1]["total"], 3)
 

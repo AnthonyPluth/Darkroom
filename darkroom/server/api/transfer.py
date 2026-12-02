@@ -176,7 +176,7 @@ def start_camera_move(request: Annotated[Request, contract.TransferCameraMoveBod
         if mine is None:
             return error_response(transfer_library.NO_PERSON, 409)
         try:
-            made = transfer_camera_move.begin(opened, mine, recipient, known.id, since, until, now())
+            made = transfer_camera_move.begin(opened, mine, recipient, known, since, until, now())
         except transfer_camera_move.CannotMove as refusal:
             return json_response({"error": str(refusal), "code": refusal.code}, 409)
         if config.demo_allowed(request.settings):

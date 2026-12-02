@@ -5,7 +5,7 @@ import io
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -45,7 +45,7 @@ class Source(Protocol):
 
     def preview(self, camera: transfer_cameras.Camera, since: date | None, until: date | None) -> transfer_cameras.Preview: ...
 
-    def id_page(self, camera: transfer_cameras.Camera, since: date | None, until: date | None, cursor: str | None) -> transfer_cameras.IdPage: ...
+    def id_page(self, variants: Sequence[transfer_cameras.Variant], since: date | None, until: date | None, cursor: str | None) -> transfer_cameras.IdPage: ...
 
     def thumbnail(self, asset_id: str, known_tags: frozenset[str] = frozenset()) -> thumbs.Thumb: ...
 
@@ -149,9 +149,9 @@ class ImmichSource:
         self.reader.check_access()
         return transfer_cameras.preview(self.reader, camera, since, until)
 
-    def id_page(self, camera: transfer_cameras.Camera, since: date | None, until: date | None, cursor: str | None) -> transfer_cameras.IdPage:
+    def id_page(self, variants: Sequence[transfer_cameras.Variant], since: date | None, until: date | None, cursor: str | None) -> transfer_cameras.IdPage:
         self.reader.check_access()
-        return transfer_cameras.id_page(self.reader, camera, since, until, cursor)
+        return transfer_cameras.id_page(self.reader, variants, since, until, cursor)
 
     def cached(self, asset_id: str, sha1: str) -> bytes | None:
         if self.cache is None:

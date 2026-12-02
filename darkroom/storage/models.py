@@ -253,6 +253,7 @@ class TransferCameraMove(Base):
     camera_id: Mapped[str] = mapped_column(String, nullable=False)
     since: Mapped[str | None] = mapped_column(String)
     until: Mapped[str | None] = mapped_column(String)
+    variants: Mapped[str] = mapped_column(Text, nullable=False, default="[]", server_default="[]")
     state: Mapped[str] = mapped_column(String, nullable=False, default="resolving", server_default="resolving")
     cursor: Mapped[str | None] = mapped_column(String)
     transfer_id: Mapped[int | None] = mapped_column(ForeignKey("transfers.id", ondelete="RESTRICT"))

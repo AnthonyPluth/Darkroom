@@ -649,7 +649,7 @@ def run_transfer(opened: Session, settings: config.Settings, transfer_id: int, n
     transfer = opened.get(Transfer, transfer_id, populate_existing=True)
     if transfer is None or transfer.state != "active":
         return summary
-    if opened.execute(select(TransferCameraMove.id).where(TransferCameraMove.transfer_id == transfer_id, TransferCameraMove.state == "resolving").limit(1)).first() is not None:
+    if opened.execute(select(TransferCameraMove.id).where(TransferCameraMove.source_person_id == transfer.source_person_id, TransferCameraMove.state == "resolving").limit(1)).first() is not None:
         summary.waiting += 1
         return summary
     source, target = opened.get(Person, transfer.source_person_id), opened.get(Person, transfer.target_person_id)

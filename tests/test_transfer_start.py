@@ -25,7 +25,7 @@ from tests.fixtures import media as fixtures
 from tests.privacy import no_leaks
 from tests.shared import fetch, settings_from, start_server
 
-GRANTS = ("asset.download", "asset.read", "asset.statistics", "asset.upload", "server.about", "user.read")
+GRANTS = ("asset.download", "asset.read", "asset.upload", "server.about", "user.read")
 NO_PAUSE = transfer_engine.Tools(pause=lambda seconds: None)
 NOW = 1_800_000_000.0
 DELETE = ("DELETE", "/api/assets")
@@ -35,6 +35,7 @@ class StartCase(cameras.TransferCase):
     def setUp(self):
         super().setUp()
         self.fake.state.permissions = GRANTS
+        self.fake.state.key_permissions[cameras.KEY] = (*GRANTS, "asset.statistics")
         self.fake.state.admins = ("jo",)
         self.jo = self.person_signed_in()
         self.sam = self.person("Sam Example", email="sam@example.com", immich_user_id=cameras.OTHER, immich_api_key=cameras.OTHER_KEY)

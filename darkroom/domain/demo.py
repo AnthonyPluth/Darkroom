@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 import os
 import struct
 from dataclasses import dataclass
@@ -689,8 +690,9 @@ class TransferSource:
     def preview(self, camera: transfer_cameras.Camera, since: date | None, until: date | None) -> transfer_cameras.Preview:
         return transfer_cameras.preview_from(transfer_shots(), camera, since, until)
 
-    def id_page(self, camera: transfer_cameras.Camera, since: date | None, until: date | None, cursor: str | None) -> transfer_cameras.IdPage:
-        chosen = transfer_cameras.chosen_from(transfer_shots(), camera, since, until)
+    def id_page(self, variants: Sequence[transfer_cameras.Variant], since: date | None, until: date | None, cursor: str | None) -> transfer_cameras.IdPage:
+        chosen = [shot for shot in sorted(transfer_shots(), key=lambda shot: (shot.taken, shot.asset.id), reverse=True)
+                  if any(variant.matches(shot) for variant in variants) and transfer_cameras.within(shot, since, until)]
         start = int(cursor or 0)
         end = start + transfer_cameras.PAGE
         return transfer_cameras.IdPage(tuple(shot.asset.id for shot in chosen[start:end]), str(end) if end < len(chosen) else None)
