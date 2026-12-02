@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blockedReason, confirmSentence, confirmTitle, dayLabel, foundSoFar, moveStatus, unfinishedLine, hiddenLink, itemLabel, moveLabel, moveProgress, photoCount, previewSentence, rangeText, recentLine, spanLabel, summarySentence, thumbUrl } from "./transfer";
+import { blockedReason, confirmSentence, confirmTitle, dayLabel, foundSoFar, moveStatus, unfinishedLine, hiddenLink, failureLine, moveLabel, moveProgress, photoCount, previewSentence, rangeText, recentLine, spanLabel, summarySentence, thumbUrl } from "./transfer";
 
 describe("transfer words", () => {
   it("names a day and a span of days", () => {
@@ -69,13 +69,10 @@ describe("the move", () => {
     expect(blockedReason(5000, "Sam")).toBeNull();
   });
 
-  it("labels each photo's state, a held one as waiting", () => {
-    expect(itemLabel({ state: "trashed", held: false })).toEqual({ label: "Moved", tone: "ok" });
-    expect(itemLabel({ state: "refused", held: false })).toEqual({ label: "Failed", tone: "bad" });
-    expect(itemLabel({ state: "verified", held: true })).toEqual({ label: "Waiting", tone: "warn" });
-    expect(itemLabel({ state: "verified", held: false }).label).toBe("Copied and checked");
-    expect(itemLabel({ state: "trash_requested", held: false }).label).toBe("Moving out of your library");
-    expect(itemLabel({ state: "planned", held: false }).label).toBe("Waiting to copy");
+  it("says how many photos failed or wait for each reason", () => {
+    expect(failureLine({ reason: "why", count: 1, waiting: false })).toBe("1 photo failed: why");
+    expect(failureLine({ reason: "why", count: 2000, waiting: false })).toBe("2000 photos failed: why");
+    expect(failureLine({ reason: "Immich could not be reached", count: 3, waiting: true })).toBe("3 photos waiting: Immich could not be reached");
   });
 
   it("counts failed photos as done in the bar but not as moved", () => {
