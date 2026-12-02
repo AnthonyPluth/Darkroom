@@ -78,9 +78,10 @@ def failures_of(opened: Session, transfer_id: int) -> list[dict[str, object]]:
              .group_by(TransferItem.reason, waiting))
     rows = sorted(((str(reason), bool(held), int(number)) for reason, held, number in opened.execute(query).all()), key=lambda row: (-row[2], row[0], row[1]))
     shown = [{"reason": reason, "count": number, "waiting": held} for reason, held, number in rows[:MOST_REASONS]]
-    rest = sum(number for _, _, number in rows[MOST_REASONS:])
-    if rest:
-        shown.append({"reason": OTHER_REASONS, "count": rest, "waiting": False})
+    for held in (False, True):
+        rest = sum(number for _, waits, number in rows[MOST_REASONS:] if waits == held)
+        if rest:
+            shown.append({"reason": OTHER_REASONS, "count": rest, "waiting": held})
     return shown
 
 
