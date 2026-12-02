@@ -317,6 +317,49 @@ class StableListingTests(MoveCase):
         self.assertEqual((shown["total"], len(shown["photos"])), (1, 1))
 
 
+class RecoverableMovesTests(MoveCase):
+    def listed(self):
+        return self.call("GET", "/api/transfer/moves")
+
+    def test_a_move_still_listing_waiting_before_its_first_page_or_failed_can_be_found_again(self):
+        self.add(1)
+        self.add(2, model="Compact C3")
+        self.add(3, model="Third Cam")
+        transfer_library.invalidate_library()
+        listing = self.begin(self.camera("Example DemoPhone 1"))[1]
+        waiting = self.begin(self.camera("Example Compact C3"))[1]
+        failed = self.begin(self.camera("Example Third Cam"))[1]
+        with db.session(self.engine, writing=True) as opened:
+            opened.get(TransferCameraMove, waiting["id"]).reason = "Waiting, will try again: Immich could not be reached"
+            row = opened.get(TransferCameraMove, failed["id"])
+            row.state, row.reason = "failed", "Immich answered 502"
+        status, body = self.listed()
+        self.assertEqual(status, 200)
+        found = {move["id"]: move for move in body["moves"]}
+        self.assertEqual((found[listing["id"]]["state"], found[listing["id"]]["recipient"]), ("resolving", "Sam Example"))
+        self.assertEqual((found[waiting["id"]]["state"], found[waiting["id"]]["reason"]), ("resolving", "Waiting, will try again: Immich could not be reached"))
+        self.assertEqual((found[failed["id"]]["state"], found[failed["id"]]["reason"]), ("failed", "Immich answered 502"))
+
+    def test_a_finished_move_an_old_failure_and_another_persons_move_are_not_listed(self):
+        self.add(1)
+        self.add(2, model="Compact C3")
+        transfer_library.invalidate_library()
+        done = self.begin(self.camera("Example DemoPhone 1"))[1]
+        self.job(times=6)
+        old = self.begin(self.camera("Example Compact C3"))[1]
+        with db.session(self.engine, writing=True) as opened:
+            row = opened.get(TransferCameraMove, old["id"])
+            row.state, row.reason, row.updated_at = "failed", "old", 1.0
+            opened.add(TransferCameraMove(source_person_id=self.sam["id"], target_person_id=self.jo["id"], camera_id="x", created_at=1.0, updated_at=utc_now().timestamp()))
+        self.assertEqual(self.move(done["id"])[1]["state"], "done")
+        self.assertEqual(self.listed()[1], {"moves": []})
+
+    def test_the_list_needs_a_person(self):
+        with db.session(self.engine, writing=True) as opened:
+            opened.get(transfer_camera_move.Person, self.jo["id"]).email = "other@example.com"
+        self.assertEqual(self.listed()[0], 409)
+
+
 class BigCameraRangeTests(MoveCase):
     def test_a_one_day_range_on_a_camera_wider_than_the_walk_limit_is_counted_previewed_and_moved(self):
         self.small_pages()

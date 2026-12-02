@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blockedReason, confirmSentence, confirmTitle, dayLabel, foundSoFar, hiddenLink, itemLabel, moveLabel, moveProgress, photoCount, previewSentence, rangeText, recentLine, spanLabel, summarySentence, thumbUrl } from "./transfer";
+import { blockedReason, confirmSentence, confirmTitle, dayLabel, foundSoFar, moveStatus, unfinishedLine, hiddenLink, itemLabel, moveLabel, moveProgress, photoCount, previewSentence, rangeText, recentLine, spanLabel, summarySentence, thumbUrl } from "./transfer";
 
 describe("transfer words", () => {
   it("names a day and a span of days", () => {
@@ -32,6 +32,14 @@ describe("transfer words", () => {
     expect(summarySentence(3, "Sam Example", "Example Cam", "")).toBe("All 3 photos from Example Cam would move to Sam Example, leave your library and be kept in your Immich trash.");
     expect(summarySentence(1, null, "Example Cam", " from 5 Mar 2016")).toBe("All 1 photo from Example Cam from 5 Mar 2016 would move to the person you choose, leave your library and be kept in your Immich trash.");
     expect(summarySentence(0, "Sam Example", "Example Cam", "")).toBe("There are no photos from this camera in those dates.");
+  });
+
+  it("words a move that was not finished, from its state and reason", () => {
+    expect(unfinishedLine({ found: 500, recipient: "Sam Example" })).toBe("500 photos to Sam Example");
+    expect(moveStatus({ state: "resolving", reason: null })).toBe("Finding photos");
+    expect(moveStatus({ state: "resolving", reason: "Waiting, will try again: down" })).toBe("Waiting, will try again: down");
+    expect(moveStatus({ state: "failed", reason: "Immich answered 502" })).toBe("The move stopped: Immich answered 502");
+    expect(moveStatus({ state: "failed", reason: null })).toBe("The move stopped");
   });
 
   it("counts hidden cameras and photos found so far", () => {

@@ -15,6 +15,8 @@ from darkroom.storage import db
 from darkroom.storage.models import Person, Transfer, TransferCameraMove, TransferHiddenCamera, TransferItem
 
 GIVE_UP_SECONDS = 86400.0
+SHOWN_FAILED_SECONDS = 7 * 86400.0
+MOST_LISTED = 20
 MOST_ROUNDS = 10
 NOT_SETTLED = "the camera kept changing while its photos were listed"
 WAITING = "Waiting, will try again: {reason}"
@@ -205,3 +207,15 @@ def view_of(opened: Session, person: Person, move_id: int) -> dict[str, object]:
     transfer = None if move.transfer_id is None else transfer_view.detail(opened, person, move.transfer_id)["transfer"]
     return {"id": move.id, "state": move.state, "found": move.found, "reason": move.reason,
             "code": "not_admin" if move.reason == transfer_engine.NOT_ADMIN else None, "transfer": transfer}
+
+
+def listing(opened: Session, person: Person, now: float) -> list[dict[str, object]]:
+    rows = opened.execute(select(TransferCameraMove).where(TransferCameraMove.source_person_id == person.id,
+                                                           or_(TransferCameraMove.state == "resolving",
+                                                               (TransferCameraMove.state == "failed") & (TransferCameraMove.updated_at >= now - SHOWN_FAILED_SECONDS)))
+                          .order_by(TransferCameraMove.id.desc()).limit(MOST_LISTED)).scalars()
+    found = []
+    for move in rows:
+        target = opened.get(Person, move.target_person_id)
+        found.append({"id": move.id, "state": move.state, "found": move.found, "reason": move.reason, "recipient": "" if target is None else target.name})
+    return found

@@ -1,4 +1,4 @@
-import type { TransferItemView, TransferSummary } from "./api-types";
+import type { TransferCameraMoveItem, TransferItemView, TransferSummary } from "./api-types";
 import { count } from "./format";
 import { percentOf, type Progress } from "./progress";
 
@@ -107,4 +107,13 @@ export function moveProgress(summary: TransferSummary): Progress {
 
 export function recentLine(summary: TransferSummary): string {
   return `${photoCount(summary.counts.total)} to ${summary.recipient}`;
+}
+
+export function unfinishedLine(move: Pick<TransferCameraMoveItem, "found" | "recipient">): string {
+  return `${photoCount(move.found)} to ${move.recipient}`;
+}
+
+export function moveStatus(move: Pick<TransferCameraMoveItem, "state" | "reason">): string {
+  if (move.state === "failed") return move.reason === null ? "The move stopped" : `The move stopped: ${move.reason}`;
+  return move.reason ?? "Finding photos";
 }

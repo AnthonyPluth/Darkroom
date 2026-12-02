@@ -25,7 +25,7 @@ const grid: TransferPhotos = {
 };
 
 function show(routes: Record<string, unknown> = {}) {
-  const server = serve({ "GET /api/transfer/cameras": ready, "GET /api/transfer/cameras/c1/photos": grid, "GET /api/transfer/transfers": { transfers: [] }, ...routes });
+  const server = serve({ "GET /api/transfer/moves": { moves: [] }, "GET /api/transfer/cameras": ready, "GET /api/transfer/cameras/c1/photos": grid, "GET /api/transfer/transfers": { transfers: [] }, ...routes });
   vi.stubGlobal("fetch", server.mock);
   render(Transfer);
   return server;
@@ -342,6 +342,48 @@ describe("moving a whole camera", () => {
     expect(await screen.findByText("Nothing new to move: those photos are already being moved or were moved.")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "All cameras" }));
     expect(await screen.findByRole("button", { name: /^Example DemoPhone 1/ })).toBeInTheDocument();
+  });
+});
+
+describe("moves that were not finished", () => {
+  const listing = (over: Partial<TransferCameraMoveView> = {}) => ({ id: 4, state: "resolving" as const, found: 500, reason: null, recipient: "Sam Example", ...over });
+
+  it("finds a move that is still listing after a reload and reopens its page", async () => {
+    show({ "GET /api/transfer/moves": { moves: [listing()] }, "GET /api/transfer/moves/4": moved({ state: "resolving", found: 500, transfer: summary() }),
+      "GET /api/transfer/transfers/7": detail("active", [item(1, "planned")], { planned: 3 }) });
+    const recentList = await screen.findByRole("region", { name: "Recent moves" });
+    const card = within(recentList).getByRole("button", { name: /500 photos to Sam Example/ });
+    expect(card).toHaveTextContent("Finding photos");
+    await userEvent.click(card);
+    expect(await screen.findByRole("region", { name: "Finding photos" })).toHaveTextContent("500 photos found so far.");
+    expect(await screen.findByRole("region", { name: "Progress" })).toBeInTheDocument();
+  });
+
+  it("shows a move waiting before its first page, with why", async () => {
+    show({ "GET /api/transfer/moves": { moves: [listing({ found: 0, reason: "Waiting, will try again: Immich could not be reached" })] },
+      "GET /api/transfer/moves/4": moved({ state: "resolving", found: 0, transfer: null, reason: "Waiting, will try again: Immich could not be reached" }) });
+    const card = await screen.findByRole("button", { name: /0 photos to Sam Example/ });
+    expect(card).toHaveTextContent("Waiting, will try again: Immich could not be reached");
+    await userEvent.click(card);
+    expect(await screen.findByRole("region", { name: "Finding photos" })).toHaveTextContent("Waiting, will try again: Immich could not be reached");
+  });
+
+  it("shows a move that failed after planning some pages, with its reason, and what was planned", async () => {
+    show({ "GET /api/transfer/moves": { moves: [listing({ state: "failed", reason: "Immich answered 502" })] },
+      "GET /api/transfer/moves/4": moved({ state: "failed", reason: "Immich answered 502" }), "GET /api/transfer/transfers/7": detail("active", [item(1, "planned")], { planned: 3 }) });
+    const card = await screen.findByRole("button", { name: /500 photos to Sam Example/ });
+    expect(card).toHaveTextContent("The move stopped: Immich answered 502");
+    await userEvent.click(card);
+    expect(await screen.findByRole("region", { name: "The move stopped" })).toHaveTextContent("Immich answered 502");
+    expect(await screen.findByRole("region", { name: "Progress" })).toBeInTheDocument();
+  });
+
+  it("says when the unfinished moves cannot be loaded and offers to try again", async () => {
+    let attempts = 0;
+    show({ "GET /api/transfer/moves": () => (++attempts === 1 ? reply(503, { error: "Darkroom could not read its moves" }) : { moves: [] }) });
+    expect(await screen.findByRole("alert")).toHaveTextContent("could not read its moves");
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   });
 });
 

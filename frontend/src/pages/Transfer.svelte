@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import type { TransferList, TransferPhotos } from "$lib/api-types";
+  import type { TransferCameraMoves, TransferList, TransferPhotos } from "$lib/api-types";
   import { act, actGet } from "$lib/act";
   import { ApiError } from "$lib/api";
   import { apiCall } from "$lib/contract";
@@ -8,7 +8,7 @@
   import { Loader, type Loaded } from "$lib/loader.svelte";
   import {
     HIDE_HELP, HOW_IT_GOES, INTRO, KEY_NOTHING_MOVED, KEY_TITLE, NOT_CARRIED, PHOTOS_ONLY, PREVIEW_NOTE, RECENT, TRASH_NOTE, UTC_DAYS, blockedReason, confirmSentence, confirmTitle,
-    hidNotice, hiddenLink, moveLabel, photoCount, previewSentence, rangeText, recentLine, spanLabel, summarySentence, thumbUrl,
+    hidNotice, hiddenLink, moveLabel, moveStatus, photoCount, previewSentence, rangeText, recentLine, spanLabel, summarySentence, thumbUrl, unfinishedLine,
   } from "$lib/transfer";
   import CameraMove from "../components/CameraMove.svelte";
   import Confirm from "../components/Confirm.svelte";
@@ -32,7 +32,10 @@
   const loader = new Loader(() => apiCall<"GET /api/transfer/cameras">("/api/transfer/cameras", { failed: "Couldn't load the cameras" }));
   const recent = new Loader<TransferList>(() => apiCall<"GET /api/transfer/transfers">("/api/transfer/transfers", { failed: "Couldn't load the recent moves" }));
 
+  const unfinished = new Loader<TransferCameraMoves>(() => apiCall<"GET /api/transfer/moves">("/api/transfer/moves", { failed: "Couldn't load the moves still being prepared" }));
+
   onMount(() => {
+    void unfinished.load();
     void loader.load();
     void recent.load();
   });
@@ -75,6 +78,7 @@
     generation++;
     void loader.load(true);
     void recent.load(true);
+    void unfinished.load(true);
   }
 
   async function loadGrid(): Promise<void> {
@@ -131,19 +135,36 @@
       <h2 class="label">{RECENT}</h2>
       <LoadFailed message={recent.current.message} retry={() => recent.load()} />
     </section>
-  {:else if recent.current.kind === "ready" && recent.current.data.transfers.length > 0}
+  {:else if (recent.current.kind === "ready" && recent.current.data.transfers.length > 0) || (unfinished.current.kind === "ready" && unfinished.current.data.moves.length > 0)}
     <section class="flex flex-col gap-3" aria-label="Recent moves">
       <h2 class="label">{RECENT}</h2>
       <ul class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-        {#each recent.current.data.transfers as move (move.id)}
-          <li>
-            <button type="button" class="card h-full w-full cursor-pointer text-left hover:bg-raised md:p-5" onclick={() => (watching = move.id)}>
-              <span class="text-md font-semibold">{recentLine(move)}</span>
-              <span class="text-sm text-ink-muted">{ago(move.started, nowSeconds())}, {move.counts.trashed} of {move.counts.total} moved{move.counts.refused > 0 ? `, ${move.counts.refused} failed` : ""}</span>
-            </button>
-          </li>
-        {/each}
+        {#if unfinished.current.kind === "ready"}
+          {#each unfinished.current.data.moves as pending (`camera-${pending.id}`)}
+            <li>
+              <button type="button" class="card h-full w-full cursor-pointer text-left hover:bg-raised md:p-5" onclick={() => (preparing = pending.id)}>
+                <span class="text-md font-semibold">{unfinishedLine(pending)}</span>
+                <span class="text-sm text-ink-muted">{moveStatus(pending)}</span>
+              </button>
+            </li>
+          {/each}
+        {/if}
+        {#if recent.current.kind === "ready"}
+          {#each recent.current.data.transfers as move (move.id)}
+            <li>
+              <button type="button" class="card h-full w-full cursor-pointer text-left hover:bg-raised md:p-5" onclick={() => (watching = move.id)}>
+                <span class="text-md font-semibold">{recentLine(move)}</span>
+                <span class="text-sm text-ink-muted">{ago(move.started, nowSeconds())}, {move.counts.trashed} of {move.counts.total} moved{move.counts.refused > 0 ? `, ${move.counts.refused} failed` : ""}</span>
+              </button>
+            </li>
+          {/each}
+        {/if}
       </ul>
+    </section>
+  {/if}
+  {#if unfinished.current.kind === "error"}
+    <section class="flex flex-col gap-3" aria-label="Moves being prepared">
+      <LoadFailed message={unfinished.current.message} retry={() => unfinished.load()} />
     </section>
   {/if}
   {/snippet}

@@ -859,6 +859,18 @@ class TransferCameraMoveView(TypedDict):
     transfer: TransferSummary | None
 
 
+class TransferCameraMoveItem(TypedDict):
+    id: int
+    state: Literal["resolving", "failed"]
+    found: int
+    reason: str | None
+    recipient: str
+
+
+class TransferCameraMoves(TypedDict):
+    moves: list[TransferCameraMoveItem]
+
+
 class TransferList(TypedDict):
     transfers: list[TransferSummary]
 

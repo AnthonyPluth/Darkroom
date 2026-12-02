@@ -90,6 +90,7 @@ ROUTES: tuple[Route, ...] = (
     Route("POST", "/api/transfer/cameras/{camera}/hide", transfer.hide_camera, "session"),
     Route("POST", "/api/transfer/cameras/{camera}/show", transfer.show_camera, "session"),
     Route("POST", "/api/transfer/cameras/{camera}/move", transfer.start_camera_move, "session"),
+    Route("GET", "/api/transfer/moves", transfer.camera_moves, "session"),
     Route("GET", "/api/transfer/moves/{move}", transfer.camera_move_one, "session"),
     Route("GET", "/api/transfer/photos/{asset}/thumb", transfer.photo_thumb, "session"),
     Route("GET", "/api/transfer/transfers", transfer.list_transfers, "session"),

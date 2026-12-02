@@ -4599,6 +4599,44 @@
         ],
         "type": "object"
       },
+      "TransferCameraMoveItem": {
+        "additionalProperties": false,
+        "properties": {
+          "found": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recipient": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "resolving",
+              "failed"
+            ]
+          }
+        },
+        "required": [
+          "found",
+          "id",
+          "reason",
+          "recipient",
+          "state"
+        ],
+        "type": "object"
+      },
       "TransferCameraMoveView": {
         "additionalProperties": false,
         "properties": {
@@ -4653,6 +4691,21 @@
           "reason",
           "state",
           "transfer"
+        ],
+        "type": "object"
+      },
+      "TransferCameraMoves": {
+        "additionalProperties": false,
+        "properties": {
+          "moves": {
+            "items": {
+              "$ref": "#/components/schemas/TransferCameraMoveItem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "moves"
         ],
         "type": "object"
       },
@@ -6917,6 +6970,27 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TransferHidden"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/transfer/moves": {
+      "get": {
+        "operationId": "camera_moves",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferCameraMoves"
                 }
               }
             },

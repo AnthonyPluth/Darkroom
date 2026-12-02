@@ -903,6 +903,14 @@ export interface TransferCameraMoveBody {
   until: string;
 }
 
+export interface TransferCameraMoveItem {
+  id: number;
+  state: "resolving" | "failed";
+  found: number;
+  reason: string | null;
+  recipient: string;
+}
+
 export interface TransferCameraMoveView {
   id: number;
   state: "resolving" | "done" | "failed";
@@ -910,6 +918,10 @@ export interface TransferCameraMoveView {
   reason: string | null;
   code: "not_admin" | null;
   transfer: TransferSummary | null;
+}
+
+export interface TransferCameraMoves {
+  moves: TransferCameraMoveItem[];
 }
 
 export interface TransferCameraSummary {
@@ -1096,6 +1108,7 @@ export interface Endpoints {
   "POST /api/transfer/cameras/{camera}/hide": { body: never; reply: TransferHidden };
   "POST /api/transfer/cameras/{camera}/show": { body: never; reply: TransferHidden };
   "POST /api/transfer/cameras/{camera}/move": { body: TransferCameraMoveBody; reply: TransferCameraMoveView };
+  "GET /api/transfer/moves": { body: never; reply: TransferCameraMoves };
   "GET /api/transfer/moves/{move}": { body: never; reply: TransferCameraMoveView };
   "GET /api/transfer/transfers": { body: never; reply: TransferList };
   "POST /api/transfer/transfers": { body: TransferStartBody; reply: TransferStarted };

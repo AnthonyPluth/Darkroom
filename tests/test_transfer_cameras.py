@@ -372,7 +372,7 @@ class RouteTests(unittest.TestCase):
         found = {f"{route.method} {route.path}": route.auth for route in routes.ROUTES if "/transfer/" in route.path and "/transfer/transfers" not in route.path}
         self.assertEqual(found, {"GET /api/transfer/cameras": "session", "GET /api/transfer/cameras/{camera}/photos": "session",
                                  "POST /api/transfer/cameras/{camera}/hide": "session", "POST /api/transfer/cameras/{camera}/show": "session",
-                                 "POST /api/transfer/cameras/{camera}/move": "session", "GET /api/transfer/moves/{move}": "session",
+                                 "POST /api/transfer/cameras/{camera}/move": "session", "GET /api/transfer/moves/{move}": "session", "GET /api/transfer/moves": "session",
                                  "GET /api/transfer/photos/{asset}/thumb": "session"})
 
     def test_the_immich_allowlist_gained_no_write_route(self):

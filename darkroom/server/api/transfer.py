@@ -195,6 +195,14 @@ def start_camera_move(request: Annotated[Request, contract.TransferCameraMoveBod
         return json_response(transfer_camera_move.view_of(opened, mine, made.id), 201)
 
 
+def camera_moves(request: Request) -> Annotated[Response, contract.TransferCameraMoves]:
+    with db.session(engine_of(request)) as opened:
+        mine = signed_in(opened, request)
+        if mine is None:
+            return error_response(transfer_library.NO_PERSON, 409)
+        return json_response({"moves": transfer_camera_move.listing(opened, mine, now())})
+
+
 def camera_move_one(request: Request) -> Annotated[Response, contract.TransferCameraMoveView]:
     wanted = request.params.get("move", "")
     if not wanted.isdigit() or len(wanted) > MAX_DIGITS:
