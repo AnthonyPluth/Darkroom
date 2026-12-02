@@ -680,9 +680,9 @@ This section adds to, and does not rewrite, the rows of "Move photos: a fast cam
 | Counting a range | A dated count or preview pages the camera, at most `MOST_WALKED_PAGES` = 20 pages (10,000 photos), more than the 6,000 expected |
 | A client that left | A broken pipe or reset while a reply is written, or while the server reads, is one short line (`client disconnected`, with the method and the error's type) and no traceback |
 
-## A clock that agrees with Google's time to under 5 seconds is not held (2026-12-02)
+## A clock that agrees with Google's time to under 5 seconds is not held (#536, 2026-12-02)
 
-**Owner decision, in the owner's own words in the session of 2026-12-02**, on a held video whose own time and Google's capture time were the same instant and no place was known: "these should definitely be auto-approved and not held for review. There's also a few that differ by 1-2 seconds - likewise these shouldn't be held, I don't care which offset is used if the difference is less than 5 seconds". It extends "A file with no clock takes Google's time at once" to a file whose own clock is a UTC instant, and widens the 2-second agreement of "Google's time sets the offset when no place is known" for managed metadata.
+**Owner decision, in the owner's own words in the session of 2026-12-02** (it follows the offset decisions recorded on #536; no comment on that issue carries it yet), on a held video whose own time and Google's capture time were the same instant and no place was known: "these should definitely be auto-approved and not held for review. There's also a few that differ by 1-2 seconds - likewise these shouldn't be held, I don't care which offset is used if the difference is less than 5 seconds". It extends "A file with no clock takes Google's time at once" to a file whose own clock is a UTC instant, and widens the 2-second agreement of "Google's time sets the offset when no place is known" for managed metadata.
 
 | Item | As built |
 | --- | --- |
