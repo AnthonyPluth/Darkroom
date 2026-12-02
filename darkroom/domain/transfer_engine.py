@@ -677,6 +677,7 @@ class Pace:
     clock: Callable[[], float]
     steps: int = MOST_STEPS
     workers: int = WORKERS
+    stopping: Callable[[], bool] = bool
 
 
 @dataclass
@@ -690,7 +691,7 @@ class Turns:
 
     def take(self) -> int | None:
         with self.guard:
-            if self.halted.is_set() or not self.waiting or (self.started > 0 and self.pace.clock() >= self.pace.deadline):
+            if self.halted.is_set() or self.pace.stopping() or not self.waiting or (self.started > 0 and self.pace.clock() >= self.pace.deadline):
                 return None
             self.started += 1
             return self.waiting.popleft()
@@ -720,33 +721,37 @@ def carry_one(engine: Engine, item_id: int, steps: int) -> tuple[str | None, str
 
 
 def labour(engine: Engine, turns: Turns) -> None:
+    while (item_id := turns.take()) is not None:
+        before, after, onward = carry_one(engine, item_id, turns.pace.steps)
+        turns.tally(before, after)
+        if not onward:
+            turns.halted.set()
+
+
+def labour_apart(first: Engine, database: Database, turns: Turns) -> None:
     try:
-        while (item_id := turns.take()) is not None:
-            before, after, onward = carry_one(engine, item_id, turns.pace.steps)
-            turns.tally(before, after)
-            if not onward:
-                turns.halted.set()
+        with db.session(database) as own:
+            labour(Engine(own, first.settings, first.readers, first.source, first.target, first.now, first.tools), turns)
     except BaseException:
         turns.halted.set()
         raise
 
 
-def labour_apart(first: Engine, turns: Turns) -> None:
-    bound = first.opened.get_bind()
-    with db.session(bound if isinstance(bound, Database) else bound.engine) as own:
-        labour(Engine(own, first.settings, first.readers, first.source, first.target, first.now, first.tools), turns)
-
-
 def work(engine: Engine, turns: Turns) -> None:
     hands = min(turns.pace.workers, len(turns.waiting))
-    if hands <= 1:
+    database = engine.opened.get_bind()
+    if hands <= 1 or not isinstance(database, Database):
         labour(engine, turns)
         return
+    intent_for(engine.opened, engine.target, engine.now)
     engine.opened.commit()
     with ThreadPoolExecutor(max_workers=hands, thread_name_prefix=WORKER_PREFIX) as pool:
-        running = [pool.submit(labour_apart, engine, turns) for _ in range(hands)]
-    for done in running:
-        done.result()
+        running = [pool.submit(labour_apart, engine, database, turns) for _ in range(hands)]
+    failures = [found for found in (done.exception() for done in running) if found is not None]
+    if failures:
+        if len(failures) > 1:
+            monitoring.log("transfer workers failed", workers=len(failures), errors=",".join(sorted({type(found).__name__ for found in failures})))
+        raise failures[0]
 
 
 def run_transfer(opened: Session, settings: config.Settings, transfer_id: int, now: float, client: immich.Client | None, tools: Tools, pace: Pace) -> Summary:
@@ -785,7 +790,8 @@ def run_transfer(opened: Session, settings: config.Settings, transfer_id: int, n
 
 
 def run_all(opened: Session, settings: config.Settings, now: float, client: immich.Client | None = None, tools: Tools | None = None,
-            budget: float = RUN_BUDGET_SECONDS, clock: Callable[[], float] | None = None, steps: int = MOST_STEPS, workers: int = WORKERS) -> Summary:
+            budget: float = RUN_BUDGET_SECONDS, clock: Callable[[], float] | None = None, steps: int = MOST_STEPS, workers: int = WORKERS,
+            stopping: Callable[[], bool] = bool) -> Summary:
     clock = clock or time.monotonic
     total = Summary()
     active = opened.execute(select(Transfer.id).where(Transfer.state == "active").order_by(Transfer.id)).scalars().all()
@@ -795,7 +801,7 @@ def run_all(opened: Session, settings: config.Settings, now: float, client: immi
     started = clock()
     for position, transfer_id in enumerate(active):
         share = max(budget - (clock() - started), 0.0) / (len(active) - position)
-        found = run_transfer(opened, settings, transfer_id, now, client, tools or Tools(), Pace(clock() + share, clock, steps, workers))
+        found = run_transfer(opened, settings, transfer_id, now, client, tools or Tools(), Pace(clock() + share, clock, steps, workers, stopping))
         total.advanced, total.trashed, total.refused, total.waiting = (total.advanced + found.advanced, total.trashed + found.trashed,
                                                                       total.refused + found.refused, total.waiting + found.waiting)
     monitoring.log("transfers ran", advanced=total.advanced, trashed=total.trashed, refused=total.refused, waiting=total.waiting)
