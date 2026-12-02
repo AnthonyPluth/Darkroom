@@ -1412,6 +1412,16 @@ class OnePassTests(TransferWorld):
         self.assertEqual(len(self.items(("trashed",))), 1)
         self.assertEqual(sorted(call.args for call in dropped.call_args_list), [(1,), (2,)])
 
+    def test_a_run_that_leaves_the_transfer_unfinished_keeps_the_camera_list_cache_until_it_finishes(self):
+        self.plan(*[self.photo() for _ in range(3)])
+        with mock.patch.object(transfer_library, "invalidate_library") as dropped:
+            self.assertEqual(self.run_once(budget=0.0, clock=lambda: 0.0).trashed, 1)
+            self.assertEqual(self.run_once(at=NOW + 1, budget=0.0, clock=lambda: 0.0).trashed, 1)
+            self.assertEqual(dropped.call_args_list, [])
+            self.assertEqual(self.run_once(at=NOW + 2).trashed, 1)
+        self.assertEqual(len(self.items(("trashed",))), 3)
+        self.assertEqual(sorted(call.args for call in dropped.call_args_list), [(1,), (2,)])
+
     def test_a_run_that_moved_nothing_keeps_the_camera_list_cache(self):
         _, hidden = self.live()
         self.plan(hidden)

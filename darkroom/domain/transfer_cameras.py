@@ -13,12 +13,14 @@ from darkroom.providers.immich import CAMERA_PAGE, CameraSearch, ManagedReader, 
 UNKNOWN_LABEL = "Unknown camera"
 UNKNOWN_ID = "unknown"
 SAMPLES = 3
-PREVIEW = 50
+PREVIEW = 24
 PAGE = CAMERA_PAGE
 PARTIAL_PAGE = 100
 UNKNOWN_SAMPLE = 1000
 PROBE = 100
 MOST_WALKED_PAGES = 20
+CAMERA_ID_LENGTH = 16
+HEX = frozenset("0123456789abcdef")
 TOO_WIDE = "that camera has too many photos to count one date range here; narrow the dates or move without dates"
 
 
@@ -95,7 +97,11 @@ def camera_id(make: str | None, model: str | None) -> str:
     made, modelled = clean(make).casefold(), clean(model).casefold()
     if not made and not modelled:
         return UNKNOWN_ID
-    return hashlib.sha256(f"{made}\0{modelled}".encode()).hexdigest()[:16]
+    return hashlib.sha256(f"{made}\0{modelled}".encode()).hexdigest()[:CAMERA_ID_LENGTH]
+
+
+def well_formed(wanted: str) -> bool:
+    return wanted == UNKNOWN_ID or (len(wanted) == CAMERA_ID_LENGTH and all(letter in HEX for letter in wanted))
 
 
 def local_day(shot: Nearby) -> tuple[date, bool]:

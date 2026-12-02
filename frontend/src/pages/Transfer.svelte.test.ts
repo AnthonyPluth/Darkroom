@@ -75,12 +75,53 @@ describe("the camera list", () => {
 describe("hiding a camera", () => {
   const withHidden: TransferCameras = { ...ready, cameras: [ready.cameras[1]], hidden: [{ id: "c1", label: "Example DemoPhone 1", count: 3 }] };
 
-  it("hides a camera, says so with an undo, and reloads the list", async () => {
-    let hidden = false;
-    const server = show({ "GET /api/transfer/cameras": () => (hidden ? withHidden : ready), "POST /api/transfer/cameras/c1/hide": () => { hidden = true; return { hidden: true }; } });
+  function gated(routes: Record<string, unknown>) {
+    const server = serve({ "GET /api/transfer/moves": { moves: [] }, "GET /api/transfer/cameras": ready, "GET /api/transfer/cameras/c1/photos": grid, "GET /api/transfer/transfers": { transfers: [] }, ...routes });
+    let open: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    vi.stubGlobal("fetch", (url: string, init: RequestInit = {}) => (init.method === "POST" ? gate.then(() => server.mock(url, init)) : server.mock(url, init)));
+    render(Transfer);
+    return { server, open: () => open() };
+  }
+
+  it("hides a camera at once, says so with an undo, and does not read the list again", async () => {
+    const { server, open } = gated({ "POST /api/transfer/cameras/c1/hide": { hidden: true } });
     await userEvent.click(await screen.findByRole("button", { name: "Hide Example DemoPhone 1" }));
-    await waitFor(() => expect(screen.queryByRole("button", { name: /^Example DemoPhone 1/ })).toBeNull());
-    expect(server.sent("POST /api/transfer/cameras/c1/hide")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: /^Example DemoPhone 1/ })).toBeNull();
+    expect(screen.getByText("Example DemoPhone 1 is hidden.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "1 hidden camera" })).toBeInTheDocument();
+    expect(server.sent("POST /api/transfer/cameras/c1/hide")).toHaveLength(0);
+    open();
+    await waitFor(() => expect(server.sent("POST /api/transfer/cameras/c1/hide")).toHaveLength(1));
+    await Promise.resolve();
+    expect(screen.queryByRole("button", { name: /^Example DemoPhone 1/ })).toBeNull();
+    expect(screen.getByText("Example DemoPhone 1 is hidden.")).toBeInTheDocument();
+    expect(server.sent("GET /api/transfer/cameras")).toHaveLength(1);
+  });
+
+  it("puts a camera back where it was with the error when hiding fails after it left the list", async () => {
+    const { open } = gated({ "POST /api/transfer/cameras/c1/hide": () => reply(503, { error: "Immich could not be reached" }) });
+    await userEvent.click(await screen.findByRole("button", { name: "Hide Example DemoPhone 1" }));
+    expect(screen.queryByRole("button", { name: /^Example DemoPhone 1/ })).toBeNull();
+    open();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Immich could not be reached");
+    const cards = screen.getAllByRole("button", { name: /^(Example DemoPhone 1|Unknown camera)/ });
+    expect(cards).toHaveLength(2);
+    expect(cards[0]).toHaveTextContent("Example DemoPhone 1");
+    expect(cards[1]).toHaveTextContent("Unknown camera");
+    expect(screen.queryByText("Example DemoPhone 1 is hidden.")).toBeNull();
+    expect(screen.queryByRole("button", { name: /hidden camera/ })).toBeNull();
+  });
+
+  it("shows a camera hidden on this page again at once and keeps it hidden when showing fails", async () => {
+    const { open } = gated({ "POST /api/transfer/cameras/c1/hide": { hidden: true }, "POST /api/transfer/cameras/c1/show": () => reply(503, { error: "Immich could not be reached" }) });
+    await userEvent.click(await screen.findByRole("button", { name: "Hide Example DemoPhone 1" }));
+    await userEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(screen.getByRole("button", { name: /^Example DemoPhone 1/ })).toBeInTheDocument();
+    expect(screen.queryByText("Example DemoPhone 1 is hidden.")).toBeNull();
+    open();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Immich could not be reached");
+    expect(screen.queryByRole("button", { name: /^Example DemoPhone 1/ })).toBeNull();
     expect(screen.getByText("Example DemoPhone 1 is hidden.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "1 hidden camera" })).toBeInTheDocument();
   });
@@ -143,10 +184,10 @@ describe("the preview of a camera", () => {
     expect(screen.getByText("All 3 photos")).toBeInTheDocument();
   });
 
-  it("says it shows 50 of N and that it is only a preview", async () => {
-    const fifty: TransferPhotos = { ...grid, camera: { ...grid.camera, count: 1234 }, photos: Array.from({ length: 50 }, (_, n) => ({ id: ID(n + 1), name: `IMG_${n}.JPG`, taken: "2016-03-05T10:30:00Z" })), total: 1234 };
-    await open({ "GET /api/transfer/cameras/c1/photos": fifty });
-    expect(screen.getByText("Showing 50 of 1234 photos")).toBeInTheDocument();
+  it("says it shows 24 of N and that it is only a preview", async () => {
+    const preview: TransferPhotos = { ...grid, camera: { ...grid.camera, count: 1234 }, photos: Array.from({ length: 24 }, (_, n) => ({ id: ID(n + 1), name: `IMG_${n}.JPG`, taken: "2016-03-05T10:30:00Z" })), total: 1234 };
+    await open({ "GET /api/transfer/cameras/c1/photos": preview });
+    expect(screen.getByText("Showing 24 of 1234 photos")).toBeInTheDocument();
     expect(screen.getByText(/only a preview/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Move all 1234 photos" })).toBeDisabled();
   });

@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO, Literal
 
-from sqlalchemy import Engine as Database, case, select, update
+from sqlalchemy import Engine as Database, case, exists, select, update
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
@@ -788,15 +788,24 @@ def run_transfer(opened: Session, settings: config.Settings, transfer_id: int, n
             return summary
         try:
             work(engine, Turns(deque(waiting), pace, summary))
-        finally:
+        except BaseException:
             if summary.trashed:
                 transfer_library.invalidate_library(source.id)
                 transfer_library.invalidate_library(target.id)
+            raise
     left = opened.execute(select(TransferItem.id).where(TransferItem.transfer_id == transfer_id, TransferItem.state.not_in(TERMINAL)).limit(1)).first()
     if left is None:
         opened.connection().execute(update(Transfer).where(Transfer.id == transfer_id, Transfer.state == "active").values(state="finished", updated_at=now))
     opened.commit()
+    if finished_with_a_move(opened, transfer_id):
+        transfer_library.invalidate_library(source.id)
+        transfer_library.invalidate_library(target.id)
     return summary
+
+
+def finished_with_a_move(opened: Session, transfer_id: int) -> bool:
+    moved = exists().where(TransferItem.transfer_id == transfer_id, TransferItem.state == "trashed")
+    return opened.execute(select(Transfer.id).where(Transfer.id == transfer_id, Transfer.state == "finished", moved)).first() is not None
 
 
 def run_all(opened: Session, settings: config.Settings, now: float, client: immich.Client | None = None, tools: Tools | None = None,

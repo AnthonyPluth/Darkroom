@@ -497,7 +497,7 @@ class DemoServerTests(unittest.TestCase):
         cameras_ = self.call("GET", "/api/transfer/cameras")[1]["cameras"]
         big = next(found for found in cameras_ if found["label"] == "Example ProCam 7")
         grid = self.call("GET", f"/api/transfer/cameras/{big['id']}/photos")[1]
-        self.assertEqual((len(grid["photos"]), grid["total"]), (50, 120))
+        self.assertEqual((len(grid["photos"]), grid["total"]), (24, 120))
         status, made = self.call("POST", f"/api/transfer/cameras/{big['id']}/move", {"recipient": recipients["Blair Example"], "since": "", "until": ""})
         self.assertEqual((status, made["state"], made["found"], made["transfer"]["counts"]["total"]), (201, "done", 120, 120))
         self.assertEqual(self.call("POST", f"/api/transfer/cameras/{big['id']}/hide")[1], {"hidden": True})
@@ -527,6 +527,47 @@ class Statements:
 
     def seen(self, *args):
         self.count += 1
+
+
+class SurveyCountTests(StartCase):
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(transfer_library.transfer_cameras, "survey", wraps=transfer_library.transfer_cameras.survey)
+        self.surveys = patch.start()
+        self.addCleanup(patch.stop)
+        self.photos_moving = [self.photo() for _ in range(4)]
+        self.start(self.photos_moving)
+
+    def one_photo(self, step):
+        with db.session(self.engine) as opened:
+            return transfer_engine.run_all(opened, self.settings, NOW + step, immich.Client.at(self.settings), NO_PAUSE, budget=0.0, clock=lambda: 0.0, workers=1, steps=10)
+
+    def count_trashed(self):
+        with db.session(self.engine) as opened:
+            return opened.execute(select(func.count()).select_from(TransferItem).where(TransferItem.state == "trashed")).scalar_one()
+
+    def test_camera_lists_while_a_move_runs_share_one_survey(self):
+        self.cameras()
+        before = self.surveys.call_count
+        for step in range(3):
+            self.assertEqual(self.one_photo(step).trashed, 1)
+            for _ in range(3):
+                self.assertEqual(self.cameras()[0], 200)
+        self.assertEqual((self.count_trashed(), self.surveys.call_count - before), (3, 0))
+        self.assertEqual(self.one_photo(3).trashed, 1)
+        self.cameras()
+        self.cameras()
+        self.assertEqual(self.surveys.call_count - before, 1)
+
+    def test_hiding_and_showing_while_a_move_runs_read_no_survey(self):
+        camera = self.cameras()[1]["cameras"][0]["id"]
+        transfer_library.invalidate_library()
+        before = self.surveys.call_count
+        for step, action in enumerate(("hide", "show", "hide")):
+            self.one_photo(step)
+            self.assertEqual(self.call("POST", f"/api/transfer/cameras/{camera}/{action}")[1], {"hidden": action == "hide"})
+        self.assertEqual(self.surveys.call_count - before, 0)
+        self.assertEqual([found["id"] for found in self.cameras()[1]["hidden"]], [camera])
 
 
 class CountsTests(StartCase):
