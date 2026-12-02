@@ -69,7 +69,11 @@
         editing = null;
         await refresh(conflict, ok && leaving ? { id: row.id, name } : undefined);
       }
-      if (!ok) await show(row.id);
+      if (!ok) {
+        busy = false;
+        await tick();
+        await show(row.id);
+      }
     } finally {
       busy = false;
     }

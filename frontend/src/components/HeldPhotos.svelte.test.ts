@@ -495,6 +495,8 @@ it("brings a hidden card back with its error and the values typed when the save 
   expect(screen.getByRole("article", { name: base.name! })).toBeInTheDocument();
   expect(screen.getByLabelText("Hours")).toHaveValue(5);
   expect(screen.getByLabelText("Sign")).toHaveValue("+");
+  expect(screen.getByLabelText("Sign")).toBeEnabled();
+  expect(screen.getByLabelText("Sign")).toHaveFocus();
   expect(screen.queryByRole("status")).not.toBeInTheDocument();
 });
 
