@@ -340,6 +340,22 @@ class RecoverableMovesTests(MoveCase):
         self.assertEqual((found[waiting["id"]]["state"], found[waiting["id"]]["reason"]), ("resolving", "Waiting, will try again: Immich could not be reached"))
         self.assertEqual((found[failed["id"]]["state"], found[failed["id"]]["reason"]), ("failed", "Immich answered 502"))
 
+    def test_the_list_carries_the_transfer_of_a_move_that_planned_a_page_and_none_before_the_first(self):
+        self.small_pages()
+        for number in range(1, 5):
+            self.add(number)
+        self.add(10, model="Compact C3")
+        transfer_library.invalidate_library()
+        planned = self.begin(self.camera("Example DemoPhone 1"))[1]
+        self.job()
+        waiting = self.begin(self.camera("Example Compact C3"))[1]
+        with mock.patch.object(transfer_library.ImmichSource, "id_page", side_effect=immich.Unavailable("down")):
+            self.job()
+        found = {move["id"]: move for move in self.listed()[1]["moves"]}
+        self.assertIsNotNone(found[planned["id"]]["transfer"])
+        self.assertEqual(found[planned["id"]]["transfer"], self.move(planned["id"])[1]["transfer"]["id"])
+        self.assertEqual((found[waiting["id"]]["state"], found[waiting["id"]]["transfer"]), ("resolving", None))
+
     def test_a_finished_move_an_old_failure_and_another_persons_move_are_not_listed(self):
         self.add(1)
         self.add(2, model="Compact C3")
@@ -394,6 +410,21 @@ class BlankFieldTests(MoveCase):
                 self.job(times=6)
                 done = self.move(started["id"])[1]
                 self.assertEqual((done["state"], done["found"]), ("done", 1))
+
+
+class SpacedFieldTests(MoveCase):
+    def test_a_make_with_a_leading_space_and_a_model_with_a_doubled_space_are_counted_previewed_and_moved(self):
+        self.add(1, make=" Example", model="Demo  Phone")
+        self.add(2, make="Example", model="Demo Phone")
+        transfer_library.invalidate_library()
+        listed = self.cameras()[1]["cameras"]
+        self.assertEqual([(found["label"], found["count"]) for found in listed], [("Example Demo Phone", 2)])
+        body = self.call("GET", f"/api/transfer/cameras/{listed[0]['id']}/photos")[1]
+        self.assertEqual((body["total"], len(body["photos"])), (2, 2))
+        started = self.begin(listed[0]["id"])[1]
+        self.job(times=6)
+        done = self.move(started["id"])[1]
+        self.assertEqual((done["state"], done["found"]), ("done", 2))
 
 
 class UnknownCameraTests(MoveCase):

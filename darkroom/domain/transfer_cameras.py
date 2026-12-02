@@ -34,7 +34,7 @@ class Variant:
     terms: tuple[Term, ...]
 
     def matches(self, shot: Nearby) -> bool:
-        return (clean(shot.make) or None) == self.make and (clean(shot.model) or None) == self.model
+        return (clean(shot.make) or None) == (clean(self.make) or None) and (clean(shot.model) or None) == (clean(self.model) or None)
 
     @property
     def search(self) -> CameraSearch:

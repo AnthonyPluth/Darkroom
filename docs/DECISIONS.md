@@ -641,12 +641,12 @@ The owner's decisions of 2026-12-01 and 2026-12-02, given in session and relayed
 | Assigned to | Not shown. The transfer screen reads only the signed-in person's own library, so every camera in it is the person's own | Owner decision of 2026-12-02 |
 | Checked by | `tests/test_transfer_cameras.py`, `tests/test_transfer_camera_move.py`, `tests/test_transfer_start.py`, `tests/test_migrations.py` (0073), `tests/test_immich_managed.py`, `tests/test_immich_access_once.py`, `frontend/src/pages/Transfer.svelte.test.ts` and the `transfer-*` verify flows | |
 
-## Move photos: proposed additions awaiting the owner's sign-off (#686, 2026-12-02)
+## Move photos: unfinished moves, too-wide ranges and estimated counts (#686, approved 2026-12-02)
 
-These came from review of the pull request, not from the owner, and are not approved (promise 6); `docs/design/web/09-transfer.md` describes them under "Proposed, awaiting owner sign-off".
+These came from review of the pull request. The owner approved them as shown in the screenshots on 2026-12-02 (promise 6), relayed by the coordinating session, not the owner's own text; `docs/design/web/09-transfer.md` describes them.
 
-| Item | Proposal | Source |
+| Item | Decision | Source |
 | --- | --- | --- |
-| Finding a move again | A move that is still listing, waiting or failed (last 7 days) is listed under "Recent moves" (`GET /api/transfer/moves`), so a reload or leaving the page does not lose it. It reuses the Recent moves card and the existing words ("N photos to Name", "Finding photos", "The move stopped: reason"), shows once (not also as its transfer), and a failed load shows "Couldn't load the moves still being prepared" with Try again | Codex and second review of #687 |
-| A range that is too wide | The camera view keeps the date inputs and shows the refusal ("that camera has too many photos to count one date range here; narrow the dates or move without dates") | Second review of #687 |
-| An estimated count | "about N photos" and a note on the camera view when photos shared with the person may be in the count of a camera too big to check | Second review of #687 |
+| Finding a move again | A move that is still listing, waiting or failed (last 7 days) is listed under "Recent moves" (`GET /api/transfer/moves`), so a reload or leaving the page does not lose it. It reuses the Recent moves card and the existing words ("N photos to Name", "Finding photos", "The move stopped: reason"), shows once (not also as its transfer), and a failed load shows "Couldn't load the moves still being prepared" with Try again | Owner approval relayed, 2026-12-02 (raised in review of #687) |
+| A range that is too wide | The camera view keeps the date inputs and shows the refusal ("that camera has too many photos to count one date range here; narrow the dates or move without dates") | Owner approval relayed, 2026-12-02 (raised in review of #687) |
+| An estimated count | "about N photos" and a note on the camera view when photos shared with the person may be in the count of a camera too big to check | Owner approval relayed, 2026-12-02 (raised in review of #687) |
