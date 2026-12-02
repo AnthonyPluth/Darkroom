@@ -35,6 +35,7 @@ NOW = 1_800_000_000.0
 GRANTS = ("asset.download", "asset.read", "asset.upload", "server.about", "user.read")
 DELETE = ("DELETE", "/api/assets")
 NO_PAUSE = transfer_engine.Tools(pause=lambda seconds: None)
+UNHURRIED = 86400.0
 
 
 class Crash(BaseException):
@@ -101,7 +102,7 @@ class TransferWorld(unittest.TestCase):
     def tick(self, times=1, at=NOW):
         found = None
         for step in range(times):
-            found = transfer_engine.run_all(self.opened, self.settings, at + step, self.client, NO_PAUSE, steps=1, workers=1)
+            found = transfer_engine.run_all(self.opened, self.settings, at + step, self.client, NO_PAUSE, budget=UNHURRIED, steps=1, workers=1)
         return found
 
     def finish(self, limit=12, at=NOW):
@@ -1235,7 +1236,7 @@ class HoldTests(TransferWorld):
         source = self.photo()
         self.plan(source)
         broken = transfer_engine.Tools(read=lambda paths: {path: {"Error": "x"} for path in paths}, pause=lambda seconds: None)
-        transfer_engine.run_all(self.opened, self.settings, NOW, self.client, broken)
+        transfer_engine.run_all(self.opened, self.settings, NOW, self.client, broken, budget=UNHURRIED)
         self.assertEqual(self.states(), ["planned"])
         self.assertIsNotNone(self.items()[0].reason)
         self.finish(at=NOW + 100000)
@@ -1311,7 +1312,7 @@ class Ticking:
 
 class OnePassTests(TransferWorld):
     def run_once(self, at=NOW, **options):
-        return transfer_engine.run_all(self.opened, self.settings, at, self.client, NO_PAUSE, **{"workers": 1} | options)
+        return transfer_engine.run_all(self.opened, self.settings, at, self.client, NO_PAUSE, **{"workers": 1, "budget": UNHURRIED} | options)
 
     def slow_photos(self, clock, seconds):
         real = transfer_engine.Engine.carry
@@ -1482,7 +1483,7 @@ class OnePassTests(TransferWorld):
 
 class ParallelTests(TransferWorld):
     def run_once(self, at=NOW, **options):
-        return transfer_engine.run_all(self.opened, self.settings, at, self.client, NO_PAUSE, **options)
+        return transfer_engine.run_all(self.opened, self.settings, at, self.client, NO_PAUSE, **{"budget": UNHURRIED} | options)
 
     def fresh_session(self):
         self.opened.rollback()
