@@ -1040,3 +1040,93 @@ class AutomaticGoogleTimeTests(unittest.TestCase):
                              lambda stack, receipt, export, person: finish_export.source_for_resolution(world.opened, world.settings, world.photos, stack, receipt, export, person))
         world.opened.expire_all()
         self.assertEqual((self.receipt(world).metadata_hold, list(world.report())), ("unwritable", ["unwritable"]))
+
+
+EXAMPLE_NAME = "MK_EXAMPLERIDE_20180907_000000000001.jpg"
+EXAMPLE_GOOGLE = datetime(2018, 10, 3, 5, 21, 4, tzinfo=UTC).timestamp()
+
+
+def example_photos(count):
+    def build(builder):
+        for number in range(count):
+            path = builder.root / "scratch-example.jpg"
+            fixtures.make_jpeg(path, size=(32, 24), colour=(40 + number * 70, 9 + number * 50, 9))
+            data = path.read_bytes()
+            path.unlink()
+            builder.photo(EXAMPLE_NAME.replace("000000000001", f"{number + 1:012d}"), data=data, gps=None, taken=int(EXAMPLE_GOOGLE) + 7 * number)
+    return build
+
+
+class ReviewTabEmptiesBeforeAnyUploadTests(unittest.TestCase):
+    COUNT = 3
+
+    def held_import(self):
+        world = ManagedWorld(self)
+        with LEGACY_HOLD:
+            world.run_managed(example_photos(self.COUNT), parts=1)
+        return world
+
+    def held_backfill(self):
+        world = BackfillWorld(self)
+        world.run_managed(example_photos(self.COUNT), parts=1)
+        with LEGACY_HOLD:
+            world.backfill()
+        return world
+
+    def receipts(self, world):
+        world.opened.expire_all()
+        return world.opened.scalars(select(ManagedImportReceipt).order_by(ManagedImportReceipt.id)).all()
+
+    def listed(self, world):
+        return holds.listing(world.opened, None, None, None, NOW + 100)[0]
+
+    def sweep(self, world, now):
+        finish_export.finish_ready(world.opened, world.settings, now, world.tools)
+        world.opened.expire_all()
+
+    def test_every_held_photo_leaves_the_review_tab_before_the_first_upload_starts(self):
+        for name, build in (("import", self.held_import), ("backfill", self.held_backfill)):
+            with self.subTest(name):
+                world = build()
+                receipts = self.receipts(world)
+                self.assertEqual([row.metadata_hold for row in receipts], ["unknown_offset"] * self.COUNT)
+                self.assertEqual(len(self.listed(world)), self.COUNT)
+                self.assertTrue(all(holds.no_clock(row.metadata_hold, holds.facts_of(row.hold_facts)) for row in receipts))
+                seen = []
+
+                def sending(*args, seen=seen, world=world, **kwargs):
+                    seen.append(len(self.listed(world)))
+                    return False
+
+                with mock.patch.object(hold_apply, "send", side_effect=sending):
+                    self.sweep(world, NOW + 100)
+                self.assertEqual(seen, [0] * self.COUNT)
+                self.assertEqual([row.metadata_hold for row in self.receipts(world)], [None] * self.COUNT)
+                self.assertEqual((self.listed(world), world.fake.state.assets), ([], []))
+
+    def test_photos_released_but_not_yet_uploaded_are_uploaded_by_later_ticks_with_googles_time(self):
+        for name, build in (("import", self.held_import), ("backfill", self.held_backfill)):
+            with self.subTest(name):
+                world = build()
+                with mock.patch.object(hold_apply, "send", return_value=False):
+                    self.sweep(world, NOW + 100)
+                self.assertEqual(offset_release.unsent_due(world.opened), [row.id for row in self.receipts(world)])
+                self.sweep(world, NOW + 200)
+                rows = self.receipts(world)
+                self.assertEqual([(row.state, row.metadata_hold) for row in rows], [("committed", None)] * self.COUNT)
+                self.assertEqual(len(world.fake.state.assets), self.COUNT)
+                self.assertEqual(offset_release.unsent_due(world.opened), [])
+                self.assertEqual(self.listed(world), [])
+                for row in rows:
+                    intended = managed_metadata.intended_of(row.expected_metadata)
+                    self.assertEqual((intended.taken_from, intended.offset), ("google", 0))
+                self.assertIn(b'exif:DateTimeOriginal="2018-10-03T05:21:04+00:00"', world.fake.state.assets[0].sidecar)
+
+    def test_a_backfill_photo_with_a_name_date_and_a_later_google_time_is_released_with_googles_time(self):
+        world = self.held_backfill()
+        facts = holds.facts_of(self.receipts(world)[0].hold_facts)
+        self.assertEqual((facts["wall_clock"], facts["file_utc"], facts["google_utc"], facts["place_known"]), (None, None, EXAMPLE_GOOGLE, False))
+        self.sweep(world, NOW + 100)
+        self.sweep(world, NOW + 200)
+        self.assertEqual(self.listed(world), [])
+        self.assertEqual({row.metadata_hold for row in self.receipts(world)}, {None})
