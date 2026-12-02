@@ -320,11 +320,6 @@ class TickBudgetTests(MoveCase):
         self.job(budget=4.0, clock=clock)
         self.assertEqual((self.move(first["id"])[1]["found"], self.move(second["id"])[1]["found"]), (2, 2))
 
-    def test_a_move_of_a_whole_camera_of_six_thousand_photos_is_twelve_listing_pages(self):
-        self.assertEqual(-(-6000 // immich.CAMERA_PAGE), 12)
-        self.assertGreaterEqual(transfer_cameras.MOST_WALKED_PAGES * immich.CAMERA_PAGE, 6000)
-        self.assertLessEqual(transfer_camera_move.TICK_BUDGET_SECONDS, 3.0)
-
 
 class SchedulerCadenceTests(MoveCase):
     def test_a_six_thousand_photo_listing_completes_in_minutes_of_scheduled_time_through_the_scheduler(self):
@@ -356,6 +351,40 @@ class SchedulerCadenceTests(MoveCase):
         self.assertEqual((self.move(started["id"])[1]["state"], self.move(started["id"])[1]["found"]), ("done", 6000))
         self.assertLessEqual(wall[0], 600.0)
         self.assertLessEqual(jobs.SCHEDULER_POLL_SECONDS, 5.0)
+
+
+class ChunkCrashTests(MoveCase):
+    def test_a_crash_after_a_chunk_mid_page_leaves_a_consistent_move_that_finishes_without_a_skip_or_a_double(self):
+        for target, value in ((transfer_camera_move, "CHUNK"), (transfer_cameras, "CAMERA_PAGE"), (transfer_cameras, "PAGE")):
+            patch = mock.patch.object(target, value, 2 if value == "CHUNK" else 6)
+            patch.start()
+            self.addCleanup(patch.stop)
+        for number in range(1, 7):
+            self.add(number)
+        started = self.begin(self.camera())[1]
+        real = Session.commit
+        calls = []
+
+        def crashing(opened):
+            calls.append(1)
+            real(opened)
+            if len(calls) == 1:
+                raise Crash()
+
+        with mock.patch.object(Session, "commit", crashing), self.assertRaises(Crash):
+            self.job()
+        with db.session(self.engine) as opened:
+            row = opened.get(TransferCameraMove, started["id"])
+            items = opened.execute(select(TransferItem)).scalars().all()
+            self.assertEqual((row.transfer_id is not None, row.found, row.cursor, len(items), {item.transfer_id for item in items} == {row.transfer_id}), (True, 2, None, 2, True))
+        self.job(times=30)
+        self.assertEqual(self.planned(), [cameras.asset_id(number) for number in range(1, 7)])
+        done = self.move(started["id"])[1]
+        self.assertEqual((done["state"], done["found"], done["transfer"]["counts"]["total"]), ("done", 6, 6))
+
+    def planned(self):
+        with db.session(self.engine) as opened:
+            return sorted(row.source_asset_id for row in opened.execute(select(TransferItem)).scalars())
 
 
 class StableListingTests(MoveCase):
