@@ -322,9 +322,9 @@ class TickBudgetTests(MoveCase):
 
 
 class SchedulerCadenceTests(MoveCase):
-    def test_a_six_thousand_photo_listing_completes_in_minutes_of_scheduled_time_through_the_scheduler(self):
+    def listed(self, photos):
         data = cameras.jpeg(size=(40, 30))
-        for number in range(1, 6001):
+        for number in range(1, photos + 1):
             self.fake.add_asset(cameras.FakeAsset(cameras.asset_id(number), cameras.OWNER, data, f"IMG_{number}.JPG",
                                                   exif=cameras.exif("Example", "DemoPhone 1", f"2016-{number % 12 + 1:02d}-{number % 27 + 1:02d}")))
         self.fake.state.page_size = 1000
@@ -348,9 +348,20 @@ class SchedulerCadenceTests(MoveCase):
                 scheduler.wait()
                 wall[0] += max(jobs.SCHEDULER_POLL_SECONDS, spent[0] - before)
                 polls += 1
-        self.assertEqual((self.move(started["id"])[1]["state"], self.move(started["id"])[1]["found"]), ("done", 6000))
-        self.assertLessEqual(wall[0], 600.0)
+        return self.move(started["id"])[1], wall[0]
+
+    def test_a_six_thousand_photo_listing_completes_in_minutes_of_scheduled_time_through_the_scheduler(self):
+        move, seconds = self.listed(6000)
+        self.assertEqual((move["state"], move["found"]), ("done", 6000))
+        self.assertLessEqual(seconds, 600.0)
         self.assertLessEqual(jobs.SCHEDULER_POLL_SECONDS, 5.0)
+
+    def test_a_camera_of_over_ten_thousand_photos_is_listed_in_full_with_one_item_per_photo(self):
+        move, seconds = self.listed(10500)
+        self.assertEqual((move["state"], move["found"]), ("done", 10500))
+        self.assertLessEqual(seconds, 1200.0)
+        with db.session(self.engine) as opened:
+            self.assertEqual(opened.execute(select(func.count(), func.count(TransferItem.source_asset_id.distinct())).select_from(TransferItem)).one(), (10500, 10500))
 
 
 class ChunkCrashTests(MoveCase):
