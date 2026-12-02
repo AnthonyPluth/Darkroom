@@ -1,4 +1,5 @@
 import unittest
+import uuid
 from unittest import mock
 
 from sqlalchemy import func, select
@@ -11,7 +12,7 @@ from darkroom.providers import immich
 from darkroom.storage import db
 from darkroom.storage.models import Transfer, TransferCameraMove, TransferHiddenCamera, TransferItem
 from tests import test_transfer_cameras as cameras
-from tests.test_transfer_start import NO_PAUSE, NOW, StartCase
+from tests.test_transfer_start import NO_PAUSE, NOW, Statements, StartCase
 
 SMALL = 2
 
@@ -679,6 +680,34 @@ class ScopedCountTests(MoveCase):
         self.assertEqual([(found["label"], found["count"]) for found in listed], [("Example DemoPhone 1", 2)])
         shown = self.call("GET", f"/api/transfer/cameras/{listed[0]['id']}/photos")[1]
         self.assertEqual((shown["total"], len(shown["photos"])), (2, 2))
+
+
+class StatusPollTests(MoveCase):
+    def linked(self, rows):
+        with db.session(self.engine, writing=True) as opened:
+            made = Transfer(source_person_id=self.jo["id"], target_person_id=self.sam["id"], created_at=NOW, updated_at=NOW)
+            opened.add(made)
+            opened.flush()
+            for state, reason in rows:
+                opened.add(TransferItem(transfer_id=made.id, source_person_id=self.jo["id"], source_asset_id=str(uuid.uuid4()), source_sha1="1" * 40, state=state, reason=reason,
+                                        created_at=NOW, updated_at=NOW))
+            move = TransferCameraMove(source_person_id=self.jo["id"], target_person_id=self.sam["id"], camera_id="c", state="done", transfer_id=made.id, created_at=NOW, updated_at=NOW)
+            opened.add(move)
+            opened.flush()
+            return move.id, made.id
+
+    def test_the_status_poll_runs_the_same_number_of_statements_for_five_photos_and_for_two_thousand_and_fewer_than_the_detail(self):
+        small, _ = self.linked([("planned", None)] * 5)
+        large, large_transfer = self.linked([("refused", f"reason {number}") for number in range(2000)])
+        with Statements(self.engine) as few:
+            self.move(small)
+        with Statements(self.engine) as many:
+            body = self.move(large)[1]
+        with Statements(self.engine) as detail:
+            self.call("GET", f"/api/transfer/transfers/{large_transfer}")
+        self.assertEqual(body["transfer"]["counts"]["refused"], 2000)
+        self.assertEqual(few.count, many.count)
+        self.assertLess(many.count, detail.count)
 
 
 class FailurePathTests(MoveCase):
