@@ -1,0 +1,94 @@
+{
+  "name": "transfer-unfinished",
+  "page": "transfer",
+  "allow_console": [
+    "409"
+  ],
+  "steps": [
+    {
+      "expect_text": {
+        "selector": "section[aria-label='Recent moves']",
+        "text": "500 photos to Blair Example"
+      }
+    },
+    {
+      "expect_text": {
+        "selector": "section[aria-label='Recent moves']",
+        "text": "Finding photos"
+      }
+    },
+    {
+      "expect_text": {
+        "selector": "section[aria-label='Recent moves']",
+        "text": "Waiting, will try again: Immich could not be reached"
+      }
+    },
+    {
+      "expect_text": {
+        "selector": "section[aria-label='Recent moves']",
+        "text": "The move stopped: Immich answered 502"
+      }
+    },
+    {
+      "screenshot": "cards"
+    },
+    {
+      "click": "button:has-text('The move stopped: Immich answered 502')"
+    },
+    {
+      "expect_text": {
+        "selector": "section[aria-label='The move stopped']",
+        "text": "Immich answered 502"
+      }
+    },
+    {
+      "screenshot": "stopped"
+    },
+    {
+      "click": "button:has-text('All cameras')"
+    },
+    {
+      "click": "button:has-text('500 photos to Blair Example'):has-text('Finding photos')"
+    },
+    {
+      "expect_text": {
+        "selector": "section[aria-label='Finding photos']",
+        "text": "Finding this camera's photos"
+      }
+    },
+    {
+      "screenshot": "listing"
+    },
+    {
+      "click": "button:has-text('All cameras')"
+    },
+    {
+      "demo_post": {
+        "path": "/api/demo/transfers",
+        "body": {
+          "state": "moves_unreadable"
+        }
+      }
+    },
+    {
+      "reload": true
+    },
+    {
+      "expect_text": {
+        "selector": "section[aria-label='Moves being prepared']",
+        "text": "could not read the moves still being prepared"
+      }
+    },
+    {
+      "screenshot": "unreadable"
+    },
+    {
+      "demo_post": {
+        "path": "/api/demo/transfers",
+        "body": {
+          "state": "seeded"
+        }
+      }
+    }
+  ]
+}

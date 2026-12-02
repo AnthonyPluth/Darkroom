@@ -132,7 +132,7 @@ export interface DemoSyncthingBody {
 }
 
 export interface DemoTransfersBody {
-  state: "seeded";
+  state: "seeded" | "moves_unreadable";
 }
 
 export interface DoneBody {
@@ -895,6 +895,35 @@ export interface TransferCamera {
   first: string;
   last: string;
   approximate: boolean;
+  estimate: boolean;
+}
+
+export interface TransferCameraMoveBody {
+  recipient: number;
+  since: string;
+  until: string;
+}
+
+export interface TransferCameraMoveItem {
+  id: number;
+  state: "resolving" | "failed";
+  found: number;
+  reason: string | null;
+  recipient: string;
+  transfer: number | null;
+}
+
+export interface TransferCameraMoveView {
+  id: number;
+  state: "resolving" | "done" | "failed";
+  found: number;
+  reason: string | null;
+  code: "not_admin" | null;
+  transfer: TransferSummary | null;
+}
+
+export interface TransferCameraMoves {
+  moves: TransferCameraMoveItem[];
 }
 
 export interface TransferCameraSummary {
@@ -904,6 +933,7 @@ export interface TransferCameraSummary {
   first: string;
   last: string;
   approximate: boolean;
+  estimate: boolean;
 }
 
 export interface TransferCameras {
@@ -911,8 +941,8 @@ export interface TransferCameras {
   code: "no_person" | "no_key" | "no_immich" | null;
   reason: string | null;
   cameras: TransferCamera[];
+  hidden: TransferHiddenCamera[];
   recipients: TransferRecipient[];
-  complete: boolean;
 }
 
 export interface TransferCounts {
@@ -928,6 +958,16 @@ export interface TransferCounts {
 export interface TransferDetail {
   transfer: TransferSummary;
   items: TransferItemView[];
+}
+
+export interface TransferHidden {
+  hidden: boolean;
+}
+
+export interface TransferHiddenCamera {
+  id: string;
+  label: string;
+  count: number;
 }
 
 export interface TransferItemView {
@@ -953,7 +993,6 @@ export interface TransferPhotos {
   camera: TransferCameraSummary;
   photos: TransferPhoto[];
   total: number;
-  complete: boolean;
   recipients: TransferRecipient[];
 }
 
@@ -1069,6 +1108,11 @@ export interface Endpoints {
   "POST /api/same-shot/bulk": { body: SameShotBulkBody; reply: SameShotBulkReply };
   "GET /api/transfer/cameras": { body: never; reply: TransferCameras };
   "GET /api/transfer/cameras/{camera}/photos": { body: never; reply: TransferPhotos };
+  "POST /api/transfer/cameras/{camera}/hide": { body: never; reply: TransferHidden };
+  "POST /api/transfer/cameras/{camera}/show": { body: never; reply: TransferHidden };
+  "POST /api/transfer/cameras/{camera}/move": { body: TransferCameraMoveBody; reply: TransferCameraMoveView };
+  "GET /api/transfer/moves": { body: never; reply: TransferCameraMoves };
+  "GET /api/transfer/moves/{move}": { body: never; reply: TransferCameraMoveView };
   "GET /api/transfer/transfers": { body: never; reply: TransferList };
   "POST /api/transfer/transfers": { body: TransferStartBody; reply: TransferStarted };
   "GET /api/transfer/transfers/{transfer}": { body: never; reply: TransferDetail };

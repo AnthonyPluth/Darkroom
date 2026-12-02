@@ -18,7 +18,7 @@ from darkroom import config, monitoring
 from darkroom.domain import events, immich_reconcile, managed_compound, managed_manifest, managed_metadata, managed_upload, transfer_library, xmp
 from darkroom.providers import exiftool, immich
 from darkroom.storage import db
-from darkroom.storage.models import ManagedAssetVersion, ManagedImportIntent, ManagedImportReceipt, ManagedPixelSource, Person, PixelCopy, Transfer, TransferItem
+from darkroom.storage.models import ManagedAssetVersion, ManagedImportIntent, ManagedImportReceipt, ManagedPixelSource, Person, PixelCopy, Transfer, TransferCameraMove, TransferItem
 
 SPOOL_FOLDER = "transfer-spool"
 BATCH = 5
@@ -35,6 +35,7 @@ LONGEST_WAIT = 3600.0
 POLL_SECONDS = 3600.0
 PIXEL_HOLD = "a Pixel still holds a copy that is checked against this photo in Immich; it moves once that copy is gone"
 GAVE_UP = "gave up after {tries} tries: {reason}"
+LISTING_HOLD = "one of your camera moves is still finding its photos; this photo moves once it has finished"
 
 
 Role = Literal["single", "live_still", "live_video"]
@@ -120,7 +121,8 @@ class Plan:
         return self.planned + self.reopened
 
 
-def plan(opened: Session, source: Person, target: Person, asset_ids: list[str], readers: Readers, now: float) -> Plan:
+def plan(opened: Session, source: Person, target: Person, asset_ids: list[str], readers: Readers, now: float, into: int | None = None,
+         before_commit: Callable[[Transfer | None], None] | None = None) -> Plan:
     if source.id == target.id:
         raise Refused("a transfer needs two different people")
     for person in (source, target):
@@ -152,10 +154,19 @@ def plan(opened: Session, source: Person, target: Person, asset_ids: list[str], 
     wanted = [entry for entry in chosen if entry[0] not in existing or existing[entry[0]].state == "refused"]
     skipped = len(chosen) - len(wanted)
     if not wanted:
+        if before_commit is not None:
+            before_commit(None)
         opened.commit()
         return Plan(None, 0, 0, 0, skipped)
-    moved = Transfer(source_person_id=source.id, target_person_id=target.id, created_at=now, updated_at=now)
-    opened.add(moved)
+    if into is None:
+        moved = Transfer(source_person_id=source.id, target_person_id=target.id, created_at=now, updated_at=now)
+        opened.add(moved)
+    else:
+        found = opened.get(Transfer, into, populate_existing=True)
+        if found is None or found.source_person_id != source.id or found.target_person_id != target.id:
+            raise Refused("this move belongs to other people")
+        moved = found
+        moved.state, moved.updated_at = "active", now
     opened.flush()
     planned = reopened = refused = 0
     for asset_id, sha1, video_id, video_sha1, refusal in wanted:
@@ -173,6 +184,8 @@ def plan(opened: Session, source: Person, target: Person, asset_ids: list[str], 
         refused += state == "refused"
     opened.flush()
     events.record(opened, now, "transfer_planned", source.slug, f"{planned + reopened} photos to {target.slug}, {refused} refused, {skipped} left as they were")
+    if before_commit is not None:
+        before_commit(moved)
     opened.commit()
     return Plan(moved, planned, reopened, refused, skipped)
 
@@ -326,6 +339,14 @@ class Engine:
         db.write_lock(self.opened)
         self.opened.connection().execute(update(TransferItem).where(TransferItem.id == item_id, TransferItem.state.not_in(TERMINAL)).values(reason=reason, updated_at=self.now))
         self.opened.commit()
+
+    def listing_holds(self, item: TransferItem) -> bool:
+        self.opened.commit()
+        db.write_lock(self.opened)
+        self.opened.connection().execute(update(TransferItem).where(TransferItem.id == item.id, TransferItem.state.not_in(TERMINAL)).values(updated_at=self.now))
+        listing = self.opened.execute(select(TransferCameraMove.id).where(TransferCameraMove.source_person_id == self.source.id, TransferCameraMove.state == "resolving").limit(1)).first()
+        self.opened.commit()
+        return listing is not None
 
     def bound(self) -> str | None:
         source = self.opened.get(Person, self.source.id, populate_existing=True)
@@ -603,6 +624,9 @@ class Engine:
                     continue
                 self.copies_intact(halves)
                 self.source_unchanged(item, asset_id, sha1)
+                if self.listing_holds(item):
+                    self.park(item.id, LISTING_HOLD)
+                    return
                 self.readers.source.transfer_trash(asset_id)
                 if not self.readers.source.is_in_trash(asset_id):
                     raise NotConfirmed("Immich did not report the photo as moved to its trash")
@@ -636,6 +660,9 @@ def run_transfer(opened: Session, settings: config.Settings, transfer_id: int, n
     summary = Summary()
     transfer = opened.get(Transfer, transfer_id, populate_existing=True)
     if transfer is None or transfer.state != "active":
+        return summary
+    if opened.execute(select(TransferCameraMove.id).where(TransferCameraMove.source_person_id == transfer.source_person_id, TransferCameraMove.state == "resolving").limit(1)).first() is not None:
+        summary.waiting += 1
         return summary
     source, target = opened.get(Person, transfer.source_person_id), opened.get(Person, transfer.target_person_id)
     if source is None or target is None or ready_reason(source) or ready_reason(target) or source.immich_user_id == target.immich_user_id:

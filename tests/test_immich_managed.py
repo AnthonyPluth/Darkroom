@@ -244,6 +244,57 @@ class ManagedAccessTests(unittest.TestCase):
                 reader.bulk_check(SHA1)
         self.assertEqual({method for method, _ in self.fake.requests()}, {"GET"})
 
+    def browser(self):
+        return immich.ManagedReader(self.client, PERSON_KEY, OWNER, access="browse")
+
+    def test_the_browse_path_takes_the_read_or_import_grants_with_or_without_asset_statistics_and_nothing_else(self):
+        self.fake.state.version = "v3.4.1"
+        reader = self.browser()
+        counting = "asset.statistics"
+        accepted = [tuple(READ_GRANTS), tuple(IMPORT_GRANTS), (*READ_GRANTS, counting), (*IMPORT_GRANTS, counting)]
+        refused = [(), ("asset.upload",), (counting,), ("all",), (*IMPORT_GRANTS, "all"), (*READ_GRANTS, "all", counting)]
+        refused += [tuple(READ_GRANTS - {missing}) for missing in READ_GRANTS]
+        refused += [(*READ_GRANTS, extra) for extra in EXTRA_GRANTS if extra != counting]
+        refused += [(*IMPORT_GRANTS, counting, extra) for extra in EXTRA_GRANTS if extra not in (counting, "asset.upload")]
+        for permissions in accepted:
+            self.fake.state.permissions = permissions
+            with self.subTest(accepted=permissions):
+                self.assertEqual(next_run(reader).camera_names(None, False), [])
+        for permissions in refused:
+            self.fake.state.permissions = permissions
+            self.fake.state.requests.clear()
+            with self.subTest(refused=permissions), self.assertRaisesRegex(immich.ImmichFailed, "browsing photos requires exactly the approved"):
+                next_run(reader).camera_names(None, False)
+            self.assertNotIn(("GET", "/api/search/suggestions"), self.fake.requests())
+
+    def test_an_administrators_key_may_browse_with_any_grants(self):
+        self.fake.state.admins = ("jo",)
+        reader = self.browser()
+        for permissions in (tuple(READ_GRANTS), ("asset.statistics",), (), ("all",)):
+            self.fake.state.permissions = permissions
+            with self.subTest(permissions=permissions):
+                self.assertEqual(reader.camera_names(None, False), [])
+
+    def test_no_other_grant_set_takes_asset_statistics_and_no_other_reader_may_search_by_camera(self):
+        counting = (*READ_GRANTS, "asset.statistics")
+        self.fake.state.permissions = counting
+        for access in ("read", "read_or_import"):
+            with self.subTest(access=access), self.assertRaisesRegex(immich.ImmichFailed, "approved read"):
+                immich.ManagedReader(self.client, PERSON_KEY, OWNER, access=access).get_asset(ASSET)
+        self.fake.state.permissions = (*IMPORT_GRANTS, "asset.statistics")
+        with self.assertRaisesRegex(immich.ImmichFailed, "approved import"):
+            immich.ManagedReader(self.client, PERSON_KEY, OWNER, access="import").get_asset(ASSET)
+        self.fake.state.permissions = tuple(sorted(IMPORT_GRANTS))
+        calls = (lambda reader: reader.camera_names(None, False), lambda reader: reader.camera_count(immich.CameraSearch()),
+                 lambda reader: reader.camera_random(immich.CameraSearch(), 3), lambda reader: reader.camera_shared(immich.CameraSearch(), 3),
+                 lambda reader: reader.camera_page(immich.CameraSearch(), 1, 3, True))
+        for access in ("read", "import", "read_or_import"):
+            for call in calls:
+                self.fake.state.requests.clear()
+                with self.subTest(access=access), self.assertRaisesRegex(immich.NotPermitted, "only a browsing reader"):
+                    call(immich.ManagedReader(self.client, PERSON_KEY, OWNER, access=access))
+                self.assertEqual(self.fake.requests(), [])
+
     def check_grants(self, reader, accepted, refused, message):
         for permissions in accepted:
             self.fake.state.permissions = permissions

@@ -3,8 +3,8 @@ from __future__ import annotations
 from datetime import date
 from typing import Annotated
 
-from darkroom import validate
-from darkroom.domain import review, thumbs, transfer_cameras, transfer_library, transfer_view
+from darkroom import config, validate
+from darkroom.domain import demo, review, thumbs, transfer_camera_move, transfer_cameras, transfer_library, transfer_view
 from darkroom.providers import immich
 from darkroom.server import contract
 from darkroom.server.api.review import who
@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 NO_PHOTO = "no such photo"
 NO_CAMERA = "no such camera"
 NO_TRANSFER = "no such transfer"
+NO_MOVE = "no such move"
 MAX_BODY = 100_000
 MAX_DIGITS = 12
 THUMB_HEADERS = {"Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline"}
@@ -53,6 +54,15 @@ def failed(failure: immich.ImmichFailed) -> Response:
     return error_response(str(failure), 503 if isinstance(failure, immich.Unavailable) else 502)
 
 
+FIRST_DAY, LAST_DAY = date(1900, 1, 1), date(2200, 12, 31)
+
+
+def checked_day(value: date, name: str) -> date:
+    if not FIRST_DAY <= value <= LAST_DAY:
+        raise BadDay(f"{name} must be a day between 1900 and 2200")
+    return value
+
+
 def day(request: Request, name: str) -> date | None:
     raw = first_query(request, name)
     if raw is None or raw == "":
@@ -60,7 +70,24 @@ def day(request: Request, name: str) -> date | None:
     try:
         if len(raw) != 10:
             raise ValueError(name)
-        return date.fromisoformat(raw)
+        return checked_day(date.fromisoformat(raw), name)
+    except ValueError:
+        raise BadDay(f"{name} must be a day like 2016-03-05") from None
+
+
+def camera_row(camera: transfer_cameras.Camera) -> contract.TransferCamera:
+    return {"id": camera.id, "label": camera.label, "count": camera.count, "samples": list(camera.samples), "first": camera.first, "last": camera.last,
+            "approximate": camera.approximate, "estimate": camera.estimate}
+
+
+def body_day(body: dict[str, object], name: str) -> date | None:
+    raw = body.get(name)
+    if raw is None or raw == "":
+        return None
+    if not isinstance(raw, str) or len(raw) != 10:
+        raise BadDay(f"{name} must be a day like 2016-03-05")
+    try:
+        return checked_day(date.fromisoformat(raw), name)
     except ValueError:
         raise BadDay(f"{name} must be a day like 2016-03-05") from None
 
@@ -68,38 +95,128 @@ def day(request: Request, name: str) -> date | None:
 def list_cameras(request: Request) -> Annotated[Response, contract.TransferCameras]:
     try:
         source, others = source_of(request)
-        shots = source.shots()
+        cameras = source.cameras()
     except transfer_library.NotReady as waiting:
-        return json_response({"ready": False, "code": waiting.code, "reason": str(waiting), "cameras": [], "recipients": [], "complete": True})
+        return json_response({"ready": False, "code": waiting.code, "reason": str(waiting), "cameras": [], "hidden": [], "recipients": []})
     except immich.ImmichFailed as failure:
         return failed(failure)
-    listed: list[contract.TransferCamera] = [{"id": camera.id, "label": camera.label, "count": camera.count, "samples": list(camera.samples),
-                                                "first": camera.first, "last": camera.last, "approximate": camera.approximate} for camera in transfer_cameras.group(shots.found)]
-    return json_response({"ready": True, "code": None, "reason": None, "cameras": listed, "complete": shots.complete,
+    with db.session(engine_of(request)) as opened:
+        mine = signed_in(opened, request)
+        away = frozenset() if mine is None else transfer_camera_move.hidden_ids(opened, mine)
+    listed = [camera_row(camera) for camera in cameras if camera.id not in away]
+    tucked: list[contract.TransferHiddenCamera] = [{"id": camera.id, "label": camera.label, "count": camera.count} for camera in cameras if camera.id in away]
+    return json_response({"ready": True, "code": None, "reason": None, "cameras": listed, "hidden": tucked,
                           "recipients": [{"id": other.id, "name": other.name} for other in others]})
 
 
-def camera_photos(request: Request) -> Annotated[Response, contract.TransferPhotos]:
+def camera_of(request: Request) -> tuple[transfer_library.Source, list[transfer_library.Recipient], transfer_cameras.Camera]:
     wanted = request.params.get("camera", "")
+    source, others = source_of(request)
+    known = next((camera for camera in source.cameras() if camera.id == wanted), None)
+    if known is None:
+        raise LookupError(NO_CAMERA)
+    return source, others, known
+
+
+def camera_photos(request: Request) -> Annotated[Response, contract.TransferPhotos]:
     try:
         since, until = day(request, "from"), day(request, "to")
     except BadDay as error:
         return error_response(str(error), 400)
     try:
-        source, others = source_of(request)
-        shots = source.shots()
+        source, others, known = camera_of(request)
+        shown = source.preview(known, since, until)
     except transfer_library.NotReady as waiting:
         return error_response(str(waiting), 409)
+    except LookupError:
+        return error_response(NO_CAMERA, 404)
+    except transfer_cameras.RangeTooWide as wide:
+        return error_response(str(wide), 409)
     except immich.ImmichFailed as failure:
         return failed(failure)
-    known = {camera.id: camera for camera in transfer_cameras.group(shots.found)}
-    if wanted not in known:
-        return error_response(NO_CAMERA, 404)
-    found = transfer_cameras.photos_of(shots.found, wanted, since, until)
-    return json_response({"camera": {"id": wanted, "label": known[wanted].label, "count": known[wanted].count, "first": known[wanted].first, "last": known[wanted].last,
-                               "approximate": known[wanted].approximate},
-                          "photos": [{"id": photo.id, "name": photo.name, "taken": photo.taken} for photo in found], "total": len(found), "complete": shots.complete,
+    return json_response({"camera": {"id": known.id, "label": known.label, "count": shown.total, "first": known.first, "last": known.last, "approximate": known.approximate, "estimate": shown.estimate},
+                          "photos": [{"id": photo.id, "name": photo.name, "taken": photo.taken} for photo in shown.photos], "total": shown.total,
                           "recipients": [{"id": other.id, "name": other.name} for other in others]})
+
+
+def set_hidden(request: Request, hiding: bool) -> Response:
+    try:
+        _, _, known = camera_of(request)
+    except transfer_library.NotReady as waiting:
+        return error_response(str(waiting), 409)
+    except LookupError:
+        return error_response(NO_CAMERA, 404)
+    except immich.ImmichFailed as failure:
+        return failed(failure)
+    with db.session(engine_of(request)) as opened:
+        mine = signed_in(opened, request)
+        if mine is None:
+            return error_response(transfer_library.NO_PERSON, 409)
+        if hiding:
+            transfer_camera_move.hide(opened, mine, known.id, now())
+        else:
+            transfer_camera_move.show(opened, mine, known.id)
+    return json_response({"hidden": hiding})
+
+
+def hide_camera(request: Request) -> Annotated[Response, contract.TransferHidden]:
+    return set_hidden(request, True)
+
+
+def show_camera(request: Request) -> Annotated[Response, contract.TransferHidden]:
+    return set_hidden(request, False)
+
+
+def start_camera_move(request: Annotated[Request, contract.TransferCameraMoveBody]) -> Annotated[Response, contract.TransferCameraMoveView]:
+    try:
+        body = validate.json_object(request.body, limit=MAX_BODY)
+        recipient = validate.whole_number(body, "recipient", minimum=1)
+        since, until = body_day(body, "since"), body_day(body, "until")
+    except (validate.Invalid, BadDay) as error:
+        return error_response(str(error), 400)
+    try:
+        _, _, known = camera_of(request)
+    except transfer_library.NotReady as waiting:
+        return error_response(str(waiting), 409)
+    except LookupError:
+        return error_response(NO_CAMERA, 404)
+    except immich.ImmichFailed as failure:
+        return failed(failure)
+    with db.session(engine_of(request)) as opened:
+        mine = signed_in(opened, request)
+        if mine is None:
+            return error_response(transfer_library.NO_PERSON, 409)
+        try:
+            made = transfer_camera_move.begin(opened, mine, recipient, known, since, until, now())
+        except transfer_camera_move.CannotMove as refusal:
+            return json_response({"error": str(refusal), "code": refusal.code}, 409)
+        if config.demo_allowed(request.settings):
+            transfer_camera_move.settle(opened, request.settings, made.id, now())
+        return json_response(transfer_camera_move.view_of(opened, mine, made.id), 201)
+
+
+def camera_moves(request: Request) -> Annotated[Response, contract.TransferCameraMoves]:
+    if config.demo_allowed(request.settings) and demo.MOVES_UNREADABLE:
+        return error_response("Darkroom could not read the moves still being prepared", 409)
+    with db.session(engine_of(request)) as opened:
+        mine = signed_in(opened, request)
+        if mine is None:
+            return error_response(transfer_library.NO_PERSON, 409)
+        return json_response({"moves": transfer_camera_move.listing(opened, mine, now())})
+
+
+def camera_move_one(request: Request) -> Annotated[Response, contract.TransferCameraMoveView]:
+    wanted = request.params.get("move", "")
+    if not wanted.isdigit() or len(wanted) > MAX_DIGITS:
+        return error_response(NO_MOVE, 404)
+    with db.session(engine_of(request)) as opened:
+        mine = signed_in(opened, request)
+        if mine is None:
+            return error_response(transfer_library.NO_PERSON, 409)
+        try:
+            return json_response(transfer_camera_move.view_of(opened, mine, int(wanted)))
+        except LookupError:
+            return error_response(NO_MOVE, 404)
 
 
 def kept_thumbnail(request: Request, source: transfer_library.Source, wanted: str, known: frozenset[str]) -> thumbs.Thumb:

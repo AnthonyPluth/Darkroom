@@ -35,6 +35,7 @@ class StartCase(cameras.TransferCase):
     def setUp(self):
         super().setUp()
         self.fake.state.permissions = GRANTS
+        self.fake.state.key_permissions[cameras.KEY] = (*GRANTS, "asset.statistics")
         self.fake.state.admins = ("jo",)
         self.jo = self.person_signed_in()
         self.sam = self.person("Sam Example", email="sam@example.com", immich_user_id=cameras.OTHER, immich_api_key=cameras.OTHER_KEY)
@@ -491,6 +492,23 @@ class DemoServerTests(unittest.TestCase):
         self.assertEqual(len(self.call("GET", "/api/transfer/transfers")[1]["transfers"]), 2)
         again = self.call("POST", "/api/transfer/transfers", {"recipient": recipients["Blair Example"], "photos": wanted})
         self.assertEqual((again[0], again[1]["planned"]), (201, 3))
+
+    def test_a_demo_whole_camera_move_is_planned_at_once_hidden_cameras_reset_and_the_key_prompt_shows(self):
+        recipients = self.recipients()
+        cameras_ = self.call("GET", "/api/transfer/cameras")[1]["cameras"]
+        big = next(found for found in cameras_ if found["label"] == "Example ProCam 7")
+        grid = self.call("GET", f"/api/transfer/cameras/{big['id']}/photos")[1]
+        self.assertEqual((len(grid["photos"]), grid["total"]), (50, 120))
+        status, made = self.call("POST", f"/api/transfer/cameras/{big['id']}/move", {"recipient": recipients["Blair Example"], "since": "", "until": ""})
+        self.assertEqual((status, made["state"], made["found"], made["transfer"]["counts"]["total"]), (201, "done", 120, 120))
+        self.assertEqual(self.call("POST", f"/api/transfer/cameras/{big['id']}/hide")[1], {"hidden": True})
+        self.assertEqual(len(self.call("GET", "/api/transfer/cameras")[1]["hidden"]), 1)
+        small = next(found for found in cameras_ if found["label"] == "Example DemoPhone 2")
+        stopped = self.call("POST", f"/api/transfer/cameras/{small['id']}/move", {"recipient": recipients["Casey Example"], "since": "", "until": ""})[1]
+        self.assertEqual((stopped["state"], stopped["code"]), ("failed", "not_admin"))
+        self.assertEqual(self.call("POST", "/api/demo/transfers", {"state": "seeded"}), (200, {"ok": True}))
+        self.assertEqual(self.call("GET", "/api/transfer/cameras")[1]["hidden"], [])
+        self.assertEqual(len(self.call("GET", "/api/transfer/transfers")[1]["transfers"]), 2)
 
     def test_a_reset_with_a_state_it_does_not_know_is_a_400(self):
         for body in ({}, {"state": "sideways"}):

@@ -1,9 +1,6 @@
 {
   "name": "transfer-key",
   "page": "transfer",
-  "allow_console": [
-    "409"
-  ],
   "steps": [
     {
       "click": "button:has-text('Example DemoPhone 2')"
@@ -18,25 +15,34 @@
       }
     },
     {
-      "click": "button:has-text('Move 12 photos')"
+      "click": "button:has-text('Move all 12 photos')"
     },
     {
-      "click": "[role=dialog] button:has-text('Move 12 photos')"
+      "click": "[role=dialog] button:has-text('Move all 12 photos')"
     },
     {
       "expect_text": {
-        "selector": "section[aria-label='Key cannot move photos']",
+        "selector": "section[aria-label='The move stopped']",
         "text": "Your Immich key can't move photos yet"
-      }
+      },
+      "timeout": 30000
     },
     {
       "expect_text": {
-        "selector": "section[aria-label='Key cannot move photos']",
+        "selector": "section[aria-label='The move stopped']",
         "text": "Nothing was moved. Your photos are all still in your library."
       }
     },
     {
       "screenshot": "key"
+    },
+    {
+      "demo_post": {
+        "path": "/api/demo/transfers",
+        "body": {
+          "state": "seeded"
+        }
+      }
     }
   ]
 }

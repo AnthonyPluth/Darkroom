@@ -18,7 +18,7 @@
       "screenshot": "cameras"
     },
     {
-      "click": "button:has-text('Example DemoPhone 1')"
+      "click": "button:has-text('Example ProCam 7')"
     },
     {
       "wait_for": "ul[aria-label='Photos']"
@@ -26,16 +26,13 @@
     {
       "expect_text": {
         "selector": "main",
-        "text": "All 24 photos selected"
+        "text": "Showing 50 of 120 photos"
       }
-    },
-    {
-      "click": "label:has-text('IMG_4101.JPG') input[type=checkbox]"
     },
     {
       "expect_text": {
         "selector": "main",
-        "text": "23 of 24 photos selected"
+        "text": "This is only a preview."
       }
     },
     {
@@ -47,13 +44,13 @@
     {
       "expect_text": {
         "selector": "main",
-        "text": "23 photos would move to Blair Example, leave your library and be kept in your Immich trash."
+        "text": "All 120 photos from Example ProCam 7 would move to Blair Example, leave your library and be kept in your Immich trash."
       }
     },
     {
       "expect_text": {
         "selector": "main",
-        "text": "Move 23 photos"
+        "text": "Move all 120 photos"
       }
     },
     {
@@ -71,7 +68,7 @@
     {
       "expect_text": {
         "selector": "main",
-        "text": "All 6 photos selected"
+        "text": "All 6 photos"
       }
     }
   ]

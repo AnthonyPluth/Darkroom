@@ -14,7 +14,7 @@ import time
 import urllib.error
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, BinaryIO, Literal, cast
 from urllib.parse import quote, urlsplit
 from uuid import UUID, uuid4
@@ -35,7 +35,10 @@ NOT_READABLE = "Not found or no asset.read access"
 AddressCheck = Literal["answered", "no_answer", "not_immich", "tls_failed"]
 MANAGED_READ_PERMISSIONS = frozenset({"user.read", "server.about", "asset.read", "asset.download"})
 MANAGED_IMPORT_PERMISSIONS = MANAGED_READ_PERMISSIONS | {"asset.upload"}
-ManagedAccess = Literal["read", "import", "read_or_import"]
+COUNTING_PERMISSION = "asset.statistics"
+COUNTING_REFUSAL = ("counting photos needs the Asset statistics permission on the Immich key: add it to an administrator's key (only an administrator's key can move photos) "
+                    "and leave the key of anyone who is not an administrator as it is, since their imports refuse it")
+ManagedAccess = Literal["read", "import", "read_or_import", "browse"]
 ManagedForm = Literal["scoped", "all"]
 ALL_PERMISSIONS = frozenset({"all"})
 ENRICH_BODY_FIELDS = frozenset({"description"})
@@ -45,9 +48,12 @@ MANAGED_GRANTS: dict[str, tuple[tuple[frozenset[str], ...], str]] = {
     "import": ((MANAGED_IMPORT_PERMISSIONS,), "managed Immich imports require only the approved import permissions"),
     "read_or_import": ((MANAGED_READ_PERMISSIONS, MANAGED_IMPORT_PERMISSIONS),
                        "managed Immich reads require exactly the approved read or import permissions"),
+    "browse": ((MANAGED_READ_PERMISSIONS, MANAGED_IMPORT_PERMISSIONS, MANAGED_READ_PERMISSIONS | {COUNTING_PERMISSION}, MANAGED_IMPORT_PERMISSIONS | {COUNTING_PERMISSION}),
+               "browsing photos requires exactly the approved read or import permissions, with or without the Asset statistics permission"),
 }
 READ_ROUTES = frozenset({("GET", "/api/server/ping"), ("GET", "/api/server/about"), ("GET", "/api/users/me"),
-                         ("GET", "/api/api-keys/me"), ("GET", "/api/libraries"), ("POST", "/api/search/metadata")})
+                         ("GET", "/api/api-keys/me"), ("GET", "/api/libraries"), ("POST", "/api/search/metadata"),
+                         ("POST", "/api/search/statistics"), ("POST", "/api/search/random")})
 UPLOAD_PATH = "/api/assets"
 BULK_CHECK_PATH = "/api/assets/bulk-upload-check"
 IMPORT_ROUTES = frozenset({("POST", UPLOAD_PATH), ("POST", BULK_CHECK_PATH)})
@@ -59,8 +65,13 @@ NEAR_PAGE = 100
 NEAR_PAGES = 10
 NEAR_PADDING = 1.0
 NEAR_MAX_SECONDS = 60.0
-LIBRARY_PAGE = 250
-LIBRARY_PAGES = 400
+CAMERA_PAGE = 500
+DATE_MARGIN_DAYS = 31
+SAMPLE_MAX = 1000
+SUGGESTION_LIMIT = 500
+SUGGESTIONS_PATH = "/api/search/suggestions"
+STATISTICS_PATH = "/api/search/statistics"
+RANDOM_PATH = "/api/search/random"
 
 
 TRASH_ROUTE = ("DELETE", "/api/assets")
@@ -74,6 +85,8 @@ def require_allowed_request(method: str, path: str, *, importing: bool = False, 
     if enriching is True and method == "PUT" and path.startswith("/api/assets/") and is_canonical_id(path[len("/api/assets/"):]):
         return
     if method == "GET" and re.fullmatch(r"/api/assets/[A-Za-z0-9_-]+(?:/metadata|/original(?:\?edited=false)?)?", path):
+        return
+    if method == "GET" and re.fullmatch(r"/api/search/suggestions\?type=camera-(?:make|model(?:&make=[A-Za-z0-9%._~-]*)?)", path):
         return
     if method == "POST" and re.fullmatch(r"/api/libraries/[A-Za-z0-9_-]+/scan", path):
         return
@@ -396,9 +409,37 @@ class NearShots:
 
 
 @dataclass(frozen=True)
-class LibraryShots:
+class CameraSearch:
+    make: str | None = None
+    model: str | None = None
+    since: date | None = None
+    until: date | None = None
+
+    def body(self) -> dict[str, object]:
+        found: dict[str, object] = {"type": "IMAGE", "libraryId": None, "isOffline": False}
+        if self.make is not None:
+            found["make"] = self.make
+        if self.model is not None:
+            found["model"] = self.model
+        after, before = self.window()
+        if after is not None:
+            found["takenAfter"] = f"{after.isoformat()}T00:00:00.000Z"
+        if before is not None:
+            found["takenBefore"] = f"{before.isoformat()}T23:59:59.999Z"
+        return found
+
+    def window(self) -> tuple[date | None, date | None]:
+        try:
+            return (None if self.since is None else self.since - timedelta(days=DATE_MARGIN_DAYS),
+                    None if self.until is None else self.until + timedelta(days=DATE_MARGIN_DAYS))
+        except OverflowError:
+            return None, None
+
+
+@dataclass(frozen=True)
+class CameraPage:
     found: tuple[Nearby, ...]
-    complete: bool
+    following: int | None
 
 
 def search_stamp(instant: float) -> str:
@@ -694,26 +735,46 @@ class Client:
             cursor = following
         return NearShots((), True)
 
-    def search_library(self, key: str) -> LibraryShots:
-        found: dict[str, Nearby] = {}
-        cursor: str | None = None
-        for _ in range(LIBRARY_PAGES):
-            body: dict[str, object] = {"filter": {}, "withExif": True, "size": LIBRARY_PAGE, "orderBy": {"field": "fileCreatedAt", "direction": "asc"}}
-            if cursor is not None:
-                body["cursor"] = cursor
-            answer = self.call("POST", "/api/search/metadata", key=key, body=body)
-            page = answer.get("assets") if isinstance(answer, dict) else None
-            items = page.get("items") if isinstance(page, dict) else None
-            following = page.get("nextCursor") if isinstance(page, dict) else None
-            if (not isinstance(page, dict) or not isinstance(items, list) or len(items) > LIBRARY_PAGE
-                    or (following is not None and (not isinstance(following, str) or not following or following == cursor))):
-                raise ImmichFailed("Immich's library listing was not understood")
-            for nearby in map(nearby_of, items):
-                found.setdefault(nearby.asset.id, nearby)
-            if following is None:
-                return LibraryShots(tuple(found.values()), True)
-            cursor = following
-        return LibraryShots(tuple(found.values()), False)
+    def search_suggestions(self, key: str, make: str | None, models: bool) -> list[str]:
+        query = "type=camera-model" if models else "type=camera-make"
+        if models and make is not None:
+            query += f"&make={quote(make, safe='')}"
+        answer = self.call("GET", f"{SUGGESTIONS_PATH}?{query}", key=key)
+        if not isinstance(answer, list) or len(answer) > SUGGESTION_LIMIT or not all(isinstance(entry, str) for entry in answer):
+            raise ImmichFailed("Immich's camera list was not understood")
+        return [entry for entry in answer if entry.strip()]
+
+    def search_count(self, key: str, narrowed: CameraSearch) -> int:
+        try:
+            answer = self.call("POST", STATISTICS_PATH, key=key, body=narrowed.body())
+        except ImmichFailed as failure:
+            if failure.status == 403:
+                raise NotPermitted(COUNTING_REFUSAL, 403) from None
+            raise
+        total = answer.get("total") if isinstance(answer, dict) else None
+        if type(total) is not int or total < 0:
+            raise ImmichFailed("Immich's photo count was not understood")
+        return total
+
+    def search_random(self, key: str, narrowed: CameraSearch, size: int) -> tuple[Nearby, ...]:
+        if type(size) is not int or not 1 <= size <= SAMPLE_MAX:
+            raise ImmichFailed("not a sample size")
+        answer = self.call("POST", RANDOM_PATH, key=key, body={**narrowed.body(), "size": size, "withExif": True})
+        if not isinstance(answer, list) or len(answer) > size:
+            raise ImmichFailed("Immich's random photos were not understood")
+        return tuple(nearby_of(entry) for entry in answer)
+
+    def search_page(self, key: str, narrowed: CameraSearch, page: int, size: int, newest_first: bool) -> CameraPage:
+        if type(page) is not int or page < 1 or type(size) is not int or not 1 <= size <= SAMPLE_MAX:
+            raise ImmichFailed("not a page of photos")
+        body: dict[str, object] = {**narrowed.body(), "withExif": True, "size": size, "page": page, "order": "desc" if newest_first else "asc"}
+        answer = self.call("POST", "/api/search/metadata", key=key, body=body)
+        found = answer.get("assets") if isinstance(answer, dict) else None
+        items = found.get("items") if isinstance(found, dict) else None
+        following = found.get("nextPage") if isinstance(found, dict) else None
+        if not isinstance(items, list) or len(items) > size or (following is not None and (not isinstance(following, str) or not following.isdigit() or int(following) <= page)):
+            raise ImmichFailed("Immich's photo listing was not understood")
+        return CameraPage(tuple(nearby_of(entry) for entry in items), None if following is None else int(following))
 
     def original_chunks(self, key: str, asset: Asset) -> Iterator[bytes]:
         digest = hashlib.sha1(usedforsecurity=False)  # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
@@ -794,7 +855,7 @@ class ManagedReader:
 
     def __post_init__(self) -> None:
         if not isinstance(self.access, str) or self.access not in MANAGED_GRANTS:
-            raise ImmichFailed("managed Immich access must be read, import or read_or_import")
+            raise ImmichFailed("managed Immich access must be read, import, read_or_import or browse")
         if self.form not in ("scoped", "all"):
             raise ImmichFailed("a managed Immich key is the scoped or the all form")
         if self.form == "all" and self.access != "read":
@@ -944,11 +1005,35 @@ class ManagedReader:
         return NearShots(tuple(nearby for nearby in shots.found if nearby.asset.owner_id == self.owner_id), shots.crowded)
 
     @guarded
-    def library_shots(self) -> LibraryShots:
+    def camera_names(self, make: str | None, models: bool) -> list[str]:
+        require_browsing(self.access)
         self.check_access()
-        shots = self.client.search_library(self.key)
-        return LibraryShots(tuple(nearby for nearby in shots.found if nearby.asset.owner_id == self.owner_id and nearby.asset.library_id is None
-                                  and not nearby.asset.trashed and not nearby.asset.offline and nearby.asset.kind == "IMAGE"), shots.complete)
+        return self.client.search_suggestions(self.key, make, models)
+
+    @guarded
+    def camera_count(self, narrowed: CameraSearch) -> int:
+        require_browsing(self.access)
+        self.check_access()
+        return self.client.search_count(self.key, narrowed)
+
+    @guarded
+    def camera_random(self, narrowed: CameraSearch, size: int) -> tuple[Nearby, ...]:
+        require_browsing(self.access)
+        self.check_access()
+        return tuple(nearby for nearby in self.client.search_random(self.key, narrowed, size) if own_image(self.owner_id, nearby))
+
+    @guarded
+    def camera_shared(self, narrowed: CameraSearch, size: int) -> bool:
+        require_browsing(self.access)
+        self.check_access()
+        return any(not own_image(self.owner_id, nearby) for nearby in self.client.search_random(self.key, narrowed, size))
+
+    @guarded
+    def camera_page(self, narrowed: CameraSearch, page: int, size: int, newest_first: bool) -> CameraPage:
+        require_browsing(self.access)
+        self.check_access()
+        shots = self.client.search_page(self.key, narrowed, page, size, newest_first)
+        return CameraPage(tuple(nearby for nearby in shots.found if own_image(self.owner_id, nearby)), shots.following)
 
     @guarded
     def can_trash(self) -> bool:
@@ -1006,6 +1091,16 @@ class ManagedReader:
         if asset.sha1 != expected_sha1:
             raise ChecksumMismatch("the managed original changed since it was recorded")
         yield from self.client.original_chunks(self.key, asset)
+
+
+def require_browsing(access: str) -> None:
+    if access != "browse":
+        raise NotPermitted("only a browsing reader may search by camera")
+
+
+def own_image(owner_id: str, nearby: Nearby) -> bool:
+    asset = nearby.asset
+    return asset.owner_id == owner_id and asset.library_id is None and not asset.trashed and not asset.offline and asset.kind == "IMAGE"
 
 
 def description_to_fill(body: object) -> str:

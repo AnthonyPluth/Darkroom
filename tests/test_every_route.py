@@ -26,6 +26,8 @@ REVIEW_AND_IMPORT_ROUTES = {
 SAME_SHOT_ROUTES = {"GET /api/same-shot", "GET /api/same-shot/{id}/photo/thumb", "GET /api/same-shot/{id}/candidates/{asset}/thumb", "POST /api/same-shot/{id}/resolve",
                     "POST /api/same-shot/bulk"}
 TRANSFER_ROUTES = {"GET /api/transfer/cameras", "GET /api/transfer/cameras/{camera}/photos", "GET /api/transfer/photos/{asset}/thumb",
+                   "POST /api/transfer/cameras/{camera}/hide", "POST /api/transfer/cameras/{camera}/show", "POST /api/transfer/cameras/{camera}/move",
+                   "GET /api/transfer/moves/{move}", "GET /api/transfer/moves",
                    "GET /api/transfer/transfers", "POST /api/transfer/transfers", "GET /api/transfer/transfers/{transfer}"}
 VIEWER_ROUTES = {"GET /viewer/{path*}"}
 UPGRADE = {"Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Key": "ZXZlcnktcm91dGUta2V5MQ==", "Sec-WebSocket-Version": "13"}

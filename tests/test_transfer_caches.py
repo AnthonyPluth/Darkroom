@@ -25,7 +25,7 @@ OTHER_SHA = "b" * 40
 
 
 def shots(*numbers):
-    return immich.LibraryShots(tuple(numbers), True)
+    return list(numbers)
 
 
 class Clock:
@@ -483,11 +483,14 @@ def sha_of(number):
 class ListingThroughTheRoutesTests(base.TransferCase):
     def setUp(self):
         super().setUp()
+        patch = mock.patch.object(transfer_library.transfer_cameras, "survey", wraps=transfer_library.transfer_cameras.survey)
+        self.surveys = patch.start()
+        self.addCleanup(patch.stop)
         self.person_signed_in()
         self.library()
 
     def searches(self):
-        return [1 for method, path in self.fake.requests() if method == "POST" and path == "/api/search/metadata"]
+        return [1] * self.surveys.call_count
 
     def test_the_camera_list_and_the_grid_share_one_listing_of_the_library(self):
         camera = self.cameras()[1]["cameras"][0]["id"]

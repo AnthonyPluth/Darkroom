@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring, oidc
 from darkroom.config import Settings
-from darkroom.domain import alert_push, alerts, backfill, browser_jobs, downloads, events, exports, immich_reconcile, index, managed_switch, managed_switch_command, pixel_check, pixel_folder, renewal, retention_gate, share_check, syncthing_version, transfer_engine, transfer_library, transport, transport_status
+from darkroom.domain import alert_push, alerts, backfill, browser_jobs, downloads, events, exports, immich_reconcile, index, managed_switch, managed_switch_command, pixel_check, pixel_folder, renewal, retention_gate, share_check, syncthing_version, transfer_camera_move, transfer_engine, transfer_library, transport, transport_status
 from darkroom.domain.ingest import cleanup, finish_export, heartbeat, part_free, part_ingest, run
 from darkroom.providers import immich, resend, syncthing
 from darkroom.providers.push_note import Pusher
@@ -147,6 +147,7 @@ CLEANUP_HOUR = 4
 PIXEL_TEND_SECONDS = 3600.0
 IMMICH_RECONCILE_SECONDS = 900.0
 TRANSFER_TICK_SECONDS = 60.0
+CAMERA_MOVE_TICK_SECONDS = 5.0
 SCHEDULE_WATCH_HOUR = 5
 SYNCTHING_RECHECK_SECONDS = 60.0
 SYNCTHING_RECONCILE_SECONDS = 60.0
@@ -478,6 +479,17 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
         with db.session(engine) as opened:
             transfer_engine.run_all(opened, current, at, client)
 
+    def tick_camera_moves(at: float) -> None:
+        current = live()
+        if current.demo:
+            return
+        try:
+            client: immich.Client | None = immich.Client.at(current)
+        except immich.NotConfigured:
+            client = None
+        with db.session(engine) as opened:
+            transfer_camera_move.run_all(opened, current, at, client)
+
     def send_pushes(at: float) -> None:
         current = live()
         push_alerts(current, engine, pusher_for(current), at)
@@ -493,6 +505,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
     scheduler.daily_at("cleanup", CLEANUP_HOUR, clean_inbox, now=now)
     scheduler.every("immich.reconcile", IMMICH_RECONCILE_SECONDS, reconcile_immich, now=now, own_thread=True)
     scheduler.every("transfers.tick", TRANSFER_TICK_SECONDS, tick_transfers, now=now, own_thread=True)
+    scheduler.every("transfers.camera_moves", CAMERA_MOVE_TICK_SECONDS, tick_camera_moves, now=now, own_thread=True)
     if not settings.demo:
         scheduler.every("pixels.tend", PIXEL_TEND_SECONDS, tend_pixels, now=now, own_thread=True)
     return scheduler

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 import os
 import struct
 from dataclasses import dataclass
@@ -17,11 +18,11 @@ from sqlalchemy.orm import Session
 from darkroom import oidc
 from darkroom.config import Settings, viewer_link
 from darkroom.domain import (alerts, backfill, browser_jobs, events, index, managed_backfill_command, managed_metadata, managed_parity, managed_parity_command, media, pixel_check,
-                             renewal, same_shot, same_shot_resolution, share_check, thumbs, transport, transport_status)
+                             renewal, same_shot, same_shot_resolution, share_check, thumbs, transfer_cameras, transport, transport_status)
 from darkroom.providers import immich, syncthing
 from darkroom.storage import db
 from darkroom.storage.models import (Alert, BrowserJob, DedupeDecision, Export, ExportPart, GoogleAccount, ImportRun, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem, ManagedImportIntent, ManagedImportReceipt,
-                                     ManagedSameShotHold, MediaItem, Person, Pixel, PixelPerson, PixelTransport, ReviewItem, TakeoutEntry, Transfer, TransferItem)
+                                     ManagedSameShotHold, MediaItem, Person, Pixel, PixelPerson, PixelTransport, ReviewItem, TakeoutEntry, Transfer, TransferCameraMove, TransferHiddenCamera, TransferItem)
 from darkroom.storage.paths import Photos, write_once
 
 register_heif_opener()
@@ -654,6 +655,7 @@ TRANSFER_CAMERAS: tuple[tuple[str | None, str | None, int, date, str | None], ..
     ("Example", "DemoPhone 2", 12, date(2017, 6, 11), "Europe/London"),
     ("Example", "Compact C3", 9, date(2015, 10, 2), "UTC+9"),
     (None, None, 6, date(2016, 11, 20), None),
+    ("Example", "ProCam 7", 120, date(2018, 1, 3), "UTC-5"),
 )
 FIRST_TRANSFER_NUMBER = 4101
 TRANSFER_SIZE = (320, 240)
@@ -682,8 +684,18 @@ def transfer_picture(number: int) -> bytes:
 
 
 class TransferSource:
-    def shots(self) -> immich.LibraryShots:
-        return immich.LibraryShots(transfer_shots(), True)
+    def cameras(self) -> list[transfer_cameras.Camera]:
+        return transfer_cameras.cameras_from(transfer_shots())
+
+    def preview(self, camera: transfer_cameras.Camera, since: date | None, until: date | None) -> transfer_cameras.Preview:
+        return transfer_cameras.preview_from(transfer_shots(), camera, since, until)
+
+    def id_page(self, variants: Sequence[transfer_cameras.Variant], since: date | None, until: date | None, cursor: str | None) -> transfer_cameras.IdPage:
+        chosen = [shot for shot in sorted(transfer_shots(), key=lambda shot: (shot.taken, shot.asset.id), reverse=True)
+                  if any(variant.matches(shot) for variant in variants) and transfer_cameras.within(shot, since, until)]
+        start = int(cursor or 0)
+        end = start + transfer_cameras.PAGE
+        return transfer_cameras.IdPage(tuple(shot.asset.id for shot in chosen[start:end]), str(end) if end < len(chosen) else None)
 
     def thumbnail(self, asset_id: str, known_tags: frozenset[str] = frozenset()) -> thumbs.Thumb:
         for shot in transfer_shots():
@@ -698,7 +710,7 @@ class TransferSource:
 NOT_ADMIN_RECIPIENT = "casey"
 NOT_AVAILABLE = "not an available photo of this person"
 DEMO_WAIT = "a Pixel still holds a copy that is checked against this photo in Immich; it moves once that copy is gone"
-SEEDED_FIRST = FIRST_TRANSFER_NUMBER + 24
+SEEDED_FIRST = FIRST_TRANSFER_NUMBER + TRANSFER_CAMERAS[0][2]
 SEEDED_STATES: tuple[tuple[str, str | None], ...] = (
     ("trashed", None), ("trashed", None), ("trashed", None), ("trash_requested", None), ("verified", DEMO_WAIT), ("planned", None), ("planned", None),
     ("refused", "the photo's date, place, description or time zone changed in Immich after it was copied, so nothing was moved out of the library"),
@@ -735,17 +747,23 @@ def seed_transfers(opened: Session, people: dict[str, Person], now: float) -> No
     for offset in range(4):
         opened.add(demo_item(done.id, avery.id, SEEDED_FIRST + len(SEEDED_STATES) + offset, "trashed", None, now - 2 * DAY + HOUR))
     events.record(opened, now - 2 * HOUR, "transfer_planned", avery.slug, f"{len(SEEDED_STATES)} photos to {blair.slug}, 0 refused, 0 left as they were")
+    for name, state, found, reason in (("listing", "resolving", 500, None), ("waiting", "resolving", 0, "Waiting, will try again: Immich could not be reached"),
+                                       ("failed", "failed", 500, "Immich answered 502")):
+        opened.add(TransferCameraMove(source_person_id=avery.id, target_person_id=blair.id, camera_id=f"{SEEDED_MOVE_PREFIX}{name}", state=state, found=found, reason=reason,
+                                      created_at=now - HOUR, updated_at=now - HOUR // 2))
 
 
-def plan_transfer(opened: Session, source: Person, target: Person, asset_ids: list[str], now: float) -> DemoPlan:
+def plan_transfer(opened: Session, source: Person, target: Person, asset_ids: list[str], now: float, into: int | None = None) -> DemoPlan:
     known = {shot.asset.id: shot for shot in transfer_shots()}
     taken = set(opened.execute(select(TransferItem.source_asset_id).where(TransferItem.source_person_id == source.id)).scalars())
     wanted = [asset for asset in dict.fromkeys(asset_ids) if asset not in taken]
     skipped = len(set(asset_ids)) - len(wanted)
     if not wanted:
         return DemoPlan(None, 0, 0, skipped)
-    moved = Transfer(source_person_id=source.id, target_person_id=target.id, created_at=now, updated_at=now)
-    opened.add(moved)
+    moved = opened.get(Transfer, into) if into is not None else None
+    if moved is None:
+        moved = Transfer(source_person_id=source.id, target_person_id=target.id, created_at=now, updated_at=now)
+        opened.add(moved)
     opened.flush()
     refused = 0
     for asset in wanted:
@@ -762,8 +780,15 @@ def seeded_asset_ids() -> frozenset[str]:
     return frozenset(f"00000000-0000-4000-9000-{SEEDED_FIRST + offset:012d}" for offset in range(len(SEEDED_STATES) + 4))
 
 
+SEEDED_MOVE_PREFIX = "seed-"
+MOVES_UNREADABLE: set[str] = set()
+
+
 def reset_transfers(opened: Session) -> None:
     kept = seeded_asset_ids()
+    opened.execute(delete(TransferCameraMove).where(TransferCameraMove.camera_id.not_like(f"{SEEDED_MOVE_PREFIX}%")))
+    opened.execute(delete(TransferHiddenCamera))
+    MOVES_UNREADABLE.clear()
     opened.execute(delete(TransferItem).where(TransferItem.source_asset_id.not_in(kept)))
     opened.execute(delete(Transfer).where(~exists(select(TransferItem.id).where(TransferItem.transfer_id == Transfer.id))))
 

@@ -105,7 +105,7 @@ class DemoSameShotBody(TypedDict):
 
 
 class DemoTransfersBody(TypedDict):
-    state: Literal["seeded"]
+    state: Literal["seeded", "moves_unreadable"]
 
 
 class DemoImmichBody(TypedDict):
@@ -713,6 +713,17 @@ class TransferCamera(TypedDict):
     first: str
     last: str
     approximate: bool
+    estimate: bool
+
+
+class TransferHiddenCamera(TypedDict):
+    id: str
+    label: str
+    count: int
+
+
+class TransferHidden(TypedDict):
+    hidden: bool
 
 
 class TransferCameras(TypedDict):
@@ -720,8 +731,8 @@ class TransferCameras(TypedDict):
     code: Literal["no_person", "no_key", "no_immich"] | None
     reason: str | None
     cameras: list[TransferCamera]
+    hidden: list[TransferHiddenCamera]
     recipients: list[TransferRecipient]
-    complete: bool
 
 
 class TransferCameraSummary(TypedDict):
@@ -731,6 +742,7 @@ class TransferCameraSummary(TypedDict):
     first: str
     last: str
     approximate: bool
+    estimate: bool
 
 
 class TransferPhoto(TypedDict):
@@ -743,7 +755,6 @@ class TransferPhotos(TypedDict):
     camera: TransferCameraSummary
     photos: list[TransferPhoto]
     total: int
-    complete: bool
     recipients: list[TransferRecipient]
 
 
@@ -833,6 +844,34 @@ class TransferStarted(TypedDict):
     reopened: int
     refused: int
     skipped: int
+
+
+class TransferCameraMoveBody(TypedDict):
+    recipient: int
+    since: str
+    until: str
+
+
+class TransferCameraMoveView(TypedDict):
+    id: int
+    state: Literal["resolving", "done", "failed"]
+    found: int
+    reason: str | None
+    code: Literal["not_admin"] | None
+    transfer: TransferSummary | None
+
+
+class TransferCameraMoveItem(TypedDict):
+    id: int
+    state: Literal["resolving", "failed"]
+    found: int
+    reason: str | None
+    recipient: str
+    transfer: int | None
+
+
+class TransferCameraMoves(TypedDict):
+    moves: list[TransferCameraMoveItem]
 
 
 class TransferList(TypedDict):
