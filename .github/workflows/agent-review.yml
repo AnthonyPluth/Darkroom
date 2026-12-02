@@ -70,6 +70,8 @@ jobs:
         .trivyignore.yaml
         Dockerfile*
         docker-compose.yml
+        tools/ci_changes.py
+        tests/test_ci_changes.py
     secrets:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

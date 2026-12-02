@@ -20,7 +20,7 @@ defaults:
 
 jobs:
   # Which jobs below a pull request's change can affect (tools/ci_changes.py, from the pull request's files): `single`
-  # runs for the paths its steps exercise; a push to main, a manual run, a change under .github/ or a list too long to
+  # runs for the paths its steps exercise, all of darkroom/ among them (the import closure of what they load); a push to main, a manual run, a change under .github/ or a list too long to
   # read runs everything. `build` always runs: it builds the image from every path the Dockerfile copies and checks that
   # its default command answers /healthz, with and without the deployment sandbox, on every pull request.
   changes:
@@ -32,8 +32,14 @@ jobs:
     outputs:
       image: ${{ steps.what.outputs.image }}
     steps:
+      # The script comes from the pull request's base, never from the pull request: a change to it, or anywhere under
+      # .github/, runs everything, decided here before the script runs, and so does a base without it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          path: base
+          sparse-checkout: tools/ci_changes.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Which jobs the change can affect
         id: what
@@ -43,11 +49,16 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           EVENT: ${{ github.event_name }}
         run: |
-          : > "$RUNNER_TEMP/changed"
+          changed="$RUNNER_TEMP/changed"
+          : > "$changed"
           if [ "$EVENT" = pull_request ]; then
-            gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/changed"
+            gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)' > "$changed"
           fi
-          python3 -I tools/ci_changes.py outputs "$RUNNER_TEMP/changed" | tee -a "$GITHUB_OUTPUT"
+          if [ ! -f base/tools/ci_changes.py ] || grep -E '^(\.github/|tools/ci_changes\.py$)' "$changed" > /dev/null; then
+            printf 'image=true\ncode=true\ndocs_only=false\n' | tee -a "$GITHUB_OUTPUT"
+          else
+            python3 -I base/tools/ci_changes.py outputs "$changed" | tee -a "$GITHUB_OUTPUT"
+          fi
 
   build:
     runs-on: ubuntu-latest   # hosted: small repository

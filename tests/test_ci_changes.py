@@ -1,3 +1,4 @@
+import ast
 import re
 import tempfile
 import unittest
@@ -11,12 +12,46 @@ from tools import ci_changes
 ROOT = Path(__file__).resolve().parent.parent
 DOCKER = (ROOT / ".github/workflows/docker.yml").read_text()
 CI = (ROOT / ".github/workflows/ci.yml").read_text()
+AGENT_REVIEW = (ROOT / ".github/workflows/agent-review.yml").read_text()
 
 EVERYTHING = {"image": True, "code": True, "docs_only": False}
 
 
 def pull_request(*paths):
     return ci_changes.decide("pull_request", list(paths))
+
+
+def module_file(name):
+    path = ROOT.joinpath(*name.split("."))
+    for found in (path / "__init__.py", path.with_suffix(".py")):
+        if found.is_file():
+            return found
+    return None
+
+
+def darkroom_imports(path):
+    package = path.relative_to(ROOT).with_suffix("").parts[:-1]
+    names = set()
+    for node in ast.walk(ast.parse(path.read_text())):
+        if isinstance(node, ast.Import):
+            names |= {alias.name for alias in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            base = ".".join([*package[:len(package) - node.level + 1], *([node.module] if node.module else [])]) if node.level else node.module or ""
+            names |= {base, *(f"{base}.{alias.name}" for alias in node.names)}
+    return {name for name in names if name.split(".")[0] == "darkroom"}
+
+
+def import_closure(*roots):
+    seen, todo = set(), list(roots)
+    while todo:
+        path = todo.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        for name in darkroom_imports(path):
+            parts = name.split(".")
+            todo += [found for end in range(1, len(parts) + 1) if (found := module_file(".".join(parts[:end]))) and found not in seen]
+    return {path.relative_to(ROOT).as_posix() for path in seen}
 
 
 def job(workflow, name):
@@ -31,10 +66,12 @@ class DecideTests(unittest.TestCase):
         self.assertEqual(pull_request("docs/runbook.md", "docs/deploy/one-container.md", "README.md", "AGENTS.md"),
                          {"image": False, "code": False, "docs_only": True})
 
-    def test_a_domain_module_the_image_checks_do_not_call_runs_the_tests_and_skips_the_image(self):
-        for path in ("darkroom/domain/dedupe.py", "darkroom/domain/ingest/run.py", "darkroom/domain/holds.py", "darkroom/providers/immich.py"):
+    def test_any_darkroom_module_runs_the_image_and_the_tests(self):
+        for path in ("darkroom/domain/dedupe.py", "darkroom/domain/events.py", "darkroom/domain/alerts.py", "darkroom/domain/ingest/run.py",
+                     "darkroom/domain/holds.py", "darkroom/domain/near_duplicates.py", "darkroom/providers/immich.py", "darkroom/providers/exiftool.py",
+                     "darkroom/storage/migrations/versions/0073_transfer_cameras.py"):
             with self.subTest(path):
-                self.assertEqual(pull_request(path), {"image": False, "code": True, "docs_only": False})
+                self.assertEqual(pull_request(path), EVERYTHING)
 
     def test_the_syncthing_transport_pixel_and_browser_job_code_runs_the_image(self):
         for path in ("darkroom/domain/transport.py", "darkroom/domain/transport_status.py", "darkroom/providers/syncthing.py", "darkroom/domain/pixels.py",
@@ -66,7 +103,8 @@ class DecideTests(unittest.TestCase):
                 self.assertEqual(pull_request("docs/runbook.md", path), EVERYTHING)
 
     def test_a_mix_runs_what_each_path_needs(self):
-        self.assertEqual(pull_request("docs/runbook.md", "darkroom/domain/dedupe.py"), {"image": False, "code": True, "docs_only": False})
+        self.assertEqual(pull_request("docs/runbook.md", "darkroom/domain/dedupe.py"), EVERYTHING)
+        self.assertEqual(pull_request("docs/runbook.md", "frontend/src/lib/api.ts"), {"image": False, "code": True, "docs_only": False})
         self.assertEqual(pull_request("docs/runbook.md", "darkroom_browser/live.py"), EVERYTHING)
         self.assertEqual(pull_request("frontend/src/lib/api.ts", "darkroom/domain/transport.py"), EVERYTHING)
 
@@ -147,7 +185,6 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("    needs: changes\n    if: needs.changes.outputs.image == 'true'\n", job(DOCKER, "single"))
         self.assertNotIn("needs:", job(DOCKER, "build"))
         self.assertNotIn("\n    if:", job(DOCKER, "build"))
-        self.assertIn("python3 -I tools/ci_changes.py outputs", job(DOCKER, "changes"))
 
     def test_the_test_suites_run_unless_the_change_is_only_documentation(self):
         for name in ("python", "python-postgres", "web"):
@@ -159,6 +196,25 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertNotIn("needs:", job(CI, name))
                 self.assertNotIn("\n    if:", job(CI, name))
+
+    def test_both_changes_jobs_run_the_bases_script_after_checking_for_a_change_to_it_or_github(self):
+        for workflow in (DOCKER, CI):
+            changes = job(workflow, "changes")
+            with self.subTest(changes[:40]):
+                self.assertEqual(changes.count("actions/checkout@"), 1)
+                self.assertIn("          ref: ${{ github.event.pull_request.base.sha || github.sha }}\n          path: base\n", changes)
+                self.assertIn("python3 -I base/tools/ci_changes.py outputs", changes)
+                self.assertNotRegex(changes, r"python3 -I tools/ci_changes\.py")
+                check = changes.index("grep -E '^(\\.github/|tools/ci_changes\\.py$)' \"$changed\" > /dev/null")
+                self.assertIn("if [ ! -f base/tools/ci_changes.py ] ||", changes[changes.rindex("\n", 0, check):check])
+                self.assertLess(check, changes.index("printf 'image=true\\ncode=true\\ndocs_only=false\\n'"))
+                self.assertLess(changes.index("printf 'image=true"), changes.index("python3 -I base/tools/ci_changes.py"))
+
+    def test_the_script_and_its_test_get_the_second_review(self):
+        paths = AGENT_REVIEW[AGENT_REVIEW.index("      second-review-paths: |\n"):].split("\n    secrets:")[0]
+        for path in ("tools/ci_changes.py", "tests/test_ci_changes.py"):
+            with self.subTest(path):
+                self.assertIn(f"        {path}", paths.splitlines())
 
     def test_both_changes_jobs_read_the_pull_requests_files_the_same_way(self):
         steps = [job(workflow, "changes") for workflow in (DOCKER, CI)]
@@ -189,3 +245,13 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(source):
                 self.assertTrue(source in built_by_build_on_every_pull_request or pull_request(source)["image"] or pull_request(f"{source}/x.py")["image"])
         self.assertTrue(pull_request("Dockerfile")["image"])
+
+    def test_every_darkroom_module_the_image_checks_load_runs_the_image(self):
+        roots = [ROOT / "run.py", *sorted((ROOT / "tests/browser").glob("*.py"))]
+        reached = sorted(path for path in import_closure(*roots) if path.startswith("darkroom/"))
+        for module in ("darkroom/server/jobs.py", "darkroom/domain/transport.py", "darkroom/domain/pixels.py", "darkroom/domain/events.py",
+                       "darkroom/domain/dedupe.py", "darkroom/domain/alerts.py", "darkroom/providers/immich.py", "darkroom/providers/exiftool.py"):
+            self.assertIn(module, reached)
+        for path in reached:
+            with self.subTest(path):
+                self.assertTrue(pull_request(path)["image"], f"{path} is loaded by the image's checks but doesn't run them")

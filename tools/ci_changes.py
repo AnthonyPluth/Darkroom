@@ -17,8 +17,7 @@ IMAGE = re.compile(
     r"|frontend/(package\.json|package-lock\.json|\.npmrc)$"
     r"|deploy/(browser|single)/"
     r"|darkroom_init/|darkroom_browser/|tests/browser/|tests/__init__\.py$|run\.py$"
-    r"|darkroom/[^/]+\.py$|darkroom/server/|darkroom/storage/|darkroom/providers/syncthing[^/]*\.py$"
-    r"|darkroom/domain/(accounts|browser_jobs|index|people|pixel[^/]*|share_[^/]*|syncthing[^/]*|transport[^/]*|transfer_[^/]*)\.py$"
+    r"|darkroom/"
     r")"
 )
 
