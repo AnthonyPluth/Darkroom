@@ -1841,7 +1841,7 @@ def set_inbox_marker(name: str, folder: int) -> None:
         out.write(b"done")
 
 
-def write_inbox_once(photos: Photos, destination: Path, chunks: Iterable[bytes], sha1: str | None = None) -> str:
+def write_inbox_once(photos: Photos, destination: Path, chunks: Iterable[bytes], sha1: str | None = None, durable: bool = True) -> str:
     digest = hashlib.sha1(usedforsecurity=False)  # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
     with inbox_folder(photos, destination.parent, create=True) as folder:
         temp = f".write-once-{secrets.token_hex(8)}"
@@ -1851,7 +1851,8 @@ def write_inbox_once(photos: Photos, destination: Path, chunks: Iterable[bytes],
                     digest.update(chunk)
                     out.write(chunk)
                 out.flush()
-                os.fsync(out.fileno())
+                if durable:
+                    os.fsync(out.fileno())
             if sha1 is not None and digest.hexdigest() != sha1:
                 raise ChangedWhileCopied("the file changed while it was copied")
             if entry_at(destination.name, folder) is not None:

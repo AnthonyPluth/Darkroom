@@ -14,7 +14,7 @@ from unittest import mock
 
 from sqlalchemy.orm import Session
 
-from darkroom.domain.ingest import part_reader, run, unpack
+from darkroom.domain.ingest import part_reader, place, run, unpack
 from darkroom.storage import db, paths
 from darkroom.storage.models import Event, Export, ExportPart, GoogleAccount, Person, TakeoutEntry, TakeoutSidecar
 from darkroom.storage.paths import Photos
@@ -462,7 +462,7 @@ class HostileZipTests(unittest.TestCase):
         write_zip(self.world.inbox / PART, [(MEDIA, b"z" * 100)])
         self.world.register()
 
-        def full(photos, target, chunks, sha1=None):
+        def full(photos, target, chunks, sha1=None, durable=True):
             list(chunks)
             raise OSError(28, "No space left on device")
 
@@ -699,6 +699,89 @@ class ScratchBatchTests(unittest.TestCase):
             paths.scratch_file(self.world.photos, "jo", "export-1", "../a.jpg")
         with self.assertRaises(paths.OutsideRoot):
             paths.scratch_file(self.world.photos, "jo", "export-1", ".write-once-0123456789abcdef")
+
+
+class ScratchDurabilityTests(unittest.TestCase):
+    def setUp(self):
+        self.world = World(self)
+        builder = TakeoutBuilder(self.world.inbox)
+        for n in range(7):
+            builder.photo(f"IMG_{n:04d}.JPG")
+        self.manifest = builder.build()
+        self.world.register()
+        self.world.photos.ensure_person_tree("jo")
+        self.synced = []
+        real = os.fsync
+
+        def recording(fd):
+            number = fd if isinstance(fd, int) else fd.fileno()
+            self.synced.append(os.readlink(f"/proc/self/fd/{number}"))
+            return real(fd)
+
+        patcher = mock.patch.object(os, "fsync", recording)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def folder(self):
+        with db.session(self.world.engine) as opened:
+            return unpack.staging_name(opened.query(Export).one())
+
+    def test_streaming_a_part_fsyncs_no_scratch_copy(self):
+        read = self.world.read(batch_files=3)
+        self.assertEqual((read.streamed, read.batches), (7, 3))
+        self.assertEqual(self.synced, [])
+
+    def test_a_scratch_copy_still_holds_the_entrys_bytes_and_sha1(self):
+        found = []
+
+        def check(opened, batch):
+            for streamed in batch:
+                data = streamed.path.read_bytes()
+                found.append((sha1_of(data) == streamed.sha1, len(data) == streamed.bytes))
+
+        self.world.read(each_batch=check, batch_files=3)
+        self.assertEqual(found, [(True, True)] * 7)
+
+    def test_the_inbox_copies_made_from_a_scratch_copy_are_fsynced_and_checked_against_the_sha1(self):
+        folder = self.folder()
+        month = self.world.photos.root / "jo/google-only/2019/07"
+        holds = self.world.photos.review_hold("jo", folder)
+        results = []
+
+        def copy_out(opened, batch):
+            first, second, third = batch[:3]
+            self.synced.clear()
+            with paths.staged_placement(self.world.photos, "jo", folder, place.staged_chunks(self.world.photos, first.path), first.sha1) as ahead:
+                ahead.publish(month / "IMG_A.JPG")
+            placed = list(self.synced)
+            self.synced.clear()
+            paths.write_inbox_once(self.world.photos, holds / "IMG_B.JPG", place.staged_chunks(self.world.photos, second.path), second.sha1)
+            held = list(self.synced)
+            os.truncate(third.path, third.bytes // 2)
+            with self.assertRaises(paths.ChangedWhileCopied):
+                with paths.staged_placement(self.world.photos, "jo", folder, place.staged_chunks(self.world.photos, third.path), third.sha1):
+                    pass
+            with self.assertRaises(paths.ChangedWhileCopied):
+                paths.write_inbox_once(self.world.photos, holds / "IMG_C.JPG", place.staged_chunks(self.world.photos, third.path), third.sha1)
+            results.append((placed, held, first.path.read_bytes(), second.path.read_bytes()))
+
+        self.world.read(each_batch=copy_out, batch_files=7)
+        placed, held, first, second = results[0]
+        self.assertEqual(len(placed), 1)
+        self.assertIn(f"/{paths.PLACEMENTS}/", placed[0])
+        self.assertEqual(len(held), 1)
+        self.assertTrue(held[0].startswith(str(holds)))
+        self.assertEqual(((month / "IMG_A.JPG").read_bytes(), (holds / "IMG_B.JPG").read_bytes()), (first, second))
+        self.assertEqual(sorted(p.name for p in holds.iterdir()), ["IMG_B.JPG"])
+        self.assertEqual(sorted(p.name for p in month.iterdir()), ["IMG_A.JPG"])
+
+    def test_held_copies_review_holds_and_placements_keep_their_fsync(self):
+        folder = self.folder()
+        written = paths.write_held(self.world.photos, "jo", folder, "1.jpg", [b"a held copy"], sha1_of(b"a held copy"))
+        paths.write_inbox_once(self.world.photos, self.world.photos.review_hold("jo", folder) / "IMG_1.JPG", [b"a hold"], sha1_of(b"a hold"))
+        paths.write_once(self.world.photos.root / "jo/google-only/2019/07/IMG_2.JPG", [b"a placed copy"])
+        self.assertEqual(len(self.synced), 3)
+        self.assertTrue(self.synced[0].startswith(str(written.parent)))
 
 
 class CrashTests(unittest.TestCase):

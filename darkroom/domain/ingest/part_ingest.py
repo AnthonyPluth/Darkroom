@@ -358,8 +358,9 @@ class Ingest:
         return None if text is None else text.encode("utf-8")
 
     def sidecar_bytes(self, entry: TakeoutEntry) -> bytes | None:
-        if self.freed(entry.part_number):
-            return self.stored_bytes(entry)
+        stored = self.stored_bytes(entry)
+        if stored is not None or self.freed(entry.part_number):
+            return stored
         archive, infos = self.archive_of(entry.part_number)
         info = infos.get(entry.name)
         if info is None:

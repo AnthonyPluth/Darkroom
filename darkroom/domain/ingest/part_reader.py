@@ -382,7 +382,7 @@ def stream_one(photos: Photos, person: Person, export: Export, archive: zipfile.
         raise PartRefused("bytes_differ", f"part {row.part_number}'s files don't match the part read before")
     target = paths.scratch_file(photos, person.slug, unpack.staging_name(export), scratch_name(row))
     seen = [0]
-    sha1 = paths.write_inbox_once(photos, target, entry_chunks(archive, info, row.part_number, seen))
+    sha1 = paths.write_inbox_once(photos, target, entry_chunks(archive, info, row.part_number, seen), durable=False)
     if seen[0] != row.bytes:
         raise PartRefused("size_lies", SIZE_LIES)
     return Streamed(row.id, row.name, target, sha1, row.bytes)
