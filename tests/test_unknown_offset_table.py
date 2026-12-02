@@ -9,6 +9,7 @@ from darkroom.domain.managed_metadata import OwnerValues, intend
 
 ROME, ACCRA = (45.4340, 12.3388), (5.6037, -0.1870)
 CLOCK = "2016:04:24 12:01:08"
+UTC_CLOCK = "2016:04:24 17:01:08"
 GOOGLE = "2016-04-24T17:01:08"
 ROME_GOOGLE = "2016-04-24T10:01:08"
 PLACE = {"Composite:GPSLatitude": ROME[0], "Composite:GPSLongitude": ROME[1]}
@@ -34,6 +35,8 @@ ROWS = [
     ("CreateDate only, Google a day and more away (a scan date)", {"ExifIFD:CreateDate": CLOCK}, google("2016-04-26T17:01:08"), "IMAGE", True, HELD, None, None),
     ("CreateDate only, not a quarter hour apart", {"ExifIFD:CreateDate": CLOCK}, google("2016-04-24T17:08:08"), "IMAGE", True, HELD, None, None),
     ("CreateDate only, a few seconds off", {"ExifIFD:CreateDate": CLOCK}, google("2016-04-24T17:01:30"), "IMAGE", True, HELD, None, None),
+    ("CreateDate only, four seconds off a whole zone", {"ExifIFD:CreateDate": CLOCK}, google("2016-04-24T17:01:12"), "IMAGE", True, None, DERIVED, -300),
+    ("CreateDate only, five seconds off a whole zone", {"ExifIFD:CreateDate": CLOCK}, google("2016-04-24T17:01:13"), "IMAGE", True, HELD, None, None),
     ("CreateDate only, no Google instant", {"ExifIFD:CreateDate": CLOCK}, google(None), "IMAGE", True, HELD, None, None),
     (BORROWED, {"ExifIFD:CreateDate": CLOCK}, google(), "IMAGE", False, HELD, None, None),
     (CREATE_WITH_OFFSET, {"ExifIFD:CreateDate": CLOCK} | OFFSET, google(), "IMAGE", True, HELD, None, None),
@@ -49,6 +52,11 @@ ROWS = [
     (NO_DATE, {}, google(), "IMAGE", True, None, AUTOMATIC, 0),
     ("no date at all, no Google instant", {}, google(None), "IMAGE", True, "no_instant", None, None),
     ("a video with a QuickTime UTC date and no place", {"QuickTime:CreateDate": CLOCK}, google(), "VIDEO", True, HELD, None, None),
+    ("a video whose QuickTime UTC date is Google's instant", {"QuickTime:CreateDate": UTC_CLOCK}, google(), "VIDEO", True, None, AUTOMATIC, 0),
+    ("a video whose QuickTime UTC date is two seconds from Google's", {"QuickTime:CreateDate": UTC_CLOCK}, google("2016-04-24T17:01:10"), "VIDEO", True, None, AUTOMATIC, 0),
+    ("a video whose QuickTime UTC date is four seconds before Google's", {"QuickTime:CreateDate": UTC_CLOCK}, google("2016-04-24T17:01:04"), "VIDEO", True, None, AUTOMATIC, 0),
+    ("a video whose QuickTime UTC date is five seconds from Google's", {"QuickTime:CreateDate": UTC_CLOCK}, google("2016-04-24T17:01:13"), "VIDEO", True, HELD, None, None),
+    ("a video whose QuickTime UTC date is Google's instant, Google's place in another zone", {"QuickTime:CreateDate": "2016:04:24 10:01:08"}, google(ROME_GOOGLE, ROME), "VIDEO", True, None, FILE, 120),
     ("a video with an EXIF-style CreateDate", {"ExifIFD:CreateDate": CLOCK}, google(), "VIDEO", True, None, DERIVED, -300),
     (BORROWED_VIDEO, {"ExifIFD:CreateDate": CLOCK}, google(), "VIDEO", False, HELD, None, None),
     ("a video with its own Apple date and offset", {"Keys:CreationDate": CLOCK + "-05:00"}, google(), "VIDEO", True, None, FILE, -300),
@@ -94,7 +102,7 @@ class EveryWayToUnknownOffsetTests(unittest.TestCase):
             with self.subTest(name):
                 intended, facts = facts_of(tags, found, kind, corrects)
                 self.assertEqual((intended.hold, intended.taken_from, intended.offset, intended.taken_utc, facts), (None, "google", 0, found.taken_utc, None))
-                self.assertEqual(dict(intended.sidecar)[xmp.CREATED], "2016:04:24 17:01:08+00:00")
+                self.assertEqual(dict(intended.sidecar)[xmp.CREATED], datetime.fromtimestamp(found.taken_utc, UTC).strftime("%Y:%m:%d %H:%M:%S+00:00"))
                 self.assertEqual(managed_metadata.intended_of(managed_metadata.snapshot(intended)), intended)
 
     def test_a_hold_for_a_file_with_no_clock_says_so_and_never_puts_googles_instant_in_the_clock(self):
@@ -164,7 +172,7 @@ class EveryWayToUnknownOffsetTests(unittest.TestCase):
                 _, facts = facts_of(tags, found, kind, corrects)
                 parsed = json.loads(facts)
                 expected = found.taken_utc is not None and ((parsed["wall_clock"] is None and parsed["file_utc"] is None)
-                                                             or (parsed["wall_clock"] is not None and ingest_metadata.zone_offset(parsed["wall_clock"], datetime.fromtimestamp(found.taken_utc, UTC)) is None)
-                                                             or (parsed["file_utc"] is not None and abs(parsed["file_utc"] - found.taken_utc) > ingest_metadata.AGREEMENT_SECONDS))
+                                                             or (parsed["wall_clock"] is not None and ingest_metadata.zone_offset(parsed["wall_clock"], datetime.fromtimestamp(found.taken_utc, UTC), 5.0) is None)
+                                                             or (parsed["file_utc"] is not None and abs(parsed["file_utc"] - found.taken_utc) >= 5.0))
                 self.assertEqual(holds.offers_google_time(parsed, found.taken_utc or 0.0), expected)
                 self.assertEqual("use_google" in holds.allowed("unknown_offset", parsed, utc("2030-01-01T00:00:00")), expected)
