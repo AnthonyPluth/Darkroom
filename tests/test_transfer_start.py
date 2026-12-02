@@ -585,6 +585,16 @@ class CountsTests(StartCase):
         self.assertEqual(failures[0], {"reason": "reason 00", "count": 2, "waiting": False})
         self.assertEqual(failures[-1], {"reason": transfer_view.OTHER_REASONS, "count": 5, "waiting": False})
 
+    def test_folded_reasons_keep_waiting_photos_apart_from_failed_ones(self):
+        rows = [("refused", f"reason {number:02d}") for number in range(22)] * 2 + [("planned", f"waiting {number}") for number in range(3)] + [("refused", "last")]
+        made = self.seeded(rows=rows)
+        body = self.call("GET", f"/api/transfer/transfers/{made}")[1]
+        failures = body["failures"]
+        self.assertEqual(len(failures), transfer_view.MOST_REASONS + 2)
+        self.assertEqual(failures[-2:], [{"reason": transfer_view.OTHER_REASONS, "count": 5, "waiting": False}, {"reason": transfer_view.OTHER_REASONS, "count": 3, "waiting": True}])
+        self.assertEqual(sum(found["count"] for found in failures if not found["waiting"]), body["transfer"]["counts"]["refused"])
+        self.assertEqual(sum(found["count"] for found in failures if found["waiting"]), body["transfer"]["counts"]["held"])
+
 
 if __name__ == "__main__":
     unittest.main()
