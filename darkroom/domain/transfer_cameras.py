@@ -17,6 +17,12 @@ PAGE = CAMERA_PAGE
 PARTIAL_PAGE = 100
 UNKNOWN_SAMPLE = 1000
 PROBE = 100
+MOST_WALKED_PAGES = 60
+TOO_WIDE = "that camera has too many photos to count one date range here; narrow the dates or move without dates"
+
+
+class RangeTooWide(RuntimeError):
+    pass
 Term = tuple[int, CameraSearch]
 
 
@@ -104,15 +110,14 @@ def day_of(shot: Nearby) -> str:
 
 
 class Counter:
-    def __init__(self, reader: ManagedReader, since: date | None = None, until: date | None = None) -> None:
-        self.reader, self.since, self.until = reader, since, until
+    def __init__(self, reader: ManagedReader) -> None:
+        self.reader = reader
         self.known: dict[CameraSearch, int] = {}
 
     def of(self, search: CameraSearch) -> int:
-        narrowed = CameraSearch(search.make, search.model, self.since, self.until)
-        if narrowed not in self.known:
-            self.known[narrowed] = self.reader.camera_count(narrowed)
-        return self.known[narrowed]
+        if search not in self.known:
+            self.known[search] = self.reader.camera_count(search)
+        return self.known[search]
 
     def variant(self, variant: Variant) -> int:
         return max(0, sum(sign * self.of(search) for sign, search in variant.terms))
@@ -141,8 +146,8 @@ def variants_of(reader: ManagedReader) -> list[Variant]:
     return found
 
 
-def partial_page(reader: ManagedReader, variant: Variant, page: int, newest_first: bool, since: date | None, until: date | None) -> tuple[list[Nearby], int | None]:
-    narrowed = CameraSearch(variant.make, variant.model, since, until)
+def partial_page(reader: ManagedReader, variant: Variant, page: int, newest_first: bool) -> tuple[list[Nearby], int | None]:
+    narrowed = CameraSearch(variant.make, variant.model)
     size = SAMPLES if variant.exact else PARTIAL_PAGE
     found = reader.camera_page(narrowed, page, size, newest_first)
     return [shot for shot in found.found if variant.matches(shot)], found.following
@@ -152,8 +157,8 @@ def newest_and_first(reader: ManagedReader, variant: Variant) -> tuple[list[Near
     if variant.make is None and variant.model is None:
         shots = sorted((shot for shot in reader.camera_random(CameraSearch(), UNKNOWN_SAMPLE) if variant.matches(shot)), key=lambda shot: (shot.taken, shot.asset.id))
         return shots[::-1][:SAMPLES], (shots[0] if shots else None)
-    newest, _ = partial_page(reader, variant, 1, True, None, None)
-    oldest, _ = partial_page(reader, variant, 1, False, None, None)
+    newest, _ = partial_page(reader, variant, 1, True)
+    oldest, _ = partial_page(reader, variant, 1, False)
     return newest[:SAMPLES], (oldest[0] if oldest else None)
 
 
@@ -162,24 +167,25 @@ def local_in(shot: Nearby, since: date | None, until: date | None) -> bool:
     return (since is None or day >= since) and (until is None or day <= until)
 
 
-def walked(reader: ManagedReader, variant: Variant, since: date | None, until: date | None) -> int:
-    total, page = 0, 1
+def walk_all(reader: ManagedReader, variant: Variant, since: date | None, until: date | None, most: int | None = None) -> list[Nearby]:
+    found: list[Nearby] = []
+    page = 1
     while True:
-        found = reader.camera_page(CameraSearch(variant.make, variant.model, since, until), page, CAMERA_PAGE, True)
-        total += sum(1 for shot in found.found if variant.matches(shot) and local_in(shot, since, until))
-        if found.following is None:
-            return total
-        page = found.following
+        if most is not None and page > most:
+            raise RangeTooWide(TOO_WIDE)
+        shots = reader.camera_page(CameraSearch(variant.make, variant.model), page, CAMERA_PAGE, True)
+        found.extend(shot for shot in shots.found if variant.matches(shot) and local_in(shot, since, until))
+        if shots.following is None:
+            return found
+        page = shots.following
 
 
 def counted_variant(reader: ManagedReader, counter: Counter, variant: Variant) -> int:
-    if counter.since is not None or counter.until is not None:
-        return walked(reader, variant, counter.since, counter.until)
     counted = counter.variant(variant)
     if counted == 0 or (variant.make is None and variant.model is None):
         return counted
-    if reader.camera_shared(CameraSearch(variant.make, variant.model, counter.since, counter.until), PROBE):
-        return walked(reader, variant, counter.since, counter.until)
+    if reader.camera_shared(CameraSearch(variant.make, variant.model), PROBE):
+        return len(walk_all(reader, variant, None, None))
     return counted
 
 
@@ -209,25 +215,32 @@ def survey(reader: ManagedReader) -> list[Camera]:
     return sorted(cameras, key=lambda camera: (-camera.count, camera.label.casefold(), camera.id))
 
 
-def total_of(reader: ManagedReader, camera: Camera, since: date | None, until: date | None) -> int:
-    counter = Counter(reader, since, until)
-    return sum(counted_variant(reader, counter, variant) for variant in camera.variants)
-
-
 def photo_of(shot: Nearby) -> Photo:
     return Photo(shot.asset.id, shot.asset.file_name, shot.taken.isoformat().replace("+00:00", "Z"))
 
 
+def total_of(reader: ManagedReader, camera: Camera) -> int:
+    counter = Counter(reader)
+    return sum(counted_variant(reader, counter, variant) for variant in camera.variants)
+
+
 def preview(reader: ManagedReader, camera: Camera, since: date | None, until: date | None, size: int = PREVIEW) -> Preview:
     chosen: dict[str, Nearby] = {}
-    for variant in camera.variants:
-        asked = UNKNOWN_SAMPLE if not variant.exact else size
-        for shot in reader.camera_random(CameraSearch(variant.make, variant.model, since, until), min(asked, 1000)):
-            if variant.matches(shot) and local_in(shot, since, until):
+    if since is not None or until is not None:
+        for variant in camera.variants:
+            for shot in walk_all(reader, variant, since, until, MOST_WALKED_PAGES):
                 chosen.setdefault(shot.asset.id, shot)
+        total = len(chosen)
+    else:
+        for variant in camera.variants:
+            asked = UNKNOWN_SAMPLE if not variant.exact else size
+            for shot in reader.camera_random(CameraSearch(variant.make, variant.model), min(asked, 1000)):
+                if variant.matches(shot):
+                    chosen.setdefault(shot.asset.id, shot)
+        total = total_of(reader, camera)
     shown = random.sample(list(chosen.values()), min(size, len(chosen)))
     shown.sort(key=lambda shot: (shot.taken, shot.asset.id), reverse=True)
-    return Preview(tuple(photo_of(shot) for shot in shown), total_of(reader, camera, since, until))
+    return Preview(tuple(photo_of(shot) for shot in shown), total)
 
 
 def id_page(reader: ManagedReader, variants: Sequence[Variant], since: date | None, until: date | None, cursor: str | None) -> IdPage:
@@ -238,7 +251,7 @@ def id_page(reader: ManagedReader, variants: Sequence[Variant], since: date | No
             raise ValueError("not a place in this camera's photos")
         position, page = int(head), int(tail)
     variant = variants[position]
-    found = reader.camera_page(CameraSearch(variant.make, variant.model, since, until), page, CAMERA_PAGE, True)
+    found = reader.camera_page(CameraSearch(variant.make, variant.model), page, CAMERA_PAGE, True)
     ids = tuple(shot.asset.id for shot in found.found if variant.matches(shot) and local_in(shot, since, until))
     if found.following is not None:
         return IdPage(ids, f"{position}:{found.following}")

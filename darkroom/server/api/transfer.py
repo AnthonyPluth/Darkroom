@@ -54,6 +54,15 @@ def failed(failure: immich.ImmichFailed) -> Response:
     return error_response(str(failure), 503 if isinstance(failure, immich.Unavailable) else 502)
 
 
+FIRST_DAY, LAST_DAY = date(1900, 1, 1), date(2200, 12, 31)
+
+
+def checked_day(value: date, name: str) -> date:
+    if not FIRST_DAY <= value <= LAST_DAY:
+        raise BadDay(f"{name} must be a day between 1900 and 2200")
+    return value
+
+
 def day(request: Request, name: str) -> date | None:
     raw = first_query(request, name)
     if raw is None or raw == "":
@@ -61,7 +70,7 @@ def day(request: Request, name: str) -> date | None:
     try:
         if len(raw) != 10:
             raise ValueError(name)
-        return date.fromisoformat(raw)
+        return checked_day(date.fromisoformat(raw), name)
     except ValueError:
         raise BadDay(f"{name} must be a day like 2016-03-05") from None
 
@@ -78,7 +87,7 @@ def body_day(body: dict[str, object], name: str) -> date | None:
     if not isinstance(raw, str) or len(raw) != 10:
         raise BadDay(f"{name} must be a day like 2016-03-05")
     try:
-        return date.fromisoformat(raw)
+        return checked_day(date.fromisoformat(raw), name)
     except ValueError:
         raise BadDay(f"{name} must be a day like 2016-03-05") from None
 
@@ -121,6 +130,8 @@ def camera_photos(request: Request) -> Annotated[Response, contract.TransferPhot
         return error_response(str(waiting), 409)
     except LookupError:
         return error_response(NO_CAMERA, 404)
+    except transfer_cameras.RangeTooWide as wide:
+        return error_response(str(wide), 409)
     except immich.ImmichFailed as failure:
         return failed(failure)
     return json_response({"camera": {"id": known.id, "label": known.label, "count": shown.total, "first": known.first, "last": known.last, "approximate": known.approximate},

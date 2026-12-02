@@ -255,7 +255,7 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
             found = [a for a in state.assets if (a.owner_id == person.user_id or (state.search_shared and a.id in state.shared))
                      and (not a.trashed or taken is not None or bool(window) or asked.get("withDeleted") is True)
                      and window.get("gte", "") <= a.updated_at <= window.get("lte", "9999")
-                     and in_range(a.taken_at(), taken or flat_taken)
+                     and in_range(a.file_created_at if flat_taken and taken is None else a.taken_at(), taken or flat_taken)
                      and ("libraryId" not in asked or a.library_id == asked["libraryId"]) and ("isOffline" not in asked or a.offline == asked["isOffline"])
                      and asked.get("type") in (None, a.kind) and ("make" not in asked or (a.exif or {}).get("make") == asked["make"]) and ("model" not in asked or (a.exif or {}).get("model") == asked["model"])
                      and (asked.get("filter", {}).get("checksum", {}).get("eq") or asked.get("checksum")) in (None, a.json()["checksum"])]

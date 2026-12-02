@@ -15,6 +15,10 @@ from tests.test_transfer_start import NO_PAUSE, NOW, StartCase
 SMALL = 2
 
 
+class Crash(BaseException):
+    pass
+
+
 class MoveCase(StartCase):
     def setUp(self):
         super().setUp()
@@ -57,7 +61,7 @@ class WholeCameraTests(MoveCase):
         self.assertEqual((status, started["state"], started["found"], started["transfer"]), (201, "resolving", 0, None))
         self.job()
         self.assertEqual((self.move(started["id"])[1]["found"], len(self.states())), (2, 2))
-        self.job(times=2)
+        self.job(times=8)
         done = self.move(started["id"])[1]
         self.assertEqual((done["state"], done["found"], done["transfer"]["counts"]["total"]), ("done", 5, 5))
         with db.session(self.engine) as opened:
@@ -72,7 +76,7 @@ class WholeCameraTests(MoveCase):
             self.add(number)
         status, started = self.begin(self.camera())
         self.assertEqual(status, 201)
-        self.job(times=4)
+        self.job(times=12)
         done = self.move(started["id"])[1]
         self.assertEqual((done["state"], done["found"], done["transfer"]["counts"]["total"]), ("done", 1201, 1201))
         self.assertGreater(done["found"], transfer_view.MOST_PER_START)
@@ -98,7 +102,7 @@ class WholeCameraTests(MoveCase):
             transfer_engine.run_all(opened, self.settings, NOW, immich.Client.at(self.settings), NO_PAUSE)
         self.assertEqual(set(self.states()), {"planned"})
         self.assertEqual(self.deletes(), [])
-        self.job(times=2)
+        self.job(times=8)
         self.tick(times=12)
         self.assertNotEqual(set(self.states()), {"planned"})
 
@@ -112,7 +116,7 @@ class WholeCameraTests(MoveCase):
             self.job()
         again = self.move(started["id"])[1]
         self.assertEqual((again["state"], again["found"]), ("resolving", 2))
-        self.job(times=3)
+        self.job(times=10)
         done = self.move(started["id"])[1]
         self.assertEqual((done["state"], done["found"], len(self.states())), ("done", 5, 5))
 
@@ -125,7 +129,7 @@ class WholeCameraTests(MoveCase):
         with db.session(self.engine, writing=True) as opened:
             row = opened.get(TransferCameraMove, started["id"])
             row.cursor, row.found = None, 0
-        self.job(times=3)
+        self.job(times=10)
         self.assertEqual((len(self.states()), self.move(started["id"])[1]["state"]), (4, "done"))
 
     def test_a_key_that_is_not_an_administrators_fails_the_move_with_the_known_message(self):
@@ -148,7 +152,7 @@ class WholeCameraTests(MoveCase):
             self.add(number)
         _status, started = self.begin(self.camera())
         with mock.patch.object(transfer_cameras, "survey", side_effect=AssertionError("surveyed")):
-            self.job(times=3)
+            self.job(times=10)
         self.assertEqual((self.move(started["id"])[1]["state"], len(self.states())), ("done", 5))
 
     def test_a_range_is_the_local_days_the_person_picked(self):
@@ -157,7 +161,7 @@ class WholeCameraTests(MoveCase):
             self.fake.add_asset(cameras.FakeAsset(cameras.asset_id(number), cameras.OWNER, cameras.jpeg(), f"IMG_{number}.JPG",
                                                   exif={**cameras.exif("Example", "DemoPhone 1", "2016-03-05"), "dateTimeOriginal": when, "timeZone": zone}))
         _status, started = self.begin(self.camera(), since="2016-03-05", until="2016-03-05")
-        self.job()
+        self.job(times=6)
         with db.session(self.engine) as opened:
             planned = sorted(row.source_asset_id for row in opened.execute(select(TransferItem)).scalars())
         self.assertEqual(planned, [cameras.asset_id(1), cameras.asset_id(3)])
@@ -184,7 +188,7 @@ class WholeCameraTests(MoveCase):
         self.add(11, model="Compact C3")
         self.add(12, model="Compact C3")
         first = self.begin(self.camera("Example DemoPhone 1"))[1]
-        self.job(times=3)
+        self.job(times=10)
         self.assertEqual(self.move(first["id"])[1]["state"], "done")
         second = self.begin(self.camera("Example Compact C3"))[1]
         self.job()
@@ -192,7 +196,7 @@ class WholeCameraTests(MoveCase):
         with db.session(self.engine) as opened:
             transfer_engine.run_all(opened, self.settings, NOW, immich.Client.at(self.settings), NO_PAUSE)
         self.assertEqual(set(self.states()), {"planned"})
-        self.job(times=3)
+        self.job(times=10)
         self.tick(times=3)
         self.assertNotEqual(set(self.states()), {"planned"})
 
@@ -234,9 +238,9 @@ class LinkIsAtomicTests(MoveCase):
             calls.append(1)
             real(opened)
             if len(calls) == 1:
-                raise RuntimeError("crash after the page was planned")
+                raise Crash()
 
-        with mock.patch.object(Session, "commit", crashing), self.assertRaises(RuntimeError):
+        with mock.patch.object(Session, "commit", crashing), self.assertRaises(Crash):
             self.job()
         with db.session(self.engine) as opened:
             row = opened.get(TransferCameraMove, started["id"])
@@ -245,8 +249,93 @@ class LinkIsAtomicTests(MoveCase):
         with db.session(self.engine) as opened:
             transfer_engine.run_all(opened, self.settings, NOW, immich.Client.at(self.settings), NO_PAUSE)
         self.assertEqual(set(self.states()), {"planned"})
-        self.job(times=3)
+        self.job(times=10)
         self.assertEqual((len(self.states()), self.move(started["id"])[1]["state"]), (5, "done"))
+
+
+class StableListingTests(MoveCase):
+    def test_a_photo_trashed_between_pages_never_makes_the_listing_skip_another(self):
+        self.small_pages()
+        for number in range(1, 10):
+            self.add(number)
+        _status, started = self.begin(self.camera())
+        self.job()
+        newest = [asset for asset in self.fake.state.assets if asset.id in (cameras.asset_id(9), cameras.asset_id(8))]
+        for asset in newest:
+            asset.trashed = True
+        transfer_library.invalidate_library()
+        self.job(times=30)
+        self.assertEqual(self.move(started["id"])[1]["state"], "done")
+        with db.session(self.engine) as opened:
+            planned = {row.source_asset_id for row in opened.execute(select(TransferItem)).scalars()}
+        self.assertEqual(planned, {cameras.asset_id(number) for number in range(1, 10)})
+
+    def test_a_camera_that_keeps_changing_stops_the_move_after_the_most_rounds(self):
+        self.small_pages()
+        self.add(1)
+        _status, started = self.begin(self.camera())
+        counter = [100]
+        real = transfer_library.ImmichSource.id_page
+
+        def growing(source, variants, since, until, cursor):
+            if cursor is None:
+                counter[0] += 1
+                self.add(counter[0])
+            return real(source, variants, since, until, cursor)
+
+        with mock.patch.object(transfer_library.ImmichSource, "id_page", growing):
+            self.job(times=300)
+        stopped = self.move(started["id"])[1]
+        self.assertEqual((stopped["state"], stopped["reason"]), ("failed", transfer_camera_move.NOT_SETTLED))
+
+    def test_a_photo_whose_file_date_is_days_from_its_exif_date_is_still_in_the_days_picked(self):
+        self.fake.add_asset(cameras.FakeAsset(cameras.asset_id(1), cameras.OWNER, cameras.jpeg(), "IMG_1.JPG", file_created_at="2016-03-20T10:00:00.000Z",
+                                              exif=cameras.exif("Example", "DemoPhone 1", "2016-03-05")))
+        _status, started = self.begin(self.camera(), since="2016-03-05", until="2016-03-05")
+        self.job(times=4)
+        self.assertEqual(self.move(started["id"])[1]["transfer"]["counts"]["total"], 1)
+        shown = self.call("GET", f"/api/transfer/cameras/{self.camera()}/photos?from=2016-03-05&to=2016-03-05")[1]
+        self.assertEqual((shown["total"], len(shown["photos"])), (1, 1))
+
+
+class ExtremeDaysTests(MoveCase):
+    def test_a_day_outside_the_supported_years_is_refused_by_the_routes(self):
+        self.add(1)
+        camera = self.camera()
+        for since, until in (("0001-01-01", ""), ("", "9999-12-31"), ("1899-12-31", ""), ("", "2201-01-01")):
+            with self.subTest(since=since, until=until):
+                self.assertEqual(self.begin(camera, since=since, until=until)[0], 400)
+                query = "&".join(part for part in (f"from={since}" if since else "", f"to={until}" if until else "") if part)
+                self.assertEqual(self.call("GET", f"/api/transfer/cameras/{camera}/photos?{query}")[0], 400)
+
+    def test_one_move_that_raises_is_stopped_with_a_reason_and_the_others_carry_on(self):
+        self.add(1)
+        camera = self.camera()
+        first = self.begin(camera)[1]
+        real = transfer_camera_move.variants_of
+
+        def broken(move):
+            if move.id == first["id"]:
+                raise RuntimeError("generated failure")
+            return real(move)
+
+        self.add(2, model="Compact C3")
+        transfer_library.invalidate_library()
+        other = self.begin(self.camera("Example Compact C3"))[1]
+        with mock.patch.object(transfer_camera_move, "variants_of", broken):
+            self.job(times=6)
+        self.assertEqual(self.move(other["id"])[1]["state"], "done")
+        stopped = self.move(first["id"])[1]
+        self.assertEqual(stopped["state"], "failed")
+        self.assertIn("unexpected", stopped["reason"])
+
+    def test_a_range_over_more_pages_than_the_most_is_refused_with_a_message(self):
+        self.small_pages()
+        for number in range(1, 8):
+            self.add(number)
+        with mock.patch.object(transfer_cameras, "MOST_WALKED_PAGES", 1):
+            status, body = self.call("GET", f"/api/transfer/cameras/{self.camera()}/photos?from=2016-03-01")
+        self.assertEqual((status, body["error"]), (409, transfer_cameras.TOO_WIDE))
 
 
 class SampleMissTests(MoveCase):
@@ -293,9 +382,13 @@ class FailurePathTests(MoveCase):
         self.assertEqual((stopped["state"], stopped["reason"]), ("resolving", "Waiting, will try again: Immich could not be reached"))
 
     def test_a_move_that_cannot_continue_for_a_day_stops_with_the_reason(self):
+        start = utc_now().timestamp()
         with mock.patch.object(transfer_library.ImmichSource, "id_page", side_effect=immich.Unavailable("Immich could not be reached")):
-            with db.session(self.engine) as opened:
-                transfer_camera_move.run_all(opened, self.settings, utc_now().timestamp() + transfer_camera_move.GIVE_UP_SECONDS + 10, immich.Client.at(self.settings))
+            for at in (start, start + transfer_camera_move.GIVE_UP_SECONDS - 5, start + transfer_camera_move.GIVE_UP_SECONDS + 5):
+                with db.session(self.engine) as opened:
+                    transfer_camera_move.run_all(opened, self.settings, at, immich.Client.at(self.settings))
+                if at != start + transfer_camera_move.GIVE_UP_SECONDS + 5:
+                    self.assertEqual(self.stopped()["state"], "resolving")
         stopped = self.stopped()
         self.assertEqual(stopped["state"], "failed")
         self.assertIn("gave up after a day", stopped["reason"])
@@ -303,7 +396,7 @@ class FailurePathTests(MoveCase):
     def test_a_progress_that_follows_a_wait_clears_the_waiting_reason(self):
         with mock.patch.object(transfer_library.ImmichSource, "id_page", side_effect=immich.Unavailable("down")):
             self.job()
-        self.job()
+        self.job(times=6)
         self.assertEqual((self.stopped()["state"], self.stopped()["reason"]), ("done", None))
 
     def test_a_key_that_is_no_longer_usable_leaves_the_move_for_the_next_tick(self):
@@ -328,7 +421,7 @@ class FailurePathTests(MoveCase):
         self.assertEqual(self.stopped()["state"], "resolving")
 
     def test_a_move_that_is_already_over_is_left_alone(self):
-        self.job()
+        self.job(times=6)
         before = self.stopped()
         self.job()
         self.assertEqual(self.stopped(), before)

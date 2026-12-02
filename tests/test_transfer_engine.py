@@ -1,4 +1,5 @@
 import dataclasses
+import sys
 import hashlib
 import tempfile
 import types
@@ -15,7 +16,7 @@ from darkroom.providers import immich
 from darkroom.server import jobs
 from darkroom.storage import secretbox
 from darkroom.storage.models import (Event, GoogleAccount, ManagedAssetVersion, ManagedImportIntent, ManagedImportReceipt, ManagedPixelSource, MediaItem, Person, Pixel,
-                                     PixelCopy, Transfer, TransferItem)
+                                     PixelCopy, Transfer, TransferCameraMove, TransferItem)
 from tests.fakes.immich import FakeAsset, FakeImmich, FakePerson, extract
 from tests.fixtures import media as fixtures
 from tests.fixtures.media import TINY_VIDEO
@@ -220,6 +221,33 @@ class IntoGuardTests(TransferWorld):
         self.assertEqual(self.opened.get(Transfer, other.id).state, "active")
         with self.assertRaisesRegex(transfer_engine.Refused, "belongs to other people"):
             transfer_engine.plan(self.opened, self.person("jo"), self.person("sam"), [asset.id], self.readers(), NOW, into=999_999)
+
+
+class ListingHoldTests(TransferWorld):
+    def test_a_photo_is_not_trashed_when_a_camera_move_starts_listing_just_before_the_trash(self):
+        asset = self.photo()
+        self.plan(asset)
+        real = transfer_engine.Engine.copies_intact
+        started = []
+
+        def starting(engine, halves):
+            real(engine, halves)
+            if not started and sys._getframe(1).f_code.co_name == "trash":
+                started.append(1)
+                with Session(self.engine) as other:
+                    other.add(TransferCameraMove(source_person_id=self.person("jo").id, target_person_id=self.person("sam").id, camera_id="c", created_at=NOW, updated_at=NOW))
+                    other.commit()
+
+        with mock.patch.object(transfer_engine.Engine, "copies_intact", starting):
+            self.tick(times=8)
+        self.assertEqual([row.state for row in self.opened.execute(select(TransferItem)).scalars()], ["trash_requested"])
+        self.assertNotIn(("DELETE", "/api/assets"), self.fake.requests())
+        self.opened.expire_all()
+        self.assertEqual(self.opened.execute(select(TransferItem.reason)).scalar_one(), transfer_engine.LISTING_HOLD)
+        self.opened.execute(update(TransferCameraMove).values(state="done"))
+        self.opened.commit()
+        self.tick(times=8)
+        self.assertEqual([row.state for row in self.opened.execute(select(TransferItem)).scalars()], ["trashed"])
 
 
 class RefusalTests(TransferWorld):

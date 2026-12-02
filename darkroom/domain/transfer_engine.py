@@ -35,6 +35,7 @@ LONGEST_WAIT = 3600.0
 POLL_SECONDS = 3600.0
 PIXEL_HOLD = "a Pixel still holds a copy that is checked against this photo in Immich; it moves once that copy is gone"
 GAVE_UP = "gave up after {tries} tries: {reason}"
+LISTING_HOLD = "one of your camera moves is still finding its photos; this photo moves once it has finished"
 
 
 Role = Literal["single", "live_still", "live_video"]
@@ -339,6 +340,12 @@ class Engine:
         self.opened.connection().execute(update(TransferItem).where(TransferItem.id == item_id, TransferItem.state.not_in(TERMINAL)).values(reason=reason, updated_at=self.now))
         self.opened.commit()
 
+    def listing_holds(self, item: TransferItem) -> bool:
+        self.opened.commit()
+        db.write_lock(self.opened)
+        self.opened.connection().execute(update(TransferItem).where(TransferItem.id == item.id, TransferItem.state.not_in(TERMINAL)).values(updated_at=self.now))
+        return self.opened.execute(select(TransferCameraMove.id).where(TransferCameraMove.source_person_id == self.source.id, TransferCameraMove.state == "resolving").limit(1)).first() is not None
+
     def bound(self) -> str | None:
         source = self.opened.get(Person, self.source.id, populate_existing=True)
         target = self.opened.get(Person, self.target.id, populate_existing=True)
@@ -615,6 +622,9 @@ class Engine:
                     continue
                 self.copies_intact(halves)
                 self.source_unchanged(item, asset_id, sha1)
+                if self.listing_holds(item):
+                    self.park(item.id, LISTING_HOLD)
+                    return
                 self.readers.source.transfer_trash(asset_id)
                 if not self.readers.source.is_in_trash(asset_id):
                     raise NotConfirmed("Immich did not report the photo as moved to its trash")

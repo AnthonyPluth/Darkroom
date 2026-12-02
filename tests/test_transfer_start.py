@@ -503,7 +503,8 @@ class DemoServerTests(unittest.TestCase):
         self.assertEqual((status, made["state"], made["found"], made["transfer"]["counts"]["total"]), (201, "done", 120, 120))
         self.assertEqual(self.call("POST", f"/api/transfer/cameras/{big['id']}/hide")[1], {"hidden": True})
         self.assertEqual(len(self.call("GET", "/api/transfer/cameras")[1]["hidden"]), 1)
-        stopped = self.call("POST", f"/api/transfer/cameras/{big['id']}/move", {"recipient": recipients["Casey Example"], "since": "", "until": ""})[1]
+        small = next(found for found in cameras_ if found["label"] == "Example DemoPhone 2")
+        stopped = self.call("POST", f"/api/transfer/cameras/{small['id']}/move", {"recipient": recipients["Casey Example"], "since": "", "until": ""})[1]
         self.assertEqual((stopped["state"], stopped["code"]), ("failed", "not_admin"))
         self.assertEqual(self.call("POST", "/api/demo/transfers", {"state": "seeded"}), (200, {"ok": True}))
         self.assertEqual(self.call("GET", "/api/transfer/cameras")[1]["hidden"], [])

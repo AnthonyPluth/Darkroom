@@ -14,7 +14,7 @@ import time
 import urllib.error
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any, BinaryIO, Literal, cast
 from urllib.parse import quote, urlsplit
 from uuid import UUID, uuid4
@@ -36,7 +36,8 @@ AddressCheck = Literal["answered", "no_answer", "not_immich", "tls_failed"]
 MANAGED_READ_PERMISSIONS = frozenset({"user.read", "server.about", "asset.read", "asset.download"})
 MANAGED_IMPORT_PERMISSIONS = MANAGED_READ_PERMISSIONS | {"asset.upload"}
 COUNTING_PERMISSION = "asset.statistics"
-COUNTING_REFUSAL = "the Immich key may not count photos: add the Asset statistics permission to it in Immich, or make a new key with it"
+COUNTING_REFUSAL = ("counting photos needs an Immich key with the Asset statistics permission, and only an administrator's key can move photos: use an administrator's key for this screen "
+                    "and leave the key Darkroom uses for imports as it is")
 ManagedAccess = Literal["read", "import", "read_or_import", "browse"]
 ManagedForm = Literal["scoped", "all"]
 ALL_PERMISSIONS = frozenset({"all"})
@@ -410,8 +411,6 @@ class NearShots:
 class CameraSearch:
     make: str | None = None
     model: str | None = None
-    since: date | None = None
-    until: date | None = None
 
     def body(self) -> dict[str, object]:
         found: dict[str, object] = {"type": "IMAGE", "libraryId": None, "isOffline": False}
@@ -419,10 +418,6 @@ class CameraSearch:
             found["make"] = self.make
         if self.model is not None:
             found["model"] = self.model
-        if self.since is not None:
-            found["takenAfter"] = f"{(self.since - timedelta(days=1)).isoformat()}T00:00:00.000Z"
-        if self.until is not None:
-            found["takenBefore"] = f"{(self.until + timedelta(days=1)).isoformat()}T23:59:59.999Z"
         return found
 
 
