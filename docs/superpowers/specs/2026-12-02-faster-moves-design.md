@@ -8,12 +8,12 @@ Moving a camera's photos to another person is slow and the app stalls while a mo
 
 - A move's speed is limited by Immich and the disk, not by Darkroom's schedule.
 - A running move does not slow other pages or other jobs.
-- No visible design change: every page looks as it does today.
+- The progress page shows no photos while a move is found or carried out: a progress bar and counts only (the owner's decision of 2026-12-02). Every other page looks as it does today.
 
 ## Non-goals and anti-goals
 
 - No change to what is checked before a photo goes to the trash (promise 2). A faster engine that skips or weakens a check is a failure.
-- No new design, token or copy.
+- No new token or colour. The only design change is the progress page losing its photo tiles.
 - No cleanup outside the move code in this pull request.
 
 ## What is slow today (from the code, not yet measured)
@@ -36,8 +36,8 @@ Moving a camera's photos to another person is slow and the app stalls while a mo
 - **Engine:** `run_transfer` loops until a time budget is spent instead of taking 5 items; an item advances through all its states in one pass. State changes for a group are written in one transaction per stage. A record is still committed before the Immich call it guards, and "trashed" only after Immich confirms; one `transfer_item_trashed` event per photo. Per-photo bookkeeping writes with no safety meaning are done once per group.
 - **Finding photos:** read a page of assets from Immich in one call where the API allows, and write the page in one transaction.
 - **Counts:** `GROUP BY` in the database for the summary, the detail and the recent list.
-- **Progress page:** same layout. The server sends counts every poll and the item list only when it changed since the client's last poll; tiles outside the viewport are not drawn until scrolled to.
-- **Thumbnails:** a tile the browser already holds is answered from the ledger's checksum without an Immich call.
+- **Progress page:** the "Each photo" grid goes. The page keeps its progress bar, counts and notes, and the server's reply carries counts only. Photos that failed are summarised as text, one line per distinct reason with how many photos it applies to, with no thumbnails. `docs/design/web/09-transfer.md` is updated to match.
+- **Thumbnails:** on the camera list and the preview grid, a picture the browser already holds is answered without an Immich call.
 - **Camera list cache:** dropped once per group of moved photos, not once per photo.
 
 ## Left to the builder
@@ -46,4 +46,4 @@ Group size, the time budget, and whether one bulk Immich read exists for plannin
 
 ## Checked by
 
-Existing `tests/test_transfer_engine.py` crash-at-every-step tests keep passing unchanged; new tests for a crash mid-group at each stage, for counts, and for the unchanged-poll reply; `make check`, `make test-pg`, and `make verify` showing the Transfer page images unchanged.
+Existing `tests/test_transfer_engine.py` crash-at-every-step tests keep passing unchanged; new tests for a crash mid-group at each stage, for counts, and for the unchanged-poll reply; `make check`, `make test-pg`, and `make verify` with new images of the progress page at both widths and the other Transfer images unchanged.
