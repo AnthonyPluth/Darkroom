@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO, Literal
 
-from sqlalchemy import Engine as Database, select, update
+from sqlalchemy import Engine as Database, case, select, update
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
@@ -100,6 +100,15 @@ class Readers:
 
 def wait_after(attempts: int) -> float:
     return 0.0 if attempts < QUICK_ATTEMPTS else min(60.0 * 2 ** min(attempts - QUICK_ATTEMPTS, MAX_EXPONENT), LONGEST_WAIT)
+
+
+BACKOFF_STEPS = next(attempts for attempts in range(MAX_EXPONENT + QUICK_ATTEMPTS + 1) if wait_after(attempts) >= LONGEST_WAIT)
+
+
+def due_items(opened: Session, transfer_id: int, now: float, limit: int | None = None) -> list[int]:
+    wait = case((TransferItem.reason == PIXEL_HOLD, POLL_SECONDS), *((TransferItem.attempts == attempts, wait_after(attempts)) for attempts in range(BACKOFF_STEPS)), else_=LONGEST_WAIT)
+    query = select(TransferItem.id).where(TransferItem.transfer_id == transfer_id, TransferItem.state.not_in(TERMINAL), TransferItem.updated_at + wait <= now).order_by(TransferItem.updated_at, TransferItem.id)
+    return list(opened.execute(query.limit(limit)).scalars())
 
 
 def ready_reason(person: Person) -> str | None:
@@ -769,19 +778,20 @@ def run_transfer(opened: Session, settings: config.Settings, transfer_id: int, n
             opened.commit()
         summary.waiting += 1
         return summary
-    try:
-        engine = Engine(opened, settings, readers_of(settings, source, target, client), source, target, now, tools)
-    except (immich.ImmichFailed, immich_reconcile.NotReady) as error:
-        summary.waiting += 1
-        summary.reasons.append(type(error).__name__)
-        return summary
-    queued = opened.execute(select(TransferItem.id, TransferItem.attempts, TransferItem.updated_at, TransferItem.reason).where(TransferItem.transfer_id == transfer_id, TransferItem.state.not_in(TERMINAL))
-                            .order_by(TransferItem.updated_at, TransferItem.id)).all()
-    waiting = [row.id for row in queued if now >= row.updated_at + (POLL_SECONDS if row.reason == PIXEL_HOLD else wait_after(row.attempts))]
-    work(engine, Turns(deque(waiting), pace, summary))
-    if summary.trashed:
-        transfer_library.invalidate_library(source.id)
-        transfer_library.invalidate_library(target.id)
+    waiting = due_items(opened, transfer_id, now)
+    if waiting:
+        try:
+            engine = Engine(opened, settings, readers_of(settings, source, target, client), source, target, now, tools)
+        except (immich.ImmichFailed, immich_reconcile.NotReady) as error:
+            summary.waiting += 1
+            summary.reasons.append(type(error).__name__)
+            return summary
+        try:
+            work(engine, Turns(deque(waiting), pace, summary))
+        finally:
+            if summary.trashed:
+                transfer_library.invalidate_library(source.id)
+                transfer_library.invalidate_library(target.id)
     left = opened.execute(select(TransferItem.id).where(TransferItem.transfer_id == transfer_id, TransferItem.state.not_in(TERMINAL)).limit(1)).first()
     if left is None:
         opened.connection().execute(update(Transfer).where(Transfer.id == transfer_id, Transfer.state == "active").values(state="finished", updated_at=now))
@@ -797,12 +807,15 @@ def run_all(opened: Session, settings: config.Settings, now: float, client: immi
     active = opened.execute(select(Transfer.id).where(Transfer.state == "active").order_by(Transfer.id)).scalars().all()
     if not active:
         return total
-    clear_spool(settings)
+    due = any(due_items(opened, transfer_id, now, 1) for transfer_id in active)
+    if due:
+        clear_spool(settings)
     started = clock()
     for position, transfer_id in enumerate(active):
         share = max(budget - (clock() - started), 0.0) / (len(active) - position)
         found = run_transfer(opened, settings, transfer_id, now, client, tools or Tools(), Pace(clock() + share, clock, steps, workers, stopping))
         total.advanced, total.trashed, total.refused, total.waiting = (total.advanced + found.advanced, total.trashed + found.trashed,
                                                                       total.refused + found.refused, total.waiting + found.waiting)
-    monitoring.log("transfers ran", advanced=total.advanced, trashed=total.trashed, refused=total.refused, waiting=total.waiting)
+    if due:
+        monitoring.log("transfers ran", advanced=total.advanced, trashed=total.trashed, refused=total.refused, waiting=total.waiting)
     return total

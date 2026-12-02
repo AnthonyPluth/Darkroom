@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from unittest import mock
 
-from sqlalchemy import insert, select, update
+from sqlalchemy import event, insert, select, update
 from sqlalchemy.orm import Session
 
 from darkroom.domain import backfill, holds, immich_reconcile, managed_metadata, transfer_engine, transfer_ledger, transfer_library
@@ -35,6 +35,7 @@ NOW = 1_800_000_000.0
 GRANTS = ("asset.download", "asset.read", "asset.upload", "server.about", "user.read")
 DELETE = ("DELETE", "/api/assets")
 NO_PAUSE = transfer_engine.Tools(pause=lambda seconds: None)
+UNHURRIED = 86400.0
 
 
 class Crash(BaseException):
@@ -101,7 +102,7 @@ class TransferWorld(unittest.TestCase):
     def tick(self, times=1, at=NOW):
         found = None
         for step in range(times):
-            found = transfer_engine.run_all(self.opened, self.settings, at + step, self.client, NO_PAUSE, steps=1, workers=1)
+            found = transfer_engine.run_all(self.opened, self.settings, at + step, self.client, NO_PAUSE, budget=UNHURRIED, steps=1, workers=1)
         return found
 
     def finish(self, limit=12, at=NOW):
@@ -1235,7 +1236,7 @@ class HoldTests(TransferWorld):
         source = self.photo()
         self.plan(source)
         broken = transfer_engine.Tools(read=lambda paths: {path: {"Error": "x"} for path in paths}, pause=lambda seconds: None)
-        transfer_engine.run_all(self.opened, self.settings, NOW, self.client, broken)
+        transfer_engine.run_all(self.opened, self.settings, NOW, self.client, broken, budget=UNHURRIED)
         self.assertEqual(self.states(), ["planned"])
         self.assertIsNotNone(self.items()[0].reason)
         self.finish(at=NOW + 100000)
@@ -1311,7 +1312,7 @@ class Ticking:
 
 class OnePassTests(TransferWorld):
     def run_once(self, at=NOW, **options):
-        return transfer_engine.run_all(self.opened, self.settings, at, self.client, NO_PAUSE, **{"workers": 1} | options)
+        return transfer_engine.run_all(self.opened, self.settings, at, self.client, NO_PAUSE, **{"workers": 1, "budget": UNHURRIED} | options)
 
     def slow_photos(self, clock, seconds):
         real = transfer_engine.Engine.carry
@@ -1396,6 +1397,21 @@ class OnePassTests(TransferWorld):
             self.run_once()
         self.assertEqual(sorted(call.args for call in dropped.call_args_list), [(1,), (2,)])
 
+    def test_the_camera_list_cache_is_dropped_when_a_run_raises_after_trashing_a_photo(self):
+        self.plan(*[self.photo() for _ in range(3)])
+        real = transfer_engine.Engine.carry
+        seen = [0]
+
+        def crashing(engine, item_id, steps):
+            seen[0] += 1
+            if seen[0] == 2:
+                raise Crash
+            return real(engine, item_id, steps)
+        with mock.patch.object(transfer_library, "invalidate_library") as dropped, mock.patch.object(transfer_engine.Engine, "carry", crashing), self.assertRaises(Crash):
+            self.run_once()
+        self.assertEqual(len(self.items(("trashed",))), 1)
+        self.assertEqual(sorted(call.args for call in dropped.call_args_list), [(1,), (2,)])
+
     def test_a_run_that_moved_nothing_keeps_the_camera_list_cache(self):
         _, hidden = self.live()
         self.plan(hidden)
@@ -1467,7 +1483,7 @@ class OnePassTests(TransferWorld):
 
 class ParallelTests(TransferWorld):
     def run_once(self, at=NOW, **options):
-        return transfer_engine.run_all(self.opened, self.settings, at, self.client, NO_PAUSE, **options)
+        return transfer_engine.run_all(self.opened, self.settings, at, self.client, NO_PAUSE, **{"budget": UNHURRIED} | options)
 
     def fresh_session(self):
         self.opened.rollback()
@@ -1583,6 +1599,26 @@ class ParallelTests(TransferWorld):
                 self.assertEqual(len(self.owned(RECEIVER)), 5)
                 self.assertEqual(sorted(body["ids"][0] for body in self.fake.state.trashes), sorted(source.id for source in sources))
 
+    def test_the_camera_list_cache_is_dropped_when_a_worker_crashes_after_a_photo_was_trashed(self):
+        self.plan(*[self.photo() for _ in range(3)])
+        real = transfer_engine.Engine.carry
+        guard, seen, first_done = threading.Lock(), [0], threading.Event()
+
+        def crashing(engine, item_id, steps):
+            with guard:
+                seen[0] += 1
+                hit = seen[0] == 2
+            if hit:
+                first_done.wait(20)
+                raise Crash
+            found = real(engine, item_id, steps)
+            first_done.set()
+            return found
+        with mock.patch.object(transfer_library, "invalidate_library") as dropped, mock.patch.object(transfer_engine.Engine, "carry", crashing), self.assertRaises(Crash):
+            self.run_once(workers=2)
+        self.assertGreaterEqual(len(self.items(("trashed",))), 1)
+        self.assertEqual(sorted(call.args for call in dropped.call_args_list), [(1,), (2,)])
+
     def carried_in(self, **options):
         threads = set()
         real = transfer_engine.Engine.carry
@@ -1683,3 +1719,102 @@ class MatchTests(unittest.TestCase):
         self.assertTrue(transfer_engine.matches_source(immich.Extracted(at, "Europe/Rome", 45.4, 12.3, "quay"), immich.Extracted("2021-03-05T08:00:00.000Z", "UTC+01:00", 45.4, 12.3, "quay")))
         self.assertTrue(transfer_engine.matches_source(immich.Extracted(at, "UTC+0100", 45.4, 12.3, "quay"), immich.Extracted(at, "UTC+01:00", 45.4, 12.3, "quay")))
         self.assertTrue(transfer_engine.matches_source(immich.Extracted(None, None, None, None, None), immich.Extracted(None, None, None, None, None)))
+
+
+class Statements:
+    def __init__(self, engine):
+        self.engine, self.count = engine, 0
+
+    def __enter__(self):
+        event.listen(self.engine, "before_cursor_execute", self.seen)
+        return self
+
+    def __exit__(self, *exc):
+        event.remove(self.engine, "before_cursor_execute", self.seen)
+
+    def seen(self, *args):
+        self.count += 1
+
+
+class DueTests(TransferWorld):
+    def transfer(self):
+        made = Transfer(source_person_id=self.person("jo").id, target_person_id=self.person("sam").id, created_at=NOW, updated_at=NOW)
+        self.opened.add(made)
+        self.opened.commit()
+        return made.id
+
+    def seed(self, transfer_id, rows):
+        self.opened.execute(insert(TransferItem), [{"transfer_id": transfer_id, "source_person_id": self.person("jo").id, "source_asset_id": str(uuid.uuid4()), "source_sha1": "1" * 40,
+                                                    "state": state, "reason": reason, "attempts": attempts, "trash_requested_at": NOW, "trashed_at": NOW, "created_at": NOW, "updated_at": updated}
+                                                   for state, reason, attempts, updated in rows])
+        self.opened.commit()
+
+    def today(self, transfer_id, now):
+        rows = self.opened.execute(select(TransferItem.id, TransferItem.attempts, TransferItem.updated_at, TransferItem.reason)
+                                   .where(TransferItem.transfer_id == transfer_id, TransferItem.state.not_in(transfer_engine.TERMINAL)).order_by(TransferItem.updated_at, TransferItem.id)).all()
+        return [row.id for row in rows if now >= row.updated_at + (transfer_engine.POLL_SECONDS if row.reason == transfer_engine.PIXEL_HOLD else transfer_engine.wait_after(row.attempts))]
+
+    def test_the_due_items_and_their_order_match_the_rule_at_every_backoff_boundary(self):
+        made = self.transfer()
+        hold = transfer_engine.PIXEL_HOLD
+        rows = [("planned", None, attempts, NOW - offset) for attempts in range(0, 41) for offset in (0.0, 1.0, 30.0, 59.0, 60.0, 61.0, 119.0, 120.0, 240.0, 3599.0, 3600.0, 3601.0)]
+        rows += [("planned", hold, attempts, NOW - offset) for attempts in (0, 1, 5, 40) for offset in (0.0, transfer_engine.POLL_SECONDS - 1, transfer_engine.POLL_SECONDS, transfer_engine.POLL_SECONDS + 1)]
+        rows += [("planned", "Immich could not be reached", 2, NOW), ("trashed", None, 0, NOW - 9999.0), ("refused", "why", 0, NOW - 9999.0)]
+        self.seed(made, rows)
+        found = []
+        for now in (NOW, NOW + 0.5, NOW + 59.0, NOW + 60.0, NOW + 119.0, NOW + 3599.0, NOW + 3600.0, NOW + 7200.0, NOW + 100_000.0):
+            due = transfer_engine.due_items(self.opened, made, now)
+            self.assertEqual(due, self.today(made, now), now)
+            found.append(len(due))
+        self.assertEqual(sorted(found), found)
+        self.assertGreater(found[0], 0)
+        self.assertLess(found[0], found[-1])
+
+    def test_the_wait_in_the_query_is_the_same_as_wait_after_for_every_attempt_count(self):
+        made = self.transfer()
+        for attempts in range(0, 41):
+            wait = transfer_engine.wait_after(attempts)
+            self.seed(made, [("planned", None, attempts, NOW)])
+            before, after = transfer_engine.due_items(self.opened, made, NOW + wait - 0.001), transfer_engine.due_items(self.opened, made, NOW + wait)
+            self.assertEqual((len(before), len(after)), (0, 1), attempts)
+            self.opened.execute(update(TransferItem).where(TransferItem.transfer_id == made).values(state="trashed"))
+            self.opened.commit()
+
+    def test_a_pixel_held_photo_is_due_only_from_the_poll_interval(self):
+        made = self.transfer()
+        self.seed(made, [("planned", transfer_engine.PIXEL_HOLD, 0, NOW)])
+        self.assertEqual(transfer_engine.due_items(self.opened, made, NOW + transfer_engine.POLL_SECONDS - 0.001), [])
+        self.assertEqual(len(transfer_engine.due_items(self.opened, made, NOW + transfer_engine.POLL_SECONDS)), 1)
+
+    def test_a_tick_over_two_thousand_photos_none_of_them_due_reads_a_fixed_number_of_rows_asks_immich_nothing_and_logs_nothing(self):
+        counted = []
+        for size in (5, 2000):
+            made = self.transfer()
+            rows = [("planned", transfer_engine.PIXEL_HOLD if number % 2 else None, 5, NOW) for number in range(size)]
+            self.seed(made, rows)
+            self.fake.state.requests.clear()
+            with mock.patch.object(transfer_engine.monitoring, "log") as log, mock.patch.object(transfer_engine, "clear_spool") as spool, Statements(self.engine) as statements:
+                found = transfer_engine.run_all(self.opened, self.settings, NOW + 1, self.client, NO_PAUSE, steps=1, workers=1)
+            self.assertEqual(self.fake.requests(), [])
+            log.assert_not_called()
+            spool.assert_not_called()
+            self.assertEqual((found.advanced, found.trashed, found.refused, found.waiting), (0, 0, 0, 0))
+            self.assertEqual(self.opened.get(Transfer, made).state, "active")
+            counted.append(statements.count)
+            self.opened.execute(update(Transfer).where(Transfer.id == made).values(state="finished"))
+            self.opened.commit()
+        self.assertEqual(counted[0], counted[1])
+
+    def test_a_transfer_with_nothing_left_is_still_finished_and_a_tick_with_something_due_still_logs(self):
+        made = self.transfer()
+        self.seed(made, [("trashed", None, 0, NOW)])
+        with mock.patch.object(transfer_engine.monitoring, "log") as log:
+            self.tick()
+        self.assertEqual(self.opened.get(Transfer, made, populate_existing=True).state, "finished")
+        log.assert_not_called()
+        busy = self.transfer()
+        self.seed(busy, [("planned", None, 0, NOW)])
+        with mock.patch.object(transfer_engine.monitoring, "log") as log:
+            self.tick()
+        log.assert_called_once()
+        self.assertEqual(sorted(log.call_args.kwargs), ["advanced", "refused", "trashed", "waiting"])
