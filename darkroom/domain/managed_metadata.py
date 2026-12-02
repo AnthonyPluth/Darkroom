@@ -42,6 +42,7 @@ SAME_INSTANT_SECONDS = 1.0
 EARLIEST_INSTANT = -2208988800.0
 DAY_SECONDS = 24 * 3600.0
 GOOGLE_OFFSET = 0
+AGREED_UNDER_SECONDS = 5.0
 SAME_PLACE_DEGREES = 1e-5
 ZONE = re.compile(r"(?:UTC)?([+-])(\d{1,2})(?::?(\d{2}))?|UTC")
 REASONS = {
@@ -104,19 +105,23 @@ def automatic_google_instant(value: object, now: float) -> float | None:
 def google_time(own: dict[str, object], fields: dict[str, str], google: xmp.GoogleMetadata, place: tuple[float | None, float | None]
                 ) -> tuple[float | None, int | None, Source | None, Hold | None] | None:
     own_lat, own_lon, _ = media.location(own)
-    utc, local, _, _ = media.capture(own, own_lat, own_lon)
+    utc, local, _, source = media.capture(own, own_lat, own_lon)
     instant = automatic_google_instant(google.taken_utc, dates.utc_now().timestamp())
-    if utc is not None or local is not None or instant is None:
+    if local is not None or instant is None or not (utc is None or (source == "quicktime_utc" and same_moment(utc, instant))):
         return None
     found = owner_time(own, fields, google, place, OwnerValues(GOOGLE_OFFSET, None, instant))
     return None if found is None or found[3] is not None else (found[0], found[1], "google", None)
+
+
+def same_moment(file_utc: float, google_utc: float) -> bool:
+    return abs(file_utc - google_utc) < AGREED_UNDER_SECONDS
 
 
 def agreed_offset(local: str | None, google: xmp.GoogleMetadata, corrects: bool) -> int | None:
     if local is None or google.taken_utc is None or not corrects:
         return None
     try:
-        return ingest_metadata.zone_offset(local, datetime.fromtimestamp(google.taken_utc, UTC))
+        return ingest_metadata.zone_offset(local, datetime.fromtimestamp(google.taken_utc, UTC), AGREED_UNDER_SECONDS)
     except (OverflowError, OSError, ValueError):
         return None
 

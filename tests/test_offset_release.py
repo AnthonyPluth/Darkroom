@@ -685,6 +685,18 @@ def undated_photo(tags, taken=GOOGLE_UNDATED, **fields):
     return build
 
 
+CLOCKED_VIDEO = "VID_4102.mp4"
+
+
+def clocked_video(taken):
+    def build(builder):
+        path = fixtures.make_video(builder.root / "scratch-clocked.mp4", quicktime_utc="2016:04:24 17:01:08")
+        data = path.read_bytes() + bytes([builder.random.randrange(256)])
+        path.unlink()
+        builder.photo(CLOCKED_VIDEO, data=data, gps=None, taken=int(taken))
+    return build
+
+
 class NoClockTests(unittest.TestCase):
     CASES = (("no date at all", {}), ("only a ModifyDate", {"ModifyDate": "2016:04:24 12:01:08"}))
 
@@ -870,6 +882,50 @@ class AutomaticGoogleTimeTests(unittest.TestCase):
                 self.assert_sent_with_googles_time(world, self.receipt(world))
                 self.assertEqual(self.events(world), [(f"receipt {receipt_id}", managed_ingest.RELEASED_GOOGLE_TEXT)])
                 self.assertEqual(world.files(), before)
+
+    def assert_video_sent_with_googles_time(self, world, receipt, taken):
+        intended = managed_metadata.intended_of(receipt.expected_metadata)
+        self.assertEqual((receipt.state, receipt.metadata_hold, receipt.hold_facts), ("committed", None, None))
+        self.assertEqual((intended.taken_from, intended.offset, intended.taken_utc, intended.hold), ("google", 0, taken, None))
+        self.assertEqual(len(world.fake.state.assets), 1)
+        self.assertEqual(self.listed(world), [])
+
+    def test_a_video_whose_own_utc_time_is_under_five_seconds_from_googles_is_sent_at_once_and_never_held(self):
+        for apart in (0, 2, -4):
+            with self.subTest(apart=apart):
+                world = ManagedWorld(self)
+                with no_leaks(self, CLOCKED_VIDEO, KEY, SECRET, world.fake.url):
+                    world.run_managed(clocked_video(GOOGLE_UNDATED + apart), parts=1)
+                receipt = self.receipt(world)
+                self.assert_video_sent_with_googles_time(world, receipt, GOOGLE_UNDATED + apart)
+                self.assertEqual(self.events(world), [(f"receipt {receipt.id}", AUTOMATIC_TEXT)])
+                self.assertEqual(offset_release.held_due(world.opened), [])
+
+    def test_a_video_whose_own_utc_time_is_five_seconds_or_more_from_googles_stays_held_and_is_not_released(self):
+        for apart in (5, -5, 3600):
+            with self.subTest(apart=apart):
+                world = ManagedWorld(self)
+                world.run_managed(clocked_video(GOOGLE_UNDATED + apart), parts=1)
+                receipt = self.receipt(world)
+                self.assertEqual((receipt.state, receipt.metadata_hold, world.fake.state.assets), ("prepared", "unknown_offset", []))
+                self.assertEqual(offset_release.held_due(world.opened, NOW), [])
+                self.tick(world)
+                self.assertEqual((self.receipt(world).metadata_hold, world.fake.state.assets, self.events(world)), ("unknown_offset", [], []))
+
+    def test_a_video_already_held_whose_own_utc_time_agrees_with_googles_is_released_by_the_next_tick(self):
+        world = ManagedWorld(self)
+        with LEGACY_HOLD:
+            world.run_managed(clocked_video(GOOGLE_UNDATED + 1), parts=1)
+        receipt = self.receipt(world)
+        self.assertEqual((receipt.state, receipt.metadata_hold, world.fake.state.assets), ("prepared", "unknown_offset", []))
+        self.assertEqual(holds.facts_of(receipt.hold_facts)["file_utc"], GOOGLE_UNDATED)
+        self.assertEqual(offset_release.held_due(world.opened), [receipt.id])
+        before = world.files()
+        with no_leaks(self, CLOCKED_VIDEO, KEY, SECRET, world.fake.url):
+            self.tick(world)
+        self.assert_video_sent_with_googles_time(world, self.receipt(world), GOOGLE_UNDATED + 1)
+        self.assertEqual(self.events(world), [(f"receipt {receipt.id}", managed_ingest.RELEASED_GOOGLE_TEXT)])
+        self.assertEqual(world.files(), before)
 
     def test_the_sweep_is_safe_to_repeat(self):
         world, receipt_id = self.held_before()

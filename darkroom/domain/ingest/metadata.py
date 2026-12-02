@@ -44,11 +44,12 @@ def moment_of(sidecar: Sidecar | None) -> datetime | None:
         return None
 
 
-def zone_offset(local: str, moment: datetime) -> int | None:
+def zone_offset(local: str, moment: datetime, under: float | None = None) -> int | None:
     wall = datetime.fromisoformat(local)
     apart = (wall - moment.replace(tzinfo=None)).total_seconds()
     minutes = round(apart / 60 / ZONE_STEP_MINUTES) * ZONE_STEP_MINUTES
-    if abs(apart - minutes * 60) > AGREEMENT_SECONDS or not WESTMOST_OFFSET_MINUTES <= minutes <= EASTMOST_OFFSET_MINUTES:
+    off = abs(apart - minutes * 60)
+    if (off > AGREEMENT_SECONDS if under is None else off >= under) or not WESTMOST_OFFSET_MINUTES <= minutes <= EASTMOST_OFFSET_MINUTES:
         return None
     return minutes
 
