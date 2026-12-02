@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from sqlalchemy import exists, select
+from sqlalchemy import case, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from darkroom import config
@@ -14,6 +13,8 @@ from darkroom.storage.models import Person, Transfer, TransferItem
 
 MOST_PER_START = 1000
 RECENT = 20
+MOST_REASONS = 20
+OTHER_REASONS = "other reasons"
 NO_SUCH_TRANSFER = "no such transfer"
 NO_RECIPIENT = "choose a person who has an Immich key saved in Darkroom"
 TOO_MANY = f"a transfer takes at most {MOST_PER_START} photos at once"
@@ -39,31 +40,56 @@ class Started:
     skipped: int
 
 
-def counts_of(rows: list[TransferItem]) -> dict[str, int]:
-    found = Counter(row.state for row in rows)
-    held = sum(1 for row in rows if row.state not in transfer_engine.TERMINAL and row.reason is not None)
-    return {**{state: found.get(state, 0) for state in STATES}, "held": held, "total": len(rows)}
+def counts_for(opened: Session, transfer_ids: Sequence[int]) -> dict[int, dict[str, int]]:
+    found = {transfer_id: dict.fromkeys((*STATES, "held", "total"), 0) for transfer_id in transfer_ids}
+    if not found:
+        return found
+    held = case((TransferItem.state.not_in(transfer_engine.TERMINAL) & TransferItem.reason.is_not(None), 1), else_=0)
+    query = (select(TransferItem.transfer_id, TransferItem.state, func.count(), func.sum(held)).where(TransferItem.transfer_id.in_(list(found)))
+             .group_by(TransferItem.transfer_id, TransferItem.state))
+    for transfer_id, state, number, waiting in opened.execute(query).all():
+        counts = found[transfer_id]
+        counts[state] += number
+        counts["total"] += number
+        counts["held"] += int(waiting or 0)
+    return found
 
 
-def summary_of(opened: Session, transfer: Transfer) -> dict[str, object]:
-    target = opened.get(Person, transfer.target_person_id)
-    rows = list(opened.execute(select(TransferItem).where(TransferItem.transfer_id == transfer.id)).scalars())
-    return {"id": transfer.id, "recipient": "" if target is None else target.name, "state": transfer.state, "started": transfer.created_at, "counts": counts_of(rows)}
+def summary_of(transfer: Transfer, recipient: str, counts: dict[str, int]) -> dict[str, object]:
+    return {"id": transfer.id, "recipient": recipient, "state": transfer.state, "started": transfer.created_at, "counts": counts}
+
+
+def names_of(opened: Session, person_ids: Sequence[int]) -> dict[int, str]:
+    wanted = sorted(set(person_ids))
+    return {} if not wanted else {found.id: found.name for found in opened.execute(select(Person.id, Person.name).where(Person.id.in_(wanted))).all()}
 
 
 def listing(opened: Session, person: Person) -> list[dict[str, object]]:
-    found = opened.execute(select(Transfer).where(Transfer.source_person_id == person.id, exists(select(TransferItem.id).where(TransferItem.transfer_id == Transfer.id))).order_by(Transfer.id.desc()).limit(RECENT)).scalars()
-    return [summary_of(opened, transfer) for transfer in found]
+    found = list(opened.execute(select(Transfer).where(Transfer.source_person_id == person.id, exists(select(TransferItem.id).where(TransferItem.transfer_id == Transfer.id))).order_by(Transfer.id.desc()).limit(RECENT)).scalars())
+    counts = counts_for(opened, [transfer.id for transfer in found])
+    names = names_of(opened, [transfer.target_person_id for transfer in found])
+    return [summary_of(transfer, names.get(transfer.target_person_id, ""), counts[transfer.id]) for transfer in found]
+
+
+def failures_of(opened: Session, transfer_id: int) -> list[dict[str, object]]:
+    waiting = TransferItem.state.not_in(transfer_engine.TERMINAL)
+    query = (select(TransferItem.reason, waiting, func.count()).where(TransferItem.transfer_id == transfer_id, TransferItem.reason.is_not(None),
+                                                                     or_(waiting, TransferItem.state == "refused"))
+             .group_by(TransferItem.reason, waiting))
+    rows = sorted(((str(reason), bool(held), int(number)) for reason, held, number in opened.execute(query).all()), key=lambda row: (-row[2], row[0], row[1]))
+    shown = [{"reason": reason, "count": number, "waiting": held} for reason, held, number in rows[:MOST_REASONS]]
+    rest = sum(number for _, _, number in rows[MOST_REASONS:])
+    if rest:
+        shown.append({"reason": OTHER_REASONS, "count": rest, "waiting": False})
+    return shown
 
 
 def detail(opened: Session, person: Person, transfer_id: int) -> dict[str, object]:
     transfer = opened.get(Transfer, transfer_id)
     if transfer is None or transfer.source_person_id != person.id:
         raise LookupError(NO_SUCH_TRANSFER)
-    rows = list(opened.execute(select(TransferItem).where(TransferItem.transfer_id == transfer.id).order_by(TransferItem.id)).scalars())
-    items = [{"id": row.id, "photo": row.source_asset_id, "live": row.video_asset_id is not None, "state": row.state, "reason": row.reason,
-              "held": row.state not in transfer_engine.TERMINAL and row.reason is not None} for row in rows]
-    return {"transfer": summary_of(opened, transfer), "items": items}
+    recipient = names_of(opened, [transfer.target_person_id]).get(transfer.target_person_id, "")
+    return {"transfer": summary_of(transfer, recipient, counts_for(opened, [transfer.id])[transfer.id]), "failures": failures_of(opened, transfer.id)}
 
 
 def ledger_sha1(opened: Session, person: Person, asset_id: str) -> str | None:
