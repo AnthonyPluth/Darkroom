@@ -1085,7 +1085,11 @@ class ManagedReader:
             raise ChecksumMismatch("the downloaded original's size differs from the source")
 
     @guarded
-    def verify_stored(self, asset_id: str, sha1: str, size: int) -> dict[str, Any]:
+    def verify_stored(self, asset_id: str, sha1: str, size: int) -> None:
+        self.stored_copy(asset_id, sha1, size)
+
+    @guarded
+    def stored_copy(self, asset_id: str, sha1: str, size: int) -> dict[str, Any]:
         if not isinstance(sha1, str) or not re.fullmatch(r"[a-f0-9]{40}", sha1) or type(size) is not int or size <= 0:
             raise ImmichFailed("not a recorded source")
         found = self.custody(asset_id)

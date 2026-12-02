@@ -17,7 +17,7 @@ ASSET = "/api/assets/{id}"
 ME = "/api/users/me"
 TRASH_OF_A_PHOTO = [
     ("source", "trash", "unless_trashed", "GET", ASSET),
-    ("target", "copies_intact", "verify_stored", "GET", ASSET),
+    ("target", "copies_intact", "stored_copy", "GET", ASSET),
     ("source", "copies_intact", "get_asset", "GET", ASSET),
     ("source", "copies_intact", "unless_trashed", "GET", ME),
     ("source", "copies_intact", "unless_trashed", "GET", ASSET),
@@ -104,7 +104,7 @@ class RequestTests(TransferWorld):
         start = 0
         for delete in deletes:
             before = trash[start:delete]
-            self.assertEqual([request[2] for request in before if request[0] == "target"], ["verify_stored", "verify_stored"])
+            self.assertEqual([request[2] for request in before if request[0] == "target"], ["stored_copy", "stored_copy"])
             self.assertEqual([request[1:3] for request in before if request[0] == "source" and request[4] == ASSET][-1], ("source_unchanged", "get_asset"))
             self.assertEqual(trash[delete + 1][1:4], ("trash", "is_in_trash", "GET"))
             start = delete + 1

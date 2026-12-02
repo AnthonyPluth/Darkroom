@@ -80,6 +80,7 @@ EVERY_METHOD = {
     "camera_page": lambda reader: reader.camera_page(immich.CameraSearch(), 1, 5, True),
     "verify_original": lambda reader: reader.verify_original(ASSET, SHA1, len(DATA)),
     "verify_stored": lambda reader: reader.verify_stored(ASSET, SHA1, len(DATA)),
+    "stored_copy": lambda reader: reader.stored_copy(ASSET, SHA1, len(DATA)),
     "original_chunks": lambda reader: list(reader.original_chunks(ASSET, SHA1)),
     "is_administrator": lambda reader: reader.is_administrator(),
 }
