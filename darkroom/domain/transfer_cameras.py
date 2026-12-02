@@ -173,7 +173,7 @@ def walk_all(reader: ManagedReader, variant: Variant, since: date | None, until:
     while True:
         if most is not None and page > most:
             raise RangeTooWide(TOO_WIDE)
-        shots = reader.camera_page(CameraSearch(variant.make, variant.model), page, CAMERA_PAGE, True)
+        shots = reader.camera_page(CameraSearch(variant.make, variant.model, since, until), page, CAMERA_PAGE, True)
         found.extend(shot for shot in shots.found if variant.matches(shot) and local_in(shot, since, until))
         if shots.following is None:
             return found
@@ -182,10 +182,13 @@ def walk_all(reader: ManagedReader, variant: Variant, since: date | None, until:
 
 def counted_variant(reader: ManagedReader, counter: Counter, variant: Variant) -> int:
     counted = counter.variant(variant)
-    if counted == 0 or (variant.make is None and variant.model is None):
+    if counted == 0:
         return counted
     if reader.camera_shared(CameraSearch(variant.make, variant.model), PROBE):
-        return len(walk_all(reader, variant, None, None))
+        try:
+            return len(walk_all(reader, variant, None, None, MOST_WALKED_PAGES))
+        except RangeTooWide:
+            return counted
     return counted
 
 
@@ -251,7 +254,7 @@ def id_page(reader: ManagedReader, variants: Sequence[Variant], since: date | No
             raise ValueError("not a place in this camera's photos")
         position, page = int(head), int(tail)
     variant = variants[position]
-    found = reader.camera_page(CameraSearch(variant.make, variant.model), page, CAMERA_PAGE, True)
+    found = reader.camera_page(CameraSearch(variant.make, variant.model, since, until), page, CAMERA_PAGE, True)
     ids = tuple(shot.asset.id for shot in found.found if variant.matches(shot) and local_in(shot, since, until))
     if found.following is not None:
         return IdPage(ids, f"{position}:{found.following}")

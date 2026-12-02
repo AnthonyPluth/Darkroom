@@ -14,7 +14,7 @@ import time
 import urllib.error
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, BinaryIO, Literal, cast
 from urllib.parse import quote, urlsplit
 from uuid import UUID, uuid4
@@ -36,8 +36,8 @@ AddressCheck = Literal["answered", "no_answer", "not_immich", "tls_failed"]
 MANAGED_READ_PERMISSIONS = frozenset({"user.read", "server.about", "asset.read", "asset.download"})
 MANAGED_IMPORT_PERMISSIONS = MANAGED_READ_PERMISSIONS | {"asset.upload"}
 COUNTING_PERMISSION = "asset.statistics"
-COUNTING_REFUSAL = ("counting photos needs an Immich key with the Asset statistics permission, and only an administrator's key can move photos: use an administrator's key for this screen "
-                    "and leave the key Darkroom uses for imports as it is")
+COUNTING_REFUSAL = ("counting photos needs the Asset statistics permission on the Immich key: add it to an administrator's key (only an administrator's key can move photos) "
+                    "and leave the key of anyone who is not an administrator as it is, since their imports refuse it")
 ManagedAccess = Literal["read", "import", "read_or_import", "browse"]
 ManagedForm = Literal["scoped", "all"]
 ALL_PERMISSIONS = frozenset({"all"})
@@ -66,6 +66,7 @@ NEAR_PAGES = 10
 NEAR_PADDING = 1.0
 NEAR_MAX_SECONDS = 60.0
 CAMERA_PAGE = 500
+DATE_MARGIN_DAYS = 31
 SAMPLE_MAX = 1000
 SUGGESTION_LIMIT = 500
 SUGGESTIONS_PATH = "/api/search/suggestions"
@@ -411,6 +412,8 @@ class NearShots:
 class CameraSearch:
     make: str | None = None
     model: str | None = None
+    since: date | None = None
+    until: date | None = None
 
     def body(self) -> dict[str, object]:
         found: dict[str, object] = {"type": "IMAGE", "libraryId": None, "isOffline": False}
@@ -418,7 +421,19 @@ class CameraSearch:
             found["make"] = self.make
         if self.model is not None:
             found["model"] = self.model
+        after, before = self.window()
+        if after is not None:
+            found["takenAfter"] = f"{after.isoformat()}T00:00:00.000Z"
+        if before is not None:
+            found["takenBefore"] = f"{before.isoformat()}T23:59:59.999Z"
         return found
+
+    def window(self) -> tuple[date | None, date | None]:
+        try:
+            return (None if self.since is None else self.since - timedelta(days=DATE_MARGIN_DAYS),
+                    None if self.until is None else self.until + timedelta(days=DATE_MARGIN_DAYS))
+        except OverflowError:
+            return None, None
 
 
 @dataclass(frozen=True)

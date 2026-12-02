@@ -344,7 +344,9 @@ class Engine:
         self.opened.commit()
         db.write_lock(self.opened)
         self.opened.connection().execute(update(TransferItem).where(TransferItem.id == item.id, TransferItem.state.not_in(TERMINAL)).values(updated_at=self.now))
-        return self.opened.execute(select(TransferCameraMove.id).where(TransferCameraMove.source_person_id == self.source.id, TransferCameraMove.state == "resolving").limit(1)).first() is not None
+        listing = self.opened.execute(select(TransferCameraMove.id).where(TransferCameraMove.source_person_id == self.source.id, TransferCameraMove.state == "resolving").limit(1)).first()
+        self.opened.commit()
+        return listing is not None
 
     def bound(self) -> str | None:
         source = self.opened.get(Person, self.source.id, populate_existing=True)

@@ -112,6 +112,19 @@
     <p class="text-ink-muted">{INTRO}</p>
   </div>
 
+  {#snippet dateInputs()}
+    <div class="flex flex-col gap-3 md:flex-row md:items-end">
+      <div class="flex flex-col gap-1 md:w-48">
+        <label class="label" for="transfer-from">From</label>
+        <input id="transfer-from" type="date" class="input" bind:value={from} onchange={() => loadGrid()} />
+      </div>
+      <div class="flex flex-col gap-1 md:w-48">
+        <label class="label" for="transfer-to">To</label>
+        <input id="transfer-to" type="date" class="input" bind:value={to} onchange={() => loadGrid()} />
+      </div>
+    </div>
+  {/snippet}
+
   {#snippet recentMoves()}
   {#if recent.current.kind === "error"}
     <section class="flex flex-col gap-3" aria-label="Recent moves">
@@ -215,7 +228,10 @@
       {#if grid.kind === "loading"}
         <p role="status" class="text-ink-muted">Loading...</p>
       {:else if grid.kind === "error"}
-        <LoadFailed message={grid.message} retry={() => loadGrid()} />
+        <section class="card md:p-5" aria-label="Review photos">
+          {@render dateInputs()}
+          <LoadFailed message={grid.message} retry={() => loadGrid()} />
+        </section>
       {:else}
         {@const found = grid.data}
         {@const person = found.recipients.find((other) => String(other.id) === recipient)?.name ?? null}
@@ -227,16 +243,7 @@
             <p class="text-sm text-ink-muted">{photoCount(found.camera.count)}{found.camera.first === "" ? "" : `, ${spanLabel(found.camera.first, found.camera.last)}`}</p>
             {#if found.camera.approximate}<p class="text-sm text-ink-muted">{UTC_DAYS}</p>{/if}
           </div>
-          <div class="flex flex-col gap-3 md:flex-row md:items-end">
-            <div class="flex flex-col gap-1 md:w-48">
-              <label class="label" for="transfer-from">From</label>
-              <input id="transfer-from" type="date" class="input" bind:value={from} onchange={() => loadGrid()} />
-            </div>
-            <div class="flex flex-col gap-1 md:w-48">
-              <label class="label" for="transfer-to">To</label>
-              <input id="transfer-to" type="date" class="input" bind:value={to} onchange={() => loadGrid()} />
-            </div>
-          </div>
+          {@render dateInputs()}
           {#if found.total === 0}
             <p class="text-ink-muted">No photos from this camera fall in those dates.</p>
           {:else if found.photos.length === 0}

@@ -204,6 +204,18 @@ describe("the preview of a camera", () => {
     expect(screen.getByRole("button", { name: "Move all 0 photos" })).toBeDisabled();
   });
 
+  it("keeps the date inputs when a range cannot be counted, so the dates can be narrowed", async () => {
+    await open();
+    const wide = "that camera has too many photos to count one date range here; narrow the dates or move without dates";
+    const refused = serve({ "GET /api/transfer/cameras/c1/photos?from=2000-01-01": () => reply(409, { error: wide }), "GET /api/transfer/cameras/c1/photos?from=2000-01-01&to=2000-01-02": grid });
+    vi.stubGlobal("fetch", refused.mock);
+    await userEvent.type(screen.getByLabelText("From"), "2000-01-01");
+    expect(await screen.findByRole("alert")).toHaveTextContent("too many photos");
+    await userEvent.type(screen.getByLabelText("To"), "2000-01-02");
+    await screen.findByRole("list", { name: "Photos" });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("says there is no one to move photos to when no one else has a key", async () => {
     show({ "GET /api/transfer/cameras/c1/photos": { ...grid, recipients: [] } });
     await userEvent.click(await screen.findByRole("button", { name: /^Example DemoPhone 1/ }));

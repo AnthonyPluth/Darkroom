@@ -308,13 +308,54 @@ class StableListingTests(MoveCase):
         self.assertEqual((stopped["state"], stopped["reason"]), ("failed", transfer_camera_move.NOT_SETTLED))
 
     def test_a_photo_whose_file_date_is_days_from_its_exif_date_is_still_in_the_days_picked(self):
-        self.fake.add_asset(cameras.FakeAsset(cameras.asset_id(1), cameras.OWNER, cameras.jpeg(), "IMG_1.JPG", file_created_at="2016-03-20T10:00:00.000Z",
+        self.fake.add_asset(cameras.FakeAsset(cameras.asset_id(1), cameras.OWNER, cameras.jpeg(), "IMG_1.JPG", file_created_at="2016-03-25T10:00:00.000Z",
                                               exif=cameras.exif("Example", "DemoPhone 1", "2016-03-05")))
         _status, started = self.begin(self.camera(), since="2016-03-05", until="2016-03-05")
         self.job(times=4)
         self.assertEqual(self.move(started["id"])[1]["transfer"]["counts"]["total"], 1)
         shown = self.call("GET", f"/api/transfer/cameras/{self.camera()}/photos?from=2016-03-05&to=2016-03-05")[1]
         self.assertEqual((shown["total"], len(shown["photos"])), (1, 1))
+
+
+class BigCameraRangeTests(MoveCase):
+    def test_a_one_day_range_on_a_camera_wider_than_the_walk_limit_is_counted_previewed_and_moved(self):
+        self.small_pages()
+        for number, year in enumerate(range(2008, 2018), 1):
+            self.add(number, taken=f"{year}-05-05")
+        self.fake.state.page_size = 2
+        camera = self.camera()
+        with mock.patch.object(transfer_cameras, "MOST_WALKED_PAGES", 1):
+            status, body = self.call("GET", f"/api/transfer/cameras/{camera}/photos?from=2013-05-05&to=2013-05-05")
+            wide = self.call("GET", f"/api/transfer/cameras/{camera}/photos?from=2008-01-01")
+        self.assertEqual((status, body["total"], [photo["id"] for photo in body["photos"]]), (200, 1, [cameras.asset_id(6)]))
+        self.assertEqual((wide[0], wide[1]["error"]), (409, transfer_cameras.TOO_WIDE))
+        _status, started = self.begin(camera, since="2013-05-05", until="2013-05-05")
+        self.job(times=10)
+        self.assertEqual((self.move(started["id"])[1]["state"], self.move(started["id"])[1]["found"]), ("done", 1))
+
+
+class UnknownCameraTests(MoveCase):
+    def test_a_partners_photos_without_a_camera_do_not_inflate_the_unknown_camera(self):
+        for number in (1, 2):
+            self.add(number, make=None, model=None)
+        for number in (3, 4):
+            self.add(number, make=None, model=None, owner=cameras.OTHER)
+            self.fake.state.shared.add(cameras.asset_id(number))
+        self.fake.state.search_shared = True
+        listed = self.cameras()[1]["cameras"]
+        self.assertEqual([(found["label"], found["count"]) for found in listed], [("Unknown camera", 2)])
+
+
+class TransientErrorTests(MoveCase):
+    def test_a_database_error_leaves_the_move_pending_and_the_next_tick_carries_on(self):
+        from sqlalchemy.exc import OperationalError
+        self.add(1)
+        started = self.begin(self.camera())[1]
+        with mock.patch.object(transfer_camera_move, "advance", side_effect=OperationalError("x", {}, Exception("database is locked"))):
+            self.job()
+        self.assertEqual(self.move(started["id"])[1]["state"], "resolving")
+        self.job(times=6)
+        self.assertEqual(self.move(started["id"])[1]["state"], "done")
 
 
 class ExtremeDaysTests(MoveCase):

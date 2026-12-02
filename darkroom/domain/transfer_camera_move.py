@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from sqlalchemy import delete, or_, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
@@ -179,6 +180,9 @@ def run_all(opened: Session, settings: config.Settings, now: float, client: immi
     for move_id in waiting:
         try:
             advance(opened, settings, move_id, now, client)
+        except OperationalError as error:
+            opened.rollback()
+            monitoring.log("a camera move waits for the database", move=move_id, error=type(error).__name__)
         except Exception as error:
             opened.rollback()
             monitoring.log("a camera move failed", move=move_id, error=type(error).__name__)
