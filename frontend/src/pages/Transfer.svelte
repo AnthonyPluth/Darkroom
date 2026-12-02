@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { SvelteMap } from "svelte/reactivity";
   import type { TransferCamera, TransferCameraMoves, TransferCameras, TransferList, TransferPhotos } from "$lib/api-types";
   import { act, actGet } from "$lib/act";
   import { ApiError } from "$lib/api";
@@ -24,8 +25,8 @@
   let undo = $state<{ id: string; label: string } | null>(null);
   let hideFailed = $state<string | null>(null);
   let chosenHidden = $state<Record<string, boolean>>({});
-  const rows = new Map<string, TransferCamera>();
-  const sending = new Map<string, Promise<boolean>>();
+  const rows = new SvelteMap<string, TransferCamera>();
+  const sending = new SvelteMap<string, Promise<boolean>>();
   let grid = $state.raw<Loaded<TransferPhotos>>({ kind: "loading" });
   let generation = 0;
   let watching = $state<number | null>(null);
