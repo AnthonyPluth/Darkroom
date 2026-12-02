@@ -10,7 +10,7 @@ from darkroom import config
 from darkroom.domain import events, transfer_engine, transfer_library, transfer_view
 from darkroom.providers import immich
 from darkroom.storage import db
-from darkroom.storage.models import Person, TransferCameraMove, TransferHiddenCamera
+from darkroom.storage.models import Person, Transfer, TransferCameraMove, TransferHiddenCamera
 
 NO_CAMERA = "that camera is no longer in your library"
 ALREADY = "a move of this camera is already being prepared"
@@ -103,30 +103,34 @@ def advance(opened: Session, settings: config.Settings, move_id: int, now: float
     except (immich.ImmichFailed, ValueError) as failure:
         fail(opened, move, str(failure), now)
         return
-    transfer_id = move.transfer_id
-    if page.ids:
-        try:
-            started = transfer_view.start(opened, settings, person, target.id, list(page.ids), now, client, into=transfer_id)
-        except transfer_view.CannotStart as refusal:
-            opened.rollback()
-            if refusal.code != transfer_view.NOT_READY:
-                fail_by_id(opened, move_id, str(refusal), now)
+    def record(planned: Transfer | None) -> None:
+        held = opened.get(TransferCameraMove, move_id, populate_existing=True)
+        if held is None:
             return
-        except immich.Unavailable:
-            opened.rollback()
-            return
-        except immich.ImmichFailed as failure:
-            opened.rollback()
-            fail_by_id(opened, move_id, str(failure), now)
-            return
-        transfer_id = started.transfer_id or transfer_id
-    move = opened.get(TransferCameraMove, move_id, populate_existing=True)
-    if move is None:
+        held.transfer_id = held.transfer_id if planned is None else planned.id
+        held.cursor = page.following
+        held.found += len(page.ids)
+        held.state = "resolving" if page.following is not None else "done"
+        held.updated_at = now
+
+    if not page.ids:
+        record(None)
+        opened.commit()
         return
-    move.transfer_id, move.cursor = transfer_id, page.following
-    move.found += len(page.ids)
-    move.state = "resolving" if page.following is not None else "done"
-    move.updated_at = now
+    try:
+        transfer_view.start(opened, settings, person, target.id, list(page.ids), now, client, into=move.transfer_id, before_commit=record)
+    except transfer_view.CannotStart as refusal:
+        opened.rollback()
+        if refusal.code != transfer_view.NOT_READY:
+            fail_by_id(opened, move_id, str(refusal), now)
+        return
+    except immich.Unavailable:
+        opened.rollback()
+        return
+    except immich.ImmichFailed as failure:
+        opened.rollback()
+        fail_by_id(opened, move_id, str(failure), now)
+        return
     opened.commit()
 
 

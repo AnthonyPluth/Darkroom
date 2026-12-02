@@ -2,6 +2,7 @@ import unittest
 from unittest import mock
 
 from sqlalchemy import func, select
+from sqlalchemy.orm import Session
 
 from darkroom.domain import transfer_camera_move, transfer_cameras, transfer_engine, transfer_library, transfer_view
 from darkroom.providers import immich
@@ -177,6 +178,61 @@ class WholeCameraTests(MoveCase):
             opened.expunge(sam)
             with self.assertRaises(LookupError):
                 transfer_camera_move.view_of(opened, sam, started["id"])
+
+
+class LinkIsAtomicTests(MoveCase):
+    def test_a_crash_right_after_a_page_is_planned_leaves_the_transfer_linked_with_its_progress(self):
+        self.small_pages()
+        for number in range(1, 6):
+            self.add(number)
+        started = self.begin(self.camera())[1]
+        real = Session.commit
+        calls = []
+
+        def crashing(opened):
+            calls.append(1)
+            real(opened)
+            if len(calls) == 1:
+                raise RuntimeError("crash after the page was planned")
+
+        with mock.patch.object(Session, "commit", crashing), self.assertRaises(RuntimeError):
+            self.job()
+        with db.session(self.engine) as opened:
+            row = opened.get(TransferCameraMove, started["id"])
+            self.assertEqual((row.transfer_id is not None, row.found, row.cursor is not None, row.state), (True, 2, True, "resolving"))
+            self.assertEqual(len(self.states()), 2)
+        with db.session(self.engine) as opened:
+            transfer_engine.run_all(opened, self.settings, NOW, immich.Client.at(self.settings), NO_PAUSE)
+        self.assertEqual(set(self.states()), {"planned"})
+        self.job(times=3)
+        self.assertEqual((len(self.states()), self.move(started["id"])[1]["state"]), (5, "done"))
+
+
+class SampleMissTests(MoveCase):
+    def test_a_camera_that_has_a_count_but_no_sample_is_still_listed_and_movable(self):
+        for number in range(1, 4):
+            self.add(number)
+        with mock.patch.object(transfer_cameras, "newest_and_first", return_value=([], None)):
+            transfer_library.invalidate_library()
+            listed = self.cameras()[1]["cameras"]
+        self.assertEqual([(found["label"], found["count"], found["first"], found["samples"]) for found in listed], [("Example DemoPhone 1", 3, "", [])])
+        started = self.begin(listed[0]["id"])[1]
+        self.job()
+        self.assertEqual(self.move(started["id"])[1]["transfer"]["counts"]["total"], 3)
+
+
+class ScopedCountTests(MoveCase):
+    def test_external_offline_and_trashed_photos_of_the_same_camera_are_not_counted(self):
+        self.add(1)
+        self.add(2)
+        self.add(3, library_id="lib-external")
+        self.add(4, offline=True)
+        self.add(5, trashed=True)
+        self.add(6, owner=cameras.OTHER)
+        listed = self.cameras()[1]["cameras"]
+        self.assertEqual([(found["label"], found["count"]) for found in listed], [("Example DemoPhone 1", 2)])
+        shown = self.call("GET", f"/api/transfer/cameras/{listed[0]['id']}/photos")[1]
+        self.assertEqual((shown["total"], len(shown["photos"])), (2, 2))
 
 
 class FailurePathTests(MoveCase):

@@ -166,7 +166,7 @@
                     <span class="text-md font-semibold">{camera.label}</span>
                     <span class="text-ink-muted tabular-nums">{photoCount(camera.count)}</span>
                   </span>
-                  <span class="text-sm text-ink-muted">{spanLabel(camera.first, camera.last)}</span>
+                  {#if camera.first !== ""}<span class="text-sm text-ink-muted">{spanLabel(camera.first, camera.last)}</span>{/if}
                   {#if camera.approximate}<span class="text-sm text-ink-muted">{UTC_DAYS}</span>{/if}
                   <span class="grid grid-cols-3 gap-2" aria-hidden="true">
                     {#each camera.samples as sample (sample)}
@@ -224,7 +224,7 @@
         <section class="card md:p-5" aria-label="Review photos">
           <div class="flex flex-col gap-1">
             <h2 class="text-md font-semibold">{found.camera.label}</h2>
-            <p class="text-sm text-ink-muted">{photoCount(found.camera.count)}, {spanLabel(found.camera.first, found.camera.last)}</p>
+            <p class="text-sm text-ink-muted">{photoCount(found.camera.count)}{found.camera.first === "" ? "" : `, ${spanLabel(found.camera.first, found.camera.last)}`}</p>
             {#if found.camera.approximate}<p class="text-sm text-ink-muted">{UTC_DAYS}</p>{/if}
           </div>
           <div class="flex flex-col gap-3 md:flex-row md:items-end">
@@ -237,8 +237,11 @@
               <input id="transfer-to" type="date" class="input" bind:value={to} onchange={() => loadGrid()} />
             </div>
           </div>
-          {#if found.photos.length === 0}
+          {#if found.total === 0}
             <p class="text-ink-muted">No photos from this camera fall in those dates.</p>
+          {:else if found.photos.length === 0}
+            <p role="status" class="text-sm text-ink-muted">{previewSentence(0, found.total)}</p>
+            <p class="text-sm text-ink-muted">{PREVIEW_NOTE}</p>
           {:else}
             <p role="status" class="text-sm text-ink-muted">{previewSentence(found.photos.length, found.total)}</p>
             <p class="text-sm text-ink-muted">{PREVIEW_NOTE}</p>

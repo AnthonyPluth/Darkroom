@@ -17,6 +17,7 @@ describe("transfer words", () => {
     expect(previewSentence(24, 24)).toBe("All 24 photos");
     expect(previewSentence(50, 1234)).toBe("Showing 50 of 1234 photos");
     expect(previewSentence(1, 1)).toBe("All 1 photo");
+    expect(previewSentence(0, 12)).toBe("12 photos, with no preview to show");
   });
 
   it("names the dates a move is limited to", () => {

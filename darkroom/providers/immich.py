@@ -416,7 +416,7 @@ class CameraSearch:
     until: date | None = None
 
     def body(self) -> dict[str, object]:
-        found: dict[str, object] = {"type": "IMAGE"}
+        found: dict[str, object] = {"type": "IMAGE", "libraryId": None, "isOffline": False}
         if self.make is not None:
             found["make"] = self.make
         if self.model is not None:
@@ -1013,6 +1013,12 @@ class ManagedReader:
         require_browsing(self.access)
         self.check_access()
         return tuple(nearby for nearby in self.client.search_random(self.key, narrowed, size) if own_image(self.owner_id, nearby))
+
+    @guarded
+    def camera_shared(self, narrowed: CameraSearch, size: int) -> bool:
+        require_browsing(self.access)
+        self.check_access()
+        return any(not own_image(self.owner_id, nearby) for nearby in self.client.search_random(self.key, narrowed, size))
 
     @guarded
     def camera_page(self, narrowed: CameraSearch, page: int, size: int, newest_first: bool) -> CameraPage:

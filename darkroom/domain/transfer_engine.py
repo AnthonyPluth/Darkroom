@@ -120,7 +120,8 @@ class Plan:
         return self.planned + self.reopened
 
 
-def plan(opened: Session, source: Person, target: Person, asset_ids: list[str], readers: Readers, now: float, into: int | None = None) -> Plan:
+def plan(opened: Session, source: Person, target: Person, asset_ids: list[str], readers: Readers, now: float, into: int | None = None,
+         before_commit: Callable[[Transfer | None], None] | None = None) -> Plan:
     if source.id == target.id:
         raise Refused("a transfer needs two different people")
     for person in (source, target):
@@ -152,6 +153,8 @@ def plan(opened: Session, source: Person, target: Person, asset_ids: list[str], 
     wanted = [entry for entry in chosen if entry[0] not in existing or existing[entry[0]].state == "refused"]
     skipped = len(chosen) - len(wanted)
     if not wanted:
+        if before_commit is not None:
+            before_commit(None)
         opened.commit()
         return Plan(None, 0, 0, 0, skipped)
     if into is None:
@@ -180,6 +183,8 @@ def plan(opened: Session, source: Person, target: Person, asset_ids: list[str], 
         refused += state == "refused"
     opened.flush()
     events.record(opened, now, "transfer_planned", source.slug, f"{planned + reopened} photos to {target.slug}, {refused} refused, {skipped} left as they were")
+    if before_commit is not None:
+        before_commit(moved)
     opened.commit()
     return Plan(moved, planned, reopened, refused, skipped)
 

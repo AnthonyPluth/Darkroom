@@ -16,6 +16,7 @@ PREVIEW = 50
 PAGE = CAMERA_PAGE
 PARTIAL_PAGE = 100
 UNKNOWN_SAMPLE = 1000
+PROBE = 100
 Term = tuple[int, CameraSearch]
 
 
@@ -156,9 +157,28 @@ def newest_and_first(reader: ManagedReader, variant: Variant) -> tuple[list[Near
     return newest[:SAMPLES], (oldest[0] if oldest else None)
 
 
+def walked(reader: ManagedReader, variant: Variant, since: date | None, until: date | None) -> int:
+    total, page = 0, 1
+    while True:
+        found = reader.camera_page(CameraSearch(variant.make, variant.model, since, until), page, CAMERA_PAGE, True)
+        total += sum(1 for shot in found.found if variant.matches(shot))
+        if found.following is None:
+            return total
+        page = found.following
+
+
+def counted_variant(reader: ManagedReader, counter: Counter, variant: Variant) -> int:
+    counted = counter.variant(variant)
+    if counted == 0 or variant.make is None and variant.model is None:
+        return counted
+    if reader.camera_shared(CameraSearch(variant.make, variant.model, counter.since, counter.until), PROBE):
+        return walked(reader, variant, counter.since, counter.until)
+    return counted
+
+
 def survey(reader: ManagedReader) -> list[Camera]:
     counter = Counter(reader)
-    counted = [(variant, counter.variant(variant)) for variant in variants_of(reader)]
+    counted = [(variant, counted_variant(reader, counter, variant)) for variant in variants_of(reader)]
     grouped: dict[str, list[tuple[Variant, int]]] = {}
     for variant, count in counted:
         if count > 0:
@@ -174,18 +194,17 @@ def survey(reader: ManagedReader) -> list[Camera]:
                 firsts.append(earliest)
         newest.sort(key=lambda shot: (shot.taken, shot.asset.id), reverse=True)
         edges = newest + firsts
-        if not edges:
-            continue
         days = sorted(local_day(shot)[0] for shot in edges)
         head = members[0][0]
         cameras.append(Camera(key, camera_label(head.make, head.model), sum(count for _, count in members), tuple(shot.asset.id for shot in newest[:SAMPLES]),
-                              days[0].isoformat(), days[-1].isoformat(), any(not local_day(shot)[1] for shot in edges), tuple(variant for variant, _ in members)))
+                              days[0].isoformat() if days else "", days[-1].isoformat() if days else "", any(not local_day(shot)[1] for shot in edges),
+                              tuple(variant for variant, _ in members)))
     return sorted(cameras, key=lambda camera: (-camera.count, camera.label.casefold(), camera.id))
 
 
 def total_of(reader: ManagedReader, camera: Camera, since: date | None, until: date | None) -> int:
     counter = Counter(reader, since, until)
-    return sum(counter.variant(variant) for variant in camera.variants)
+    return sum(counted_variant(reader, counter, variant) for variant in camera.variants)
 
 
 def photo_of(shot: Nearby) -> Photo:

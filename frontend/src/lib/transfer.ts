@@ -38,6 +38,7 @@ export function thumbUrl(id: string): string {
 }
 
 export function previewSentence(shown: number, total: number): string {
+  if (shown === 0) return `${photoCount(total)}, with no preview to show`;
   return shown >= total ? `All ${photoCount(total)}` : `Showing ${shown} of ${photoCount(total)}`;
 }
 

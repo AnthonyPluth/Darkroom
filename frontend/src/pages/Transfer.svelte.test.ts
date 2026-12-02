@@ -151,6 +151,17 @@ describe("the preview of a camera", () => {
     expect(screen.getByRole("button", { name: "Move all 1234 photos" })).toBeDisabled();
   });
 
+  it("still offers the move when a camera has photos but no preview could be picked", async () => {
+    const dateless = { ...ready, cameras: [{ ...ready.cameras[0], first: "", last: "", samples: [] }] };
+    show({ "GET /api/transfer/cameras": dateless, "GET /api/transfer/cameras/c1/photos": { ...grid, camera: { ...grid.camera, first: "", last: "" }, photos: [], total: 12 } });
+    const card = await screen.findByRole("button", { name: /^Example DemoPhone 1/ });
+    expect(card).not.toHaveTextContent("Invalid");
+    await userEvent.click(card);
+    expect(await screen.findByText("12 photos, with no preview to show")).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Receiving person" }), "Sam Example");
+    expect(screen.getByRole("button", { name: "Move all 12 photos" })).toBeEnabled();
+  });
+
   it("says on the grid when its days are UTC", async () => {
     show({ "GET /api/transfer/cameras/c1/photos": { ...grid, camera: { ...grid.camera, approximate: true } } });
     await userEvent.click(await screen.findByRole("button", { name: /^Example DemoPhone 1/ }));

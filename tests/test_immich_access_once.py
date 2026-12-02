@@ -75,6 +75,7 @@ EVERY_METHOD = {
     "camera_names": lambda reader: reader.camera_names(None, False),
     "camera_count": lambda reader: reader.camera_count(immich.CameraSearch()),
     "camera_random": lambda reader: reader.camera_random(immich.CameraSearch(), 5),
+    "camera_shared": lambda reader: reader.camera_shared(immich.CameraSearch(), 5),
     "camera_page": lambda reader: reader.camera_page(immich.CameraSearch(), 1, 5, True),
     "verify_original": lambda reader: reader.verify_original(ASSET, SHA1, len(DATA)),
     "verify_stored": lambda reader: reader.verify_stored(ASSET, SHA1, len(DATA)),

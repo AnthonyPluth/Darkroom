@@ -156,9 +156,8 @@ class CameraListTests(TransferCase):
         body = self.cameras()[1]
         self.assertEqual(body["cameras"][0]["count"], 120)
         sent = self.fake.requests()[marked:]
-        self.assertLess(len(sent), 20)
-        self.assertEqual([found for found in sent if found == ("POST", "/api/search/metadata")].__len__(), 2)
-        self.assertNotIn(("POST", "/api/search/random"), sent)
+        self.assertLess(len(sent), 30)
+        self.assertEqual(len([found for found in sent if found == ("POST", "/api/search/metadata")]), 2)
 
     def test_nothing_is_written_to_immich_or_the_database(self):
         self.person_signed_in()
@@ -481,6 +480,18 @@ class LibraryFilterTests(TransferCase):
         self.fake.state.admins = ("jo",)
         self.fake.state.key_permissions[KEY] = ("all",)
         self.assert_only_the_first()
+
+    def test_a_partners_photos_of_the_same_camera_are_not_counted_in_the_list_or_the_grid(self):
+        self.add(1)
+        self.add(2)
+        self.add(3, owner=OTHER)
+        self.add(4, owner=OTHER)
+        self.fake.state.shared.update({asset_id(3), asset_id(4)})
+        self.fake.state.search_shared = True
+        listed = self.cameras()[1]["cameras"]
+        self.assertEqual([(found["label"], found["count"]) for found in listed], [("Example DemoPhone 1", 2)])
+        body = self.call("GET", f"/api/transfer/cameras/{listed[0]['id']}/photos")[1]
+        self.assertEqual((body["total"], sorted(photo["id"] for photo in body["photos"])), (2, [asset_id(1), asset_id(2)]))
 
     def test_a_trashed_asset_in_the_search_answer_is_not_listed_or_thumbnailed(self):
         self.add(1)

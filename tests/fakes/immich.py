@@ -256,6 +256,7 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
                      and (not a.trashed or taken is not None or bool(window) or asked.get("withDeleted") is True)
                      and window.get("gte", "") <= a.updated_at <= window.get("lte", "9999")
                      and in_range(a.taken_at(), taken or flat_taken)
+                     and ("libraryId" not in asked or a.library_id == asked["libraryId"]) and ("isOffline" not in asked or a.offline == asked["isOffline"])
                      and asked.get("type") in (None, a.kind) and ("make" not in asked or (a.exif or {}).get("make") == asked["make"]) and ("model" not in asked or (a.exif or {}).get("model") == asked["model"])
                      and (asked.get("filter", {}).get("checksum", {}).get("eq") or asked.get("checksum")) in (None, a.json()["checksum"])]
             if taken is not None:
@@ -274,6 +275,7 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
             exif = lambda a, name: (a.exif or {}).get(name) if a.extracted() else None
             taken = {name: asked[flat] for name, flat in (("gte", "takenAfter"), ("lte", "takenBefore")) if asked.get(flat)}
             return [a for a in state.assets if (a.owner_id == person.user_id or (state.search_shared and a.id in state.shared)) and not a.trashed
+                    and ("libraryId" not in asked or a.library_id == asked["libraryId"]) and ("isOffline" not in asked or a.offline == asked["isOffline"])
                     and asked.get("type") in (None, a.kind) and ("make" not in asked or exif(a, "make") == asked["make"]) and ("model" not in asked or exif(a, "model") == asked["model"])
                     and in_range(a.taken_at(), taken)] if granted else []
 
