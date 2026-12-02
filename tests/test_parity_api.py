@@ -129,7 +129,7 @@ class ReportTests(ParityApiCase):
         self.assertEqual(status, 200)
         section = next(section for section in found["sections"] if section["group"] == "backfill")
         by_code = {line["code"]: line for line in section["lines"]}
-        self.assertEqual(by_code["same_shot"]["link"], {"path": "/same-shot", "label": "Same-shot photos"})
+        self.assertIsNone(by_code["same_shot"]["link"])
         self.assertEqual(by_code["export_unfinished"]["link"], {"path": "/exports", "label": "Exports"})
         self.assertIsNone(by_code["live_partial"]["link"])
         self.assertEqual(by_code["live_partial"]["text"], managed_parity_view.CODE_TEXT["live_partial"])
@@ -476,7 +476,7 @@ class DistinctPhotoTests(unittest.TestCase):
         world.backfill()
         rows, waiting = self.counts(world)
         groups = {(row.group, row.code): row.count for row in rows}
-        self.assertEqual((groups[("backfill", "same_shot")], groups[("same-shot", "same_shot")]), (1, 1))
+        self.assertEqual((groups[("backfill", "same_shot")], groups[("held", "same_shot")]), (1, 1))
         self.assertEqual((sum(groups.values()), waiting), (7, 4))
 
     def test_each_groups_own_count_is_unchanged_by_the_distinct_total(self):
@@ -536,7 +536,7 @@ class UnfinishedExportTests(unittest.TestCase):
         world.opened.add(ManagedSameShotHold(person_id=world.ids["jo"], owner_id=OWNER, receipt_id=row.id, found_at=1.0, candidates="{}"))
         world.opened.commit()
         groups, total = self.waiting(world)
-        self.assertEqual((groups, total), ({("same-shot", "same_shot"): 1, ("exports", "export_unfinished"): 1}, 1))
+        self.assertEqual((groups, total), ({("held", "same_shot"): 1, ("exports", "export_unfinished"): 1}, 1))
 
     def test_one_review_item_in_an_unfinished_import_totals_one(self):
         world = ImportWorld(self)

@@ -99,22 +99,6 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Expects to see:** `Darkroom is sharing Pixel 6's folder with it.`, `No photo or file is deleted.`, `Not paired`.
 - **Drive it:** `tools/control flow pixel-unpair`; or `poetry run python tools/verify.py run --flow pixel-unpair`.
 
-#### `same-shot-held-count`
-
-- **Starts at:** `people`.
-- **Widths:** phone, desktop.
-- **Touches:** `section[aria-label='Immich, Avery Example'] a:has-text('Decide these photos')`.
-- **Expects to see:** `Same-shot photos held`, `Decide these photos`, `Same-shot photos`.
-- **Drive it:** `tools/control flow same-shot-held-count`; or `poetry run python tools/verify.py run --flow same-shot-held-count`.
-
-#### `same-shot-line`
-
-- **Starts at:** `people`.
-- **Widths:** phone, desktop.
-- **Touches:** `section[aria-label='Immich, Avery Example'] a:has-text('Decide these photos')`.
-- **Expects to see:** `Looks like a photo Immich already holds with other bytes, so nothing was uploaded until you decide it.`, `Same-shot photos`, `6 photos waiting for you`.
-- **Drive it:** `tools/control flow same-shot-line`; or `poetry run python tools/verify.py run --flow same-shot-line`.
-
 #### `sign-out`
 
 - **Starts at:** `people`.
@@ -301,54 +285,6 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Touches:** `a[href='/review'] >> visible=true`, `button:has-text('Check again')`.
 - **Expects to see:** `Immich check`, `1`, `Immich has no such photo that you can read`, `The time zone is not known`, `Review`, `Immich stopped answering partway through`, `no Immich user and key saved, so there is nothing to compare`.
 - **Drive it:** `tools/control flow immich-check`; or `poetry run python tools/verify.py run --flow immich-check`.
-
-## same-shot (`same-shot`)
-
-- **Reach it:** `/same-shot`; control `tools/control goto same-shot`.
-- **Drive it:** `tools/control goto same-shot`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="same-shot"`.
-
-### Flows on same-shot
-
-#### `same-shot-already-in-immich`
-
-- **Starts at:** `same-shot`.
-- **Widths:** phone, desktop.
-- **Touches:** `article >> nth=3 >> button:has-text('Already in Immich')`, `button:has-text('Cancel')`, `article >> nth=0 >> button:has-text('Already in Immich')`, `button:has-text('Yes, it')`, `button:has-text('Undo')`.
-- **Expects to see:** `6 photos waiting for you`, `You will not be able to undo this`, `You can undo this until a Pixel copy or the backfill comes to rely on that Immich photo.`, `Recorded as already in Immich.`, `5 photos waiting for you`.
-- **Drive it:** `tools/control flow same-shot-already-in-immich`; or `poetry run python tools/verify.py run --flow same-shot-already-in-immich`.
-
-#### `same-shot-bulk`
-
-- **Starts at:** `same-shot`.
-- **Widths:** phone, desktop.
-- **Touches:** `button:has-text('Mark them as already in Immich')`, `button:has-text('Yes, mark them')`.
-- **Expects to see:** `This photo is the same photo you already sent to Immich from your phone`, `Mark these photos as already in Immich?`, `Marked 1 photo as already in Immich.`.
-- **Drive it:** `tools/control flow same-shot-bulk`; or `poetry run python tools/verify.py run --flow same-shot-bulk`.
-
-#### `same-shot-empty`
-
-- **Starts at:** `same-shot`.
-- **Widths:** phone, desktop.
-- **Touches:** `article >> nth=0 >> button:has-text('Upload it too')`.
-- **Expects to see:** `6 photos waiting for you`, `5 photos waiting for you`, `4 photos waiting for you`, `3 photos waiting for you`, `2 photos waiting for you`, `1 photo waiting for you`, `Nothing is waiting for you.`.
-- **Drive it:** `tools/control flow same-shot-empty`; or `poetry run python tools/verify.py run --flow same-shot-empty`.
-
-#### `same-shot-refused`
-
-- **Starts at:** `same-shot`.
-- **Widths:** phone, desktop.
-- **Touches:** `article >> nth=0 >> button:has-text('Already in Immich')`, `button:has-text('Yes, it')`.
-- **Expects to see:** `that asset is missing, trashed, offline, external or not this person`, `6 photos waiting for you`.
-- **Console errors it expects:** `409`.
-- **Drive it:** `tools/control flow same-shot-refused`; or `poetry run python tools/verify.py run --flow same-shot-refused`.
-
-#### `same-shot-upload`
-
-- **Starts at:** `same-shot`.
-- **Widths:** phone, desktop.
-- **Touches:** `article >> nth=0 >> button:has-text('Upload it too')`, `button:has-text('Undo')`.
-- **Expects to see:** `6 photos waiting for you`, `Will be uploaded at the next run.`, `5 photos waiting for you`.
-- **Drive it:** `tools/control flow same-shot-upload`; or `poetry run python tools/verify.py run --flow same-shot-upload`.
 
 ## setup-welcome (`setup-welcome`)
 

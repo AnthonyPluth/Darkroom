@@ -26,7 +26,7 @@ export async function prepareContext(ctx, now) {
 export const loadedWhen = (signedIn) => (signedIn ? "networkidle" : "load");
 export const SETTLE_MS = 300;
 export const FROZEN_NOW = "2026-06-15T12:00:00Z";
-export const PAGES = ["sign-in", "status", "people", "exports", "imports", "review", "browser", "transfer", "immich-check", "same-shot", "setup-welcome", "setup-address", "setup-sign-in", "setup-immich", "setup-immich-refused", "setup-people", "setup-accounts", "setup-pixels", "setup-alerts", "setup-done", "setup-closed"];
+export const PAGES = ["sign-in", "status", "people", "exports", "imports", "review", "browser", "transfer", "immich-check", "setup-welcome", "setup-address", "setup-sign-in", "setup-immich", "setup-immich-refused", "setup-people", "setup-accounts", "setup-pixels", "setup-alerts", "setup-done", "setup-closed"];
 export const SETUP_PAGES = PAGES.filter(isSetupPage);
 export const DEMO_PAGES = PAGES.filter((n) => !isSetupPage(n));
 export const SESSION_FILE = "demo-session.json";

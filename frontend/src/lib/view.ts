@@ -379,15 +379,10 @@ export function backfillSentence(view: ImmichBackfillView): string {
     : "The backfill is off. Starting it maps this person's older photos that Immich already holds and uploads the rest, a batch at each import run.";
 }
 
-export const HELD_LABEL = "Same-shot photos held";
-
 export function backfillFacts(view: ImmichBackfillView, now: number): { label: string; value: string }[] {
-  const facts = [
+  return [
     { label: "Mapped to Immich", value: view.already_in_immich > 0 ? `${view.mapped} (${view.already_in_immich} already there, not uploaded again)` : String(view.mapped) },
     { label: "Items left", value: String(view.left) },
     { label: "Last run", value: view.last_run === null ? "Never" : ago(view.last_run, now) },
   ];
-  const held = view.held.reduce((sum, row) => sum + row.count, 0);
-  if (held > 0) facts.push({ label: HELD_LABEL, value: `${held} (${view.held.map((row) => `${row.kind}: ${row.count}`).join(", ")})` });
-  return facts;
 }

@@ -26,7 +26,7 @@ export function serve(routes: Record<string, Handler>) {
 }
 
 export const quietSwitch: ImmichSwitchView = { state: "not_ready", since: null, key_saved: true, waiting: null, side_effect: null, given_up: [] };
-export const quietBackfill: ImmichBackfillView = { on: false, mapped: 0, already_in_immich: 0, left: 0, exceptions: [], held: [], last_run: null };
+export const quietBackfill: ImmichBackfillView = { on: false, mapped: 0, already_in_immich: 0, left: 0, exceptions: [], last_run: null };
 export const immichFor = (person_id: number, switchPart: Partial<ImmichSwitchView> = {}, backfill: Partial<ImmichBackfillView> = {}): ImmichPersonView => ({
   person_id,
   switch: { ...quietSwitch, ...switchPart },

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections import Counter
 from dataclasses import dataclass
 from typing import Final
 
@@ -8,11 +7,11 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from darkroom import config
-from darkroom.domain import backfill, events, managed_switch, managed_switch_command, same_shot_resolution
+from darkroom.domain import backfill, events, managed_switch, managed_switch_command
 from darkroom.domain.managed_switch_command import Result
 from darkroom.providers import immich
 from darkroom.storage import db
-from darkroom.storage.models import Event, ManagedBackfillItem, ManagedImportReceipt, ManagedSameShotHold, MediaItem, Person
+from darkroom.storage.models import Event, ManagedBackfillItem, ManagedImportReceipt, MediaItem, Person
 
 EVENT: Final = "managed_backfill_set"
 NO_KEY: Final = "this person has no Immich user and key saved, so the backfill cannot be turned on; nothing was changed"
@@ -37,13 +36,6 @@ def last_run(opened: Session, person: Person) -> float | None:
     return opened.scalar(select(func.max(Event.time)).where(Event.type == "managed_backfill_run", Event.subject == person.slug))
 
 
-def held_by_reason(opened: Session, person: Person) -> Counter[str]:
-    held: Counter[str] = Counter()
-    for hold in opened.scalars(select(ManagedSameShotHold).where(ManagedSameShotHold.person_id == person.id, ManagedSameShotHold.status == "pending")):
-        held["edited copy" if same_shot_resolution.stored_of(hold).get("edited") is True else "not edited"] += 1
-    return held
-
-
 @dataclass(frozen=True)
 class Progress:
     on: bool
@@ -54,7 +46,6 @@ class Progress:
     exceptions: tuple[tuple[str, int, str], ...]
     last_run: float | None
     left: int
-    held: tuple[tuple[str, int], ...]
 
 
 def progress(opened: Session, person: Person) -> Progress:
@@ -66,10 +57,9 @@ def progress(opened: Session, person: Person) -> Progress:
                                                                                                      ManagedBackfillItem.reason.is_not(None))
                           .group_by(ManagedBackfillItem.reason).order_by(ManagedBackfillItem.reason)).all()
     left = opened.scalar(select(func.count(MediaItem.id)).where(*backfill.left_to_do(person))) or 0
-    held = tuple(sorted(held_by_reason(opened, person).items()))
     exceptions = tuple((str(reason), count, backfill.REASONS.get(str(reason), UNKNOWN_REASON)) for reason, count in rows)
     return Progress(is_on(person), imports_state(person), managed_switch.has_key(person), mapped, duplicates, exceptions,
-                    last_run(opened, person), left, held)
+                    last_run(opened, person), left)
 
 
 def status_lines(opened: Session, person: Person, now: float) -> list[str]:
@@ -86,7 +76,6 @@ def status_lines(opened: Session, person: Person, now: float) -> list[str]:
         lines.append("Exceptions: none")
     lines.append("Last backfill run: never" if found.last_run is None else f"Last backfill run: {managed_switch_command.duration(now - found.last_run)} ago")
     lines.append(f"Local items left to process: {found.left}")
-    lines.append(f"Same-shot photos held for a decision: {sum(count for _, count in found.held)}" + "".join(f"; {reason}: {count}" for reason, count in found.held))
     return lines
 
 

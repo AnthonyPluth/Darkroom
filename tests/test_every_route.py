@@ -23,8 +23,6 @@ REVIEW_AND_IMPORT_ROUTES = {
     "GET /api/review/{id}/thumb/{side}", "POST /api/review/{id}/resolve", "POST /api/review/{id}/undo", "GET /api/decisions",
     "POST /api/decisions/{id}/reverse", "GET /api/media", "POST /api/media/{id}/reassign",
 }
-SAME_SHOT_ROUTES = {"GET /api/same-shot", "GET /api/same-shot/{id}/photo/thumb", "GET /api/same-shot/{id}/candidates/{asset}/thumb", "POST /api/same-shot/{id}/resolve",
-                    "POST /api/same-shot/bulk"}
 TRANSFER_ROUTES = {"GET /api/transfer/cameras", "GET /api/transfer/cameras/{camera}/photos", "GET /api/transfer/photos/{asset}/thumb",
                    "POST /api/transfer/cameras/{camera}/hide", "POST /api/transfer/cameras/{camera}/show", "POST /api/transfer/cameras/{camera}/move",
                    "GET /api/transfer/moves/{move}", "GET /api/transfer/moves",
@@ -78,12 +76,8 @@ class EveryRouteTests(unittest.TestCase):
             with self.subTest(route=key):
                 self.assertEqual(found.get(key), "session")
 
-    def test_the_same_shot_routes_are_session_routes_and_exactly_these(self):
-        found = {f"{route.method} {route.path}": route.auth for route in routes.ROUTES}
-        for key in SAME_SHOT_ROUTES:
-            with self.subTest(route=key):
-                self.assertEqual(found.get(key), "session")
-        self.assertEqual({key for key in found if "/api/same-shot" in key}, SAME_SHOT_ROUTES)
+    def test_there_is_no_same_shot_route_any_more(self):
+        self.assertEqual([route.path for route in routes.ROUTES if "same-shot" in route.path], [])
 
     def test_the_transfer_routes_are_session_routes_that_only_read(self):
         found = {f"{route.method} {route.path}": route.auth for route in routes.ROUTES}

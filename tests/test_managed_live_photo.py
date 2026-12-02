@@ -506,37 +506,15 @@ class SequenceTests(unittest.TestCase):
 
 
 class SameShotTests(unittest.TestCase):
-    def test_a_different_byte_same_shot_of_the_still_holds_the_whole_compound_before_anything_is_sent(self):
+    def test_a_live_photo_is_sent_as_one_compound_with_no_same_shot_check_before_anything_is_sent(self):
         world, export = LiveWorld.prepared(self, "ingested", live, 1)
-
-        def held(opened, reader, intent, receipt_id, entry, name, now):
-            return same_shot.make_hold(opened, intent, receipt_id, entry.decision_id, same_shot.Verdict((), True, False), now)
-        with mock.patch.object(same_shot, "gate", held), mock.patch.object(managed_ingest.time, "sleep"):
-            world.finish(export)
-            first = (world.uploads(), world.status(export))
-        self.assertEqual(first, (0, ("imported", "done")))
-        self.assertEqual(sorted(hold for _, _, hold in world.receipts().values() if hold), [same_shot.HOLD])
-        self.assertEqual([asset.name for asset in world.fake.state.assets], [])
         with mock.patch.object(managed_ingest.time, "sleep"):
-            finish_export.finish_ready(world.opened, world.settings, NOW + 10, world.tools)
-        self.assertEqual(world.uploads(), 0)
-        self.assertIsNone(world.compound().committed_at)
-
-    def test_the_gate_is_asked_once_for_the_still_and_only_before_anything_of_the_pair_is_sent(self):
-        world, export = LiveWorld.prepared(self, "ingested", live, 1)
-        asked = []
-        real = same_shot.gate
-
-        def watching(opened, reader, intent, receipt_id, entry, name, now):
-            asked.append(name)
-            return real(opened, reader, intent, receipt_id, entry, name, now)
-        world.fake.state.intercept = lambda method, path, slug: 503 if (method, path) == ("POST", "/api/assets") and world.uploads() > 1 else None
-        with mock.patch.object(same_shot, "gate", watching), mock.patch.object(managed_ingest.time, "sleep"):
             world.finish(export)
-            world.fake.state.intercept = None
-            world.finish(export, at=NOW + 2 * managed_upload.LEASE_SECONDS)
-        self.assertEqual(asked, ["IMG_3001.HEIC"])
-        self.assertEqual(world.status(export), ("imported", "done"))
+        self.assertEqual((world.uploads(), world.status(export)), (2, ("imported", "done")))
+        self.assertNotIn(("POST", "/api/search/metadata"), world.fake.requests())
+        self.assertEqual([hold for _, _, hold in world.receipts().values() if hold], [])
+        self.assertFalse(hasattr(same_shot, "gate"))
+        self.assertIsNotNone(world.compound().committed_at)
 
 
 class ManifestTests(unittest.TestCase):

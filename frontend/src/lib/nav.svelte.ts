@@ -11,7 +11,6 @@ export const PAGES: readonly Page[] = [
 ];
 
 export const UNLISTED: readonly Page[] = [
-  { path: "/same-shot", label: "Same-shot photos" },
   { path: "/immich-check", label: "Immich check" },
 ];
 

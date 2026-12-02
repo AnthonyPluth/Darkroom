@@ -8,7 +8,7 @@ from zipfile import ZipFile
 
 from sqlalchemy import select, update
 
-from darkroom.domain import backfill, backfill_live, hold_resolutions, holds, managed_ingest, managed_metadata, managed_upload, review, same_shot_resolution as resolution, xmp
+from darkroom.domain import backfill, backfill_live, hold_resolutions, holds, managed_ingest, managed_metadata, managed_upload, review, xmp
 from darkroom.domain.ingest import finish_export
 from darkroom.storage import db
 from darkroom.storage.models import (Event, ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution, ManagedImportIntent,
@@ -231,14 +231,13 @@ class PreUploadResolutionTests(unittest.TestCase):
         if phone:
             world.original("jo", NAME, world.scratch_jpeg("shot-phone.jpg", colour=(52, 58, 73), **MOMENT))
             world.index_all()
-            self.assertEqual(backfill.same_shots(world.opened, world.jo(), [item]), {item.id})
         found = None
         if neighbour:
             found = world.fake.add_asset(FakeAsset(str(uuid.uuid4()), OWNER, b"neighbour bytes " + uuid.uuid4().bytes, name="IMG_0001.JPG",
                                                    file_created_at="2019-09-04T06:30:15.000Z"))
         return world, item, receipt.id, resolution_id, found
 
-    def test_a_metadata_held_single_that_matches_a_local_phone_original_or_is_edited_reaches_the_gate_and_is_sent_when_immich_holds_no_candidate(self):
+    def test_a_metadata_held_single_that_matches_a_local_phone_original_or_is_edited_is_sent_once_its_hold_is_resolved(self):
         for edited, phone in ((False, True), (True, False), (True, True)):
             with self.subTest(edited=edited, phone=phone):
                 world, item, receipt_id, resolution_id, _ = self.metadata_held_single(edited, phone)
@@ -247,19 +246,13 @@ class PreUploadResolutionTests(unittest.TestCase):
                 self.assertEqual(world.opened.get(ManagedHoldResolution, resolution_id).state, "applied")
                 self.assertEqual((world.opened.get(ManagedImportReceipt, receipt_id).state, len(world.uploads()), world.count(ManagedSameShotHold)), ("committed", 1, 0))
 
-    def test_a_metadata_held_single_that_matches_a_local_phone_original_or_is_edited_is_held_when_immich_holds_a_different_byte_asset(self):
+    def test_a_metadata_held_single_beside_a_different_byte_asset_in_immich_is_sent_and_never_held_as_a_same_shot(self):
         for edited, phone in ((False, True), (True, False)):
             with self.subTest(edited=edited, phone=phone):
                 world, item, receipt_id, _, found = self.metadata_held_single(edited, phone, neighbour=True)
                 self.tick(world)
-                hold = world.opened.scalars(select(ManagedSameShotHold)).one()
-                row = world.opened.scalars(select(ManagedBackfillItem)).one()
-                self.assertEqual((hold.status, row.reason, row.receipt_id, world.uploads(), world.opened.get(ManagedImportReceipt, receipt_id).state),
-                                 ("pending", "same_shot", receipt_id, [], "prepared"))
-                self.assertEqual(json.loads(hold.candidates)["edited"], edited)
-                resolution.act(world.opened, world.settings, world.tools.immich, world.jo(), hold.id, "upload", None, None, NOW + 300)
+                self.assertEqual((world.opened.get(ManagedImportReceipt, receipt_id).state, len(world.uploads()), world.count(ManagedSameShotHold)), ("committed", 1, 0))
                 world.backfill(at=NOW + 400)
-                self.assertEqual(len(world.uploads()), 1)
                 self.assertEqual(world.opened.scalars(select(ManagedBackfillItem.outcome)).one(), "mapped")
                 self.assertTrue(found in world.fake.state.assets and item is not None)
 

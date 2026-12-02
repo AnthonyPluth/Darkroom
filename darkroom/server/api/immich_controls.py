@@ -29,7 +29,7 @@ def backfill_view(opened: Session, person: Person) -> contract.ImmichBackfillVie
     found = managed_backfill_command.progress(opened, person)
     return {"on": found.on, "mapped": found.mapped, "already_in_immich": found.duplicates, "left": found.left,
             "exceptions": [{"reason": reason, "text": text, "count": count} for reason, count, text in found.exceptions],
-            "held": [{"kind": kind, "count": count} for kind, count in found.held], "last_run": found.last_run}
+            "last_run": found.last_run}
 
 
 def person_view(opened: Session, request: Request, person: Person) -> contract.ImmichPersonView:

@@ -9,14 +9,14 @@ import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 from typing import BinaryIO, Final
 
 from sqlalchemy import ColumnElement, Select, and_, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
-from darkroom.domain import (alerts, backfill_live, dedupe, events, immich_reconcile, managed_compound, managed_ingest, managed_manifest, managed_metadata,
+from darkroom.domain import (alerts, backfill_live, events, immich_reconcile, managed_compound, managed_ingest, managed_manifest, managed_metadata,
                              managed_upload, media, pixel_folder, pixel_source, same_shot, transfer_ledger, xmp)
 from darkroom.domain.ingest import pairing
 from darkroom.domain.managed_upload import Report
@@ -32,7 +32,6 @@ MANIFEST: Final = managed_manifest.MEDIA_ITEM
 KEY: Final = same_shot.BACKFILL_KEY
 SOURCE: Final = "media-item:"
 IMMICH_FOLDER: Final = "immich"
-NEAR_TIERS: Final = (2, 3, 4)
 RETRIED: Final = ("pending", "mismatch", "export_unfinished")
 EARLIER_SKIPS: Final = ("no_gps",)
 REVISIT: Final = (*RETRIED, "live_photo", *EARLIER_SKIPS)
@@ -61,8 +60,8 @@ REASONS: Final[dict[str, str]] = {
     "embedded_motion": "the still already contains motion video",
     "compound_conflict": "Immich already holds conflicting parts of the Live Photo",
     "no_gps": "an earlier version skipped this photo because it has no location; the next backfill run uploads it like any other",
-    "same_shot": ("looks like a photo Immich already holds with other bytes, so nothing was uploaded until you decide it. "
-                  "A Live Photo that looks like a phone original with other bytes is left out for now"),
+    "same_shot": ("an earlier version held this photo because it looks like one Immich already holds with other bytes. Such photos now upload like any other, "
+                  "so the next run uploads it"),
     "export_unfinished": ("its Takeout export failed or expired before it was imported, so its companions may be unknown; retry a failed export's import "
                           "from the Exports page and it is backfilled once that import finishes; an expired export cannot finish, so its photos stay listed"),
     "unusable": "Immich's asset is trashed, offline, in an external library or another person's",
@@ -161,21 +160,6 @@ def record(opened: Session, person: Person, item_id: int, reason: str | None, no
     elif (row.outcome, row.reason) != (outcome, reason):
         row.since = now
     row.person_id, row.outcome, row.reason, row.version_id, row.receipt_id, row.checked_at = person.id, outcome, reason, version_id, receipt_id, now
-
-
-def held_as_same_shot(opened: Session, person: Person, item_id: int, receipt_id: int, now: float) -> None:
-    opened.commit()
-    db.write_lock(opened)
-    row = opened.execute(select(ManagedBackfillItem).where(ManagedBackfillItem.item_id == item_id, ManagedBackfillItem.person_id == person.id)
-                         .execution_options(populate_existing=True)).scalar_one_or_none()
-    item = opened.get(MediaItem, item_id, populate_existing=True)
-    hold = same_shot.hold_of(opened, receipt_id)
-    if (row is None or row.outcome != "exception" or item is None or item.person_id != person.id or hold is None or hold.status != "pending"
-            or (row.reason, row.receipt_id) == (same_shot.HOLD, receipt_id)):
-        opened.commit()
-        return
-    record(opened, person, item_id, same_shot.HOLD, now, None, receipt_id)
-    opened.commit()
 
 
 def revisit_resolution(opened: Session, person: Person, intent: ManagedImportIntent, receipt: ManagedImportReceipt,
@@ -469,9 +453,6 @@ class Backfill:
         self.opened.commit()
         return found
 
-    def edited(self, item: MediaItem) -> bool:
-        return item.id in edited_copies(self.opened, [item], [candidate(self.opened, item)])
-
     def takeout(self, item: MediaItem, track: bool = True) -> None:
         self.held_receipt = None
         reason = self.takeout_problem(item)
@@ -679,14 +660,6 @@ class Backfill:
                 return "unreadable", None
             if not self.map_exact_duplicate(receipt_id):
                 return "pending", None
-            outcome = same_shot.gate_item(self.opened, self.reader, intent, receipt_id, item, name, self.edited(item), self.now)
-            if outcome == "pending":
-                return "pending", None
-            if outcome == "held":
-                return receipt_id, Report("held", "the photo waits for the owner's same-shot decision")
-            if outcome == "reversed":
-                return MOVED, None
-
             def original() -> immich.UploadSource:
                 handle.seek(0)
                 return immich.UploadSource(handle, item.bytes, item.sha1)
@@ -825,8 +798,6 @@ class Backfill:
         frozen = backfill_live.frozen(self.opened, self.person.id, self.owner_id, pending_ids) if pending else backfill_live.Groups({}, {})
         recorded = backfill_live.recorded(self.opened, self.person.id, halves - frozen.holds.keys(), sources.keys()) if halves else backfill_live.Groups({}, {})
         pairs = recorded.pairs | frozen.pairs
-        paired_ids = {other for pair in pairs.values() for other in pair.items}
-        near = same_shots(self.opened, self.person, [item for item in takeouts if item.id in paired_ids])
         for item in waiting:
             if item.id in self.handled:
                 continue
@@ -841,9 +812,6 @@ class Backfill:
                 still, video = (sources.get(half) for half in pair.items)
                 if still is None or video is None:
                     self.exception(item, "live_partial")
-                elif item.id not in frozen.pairs and near.intersection(pair.items):
-                    self.handled.update(pair.items)
-                    self.pair_exception((still, video), "same_shot")
                 else:
                     self.takeout_pair(pair, (still, video), item.id in frozen.pairs)
             elif item.id in halves or item.id in frozen.holds:
@@ -987,38 +955,6 @@ def live_halves(opened: Session, person: Person, items: Sequence[MediaItem], can
                 or (is_video(path) and item.sidecar_from_still)):
             halves.add(item.id)
     return halves
-
-
-def candidate(opened: Session, item: MediaItem) -> dedupe.TakeoutCandidate:
-    shot = dedupe.shot_of(item)
-    sources = opened.execute(select(DedupeDecision.source_path).where(DedupeDecision.takeout_item_id == item.id)).scalars().all()
-    edited = any(source is None or pairing.original_name(Path(source)) is not None for source in sources)
-    return dedupe.TakeoutCandidate(source_path=item.path, sha1=item.sha1, phash=item.phash, captured_utc=item.captured_utc, captured_local=item.captured_local,
-                                   width=item.width, height=item.height, duration_ms=item.duration_ms, make=item.make, model=item.model,
-                                   is_video=shot.is_video, is_raw=shot.is_raw, is_edited=edited)
-
-
-def edited_copies(opened: Session, items: list[MediaItem], candidates: list[dedupe.TakeoutCandidate]) -> set[int]:
-    ids = {item.id for item in items}
-    by_ledger: set[int] = {item_id for item_id in opened.execute(select(TakeoutEntry.item_id).where(TakeoutEntry.item_id.in_(ids), or_(TakeoutEntry.is_edited.is_(True),
-                                                                                                       TakeoutEntry.edited_of.is_not(None)))).scalars() if item_id is not None}
-    return {item.id for item, found in zip(items, candidates, strict=True) if found.is_edited or pairing.original_name(Path(item.path)) is not None} | by_ledger
-
-
-def same_shots(opened: Session, person: Person, items: list[MediaItem]) -> set[int]:
-    if not items:
-        return set()
-    candidates = [candidate(opened, item) for item in items]
-    edited = edited_copies(opened, items, candidates)
-    phone = opened.execute(select(MediaItem).where(MediaItem.person_id == person.id, MediaItem.source == "phone", known_contents())
-                           .order_by(MediaItem.id)).scalars().all()
-    if not phone:
-        return edited
-    index = dedupe.PersonIndex(0, person.id, frozenset({person.id}), tuple(dedupe.shot_of(found) for found in phone))
-    by_path = {item.path: item.id for item in items}
-    decided = dedupe.decide_all(index, candidates, dedupe.DedupeSettings())
-    return edited | {by_path[found.source_path] for found in decided
-                     if found.tier in NEAR_TIERS and found.matched_source != "takeout" and found.source_path in by_path}
 
 
 def alert_stuck(opened: Session, settings: config.Settings, person: Person, now: float, notifier: alerts.Notifier | None) -> None:
