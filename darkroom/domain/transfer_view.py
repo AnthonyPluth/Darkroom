@@ -73,24 +73,30 @@ def listing(opened: Session, person: Person) -> list[dict[str, object]]:
 
 def failures_of(opened: Session, transfer_id: int) -> list[dict[str, object]]:
     waiting = TransferItem.state.not_in(transfer_engine.TERMINAL)
-    query = (select(TransferItem.reason, waiting, func.count()).where(TransferItem.transfer_id == transfer_id, TransferItem.reason.is_not(None),
-                                                                     or_(waiting, TransferItem.state == "refused"))
-             .group_by(TransferItem.reason, waiting))
-    rows = sorted(((str(reason), bool(held), int(number)) for reason, held, number in opened.execute(query).all()), key=lambda row: (-row[2], row[0], row[1]))
-    shown = [{"reason": reason, "count": number, "waiting": held} for reason, held, number in rows[:MOST_REASONS]]
+    reason = TransferItem.reason.collate("C") if opened.get_bind().dialect.name == "postgresql" else TransferItem.reason
+    wanted = (TransferItem.transfer_id == transfer_id, TransferItem.reason.is_not(None), or_(waiting, TransferItem.state == "refused"))
+    most = (select(TransferItem.reason, waiting, func.count().label("number")).where(*wanted).group_by(TransferItem.reason, waiting)
+            .order_by(func.count().desc(), reason, waiting).limit(MOST_REASONS))
+    top = [(str(found), bool(held), int(number)) for found, held, number in opened.execute(most).all()]
+    shown: list[dict[str, object]] = [{"reason": found, "count": number, "waiting": held} for found, held, number in top]
+    totals = {bool(held): int(number) for held, number in opened.execute(select(waiting, func.count()).where(*wanted).group_by(waiting)).all()}
     for held in (False, True):
-        rest = sum(number for _, waits, number in rows[MOST_REASONS:] if waits == held)
-        if rest:
+        rest = totals.get(held, 0) - sum(number for _, waits, number in top if waits == held)
+        if rest > 0:
             shown.append({"reason": OTHER_REASONS, "count": rest, "waiting": held})
     return shown
 
 
-def detail(opened: Session, person: Person, transfer_id: int) -> dict[str, object]:
+def summary(opened: Session, person: Person, transfer_id: int) -> dict[str, object]:
     transfer = opened.get(Transfer, transfer_id)
     if transfer is None or transfer.source_person_id != person.id:
         raise LookupError(NO_SUCH_TRANSFER)
     recipient = names_of(opened, [transfer.target_person_id]).get(transfer.target_person_id, "")
-    return {"transfer": summary_of(transfer, recipient, counts_for(opened, [transfer.id])[transfer.id]), "failures": failures_of(opened, transfer.id)}
+    return summary_of(transfer, recipient, counts_for(opened, [transfer.id])[transfer.id])
+
+
+def detail(opened: Session, person: Person, transfer_id: int) -> dict[str, object]:
+    return {"transfer": summary(opened, person, transfer_id), "failures": failures_of(opened, transfer_id)}
 
 
 def ledger_sha1(opened: Session, person: Person, asset_id: str) -> str | None:
