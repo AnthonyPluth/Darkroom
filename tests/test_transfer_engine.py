@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from unittest import mock
 
-from sqlalchemy import insert, select, update
+from sqlalchemy import Update, event, insert, select, update
 from sqlalchemy.orm import Session
 
 from darkroom.domain import backfill, holds, immich_reconcile, managed_metadata, transfer_engine, transfer_ledger, transfer_library
@@ -250,6 +250,58 @@ class ListingHoldTests(TransferWorld):
         self.opened.commit()
         self.tick(times=8)
         self.assertEqual([row.state for row in self.opened.execute(select(TransferItem)).scalars()], ["trashed"])
+
+
+class FinishedMarkTests(TransferWorld):
+    def unfinished(self, transfer_id):
+        with self.engine.connect() as reading:
+            return reading.execute(select(TransferItem.id).where(TransferItem.transfer_id == transfer_id, TransferItem.state.not_in(transfer_engine.TERMINAL))).first() is not None
+
+    def waiting_for_the_lock(self):
+        if self.engine.dialect.name != "postgresql":
+            return False
+        with self.engine.connect() as reading:
+            return reading.exec_driver_sql("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted)").scalar_one()
+
+    def test_a_chunk_planned_into_the_transfer_while_it_is_being_marked_finished_is_carried_later(self):
+        first, late = self.photo(), self.photo()
+        moved = self.plan(first).transfer.id
+        with Session(self.engine, expire_on_commit=False) as loading:
+            jo, sam = loading.get(Person, 1), loading.get(Person, 2)
+            loading.expunge_all()
+        readers = transfer_engine.readers_of(self.settings, jo, sam, self.client)
+        planner, errors = [], []
+
+        def plan_late():
+            try:
+                with Session(self.engine, expire_on_commit=False) as other:
+                    transfer_engine.plan(other, jo, sam, [late.id], readers, NOW, into=moved)
+            except BaseException as error:
+                errors.append(error)
+
+        def between(connection, statement, *_):
+            if planner or not isinstance(statement, Update) or statement.table.name != Transfer.__tablename__ or self.unfinished(moved):
+                return
+            planner.append(threading.Thread(target=plan_late))
+            planner[0].start()
+            for _ in range(2000):
+                if not planner[0].is_alive() or self.waiting_for_the_lock():
+                    return
+                planner[0].join(0.01)
+            self.fail("the planner neither finished nor waited for the write lock")
+
+        event.listen(self.engine, "before_execute", between)
+        self.addCleanup(event.remove, self.engine, "before_execute", between)
+        for step in range(12):
+            self.tick(at=NOW + step)
+            if planner:
+                planner[0].join(20)
+            self.opened.expire_all()
+            if self.opened.get(Transfer, moved).state == "finished":
+                self.assertFalse(self.unfinished(moved))
+        self.assertEqual((len(planner), errors), (1, []))
+        self.assertEqual(self.states(), ["trashed", "trashed"])
+        self.assertEqual(self.opened.get(Transfer, moved).state, "finished")
 
 
 class RefusalTests(TransferWorld):

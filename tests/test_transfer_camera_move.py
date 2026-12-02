@@ -201,6 +201,29 @@ class WholeCameraTests(MoveCase):
         self.tick(times=3)
         self.assertNotEqual(set(self.states()), {"planned"})
 
+    def test_a_new_move_of_the_same_camera_plans_into_a_new_transfer_and_never_reopens_a_finished_one(self):
+        for number in range(1, 4):
+            self.add(number)
+        first = self.begin(self.camera())[1]
+        self.job(times=4)
+        self.tick(times=6)
+        with db.session(self.engine) as opened:
+            earlier = opened.get(TransferCameraMove, first["id"]).transfer_id
+            self.assertEqual(opened.get(Transfer, earlier).state, "finished")
+        self.add(4)
+        self.add(5)
+        second = self.begin(self.camera())[1]
+        self.job(times=4)
+        self.assertEqual(self.move(second["id"])[1]["state"], "done")
+        with db.session(self.engine) as opened:
+            later = opened.get(TransferCameraMove, second["id"]).transfer_id
+            self.assertNotEqual(later, earlier)
+            self.assertEqual(opened.get(Transfer, earlier).state, "finished")
+            left = opened.execute(select(TransferItem.id).where(TransferItem.transfer_id == earlier, TransferItem.state.not_in(transfer_engine.TERMINAL))).all()
+            fresh = {row.source_asset_id for row in opened.execute(select(TransferItem).where(TransferItem.transfer_id == later, TransferItem.state == "planned")).scalars()}
+        self.assertEqual(left, [])
+        self.assertLessEqual({cameras.asset_id(4), cameras.asset_id(5)}, fresh)
+
     def test_the_route_refuses_what_it_should(self):
         self.add(1)
         camera = self.camera()
