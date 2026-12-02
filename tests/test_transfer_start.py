@@ -1,4 +1,3 @@
-import dataclasses
 import json
 import tempfile
 import unittest
@@ -7,7 +6,7 @@ from datetime import date
 from pathlib import Path
 from unittest import mock
 
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 
 from darkroom.domain import demo, thumbs, transfer_engine, transfer_library, transfer_view
 from darkroom.providers import immich
@@ -85,8 +84,8 @@ class StartTests(StartCase):
         self.tick(times=8)
         status, body = self.call("GET", f"/api/transfer/transfers/{transfer_id}")
         self.assertEqual(status, 200)
-        self.assertEqual([item["state"] for item in body["items"]], ["trashed", "trashed"])
-        self.assertEqual([item["photo"] for item in body["items"]], [first.id, second.id])
+        self.assertEqual(set(body), {"transfer", "failures"})
+        self.assertEqual(body["failures"], [])
         self.assertEqual((body["transfer"]["state"], body["transfer"]["counts"]["trashed"]), ("finished", 2))
         self.assertEqual(len(self.deletes()), 2)
         self.assertEqual(len([asset for asset in self.fake.state.assets if asset.owner_id == cameras.OTHER]), 2)
@@ -114,8 +113,7 @@ class StartTests(StartCase):
         status, body = self.start([mine, theirs])
         self.assertEqual((status, body["planned"], body["refused"]), (201, 1, 1))
         detail = self.call("GET", f"/api/transfer/transfers/{body['transfer']['id']}")[1]
-        by_photo = {item["photo"]: item for item in detail["items"]}
-        self.assertEqual((by_photo[theirs.id]["state"], by_photo[theirs.id]["reason"]), ("refused", "not an available photo of this person"))
+        self.assertEqual(detail["failures"], [{"reason": "not an available photo of this person", "count": 1, "waiting": False}])
         self.tick(times=8)
         self.assertFalse(theirs.trashed)
         self.assertEqual(len(self.deletes()), 1)
@@ -368,20 +366,17 @@ class ReadTests(StartCase):
             first = opened.execute(select(TransferItem).order_by(TransferItem.id)).scalars().first()
             first.state, first.reason = "verified", transfer_engine.PIXEL_HOLD
         body = self.call("GET", f"/api/transfer/transfers/{transfer_id}")[1]
-        self.assertEqual([(item["state"], item["held"]) for item in body["items"]], [("verified", True), ("planned", False)])
-        self.assertEqual(body["items"][0]["reason"], transfer_engine.PIXEL_HOLD)
+        self.assertEqual(body["failures"], [{"reason": transfer_engine.PIXEL_HOLD, "count": 1, "waiting": True}])
         self.assertEqual((body["transfer"]["counts"]["held"], body["transfer"]["counts"]["verified"], body["transfer"]["counts"]["planned"]), (1, 1, 1))
 
-    def test_a_failed_item_shows_its_reason_and_a_live_photo_is_marked(self):
+    def test_a_failed_item_shows_its_reason(self):
         transfer_id = self.start([self.photo(), self.photo()])[1]["transfer"]["id"]
         with db.session(self.engine, writing=True) as opened:
             first = opened.execute(select(TransferItem).order_by(TransferItem.id)).scalars().first()
             first.state, first.reason = "refused", transfer_engine.DRIFTED
             first.video_asset_id, first.video_sha1 = str(uuid.uuid4()), "2" * 40
         body = self.call("GET", f"/api/transfer/transfers/{transfer_id}")[1]
-        self.assertEqual((body["items"][0]["state"], body["items"][0]["reason"], body["items"][0]["live"], body["items"][0]["held"]),
-                         ("refused", transfer_engine.DRIFTED, True, False))
-        self.assertFalse(body["items"][1]["live"])
+        self.assertEqual(body["failures"], [{"reason": transfer_engine.DRIFTED, "count": 1, "waiting": False}])
         self.assertEqual((body["transfer"]["counts"]["refused"], body["transfer"]["counts"]["held"]), (1, 0))
 
     def test_no_key_and_no_other_persons_photo_leaks_from_any_reply(self):
@@ -444,7 +439,9 @@ class DemoStartTests(ApiCase):
         listed = self.call("GET", "/api/transfer/transfers")[1]["transfers"]
         self.assertEqual([(found["recipient"], found["state"]) for found in listed], [("Casey Example", "finished"), ("Blair Example", "active")])
         running = self.call("GET", f"/api/transfer/transfers/{listed[1]['id']}")[1]
-        self.assertEqual({item["state"] for item in running["items"]}, {"planned", "verified", "trash_requested", "trashed", "refused"})
+        self.assertTrue(all(running["transfer"]["counts"][state] >= 1 for state in ("planned", "verified", "trash_requested", "trashed", "refused")))
+        self.assertEqual([found["waiting"] for found in running["failures"]].count(True), 1)
+        self.assertNotIn("items", running)
         self.assertEqual(running["transfer"]["counts"]["held"], 1)
         self.assertEqual(listed[0]["counts"]["trashed"], 4)
 
@@ -477,8 +474,9 @@ class DemoServerTests(unittest.TestCase):
         listed = self.call("GET", "/api/transfer/transfers")[1]["transfers"]
         self.assertEqual([(found["recipient"], found["state"]) for found in listed], [("Casey Example", "finished"), ("Blair Example", "active")])
         running = self.call("GET", f"/api/transfer/transfers/{listed[1]['id']}")[1]
-        self.assertEqual({item["state"] for item in running["items"]}, {"planned", "verified", "trash_requested", "trashed", "refused"})
-        status, picture = self.call("GET", f"/api/transfer/photos/{running['items'][0]['photo']}/thumb")
+        self.assertTrue(all(running["transfer"]["counts"][state] >= 1 for state in ("planned", "verified", "trash_requested", "trashed", "refused")))
+        sample = self.call("GET", "/api/transfer/cameras")[1]["cameras"][0]["samples"][0]
+        status, picture = self.call("GET", f"/api/transfer/photos/{sample}/thumb")
         self.assertEqual((status, picture[:2]), (200, b"\xff\xd8"))
 
     def test_a_start_then_a_reset_leaves_only_the_seeded_moves(self):
@@ -515,12 +513,87 @@ class DemoServerTests(unittest.TestCase):
             self.assertEqual(self.call("POST", "/api/demo/transfers", body)[0], 400)
 
 
-class CountsTests(unittest.TestCase):
+class Statements:
+    def __init__(self, engine):
+        self.engine, self.count = engine, 0
+
+    def __enter__(self):
+        event.listen(self.engine, "before_cursor_execute", self.seen)
+        return self
+
+    def __exit__(self, *exc):
+        event.remove(self.engine, "before_cursor_execute", self.seen)
+
+    def seen(self, *args):
+        self.count += 1
+
+
+class CountsTests(StartCase):
+    ROWS = (("planned", None), ("planned", "Immich could not be reached"), ("trashed", None), ("refused", "why"), ("verified", None))
+
+    def seeded(self, rows=ROWS, target=None):
+        with db.session(self.engine, writing=True) as opened:
+            made = Transfer(source_person_id=self.jo["id"], target_person_id=self.sam["id"] if target is None else target, created_at=NOW, updated_at=NOW)
+            opened.add(made)
+            opened.flush()
+            for state, reason in rows:
+                opened.add(TransferItem(transfer_id=made.id, source_person_id=self.jo["id"], source_asset_id=str(uuid.uuid4()), source_sha1="1" * 40, state=state,
+                                        reason=reason, created_at=NOW, updated_at=NOW, trash_requested_at=NOW if state in ("trash_requested", "trashed") else None,
+                                        trashed_at=NOW if state == "trashed" else None))
+            return made.id
+
     def test_counts_cover_every_state_and_only_unfinished_items_with_a_reason_are_held(self):
-        rows = [dataclasses.make_dataclass("Row", ["state", "reason"])(state, reason) for state, reason in
-                (("planned", None), ("planned", "Immich could not be reached"), ("trashed", None), ("refused", "why"), ("verified", None))]
-        found = transfer_view.counts_of(rows)
-        self.assertEqual(found, {"planned": 2, "verified": 1, "trash_requested": 0, "trashed": 1, "refused": 1, "held": 1, "total": 5})
+        made, empty = self.seeded(), self.seeded(rows=())
+        with db.session(self.engine) as opened:
+            found = transfer_view.counts_for(opened, [made, empty])
+        self.assertEqual(found[made], {"planned": 2, "verified": 1, "trash_requested": 0, "trashed": 1, "refused": 1, "held": 1, "total": 5})
+        self.assertEqual(found[empty], {"planned": 0, "verified": 0, "trash_requested": 0, "trashed": 0, "refused": 0, "held": 0, "total": 0})
+
+    def test_the_recent_list_runs_the_same_number_of_statements_for_one_move_and_for_twenty(self):
+        self.seeded()
+        with Statements(self.engine) as one:
+            self.assertEqual(len(self.call("GET", "/api/transfer/transfers")[1]["transfers"]), 1)
+        for _ in range(19):
+            self.seeded()
+        with Statements(self.engine) as twenty:
+            self.assertEqual(len(self.call("GET", "/api/transfer/transfers")[1]["transfers"]), 20)
+        self.assertEqual(one.count, twenty.count)
+
+    def test_the_detail_runs_the_same_number_of_statements_for_five_photos_and_for_two_thousand(self):
+        small, large = self.seeded(), self.seeded(rows=[("refused", f"reason {number % 3}") for number in range(2000)])
+        with Statements(self.engine) as few:
+            self.call("GET", f"/api/transfer/transfers/{small}")
+        with Statements(self.engine) as many:
+            body = self.call("GET", f"/api/transfer/transfers/{large}")[1]
+        self.assertEqual(few.count, many.count)
+        self.assertEqual((body["transfer"]["counts"]["refused"], sorted(found["count"] for found in body["failures"])), (2000, [666, 667, 667]))
+
+    def test_failures_are_grouped_by_reason_most_photos_first_and_a_finished_photo_with_no_reason_is_left_out(self):
+        made = self.seeded(rows=(("refused", "b"), ("refused", "a"), ("refused", "a"), ("refused", "a"), ("planned", "c"), ("verified", "c"), ("trashed", None), ("planned", None)))
+        body = self.call("GET", f"/api/transfer/transfers/{made}")[1]
+        self.assertEqual(body["failures"], [{"reason": "a", "count": 3, "waiting": False}, {"reason": "c", "count": 2, "waiting": True}, {"reason": "b", "count": 1, "waiting": False}])
+
+    def test_the_same_reason_waiting_and_failed_is_two_lines(self):
+        made = self.seeded(rows=(("refused", "a"), ("planned", "a")))
+        body = self.call("GET", f"/api/transfer/transfers/{made}")[1]
+        self.assertEqual(sorted((found["waiting"], found["count"]) for found in body["failures"]), [(False, 1), (True, 1)])
+
+    def test_more_than_twenty_reasons_are_folded_into_one_last_line(self):
+        made = self.seeded(rows=[("refused", f"reason {number:02d}") for number in range(25)] + [("refused", "reason 00")])
+        failures = self.call("GET", f"/api/transfer/transfers/{made}")[1]["failures"]
+        self.assertEqual(len(failures), transfer_view.MOST_REASONS + 1)
+        self.assertEqual(failures[0], {"reason": "reason 00", "count": 2, "waiting": False})
+        self.assertEqual(failures[-1], {"reason": transfer_view.OTHER_REASONS, "count": 5, "waiting": False})
+
+    def test_folded_reasons_keep_waiting_photos_apart_from_failed_ones(self):
+        rows = [("refused", f"reason {number:02d}") for number in range(22)] * 2 + [("planned", f"waiting {number}") for number in range(3)] + [("refused", "last")]
+        made = self.seeded(rows=rows)
+        body = self.call("GET", f"/api/transfer/transfers/{made}")[1]
+        failures = body["failures"]
+        self.assertEqual(len(failures), transfer_view.MOST_REASONS + 2)
+        self.assertEqual(failures[-2:], [{"reason": transfer_view.OTHER_REASONS, "count": 5, "waiting": False}, {"reason": transfer_view.OTHER_REASONS, "count": 3, "waiting": True}])
+        self.assertEqual(sum(found["count"] for found in failures if not found["waiting"]), body["transfer"]["counts"]["refused"])
+        self.assertEqual(sum(found["count"] for found in failures if found["waiting"]), body["transfer"]["counts"]["held"])
 
 
 if __name__ == "__main__":

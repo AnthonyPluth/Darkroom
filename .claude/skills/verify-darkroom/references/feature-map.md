@@ -251,7 +251,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Starts at:** `transfer`.
 - **Widths:** phone, desktop.
 - **Touches:** `button:has-text('Example DemoPhone 1')`, `button:has-text('Move all 24 photos')`, `[role=dialog] button:has-text('Move all 24 photos')`.
-- **Expects to see:** `All 24 photos`, `All 24 photos from Example DemoPhone 1 would move to Blair Example`, `Move all 24 photos to Blair Example?`, `All 24 photos from Example DemoPhone 1 move to Blair Example, leave your library and are kept in your Immich trash.`, `Moving to Blair Example`, `Waiting to copy`.
+- **Expects to see:** `All 24 photos`, `All 24 photos from Example DemoPhone 1 would move to Blair Example`, `Move all 24 photos to Blair Example?`, `All 24 photos from Example DemoPhone 1 move to Blair Example, leave your library and are kept in your Immich trash.`, `Moving to Blair Example`, `moved`.
 - **Drive it:** `tools/control flow transfer-move`; or `poetry run python tools/verify.py run --flow transfer-move`.
 
 #### `transfer-progress`
@@ -259,7 +259,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Starts at:** `transfer`.
 - **Widths:** phone, desktop.
 - **Touches:** `button:has-text('8 photos to Blair Example')`, `button:has-text('All cameras')`, `button:has-text('4 photos to Casey Example')`.
-- **Expects to see:** `8 photos to Blair Example`, `Moving to Blair Example`, `Failed`, `Moving out of your library`, `Moved to Casey Example`.
+- **Expects to see:** `8 photos to Blair Example`, `Moving to Blair Example`, `failed:`, `waiting:`, `Moved to Casey Example`.
 - **Drive it:** `tools/control flow transfer-progress`; or `poetry run python tools/verify.py run --flow transfer-progress`.
 
 #### `transfer-unfinished`

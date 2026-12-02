@@ -1,4 +1,4 @@
-import type { TransferCameraMoveItem, TransferItemView, TransferSummary } from "./api-types";
+import type { TransferCameraMoveItem, TransferFailure, TransferSummary } from "./api-types";
 import { count } from "./format";
 import { percentOf, type Progress } from "./progress";
 
@@ -91,15 +91,8 @@ export function blockedReason(total: number, recipient: string | null): string |
   return null;
 }
 
-export type ItemLabel = { label: string; tone: "ok" | "warn" | "bad" | "neutral" };
-
-export function itemLabel(item: Pick<TransferItemView, "state" | "held">): ItemLabel {
-  if (item.state === "trashed") return { label: "Moved", tone: "ok" };
-  if (item.state === "refused") return { label: "Failed", tone: "bad" };
-  if (item.held) return { label: "Waiting", tone: "warn" };
-  if (item.state === "trash_requested") return { label: "Moving out of your library", tone: "neutral" };
-  if (item.state === "verified") return { label: "Copied and checked", tone: "neutral" };
-  return { label: "Waiting to copy", tone: "neutral" };
+export function failureLine(failure: TransferFailure): string {
+  return `${photoCount(failure.count)} ${failure.waiting ? "waiting" : "failed"}: ${failure.reason}`;
 }
 
 export function moveProgress(summary: TransferSummary): Progress {

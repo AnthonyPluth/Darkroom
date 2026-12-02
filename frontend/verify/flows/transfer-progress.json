@@ -22,14 +22,14 @@
     },
     {
       "expect_text": {
-        "selector": "section[aria-label='Photos in this move']",
-        "text": "Failed"
+        "selector": "section[aria-label='Progress']",
+        "text": "failed:"
       }
     },
     {
       "expect_text": {
-        "selector": "section[aria-label='Photos in this move']",
-        "text": "Moving out of your library"
+        "selector": "section[aria-label='Progress']",
+        "text": "waiting:"
       }
     },
     {

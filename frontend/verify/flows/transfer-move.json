@@ -56,8 +56,8 @@
     },
     {
       "expect_text": {
-        "selector": "section[aria-label='Photos in this move']",
-        "text": "Waiting to copy"
+        "selector": "section[aria-label='Progress']",
+        "text": "moved"
       }
     },
     {
