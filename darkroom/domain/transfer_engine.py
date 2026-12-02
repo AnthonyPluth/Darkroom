@@ -5,13 +5,16 @@ import dataclasses
 import os
 import shutil
 import tempfile
+import threading
 import time
+from collections import deque
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO, Literal
 
-from sqlalchemy import select, update
+from sqlalchemy import Engine as Database, select, update
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
@@ -23,6 +26,8 @@ from darkroom.storage.models import ManagedAssetVersion, ManagedImportIntent, Ma
 SPOOL_FOLDER = "transfer-spool"
 RUN_BUDGET_SECONDS = 30.0
 MOST_STEPS = 3
+WORKERS = 4
+WORKER_PREFIX = "transfer-worker"
 KEY = "transfer-item:"
 LIVE_KEY = "transfer-live:"
 TERMINAL = ("trashed", "refused")
@@ -671,6 +676,82 @@ class Pace:
     deadline: float
     clock: Callable[[], float]
     steps: int = MOST_STEPS
+    workers: int = WORKERS
+    stopping: Callable[[], bool] = bool
+
+
+@dataclass
+class Turns:
+    waiting: deque[int]
+    pace: Pace
+    summary: Summary
+    guard: threading.Lock = field(default_factory=threading.Lock)
+    halted: threading.Event = field(default_factory=threading.Event)
+    started: int = 0
+
+    def take(self) -> int | None:
+        with self.guard:
+            if self.halted.is_set() or self.pace.stopping() or not self.waiting or (self.started > 0 and self.pace.clock() >= self.pace.deadline):
+                return None
+            self.started += 1
+            return self.waiting.popleft()
+
+    def tally(self, before: str | None, after: str | None) -> None:
+        with self.guard:
+            if after is None:
+                self.summary.waiting += 1
+                return
+            self.summary.advanced += before != after
+            self.summary.trashed += after == "trashed"
+            self.summary.refused += after == "refused"
+
+
+def carry_one(engine: Engine, item_id: int, steps: int) -> tuple[str | None, str | None, bool]:
+    try:
+        before = engine.item(item_id).state
+        return before, engine.carry(item_id, steps), True
+    except immich.Unavailable:
+        engine.opened.rollback()
+        engine.note(item_id, "Immich could not be reached")
+        return None, None, False
+    except (immich.ImmichFailed, Refused, OSError, NotConfirmed) as error:
+        engine.opened.rollback()
+        engine.note(item_id, str(error))
+        return None, None, True
+
+
+def labour(engine: Engine, turns: Turns) -> None:
+    while (item_id := turns.take()) is not None:
+        before, after, onward = carry_one(engine, item_id, turns.pace.steps)
+        turns.tally(before, after)
+        if not onward:
+            turns.halted.set()
+
+
+def labour_apart(first: Engine, database: Database, turns: Turns) -> None:
+    try:
+        with db.session(database) as own:
+            labour(Engine(own, first.settings, first.readers, first.source, first.target, first.now, first.tools), turns)
+    except BaseException:
+        turns.halted.set()
+        raise
+
+
+def work(engine: Engine, turns: Turns) -> None:
+    hands = min(turns.pace.workers, len(turns.waiting))
+    database = engine.opened.get_bind()
+    if hands <= 1 or not isinstance(database, Database):
+        labour(engine, turns)
+        return
+    intent_for(engine.opened, engine.target, engine.now)
+    engine.opened.commit()
+    with ThreadPoolExecutor(max_workers=hands, thread_name_prefix=WORKER_PREFIX) as pool:
+        running = [pool.submit(labour_apart, engine, database, turns) for _ in range(hands)]
+    failures = [found for found in (done.exception() for done in running) if found is not None]
+    if failures:
+        if len(failures) > 1:
+            monitoring.log("transfer workers failed", workers=len(failures), errors=",".join(sorted({type(found).__name__ for found in failures})))
+        raise failures[0]
 
 
 def run_transfer(opened: Session, settings: config.Settings, transfer_id: int, now: float, client: immich.Client | None, tools: Tools, pace: Pace) -> Summary:
@@ -697,30 +778,7 @@ def run_transfer(opened: Session, settings: config.Settings, transfer_id: int, n
     queued = opened.execute(select(TransferItem.id, TransferItem.attempts, TransferItem.updated_at, TransferItem.reason).where(TransferItem.transfer_id == transfer_id, TransferItem.state.not_in(TERMINAL))
                             .order_by(TransferItem.updated_at, TransferItem.id)).all()
     waiting = [row.id for row in queued if now >= row.updated_at + (POLL_SECONDS if row.reason == PIXEL_HOLD else wait_after(row.attempts))]
-    for position, item_id in enumerate(waiting):
-        if position > 0 and pace.clock() >= pace.deadline:
-            break
-        try:
-            before = engine.item(item_id).state
-            after = engine.carry(item_id, pace.steps)
-        except immich.Unavailable:
-            opened.rollback()
-            engine.note(item_id, "Immich could not be reached")
-            summary.waiting += 1
-            break
-        except immich.ImmichFailed as error:
-            opened.rollback()
-            engine.note(item_id, str(error))
-            summary.waiting += 1
-            continue
-        except (Refused, OSError, NotConfirmed) as error:
-            opened.rollback()
-            engine.note(item_id, str(error))
-            summary.waiting += 1
-            continue
-        summary.advanced += before != after
-        summary.trashed += after == "trashed"
-        summary.refused += after == "refused"
+    work(engine, Turns(deque(waiting), pace, summary))
     if summary.trashed:
         transfer_library.invalidate_library(source.id)
         transfer_library.invalidate_library(target.id)
@@ -732,7 +790,8 @@ def run_transfer(opened: Session, settings: config.Settings, transfer_id: int, n
 
 
 def run_all(opened: Session, settings: config.Settings, now: float, client: immich.Client | None = None, tools: Tools | None = None,
-            budget: float = RUN_BUDGET_SECONDS, clock: Callable[[], float] | None = None, steps: int = MOST_STEPS) -> Summary:
+            budget: float = RUN_BUDGET_SECONDS, clock: Callable[[], float] | None = None, steps: int = MOST_STEPS, workers: int = WORKERS,
+            stopping: Callable[[], bool] = bool) -> Summary:
     clock = clock or time.monotonic
     total = Summary()
     active = opened.execute(select(Transfer.id).where(Transfer.state == "active").order_by(Transfer.id)).scalars().all()
@@ -742,7 +801,7 @@ def run_all(opened: Session, settings: config.Settings, now: float, client: immi
     started = clock()
     for position, transfer_id in enumerate(active):
         share = max(budget - (clock() - started), 0.0) / (len(active) - position)
-        found = run_transfer(opened, settings, transfer_id, now, client, tools or Tools(), Pace(clock() + share, clock, steps))
+        found = run_transfer(opened, settings, transfer_id, now, client, tools or Tools(), Pace(clock() + share, clock, steps, workers, stopping))
         total.advanced, total.trashed, total.refused, total.waiting = (total.advanced + found.advanced, total.trashed + found.trashed,
                                                                       total.refused + found.refused, total.waiting + found.waiting)
     monitoring.log("transfers ran", advanced=total.advanced, trashed=total.trashed, refused=total.refused, waiting=total.waiting)

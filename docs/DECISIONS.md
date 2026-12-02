@@ -731,3 +731,19 @@ This section adds to, and does not rewrite, the rows of "Move photos: a fast cam
 | Load more | A refresh after a save, an undo or a conflict reads as many pages as were already on the page, instead of only the first, so photos brought in by "Load more held photos" stay |
 | Unchanged | Skip and Use Google's time keep their cards; `GET /api/holds` and its paging; the look of the page |
 | Held by | `frontend/src/components/HeldPhotos.svelte.test.ts`: "hides the card as soon as Save offset is pressed, before the server has answered, and moves focus to the next card", "brings a hidden card back with its error and the values typed when the save fails" and "keeps the photos brought in by Load more on the page after an offset is saved" |
+
+## Moves: several photos at once (#669, 2026-12-02)
+
+**Owner decision, in the owner's own words in the session of 2026-12-02**, after immich-go was looked at for backfills and transfers: "Speed is the only thing drawing me to it. Let's start on parallel uploads". immich-go was not adopted: it needs `asset.delete`, `asset.update` and `asset.copy` on its key, pauses Immich's jobs by default with an administrator's key, gives no per-photo result Darkroom could verify from, and does not move the source; what makes it fast is that it uploads several files at once.
+
+| Item | As built |
+| --- | --- |
+| Workers | A transfer run carries up to `transfer_engine.WORKERS` (4) photos at once. Each worker has its own database session and its own `Engine`, shares the run's two Immich readers (their access check is already guarded for threads), and takes the next due photo from one queue, so no photo is ever held by two workers. One due photo, or one worker, runs in the calling thread as before |
+| What a worker does | Exactly what the run did for one photo: `carry` through copy, re-check and trash, every check before the trash call, each record committed before the Immich call it guards. No state machine change and no write shared between photos |
+| Stopping | Immich being unreachable stops every worker from taking another photo, so an outage costs at most one try per worker in a run (it was one). A spent budget starts no new photo; the photos in hand finish. So does a server that is stopping (`run_all(stopping=scheduler.stopping.is_set)`), so a container stop waits for the photos in hand and no more. An exception in one worker, opening its session included, stops the others taking more and is raised once they have finished; further failures are logged by type |
+| One intent | The target's transfer intent is found or created by the caller before the workers start. Workers starting together on SQLite, where the write lock is not a lock, each created one otherwise (found by the review, and reproduced) |
+| Disk | Up to four photos are spooled at once, so `transfer-spool` can hold four originals, or eight for Live Photos, instead of one or two |
+| The write lock | Each worker takes PostgreSQL's advisory write lock for its own short transactions, never across an Immich call, as before |
+| Measured | 24 photos against the fake Immich with 50 ms added to every Immich call: 46 seconds with one worker, 13 with four, 7 with eight, the same on SQLite and PostgreSQL 16. A photo costs about 35 Immich calls, which is now the larger cost and is not changed here |
+| Not changed | The backfill, which already drains full batches; the number of Immich calls per photo; the finding stage |
+| Held by | `tests/test_transfer_engine.py`'s `ParallelTests`: photos really carried at the same time, never more workers than given, each photo and a Live Photo copied once and trashed once with one event each, an outage costing at most one try per worker, a spent budget, a crash in one worker at four points followed by a clean finish, and one worker staying in the calling thread. The older engine tests run with one worker |

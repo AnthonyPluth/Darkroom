@@ -1,7 +1,9 @@
+import contextlib
 import dataclasses
 import sys
 import hashlib
 import tempfile
+import threading
 import types
 import unittest
 import uuid
@@ -99,7 +101,7 @@ class TransferWorld(unittest.TestCase):
     def tick(self, times=1, at=NOW):
         found = None
         for step in range(times):
-            found = transfer_engine.run_all(self.opened, self.settings, at + step, self.client, NO_PAUSE, steps=1)
+            found = transfer_engine.run_all(self.opened, self.settings, at + step, self.client, NO_PAUSE, steps=1, workers=1)
         return found
 
     def finish(self, limit=12, at=NOW):
@@ -1258,6 +1260,15 @@ class HoldTests(TransferWorld):
 
 
 class JobTests(TransferWorld):
+    def test_the_job_carries_nothing_once_the_scheduler_is_stopping(self):
+        scheduler = jobs.build(dataclasses.replace(self.settings, immich_url=self.fake.url, immich_admin_key=ADMIN_KEY), self.engine)
+        source = self.photo()
+        self.plan(source)
+        scheduler.stopping.set()
+        scheduler.run_one("transfers.tick", NOW)
+        self.assertEqual(self.states(), ["planned"])
+        self.untouched(source)
+
     def test_the_job_is_registered_runs_on_its_own_thread_and_does_nothing_without_a_transfer(self):
         settings = dataclasses.replace(self.settings, immich_url=self.fake.url, immich_admin_key=ADMIN_KEY)
         scheduler = jobs.build(settings, self.engine)
@@ -1300,7 +1311,7 @@ class Ticking:
 
 class OnePassTests(TransferWorld):
     def run_once(self, at=NOW, **options):
-        return transfer_engine.run_all(self.opened, self.settings, at, self.client, NO_PAUSE, **options)
+        return transfer_engine.run_all(self.opened, self.settings, at, self.client, NO_PAUSE, **{"workers": 1} | options)
 
     def slow_photos(self, clock, seconds):
         real = transfer_engine.Engine.carry
@@ -1452,6 +1463,206 @@ class OnePassTests(TransferWorld):
                 self.assertEqual(len(self.owned(RECEIVER)), 1)
                 self.assertTrue(source.trashed)
                 self.assertEqual(self.fake.state.trashes, [{"ids": [source.id], "force": False}])
+
+
+class ParallelTests(TransferWorld):
+    def run_once(self, at=NOW, **options):
+        return transfer_engine.run_all(self.opened, self.settings, at, self.client, NO_PAUSE, **options)
+
+    def fresh_session(self):
+        self.opened.rollback()
+        self.opened.close()
+        self.opened = Session(self.engine, expire_on_commit=False)
+        self.addCleanup(self.opened.close)
+
+    def test_several_photos_are_carried_at_the_same_time(self):
+        sources = [self.photo() for _ in range(3)]
+        self.plan(*sources)
+        together = threading.Barrier(3, timeout=20)
+        real = transfer_engine.Engine.carry
+
+        def carrying(engine, item_id, steps):
+            together.wait()
+            return real(engine, item_id, steps)
+        with mock.patch.object(transfer_engine.Engine, "carry", carrying):
+            summary = self.run_once(workers=3)
+        self.assertEqual((self.states(), summary.trashed), (["trashed"] * 3, 3))
+
+    def test_a_run_never_uses_more_workers_than_it_was_given(self):
+        self.plan(*[self.photo() for _ in range(8)])
+        guard, inside, most = threading.Lock(), [0], [0]
+        real = transfer_engine.Engine.carry
+
+        def carrying(engine, item_id, steps):
+            with guard:
+                inside[0] += 1
+                most[0] = max(most[0], inside[0])
+            try:
+                return real(engine, item_id, steps)
+            finally:
+                with guard:
+                    inside[0] -= 1
+        with mock.patch.object(transfer_engine.Engine, "carry", carrying):
+            self.run_once(workers=2)
+        self.assertEqual(self.states(), ["trashed"] * 8)
+        self.assertTrue(1 <= most[0] <= 2)
+
+    def test_each_photo_is_copied_once_and_trashed_once_however_many_workers_run(self):
+        sources = [self.photo() for _ in range(12)]
+        still, video = self.live()
+        self.plan(*sources, still)
+        with no_leaks(self, JO_KEY, SAM_KEY, ADMIN_KEY, SECRET, database=self.engine):
+            summary = self.run_once()
+        self.assertEqual((self.states(), summary.trashed), (["trashed"] * 13, 13))
+        copies = self.owned(RECEIVER)
+        self.assertEqual(sorted(sha1(copy.data) for copy in copies), sorted(sha1(asset.data) for asset in (*sources, still, video)))
+        self.assertEqual(sorted(body["ids"][0] for body in self.fake.state.trashes), sorted(asset.id for asset in (*sources, still, video)))
+        self.assertTrue(all(body == {"ids": body["ids"], "force": False} and len(body["ids"]) == 1 for body in self.fake.state.trashes))
+        linked = {asset.kind: asset for asset in copies if asset.kind == "VIDEO" or asset.live_video_id}
+        self.assertEqual((linked["IMAGE"].live_video_id, linked["VIDEO"].visibility), (linked["VIDEO"].id, "hidden"))
+        self.assertEqual(len(self.opened.execute(select(Event).where(Event.type == "transfer_item_trashed")).scalars().all()), 13)
+        self.assertEqual(self.spool(), [])
+        self.opened.expire_all()
+        self.assertEqual(self.opened.execute(select(Transfer.state)).scalar_one(), "finished")
+
+    def test_immich_unreachable_costs_at_most_one_try_for_each_worker(self):
+        self.plan(*[self.photo() for _ in range(10)])
+
+        def down(reader, asset_id):
+            raise immich.Unavailable("Immich could not be reached")
+        with mock.patch.object(immich.ManagedReader, "get_asset", down):
+            summary = self.run_once(workers=3)
+        tries = sorted(item.attempts for item in self.items())
+        self.assertEqual((self.states(), tries[:7]), (["planned"] * 10, [0] * 7))
+        self.assertTrue(1 <= sum(tries) <= 3 and max(tries) == 1)
+        self.assertEqual(summary.waiting, sum(tries))
+        self.untouched()
+
+    def test_a_spent_budget_starts_no_more_photos_and_the_next_run_carries_on(self):
+        self.plan(*[self.photo() for _ in range(6)])
+        clock = Ticking()
+        real = transfer_engine.Engine.carry
+
+        def carrying(engine, item_id, steps):
+            found = real(engine, item_id, steps)
+            clock.now += 100.0
+            return found
+        with mock.patch.object(transfer_engine.Engine, "carry", carrying):
+            self.run_once(budget=30.0, clock=clock, workers=2)
+        done = len(self.items(("trashed",)))
+        self.assertTrue(1 <= done <= 2)
+        self.assertEqual(len(self.items(("planned",))), 6 - done)
+        self.run_once(at=NOW + 1)
+        self.assertEqual((self.states(), len(self.owned(RECEIVER))), (["trashed"] * 6, 6))
+
+    def test_a_crash_in_one_worker_ends_the_run_and_the_next_run_finishes_every_photo_once(self):
+        real = transfer_engine.Engine.move
+        for crash_at in (1, 4, 7, 10):
+            with self.subTest(crash_at=crash_at):
+                self.fake.state.assets.clear()
+                self.fake.state.trashes.clear()
+                self.opened.execute(update(TransferItem).values(state="refused", reason="again"))
+                self.opened.commit()
+                sources = [self.photo() for _ in range(5)]
+                self.plan(*sources)
+                guard, seen = threading.Lock(), [0]
+
+                def crashing(engine, *args, wanted=crash_at, guard=guard, seen=seen, **kwargs):
+                    with guard:
+                        seen[0] += 1
+                        hit = seen[0] == wanted
+                    if hit:
+                        raise Crash
+                    return real(engine, *args, **kwargs)
+                with mock.patch.object(transfer_engine.Engine, "move", crashing), self.assertRaises(Crash):
+                    self.run_once(workers=3)
+                self.fresh_session()
+                self.run_once(at=NOW + 1)
+                live = [item for item in self.items() if item.source_asset_id in {source.id for source in sources}]
+                self.assertEqual([item.state for item in live], ["trashed"] * 5)
+                self.assertEqual(len(self.owned(RECEIVER)), 5)
+                self.assertEqual(sorted(body["ids"][0] for body in self.fake.state.trashes), sorted(source.id for source in sources))
+
+    def carried_in(self, **options):
+        threads = set()
+        real = transfer_engine.Engine.carry
+
+        def carrying(engine, item_id, steps):
+            threads.add(threading.get_ident())
+            return real(engine, item_id, steps)
+        with mock.patch.object(transfer_engine.Engine, "carry", carrying):
+            self.run_once(**options)
+        return threads
+
+    def test_one_worker_runs_in_the_calling_thread(self):
+        self.plan(self.photo(), self.photo())
+        self.assertEqual((self.carried_in(workers=1), self.states()), ({threading.get_ident()}, ["trashed"] * 2))
+
+    def test_one_due_photo_runs_in_the_calling_thread_whatever_the_workers(self):
+        self.plan(self.photo())
+        self.assertEqual((self.carried_in(), self.states()), ({threading.get_ident()}, ["trashed"]))
+
+    def test_workers_starting_together_share_one_transfer_intent(self):
+        self.plan(*[self.photo() for _ in range(8)])
+        together = threading.Barrier(4, timeout=3)
+        real = transfer_engine.intent_for
+
+        def finding(*args, **kwargs):
+            if threading.current_thread().name.startswith(transfer_engine.WORKER_PREFIX):
+                with contextlib.suppress(threading.BrokenBarrierError):
+                    together.wait()
+            return real(*args, **kwargs)
+        with mock.patch.object(transfer_engine, "intent_for", finding):
+            self.run_once(workers=4)
+        self.opened.expire_all()
+        self.assertEqual(self.states(), ["trashed"] * 8)
+        self.assertEqual(len(self.opened.execute(select(ManagedImportIntent).where(ManagedImportIntent.kind == "transfer")).scalars().all()), 1)
+        self.assertEqual(len(self.opened.execute(select(ManagedImportReceipt.intent_id).distinct()).scalars().all()), 1)
+
+    def test_a_stopping_server_starts_no_more_photos_and_the_ones_in_hand_finish(self):
+        for workers, photos, most in ((1, 4, 1), (3, 9, 3)):
+            with self.subTest(workers=workers):
+                self.fake.state.assets.clear()
+                self.fake.state.trashes.clear()
+                self.opened.execute(update(TransferItem).values(state="refused", reason="again"))
+                self.opened.commit()
+                self.plan(*[self.photo() for _ in range(photos)])
+                stopping = threading.Event()
+                real = transfer_engine.Engine.carry
+
+                def carrying(engine, item_id, steps, stopping=stopping, real=real):
+                    found = real(engine, item_id, steps)
+                    stopping.set()
+                    return found
+                with mock.patch.object(transfer_engine.Engine, "carry", carrying):
+                    self.run_once(workers=workers, stopping=stopping.is_set)
+                done = len(self.items(("trashed",)))
+                self.assertTrue(1 <= done <= most, done)
+                self.assertEqual(len(self.items(("planned",))), photos - done)
+                self.assertEqual((len(self.owned(RECEIVER)), len(self.fake.state.trashes)), (done, done))
+
+    def test_a_server_already_stopping_carries_nothing(self):
+        source = self.photo()
+        self.plan(source)
+        self.run_once(stopping=lambda: True)
+        self.assertEqual(self.states(), ["planned"])
+        self.untouched(source)
+
+    def test_a_worker_that_cannot_open_its_session_stops_the_others_and_the_error_is_raised(self):
+        self.plan(*[self.photo() for _ in range(6)])
+        real = transfer_engine.db.session
+        opened = [0]
+
+        def failing(*args, **kwargs):
+            opened[0] += 1
+            if opened[0] == 1:
+                raise OSError("no session for this worker")
+            return real(*args, **kwargs)
+        with mock.patch.object(transfer_engine.db, "session", failing), self.assertRaises(OSError):
+            self.run_once(workers=3)
+        self.fresh_session()
+        self.run_once(at=NOW + 1)
+        self.assertEqual((self.states(), len(self.owned(RECEIVER)), len(self.fake.state.trashes)), (["trashed"] * 6, 6, 6))
 
 
 class MatchTests(unittest.TestCase):

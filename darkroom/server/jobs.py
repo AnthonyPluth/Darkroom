@@ -477,7 +477,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
         except immich.NotConfigured:
             return
         with db.session(engine) as opened:
-            transfer_engine.run_all(opened, current, at, client)
+            transfer_engine.run_all(opened, current, at, client, stopping=scheduler.stopping.is_set)
 
     def tick_camera_moves(at: float) -> None:
         current = live()
