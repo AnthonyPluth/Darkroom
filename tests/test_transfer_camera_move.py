@@ -270,6 +270,25 @@ class StableListingTests(MoveCase):
             planned = {row.source_asset_id for row in opened.execute(select(TransferItem)).scalars()}
         self.assertEqual(planned, {cameras.asset_id(number) for number in range(1, 10)})
 
+    def test_a_photo_that_is_always_refused_does_not_keep_the_listing_from_settling_and_a_new_move_tries_it_again(self):
+        self.add(1)
+        self.fake.add_asset(cameras.FakeAsset(cameras.asset_id(2), cameras.OWNER, cameras.jpeg(), "IMG_2.JPG", live_video_id="bbbbbbbb-bbbb-4bbb-8bbb-000000000099",
+                                              exif=cameras.exif("Example", "DemoPhone 1", "2016-03-05")))
+        _status, started = self.begin(self.camera())
+        self.job(times=10)
+        done = self.move(started["id"])[1]
+        self.assertEqual((done["state"], done["found"], done["reason"]), ("done", 2, None))
+        self.assertEqual((done["transfer"]["counts"]["total"], done["transfer"]["counts"]["refused"]), (2, 1))
+        with db.session(self.engine) as opened:
+            first_transfer = opened.get(TransferCameraMove, started["id"]).transfer_id
+        again = self.begin(self.camera())[1]
+        self.job(times=10)
+        retried = self.move(again["id"])[1]
+        self.assertEqual((retried["state"], retried["found"]), ("done", 1))
+        with db.session(self.engine) as opened:
+            row = opened.execute(select(TransferItem).where(TransferItem.source_asset_id == cameras.asset_id(2))).scalar_one()
+        self.assertEqual((row.state, row.transfer_id == first_transfer), ("refused", False))
+
     def test_a_camera_that_keeps_changing_stops_the_move_after_the_most_rounds(self):
         self.small_pages()
         self.add(1)

@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass
 from datetime import date
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
@@ -129,7 +129,7 @@ def advance(opened: Session, settings: config.Settings, move_id: int, now: float
         fail_by_id(opened, move_id, str(failure), now)
         return
     already = set(opened.execute(select(TransferItem.source_asset_id).where(TransferItem.source_person_id == person.id, TransferItem.source_asset_id.in_(list(page.ids)),
-                                                                           TransferItem.state != "refused")).scalars())
+                                                                           or_(TransferItem.state != "refused", TransferItem.transfer_id == move.transfer_id))).scalars())
     fresh_ids = [found for found in page.ids if found not in already]
 
     def record(planned: Transfer | None) -> None:
