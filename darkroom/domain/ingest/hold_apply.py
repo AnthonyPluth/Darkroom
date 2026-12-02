@@ -11,7 +11,7 @@ from sqlalchemy import ColumnElement, exists, or_, select
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
-from darkroom.domain import alerts, backfill, events, hold_resolutions, holds, managed_ingest, managed_manifest, managed_metadata, managed_upload, media, same_shot, xmp
+from darkroom.domain import alerts, backfill, events, hold_resolutions, holds, managed_ingest, managed_manifest, managed_metadata, managed_upload, media, xmp
 from darkroom.domain.ingest import hold_readback, run, unpack
 from darkroom.providers import exiftool, immich
 from darkroom.storage import db, paths
@@ -33,7 +33,6 @@ class Source:
     sidecar: str | None = field(repr=False)
     entry: TakeoutEntry | None = None
     item: MediaItem | None = None
-    edited: bool = False
 
 
 ImportSource = Callable[[ExitStack, ManagedImportReceipt, Export, Person], Source]
@@ -63,7 +62,7 @@ def backfill_source(opened: Session, photos: Photos, stack: ExitStack, receipt: 
     if backfill.takeout_held(opened, person, item):
         raise UnreadableSource
     handle = stack.enter_context(paths.open_library_file(photos, person.slug, item.path))
-    return Source(handle, Path(item.path).name, item.sidecar_json, item=item, edited=item.id in backfill.edited_copies(opened, [item], [backfill.candidate(opened, item)]))
+    return Source(handle, Path(item.path).name, item.sidecar_json, item=item)
 
 
 def source_of(opened: Session, photos: Photos, stack: ExitStack, receipt: ManagedImportReceipt, intent: ManagedImportIntent, person: Person,
@@ -93,17 +92,6 @@ def tags_of(source: Source, receipt: ManagedImportReceipt, read: xmp.Reader) -> 
 
 def send(opened: Session, reader: immich.ManagedReader, source: Source, receipt: ManagedImportReceipt, intent: ManagedImportIntent, now: float,
          on_commit: Callable[[], None]) -> bool:
-    if source.entry is not None and same_shot.gate(opened, reader, intent, receipt.id, source.entry, source.filename, now) != "clear":
-        return False
-    if source.item is not None:
-        outcome = same_shot.gate_item(opened, reader, intent, receipt.id, source.item, source.filename, source.edited, now)
-        if outcome == "held":
-            held_person = opened.get(Person, intent.person_id)
-            if held_person is not None:
-                backfill.held_as_same_shot(opened, held_person, source.item.id, receipt.id, now)
-        if outcome != "clear":
-            return False
-
     def original() -> immich.UploadSource:
         source.handle.seek(0)
         return immich.UploadSource(source.handle, receipt.expected_bytes, receipt.source_sha1)

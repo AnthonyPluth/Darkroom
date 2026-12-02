@@ -443,11 +443,11 @@ describe("the Immich controls' words", () => {
   });
 
   it("describes the backfill and its numbers", () => {
-    const base = { on: false, mapped: 2, already_in_immich: 0, left: 5, exceptions: [], held: [], last_run: null };
+    const base = { on: false, mapped: 2, already_in_immich: 0, left: 5, exceptions: [], last_run: null };
     expect(backfillSentence(base)).toContain("is off");
     expect(backfillSentence({ ...base, on: true })).toContain("is on");
     expect(backfillFacts(base, 100)).toEqual([{ label: "Mapped to Immich", value: "2" }, { label: "Items left", value: "5" }, { label: "Last run", value: "Never" }]);
-    const busy = backfillFacts({ ...base, already_in_immich: 1, last_run: 40, held: [{ kind: "edited copy", count: 2 }] }, 100);
-    expect(busy.map((fact) => fact.value)).toEqual(["2 (1 already there, not uploaded again)", "5", "1 minute ago", "2 (edited copy: 2)"]);
+    const busy = backfillFacts({ ...base, already_in_immich: 1, last_run: 40 }, 100);
+    expect(busy.map((fact) => fact.value)).toEqual(["2 (1 already there, not uploaded again)", "5", "1 minute ago"]);
   });
 });

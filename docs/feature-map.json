@@ -175,16 +175,6 @@
       ]
     },
     {
-      "route": "POST /api/demo/same-shot",
-      "auth": "session",
-      "handler": "darkroom.server.api.demo.same_shot_state",
-      "frontend": [],
-      "tests": [
-        "tests/test_every_route.py",
-        "tests/test_same_shot_api.py"
-      ]
-    },
-    {
       "route": "POST /api/demo/transfers",
       "auth": "session",
       "handler": "darkroom.server.api.demo.transfers_state",
@@ -278,8 +268,7 @@
       ],
       "tests": [
         "tests/test_every_route.py",
-        "tests/test_immich_controls_api.py",
-        "tests/test_same_shot_api.py"
+        "tests/test_immich_controls_api.py"
       ]
     },
     {
@@ -766,59 +755,6 @@
       "tests": [
         "tests/test_every_route.py",
         "tests/test_parity_api.py"
-      ]
-    },
-    {
-      "route": "GET /api/same-shot",
-      "auth": "session",
-      "handler": "darkroom.server.api.same_shot.list_same_shot",
-      "frontend": [
-        "frontend/src/pages/SameShot.svelte"
-      ],
-      "tests": [
-        "tests/test_every_route.py",
-        "tests/test_same_shot_api.py"
-      ]
-    },
-    {
-      "route": "GET /api/same-shot/{id}/photo/thumb",
-      "auth": "session",
-      "handler": "darkroom.server.api.same_shot.same_shot_photo_thumb",
-      "frontend": [],
-      "tests": [
-        "tests/test_every_route.py"
-      ]
-    },
-    {
-      "route": "GET /api/same-shot/{id}/candidates/{asset}/thumb",
-      "auth": "session",
-      "handler": "darkroom.server.api.same_shot.same_shot_candidate_thumb",
-      "frontend": [],
-      "tests": [
-        "tests/test_every_route.py"
-      ]
-    },
-    {
-      "route": "POST /api/same-shot/{id}/resolve",
-      "auth": "session",
-      "handler": "darkroom.server.api.same_shot.resolve_same_shot",
-      "frontend": [
-        "frontend/src/pages/SameShot.svelte"
-      ],
-      "tests": [
-        "tests/test_every_route.py"
-      ]
-    },
-    {
-      "route": "POST /api/same-shot/bulk",
-      "auth": "session",
-      "handler": "darkroom.server.api.same_shot.bulk_same_shot",
-      "frontend": [
-        "frontend/src/pages/SameShot.svelte"
-      ],
-      "tests": [
-        "tests/test_every_route.py",
-        "tests/test_same_shot_api.py"
       ]
     },
     {

@@ -98,7 +98,7 @@ class Uploads:
                  pause: Callable[[float], None] | None = None) -> None:
         self.opened, self.photos, self.export, self.intent, self.reader = opened, photos, export, intent, reader
         self.now, self.pause = now, pause or time.sleep
-        self.committed = self.held = self.pending = self.same = 0
+        self.committed = self.held = self.pending = 0
 
     def due(self, items: Sequence[Item]) -> list[tuple[Item, ...]]:
         if not managed_manifest.known(self.intent.resource_manifest):
@@ -175,16 +175,6 @@ class Uploads:
         if receipt_id is None:
             self.held += 1
             return
-        outcome = same_shot.gate(self.opened, self.reader, self.intent, receipt_id, item.root, Path(item.name).name, self.now)
-        if outcome == "pending":
-            self.pending += 1
-            return
-        if outcome == "held":
-            self.same += 1
-            return
-        if outcome == "reversed":
-            self.held += 1
-            return
         sha1, size = str(item.root.sha1), item.root.bytes
         with contextlib.ExitStack() as handles:
             def original() -> immich.UploadSource:
@@ -226,7 +216,7 @@ class Uploads:
 
     def send_frozen(self, key: str, still: TakeoutEntry, still_resource: managed_metadata.Resource, video_resource: managed_metadata.Resource) -> str:
         still_id, video_id = still_resource.receipt_id, video_resource.receipt_id
-        if not self.cleared(key, still, still_resource.filename, still_id, video_id):
+        if not self.cleared(key, still_id, video_id):
             return "the Live Photo could not pass its upload checks"
         report = managed_metadata.complete_live_photo(self.opened, self.reader, video_resource, still_resource, self.now, self.pause)
         if report.outcome == "unusable":
@@ -238,7 +228,7 @@ class Uploads:
         self.opened.expire_all()
         return wanted(self.opened, self.export, still.root) and wanted(self.opened, self.export, video.root)
 
-    def cleared(self, key: str, still: TakeoutEntry, name: str, still_id: int, video_id: int) -> bool:
+    def cleared(self, key: str, still_id: int, video_id: int) -> bool:
         try:
             rows = [managed_upload.fresh(self.opened, still_id), managed_upload.fresh(self.opened, video_id)]
             if managed_upload.preflight(self.reader, rows[0], rows[1]) == "conflict":
@@ -250,18 +240,7 @@ class Uploads:
             self.opened.rollback()
             self.pending += 2
             return False
-        if rows[0].metadata_hold != same_shot.HOLD and (rows[1].state != "prepared" or rows[1].send_attempts != 0):
-            return True
-        outcome = same_shot.gate(self.opened, self.reader, self.intent, still_id, still, name, self.now)
-        if outcome == "clear":
-            return True
-        if outcome == "pending":
-            self.pending += 2
-        elif outcome == "held":
-            self.same += 1
-        else:
-            self.held += 2
-        return False
+        return True
 
     def count_pair(self, receipt_ids: tuple[int, int], report: Report) -> None:
         rows = [managed_upload.fresh(self.opened, receipt_id) for receipt_id in receipt_ids]
@@ -276,8 +255,6 @@ class Uploads:
         row = managed_upload.fresh(self.opened, receipt_id)
         if row.state == "committed":
             self.committed += 1
-        elif row.metadata_hold == same_shot.HOLD:
-            self.same += 1
         elif report.outcome in ("held", "unusable") or row.metadata_hold in TERMINAL or gave_up(self.opened, row, self.now):
             self.held += 1
         else:
@@ -514,7 +491,7 @@ def send_kept_compound(opened: Session, settings: config.Settings, photos: Photo
         opened.commit()
         return uploads.committed
     for review in kept:
-        if terminal is not None or (uploads is not None and (uploads.held or uploads.same)) or (
+        if terminal is not None or (uploads is not None and uploads.held) or (
                 review.resolved_at is not None and now - review.resolved_at >= SETTLE_SECONDS):
             kept_alert(opened, settings, person, review.id, reason, now)
     return 0

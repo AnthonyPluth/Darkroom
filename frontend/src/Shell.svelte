@@ -11,7 +11,6 @@
   import People from "./pages/People.svelte";
   import Placeholder from "./pages/Placeholder.svelte";
   import Review from "./pages/Review.svelte";
-  import SameShot from "./pages/SameShot.svelte";
   import Status from "./pages/Status.svelte";
   import Transfer from "./pages/Transfer.svelte";
 
@@ -89,8 +88,6 @@
         <Transfer />
       {:else if page?.path === "/immich-check"}
         <ImmichCheck />
-      {:else if page?.path === "/same-shot"}
-        <SameShot />
       {:else if page}
         <Placeholder title={page.label} />
       {:else}

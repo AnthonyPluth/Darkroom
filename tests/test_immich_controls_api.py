@@ -79,7 +79,7 @@ class StatusTests(ControlsCase):
         self.assertEqual(found["switch"], {"state": "not_ready", "since": None, "key_saved": True,
                                            "waiting": {"code": None, "text": managed_switch_command.NOTHING_RECORDED, "exports": []},
                                            "side_effect": None, "given_up": []})
-        self.assertEqual(found["backfill"], {"on": False, "mapped": 0, "already_in_immich": 0, "left": 0, "exceptions": [], "held": [],
+        self.assertEqual(found["backfill"], {"on": False, "mapped": 0, "already_in_immich": 0, "left": 0, "exceptions": [],
                                              "last_run": None})
 
     def test_pausing_says_what_it_waits_for_and_what_that_costs(self):

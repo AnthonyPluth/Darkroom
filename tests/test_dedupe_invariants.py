@@ -462,7 +462,7 @@ class BackfillDeletesNothing(unittest.TestCase):
                 self.assertFalse(names & {"DuplicateRemoval", "remove_losing_copy", "delete"})
 
 
-    def test_the_same_shot_resolution_deletes_no_file_and_no_immich_asset_and_the_backfill_checks_before_it_sends(self):
+    def test_the_same_shot_release_deletes_no_file_and_no_immich_asset_and_sends_nothing_itself(self):
         forbidden = {"remove_losing_copy", "restore_losing_copy", "remove_part_zip", "remove_held_copy", "remove_inbox_file", "remove_inbox_tree", "remove_pixel_copy",
                      "sweep_scratch", "sweep_placements", "prune", "prune_copy", "unlink", "rmdir", "rmtree", "remove", "rename", "replace", "write_bytes", "write_text",
                      "write_once", "write_xmp", "write_sidecar", "place_google_only", "chmod", "chown", "open", "trash", "delete_asset", "update_asset", "bulk_upload",
@@ -471,9 +471,6 @@ class BackfillDeletesNothing(unittest.TestCase):
         calls = {node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "") for node in ast.walk(tree) if isinstance(node, ast.Call)}
         self.assertEqual(calls & forbidden, set())
         self.assertFalse({node.id for node in ast.walk(tree) if isinstance(node, ast.Name)} & {"DuplicateRemoval", "remove_losing_copy"})
-        sent = next(node for node in ast.walk(ast.parse(Path(backfill.__file__).read_text())) if isinstance(node, ast.FunctionDef) and node.name == "sent")
-        order = {node.func.attr: node.lineno for node in ast.walk(sent) if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)}
-        self.assertLess(order["gate_item"], order["complete_receipt"])
 
 
 class RetentionGateDeletesNothing(unittest.TestCase):

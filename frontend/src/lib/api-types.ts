@@ -123,10 +123,6 @@ export interface DemoParityBody {
   state: "disagreements" | "stopped" | "no_key";
 }
 
-export interface DemoSameShotBody {
-  state: "reset" | "asset_gone" | "asset_back" | "imports_only";
-}
-
 export interface DemoSyncthingBody {
   state: "running" | "down" | "share_check_failed";
 }
@@ -345,7 +341,6 @@ export interface ImmichBackfillView {
   already_in_immich: number;
   left: number;
   exceptions: ImmichException[];
-  held: ImmichHeld[];
   last_run: number | null;
 }
 
@@ -361,11 +356,6 @@ export interface ImmichControls {
 export interface ImmichException {
   reason: string;
   text: string;
-  count: number;
-}
-
-export interface ImmichHeld {
-  kind: string;
   count: number;
 }
 
@@ -766,59 +756,6 @@ export interface Reviews {
   before: number;
 }
 
-export interface SameShotBody {
-  action: "upload" | "represented" | "undo";
-  asset_id?: string;
-}
-
-export interface SameShotBulkBody {
-  hold_ids: number[];
-}
-
-export interface SameShotBulkReply {
-  resolved: number;
-  left: number;
-  unavailable: number;
-}
-
-export interface SameShotCandidate {
-  asset_id: string;
-  library: "managed" | "external" | "offline" | "trashed";
-  kind: "IMAGE" | "VIDEO";
-  camera: boolean;
-  size: boolean;
-  more_pixels: boolean;
-  locked: boolean;
-}
-
-export interface SameShotDecided {
-  id: number;
-  status: "pending" | "upload" | "represented";
-}
-
-export interface SameShotList {
-  ready: boolean;
-  reason: string | null;
-  holds: SameShotView[];
-  total: number;
-  bulk: number;
-  immich_url: string | null;
-}
-
-export interface SameShotReply {
-  hold: SameShotDecided;
-}
-
-export interface SameShotView {
-  id: number;
-  taken: string | null;
-  edited: boolean;
-  crowded: boolean;
-  source: "import" | "backfill" | null;
-  bulk: boolean;
-  candidates: SameShotCandidate[];
-}
-
 export interface ScheduleCheckedBody {
   found?: boolean;
 }
@@ -1060,7 +997,6 @@ export interface Endpoints {
   "GET /api/events": { body: never; reply: Events };
   "POST /api/demo/syncthing": { body: DemoSyncthingBody; reply: Ok };
   "POST /api/demo/immich": { body: DemoImmichBody; reply: Ok };
-  "POST /api/demo/same-shot": { body: DemoSameShotBody; reply: Ok };
   "POST /api/demo/transfers": { body: DemoTransfersBody; reply: Ok };
   "POST /api/demo/parity": { body: DemoParityBody; reply: Ok };
   "GET /api/people": { body: never; reply: People };
@@ -1103,9 +1039,6 @@ export interface Endpoints {
   "POST /api/holds/{id}/resolve": { body: HoldResolveBody; reply: HoldReply };
   "POST /api/holds/{id}/undo": { body: never; reply: HoldReply };
   "GET /api/parity": { body: never; reply: ParityReport };
-  "GET /api/same-shot": { body: never; reply: SameShotList };
-  "POST /api/same-shot/{id}/resolve": { body: SameShotBody; reply: SameShotReply };
-  "POST /api/same-shot/bulk": { body: SameShotBulkBody; reply: SameShotBulkReply };
   "GET /api/transfer/cameras": { body: never; reply: TransferCameras };
   "GET /api/transfer/cameras/{camera}/photos": { body: never; reply: TransferPhotos };
   "POST /api/transfer/cameras/{camera}/hide": { body: never; reply: TransferHidden };

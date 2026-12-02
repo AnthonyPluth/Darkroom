@@ -4,8 +4,6 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { immichFor, jo, reply, sam, serve } from "../test/server";
 import type { ImmichChanged, ImmichPersonView } from "$lib/api-types";
-import { router } from "$lib/nav.svelte";
-import { session } from "$lib/session.svelte";
 import ImmichControls from "./ImmichControls.svelte";
 
 beforeEach(() => {
@@ -71,76 +69,13 @@ describe("the Immich section of a person", () => {
   });
 });
 
-describe("the same-shot exception of a person", () => {
-  const sameShot = { reason: "same_shot", text: "looks like a photo Immich already holds with other bytes, so nothing was uploaded until you decide it", count: 49 };
-
-  afterEach(() => {
-    session.current = { kind: "loading" };
-    history.replaceState(null, "", "/");
-    router.sync();
-  });
-
-  it("links the signed-in person's own line to the page that decides it, with no command to run", async () => {
-    session.current = { kind: "signed-in", me: { sub: "u-1", email: "JO@example.com", name: "Jo", groups: [] } };
-    show([immichFor(1, {}, { exceptions: [sameShot] }), immichFor(2, {}, { exceptions: [sameShot] })]);
-    const first = await card("Jo Example");
-    expect(first.getByText(/Looks like a photo Immich already holds with other bytes, so nothing was uploaded until you decide it\./)).toBeInTheDocument();
-    expect(first.queryByText(/run\.py/)).toBeNull();
-    const link = first.getByRole("link", { name: "Decide these photos" });
-    expect(link).toHaveAttribute("href", "/same-shot");
-    await userEvent.click(link);
-    expect(router.path).toBe("/same-shot");
-    const second = await card("Sam Example");
-    expect(second.queryByRole("link", { name: "Decide these photos" })).toBeNull();
-  });
-
-  it("gives no link to someone who isn't signed in as that person or when the line is another reason", async () => {
-    show([immichFor(1, {}, { exceptions: [sameShot, { reason: "missing", text: "gone", count: 1 }] }), immichFor(2)]);
-    const first = await card("Jo Example");
-    expect(first.queryByRole("link", { name: "Decide these photos" })).toBeNull();
-  });
-
-  const held = [{ kind: "not edited", count: 2 }];
-
-  it("links a person whose held photos come only from imports, where there is no exception line, from the held count", async () => {
-    session.current = { kind: "signed-in", me: { sub: "u-1", email: "jo@example.com", name: "Jo", groups: [] } };
-    show([immichFor(1, {}, { held }), immichFor(2)]);
-    const first = await card("Jo Example");
-    expect(first.getByText(/Same-shot photos held/).nextElementSibling).toHaveTextContent("2 (not edited: 2)");
-    expect(first.getAllByRole("link", { name: "Decide these photos" })).toHaveLength(1);
-  });
-
-  it("keeps one link, on the exception line, when the photos come from the backfill too", async () => {
-    session.current = { kind: "signed-in", me: { sub: "u-1", email: "jo@example.com", name: "Jo", groups: [] } };
-    show([immichFor(1, {}, { held, exceptions: [sameShot] }), immichFor(2)]);
-    const first = await card("Jo Example");
-    expect(first.getAllByRole("link", { name: "Decide these photos" })).toHaveLength(1);
-    expect(first.getByText(/Looks like a photo Immich already holds/).closest("li")).toContainElement(first.getByRole("link", { name: "Decide these photos" }));
-  });
-
-  it("shows no link when nothing is held, and none on another person's card", async () => {
-    session.current = { kind: "signed-in", me: { sub: "u-1", email: "jo@example.com", name: "Jo", groups: [] } };
-    show([immichFor(1), immichFor(2, {}, { held, exceptions: [sameShot] })]);
-    expect((await card("Jo Example")).queryByRole("link", { name: "Decide these photos" })).toBeNull();
-    expect((await card("Sam Example")).queryByRole("link", { name: "Decide these photos" })).toBeNull();
-    expect((await card("Sam Example")).getByText(/Same-shot photos held/)).toBeInTheDocument();
-  });
-
-  it("gives no link on a line for another reason, even to the person", async () => {
-    session.current = { kind: "signed-in", me: { sub: "u-1", email: "jo@example.com", name: "Jo", groups: [] } };
-    show([immichFor(1, {}, { exceptions: [{ reason: "missing", text: "gone", count: 1 }] }), immichFor(2)]);
-    expect((await card("Jo Example")).queryByRole("link", { name: "Decide these photos" })).toBeNull();
-  });
-});
-
 describe("the backfill of a person", () => {
   it("shows the progress and the exceptions with their sentences", async () => {
-    show([immichFor(1, {}, { on: true, mapped: 12, already_in_immich: 5, left: 30, last_run: 1000 - 600, exceptions: [{ reason: "no_gps", text: "an earlier version skipped this photo because it has no location; the next backfill run uploads it like any other", count: 3 }], held: [{ kind: "edited copy", count: 2 }, { kind: "not edited", count: 1 }] }), immichFor(2)]);
+    show([immichFor(1, {}, { on: true, mapped: 12, already_in_immich: 5, left: 30, last_run: 1000 - 600, exceptions: [{ reason: "no_gps", text: "an earlier version skipped this photo because it has no location; the next backfill run uploads it like any other", count: 3 }] }), immichFor(2)]);
     const first = await card("Jo Example");
     expect(first.getByText("12 (5 already there, not uploaded again)")).toBeInTheDocument();
     expect(first.getByText("30")).toBeInTheDocument();
     expect(first.getByText("10 minutes ago")).toBeInTheDocument();
-    expect(first.getByText("3 (edited copy: 2, not edited: 1)")).toBeInTheDocument();
     expect(first.getByText("An earlier version skipped this photo because it has no location; the next backfill run uploads it like any other.")).toBeInTheDocument();
     expect(first.getByRole("button", { name: "Stop backfill for Jo Example" })).toBeInTheDocument();
     expect((await card("Sam Example")).getByText("None.")).toBeInTheDocument();

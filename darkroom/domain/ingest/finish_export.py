@@ -13,7 +13,7 @@ from sqlalchemy import ColumnElement, select, update
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
-from darkroom.domain import alerts, dedupe, events, exports, holds, managed_compound, managed_ingest, same_shot
+from darkroom.domain import alerts, dedupe, events, exports, holds, managed_compound, managed_ingest, same_shot, same_shot_resolution
 from darkroom.domain.ingest import finish_progress, hold_apply, offset_release, pairing, part_ingest, part_pairing, run, same_shot_apply
 from darkroom.providers import immich
 from darkroom.storage import db, paths
@@ -488,8 +488,8 @@ class Finish(part_ingest.Ingest):
                 self.release_scratch()
             self.phases.step(sum(len(group) for group in chunk))
         managed_ingest.alert(self.opened, self.settings, self.export, uploads.held, uploads.pending, self.now, self.tools.notifier)
-        same_shot.alert(self.opened, self.settings, self.export, self.person, self.now, self.tools.notifier)
-        monitoring.log("managed uploads", export=self.export.id, committed=uploads.committed, held=uploads.held, same_shot=uploads.same, pending=uploads.pending)
+        same_shot.close_alert(self.opened, self.export, self.person, self.now)
+        monitoring.log("managed uploads", export=self.export.id, committed=uploads.committed, held=uploads.held, pending=uploads.pending)
         if uploads.pending:
             raise UploadsPending(f"{uploads.pending} uploads to Immich are not complete yet")
 
@@ -730,6 +730,7 @@ def finish_ready(opened: Session, settings: config.Settings, now: float, tools: 
                      lambda stack, receipt, export, person: source_for_resolution(opened, settings, photos, stack, receipt, export, person))
     offset_release.apply(opened, settings, photos, now, chosen,
                          lambda stack, receipt, export, person: source_for_resolution(opened, settings, photos, stack, receipt, export, person))
+    same_shot_resolution.release_pending(opened, now)
     same_shot_apply.send_released(opened, settings, photos, now, chosen,
                                   lambda stack, receipt, export, person: source_for_resolution(opened, settings, photos, stack, receipt, export, person))
     offset_release.close_alerts(opened, now)

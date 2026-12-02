@@ -3,7 +3,6 @@ import base64
 import contextlib
 import hashlib
 import io
-import json
 import unittest
 import uuid
 from pathlib import Path
@@ -344,7 +343,7 @@ class ExceptionTests(unittest.TestCase):
         world.backfill()
         done = world.parity()
         reasons = backfill.exceptions(world.opened, world.ids["jo"])
-        self.assertEqual({"unknown_offset", "same_shot", "no_instant", "no_source_account"}, set(reasons))
+        self.assertEqual({"unknown_offset", "no_instant", "no_source_account"}, set(reasons))
         for reason, ids in reasons.items():
             self.assertIn(f"  backfill: {reason}: {len(ids)} ({backfill.REASONS[reason]})", done.lines)
         self.assertEqual(done.code, managed_parity_command.NOT_COMPLETE)
@@ -356,23 +355,6 @@ class ExceptionTests(unittest.TestCase):
         found = self.listed(world)
         self.assertEqual(found[("compounds", "compound_held:unknown_offset")].count, 1)
         self.assertIn(backfill.REASONS["unknown_offset"], found[("compounds", "compound_held:unknown_offset")].text)
-
-    def test_pending_same_shot_holds_are_listed_by_whether_the_copy_was_edited(self):
-        world = clean_world(self)
-        receipts = world.opened.execute(select(ManagedImportReceipt.id).order_by(ManagedImportReceipt.id)).scalars().all()
-        for receipt_id, edited in zip(receipts, (True, False), strict=True):
-            world.opened.add(ManagedSameShotHold(person_id=world.ids["jo"], owner_id=OWNER, receipt_id=receipt_id, found_at=NOW, candidates=json.dumps({"edited": edited})))
-        world.opened.commit()
-        found = self.listed(world)
-        self.assertEqual((found[("same-shot", "same_shot")].count, found[("same-shot", "same_shot_edited")].count), (1, 1))
-        self.assertEqual(world.parity().code, managed_parity_command.NOT_COMPLETE)
-
-    def test_a_resolved_same_shot_hold_is_not_listed(self):
-        world = clean_world(self)
-        receipt_id = world.opened.execute(select(ManagedImportReceipt.id)).scalars().first()
-        world.opened.add(ManagedSameShotHold(person_id=world.ids["jo"], owner_id=OWNER, receipt_id=receipt_id, found_at=NOW, candidates="{}", status="upload", resolved_at=NOW))
-        world.opened.commit()
-        self.assertEqual(self.listed(world), {})
 
 
 class ImportWorld(ManagedWorld):
@@ -429,15 +411,15 @@ class ImportExceptionTests(unittest.TestCase):
         world.opened.commit()
         self.assertIn(f"  holds: resolution_recorded: 1 ({managed_parity.EXCEPTIONS['resolution_recorded']})", world.parity().lines)
 
-    def test_a_receipt_held_for_the_same_shot_is_listed_once_through_its_hold(self):
+    def test_a_receipt_still_held_for_the_same_shot_by_an_earlier_version_is_listed_once_as_held(self):
         world = self.world()
         row = world.receipt_rows()[0]
         world.reopen_receipt(row, "same_shot")
         world.opened.add(ManagedSameShotHold(person_id=world.ids["jo"], owner_id=OWNER, receipt_id=row.id, found_at=NOW, candidates="{}"))
         world.opened.commit()
         lines = world.parity().lines
-        self.assertIn(f"  same-shot: same_shot: 1 ({managed_parity.EXCEPTIONS['same_shot']})", lines)
-        self.assertFalse([line for line in lines if line.startswith("  held:")])
+        self.assertIn(f"  held: same_shot: 1 ({backfill.REASONS['same_shot']})", lines)
+        self.assertFalse([line for line in lines if line.startswith("  same-shot:")])
 
 
 class PendingReviewTests(unittest.TestCase):

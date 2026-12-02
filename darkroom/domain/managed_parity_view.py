@@ -14,7 +14,6 @@ from darkroom.storage.models import Person
 WEB_LIMIT: Final = 200
 TTL_SECONDS: Final = 60.0
 UNKNOWN: Final = "Held for a reason this version of Darkroom does not know"
-SAME_SHOT_PAGE: Final = ("/same-shot", "Same-shot photos")
 REVIEW_PAGE: Final = ("/review", "Review")
 EXPORTS_PAGE: Final = ("/exports", "Exports")
 
@@ -37,7 +36,6 @@ MISMATCH_TEXT: Final[dict[str, str]] = {
 }
 EXCEPTION_TITLE: Final[dict[str, str]] = {
     "backfill": "Older photos not matched to Immich",
-    "same-shot": "Same shot as a photo Immich already has",
     "holds": "Decisions waiting to be applied",
     "in progress": "Still being sent",
     "pending enrichment": "Immich's copy lacks details",
@@ -59,8 +57,7 @@ HELD_TEXT: Final[dict[str, str]] = {
     "unusable": "Immich's copy is in the trash, offline, in an external library or someone else's",
 }
 CODE_TEXT: Final[dict[str, str]] = {
-    "same_shot": "Looks like a photo Immich already has, with a different file, so nothing was sent",
-    "same_shot_edited": "An edited copy of a shot Immich already has, so nothing was sent",
+    "same_shot": "Held by an earlier version as a same shot; it now uploads like any other photo, so the next run sends it",
     "resolution_recorded": "You decided a held photo's details, and the decision is not applied yet",
     "pending_enrichment": HELD_TEXT["not_enriched"],
     "compound_open": "A Live Photo is waiting to be sent as one",
@@ -90,13 +87,9 @@ CODE_TEXT: Final[dict[str, str]] = {
 }
 GROUP_CODE_TEXT: Final[dict[tuple[str, str], str]] = {
     ("backfill", "export_unfinished"): "Its Google export failed or expired before it was imported",
-    ("backfill", "same_shot"): "Looks like a photo Immich already has, with a different file, so nothing was uploaded",
-    ("same-shot", "same_shot"): "The same shot as a photo Immich already has, with a different file",
-    ("same-shot", "same_shot_edited"): "An edited copy of a shot Immich already has",
+    ("backfill", "same_shot"): "Held by an earlier version as a same shot; the next run uploads it like any other photo",
 }
 LINKS: Final[dict[str, tuple[str, str]]] = {
-    "same_shot": SAME_SHOT_PAGE,
-    "same_shot_edited": SAME_SHOT_PAGE,
     "resolution_recorded": REVIEW_PAGE,
     "review_pending": REVIEW_PAGE,
     "export_unfinished": EXPORTS_PAGE,

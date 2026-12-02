@@ -2,10 +2,6 @@
   import { act } from "$lib/act";
   import type { ImmichChanged, ImmichPersonView, PersonView } from "$lib/api-types";
   import { apiCall } from "$lib/contract";
-  import { followLink } from "$lib/nav.svelte";
-  import { PEOPLE_LINK } from "$lib/sameShot";
-  import { HELD_LABEL } from "$lib/view";
-  import { session } from "$lib/session.svelte";
   import { backfillFacts, backfillSentence, givenUpNote, sentenceOf, switchChip, switchSentence, switchSince, switchWaiting } from "$lib/view";
   import Chip from "../components/Chip.svelte";
 
@@ -19,8 +15,6 @@
   const bf = $derived(view.backfill);
   const chip = $derived(switchChip(sw.state));
   const since = $derived(switchSince(sw, now));
-  const sameShotLine = $derived(bf.exceptions.some((row) => row.reason === "same_shot"));
-  const mine = $derived(session.current.kind === "signed-in" && person.email !== null && session.current.me.email.toLowerCase() === person.email.toLowerCase());
 
   async function change(request: () => Promise<ImmichChanged>): Promise<boolean> {
     error = "";
@@ -73,12 +67,7 @@
       <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
         {#each backfillFacts(bf, now) as fact (fact.label)}
           <dt class="text-ink-muted">{fact.label}</dt>
-          <dd class="tabular-nums">
-            {fact.value}
-            {#if fact.label === HELD_LABEL && mine && !sameShotLine}
-              <a class="underline" href="/same-shot" onclick={(event) => followLink(event, "/same-shot")}>{PEOPLE_LINK}</a>
-            {/if}
-          </dd>
+          <dd class="tabular-nums">{fact.value}</dd>
         {/each}
       </dl>
       <div class="flex flex-col gap-1">
@@ -88,12 +77,7 @@
         {:else}
           <ul class="flex flex-col gap-1.5">
             {#each bf.exceptions as row (row.reason)}
-              <li>
-                <b class="tabular-nums">{row.count}</b> {sentenceOf(row.text)}
-                {#if row.reason === "same_shot" && mine}
-                  <a class="underline" href="/same-shot" onclick={(event) => followLink(event, "/same-shot")}>{PEOPLE_LINK}</a>
-                {/if}
-              </li>
+              <li><b class="tabular-nums">{row.count}</b> {sentenceOf(row.text)}</li>
             {/each}
           </ul>
         {/if}

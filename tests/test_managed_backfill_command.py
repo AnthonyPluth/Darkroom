@@ -10,8 +10,7 @@ import run
 from darkroom import config
 from darkroom.domain import backfill, managed_backfill_command, managed_switch, managed_switch_command
 from darkroom.storage import db, secretbox
-from darkroom.storage.models import (Event, Export, GoogleAccount, ManagedAssetVersion, ManagedBackfillItem, ManagedImportIntent, ManagedImportReceipt,
-                                     ManagedSameShotHold, MediaItem, Person)
+from darkroom.storage.models import (Event, Export, GoogleAccount, ManagedAssetVersion, ManagedBackfillItem, MediaItem, Person)
 from tests.fakes.immich import FakeImmich, FakePerson
 from tests.privacy import no_leaks
 from tests.shared import add_person
@@ -233,7 +232,6 @@ class StatusTests(OffTests):
         self.assertIn("Exceptions: none", out)
         self.assertIn("Last backfill run: never", out)
         self.assertIn("Local items left to process: 0", out)
-        self.assertIn("Same-shot photos held for a decision: 0", out)
 
     def test_status_counts_mapped_items_and_exceptions_by_reason_and_what_is_left(self):
         self.keyed()
@@ -258,21 +256,9 @@ class StatusTests(OffTests):
         self.assertNotIn("never", out)
         self.assertIn("Local items left to process: 3", out)
 
-    def test_status_counts_pending_same_shot_holds_by_reason(self):
-        with db.session(self.engine, writing=True) as opened:
-            person = opened.query(Person).one()
-            intent = ManagedImportIntent(person_id=person.id, export_id=None, owner_id=OWNER, resource_manifest="{}", created_at=1.0, kind="backfill")
-            opened.add(intent)
-            opened.flush()
-            for number, (status, candidates) in enumerate((("pending", '{"edited": true}'), ("pending", "{}"), ("pending", "{}"), ("upload", "{}"))):
-                receipt = ManagedImportReceipt(intent_id=intent.id, resource_key=f"k{number}", compound_key=f"k{number}", source_sha1=SHA, expected_bytes=1,
-                                               expected_metadata="{}", updated_at=1.0)
-                opened.add(receipt)
-                opened.flush()
-                opened.add(ManagedSameShotHold(person_id=person.id, owner_id=OWNER, receipt_id=receipt.id, found_at=1.0, candidates=candidates, status=status,
-                                               resolved_at=None if status == "pending" else 2.0))
+    def test_status_no_longer_counts_same_shot_holds(self):
         _, out, _ = self.call("status", "--person", "jo")
-        self.assertIn("Same-shot photos held for a decision: 3; edited copy: 1; not edited: 2", out)
+        self.assertNotIn("Same-shot", out)
 
     def test_status_says_the_managed_imports_state_is_independent(self):
         with db.session(self.engine, writing=True) as opened:

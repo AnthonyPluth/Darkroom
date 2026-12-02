@@ -457,12 +457,18 @@ class OtherConsumerTests(unittest.TestCase):
         world.fake.add_asset(FakeAsset(str(uuid.uuid4()), OWNER, b"neighbour bytes " + uuid.uuid4().bytes, name="NEIGHBOUR.JPG", file_created_at=stamp))
         export = world.create(clock_photo, parts=1)
         world.ingest_all(export, (1,))
+        with mock.patch.object(managed_metadata, "complete_receipt", return_value=managed_upload.Report("pending", "waiting")):
+            world.finish(export)
+        receipt = world.opened.scalars(select(ManagedImportReceipt)).one()
+        receipt.metadata_hold = "same_shot"
+        world.opened.add(ManagedSameShotHold(person_id=world.ids["jo"], owner_id=OWNER, receipt_id=receipt.id, found_at=NOW, candidates="{}"))
+        world.opened.commit()
         world.finish(export)
         hold = world.opened.scalars(select(ManagedSameShotHold)).one()
         receipt_id = hold.receipt_id
         intended = managed_metadata.intended_of(world.opened.get(ManagedImportReceipt, receipt_id).expected_metadata)
         self.assertEqual((intended.taken_from, intended.latitude), ("sidecar_offset", None))
-        resolution.act(world.opened, world.settings, world.tools.immich, world.jo(), hold.id, "upload", None, None, NOW + 100)
+        resolution.release_pending(world.opened, NOW + 100)
         key = f"managed:same-shot-upload:{hold.id}"
         world.fake.state.intercept = lambda method, path, slug: 500 if (method, path) == ("POST", "/api/assets") else None
         for at in (NOW + 110, NOW + 100 + offset_release.WAITING_DAY + 10):

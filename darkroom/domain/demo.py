@@ -5,7 +5,7 @@ from collections.abc import Sequence
 import os
 import struct
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta
 from fractions import Fraction
 from io import BytesIO
 from pathlib import Path
@@ -17,12 +17,12 @@ from sqlalchemy.orm import Session
 
 from darkroom import oidc
 from darkroom.config import Settings, viewer_link
-from darkroom.domain import (alerts, backfill, browser_jobs, events, index, managed_backfill_command, managed_metadata, managed_parity, managed_parity_command, media, pixel_check,
-                             renewal, same_shot, same_shot_resolution, share_check, thumbs, transfer_cameras, transport, transport_status)
+from darkroom.domain import (alerts, browser_jobs, events, index, managed_backfill_command, managed_parity, managed_parity_command, media, pixel_check,
+                             renewal, share_check, thumbs, transfer_cameras, transport, transport_status)
 from darkroom.providers import immich, syncthing
 from darkroom.storage import db
-from darkroom.storage.models import (Alert, BrowserJob, DedupeDecision, Export, ExportPart, GoogleAccount, ImportRun, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem, ManagedImportIntent, ManagedImportReceipt,
-                                     ManagedSameShotHold, MediaItem, Person, Pixel, PixelPerson, PixelTransport, ReviewItem, TakeoutEntry, Transfer, TransferCameraMove, TransferHiddenCamera, TransferItem)
+from darkroom.storage.models import (Alert, BrowserJob, DedupeDecision, Export, ExportPart, GoogleAccount, ImportRun, ManagedAssetVersion, ManagedBackfillItem, ManagedImportIntent, ManagedImportReceipt,
+                                     MediaItem, Person, Pixel, PixelPerson, PixelTransport, ReviewItem, TakeoutEntry, Transfer, TransferCameraMove, TransferHiddenCamera, TransferItem)
 from darkroom.storage.paths import Photos, write_once
 
 register_heif_opener()
@@ -635,7 +635,6 @@ def seed(opened: Session, photos: Photos, settings: Settings, today: date) -> Su
     seed_kept_in_immich(opened, people, now)
     seed_immich_controls(opened, people, now)
     seed_waiting_files(opened, people, now)
-    seed_same_shot(opened, photos, people, now)
     seed_transfers(opened, people, now)
     events.record(opened, now - 3 * HOUR, transport.RECOVERED, transport.SUBJECT)
     seed_transport(opened, now)
@@ -791,136 +790,3 @@ def reset_transfers(opened: Session) -> None:
     MOVES_UNREADABLE.clear()
     opened.execute(delete(TransferItem).where(TransferItem.source_asset_id.not_in(kept)))
     opened.execute(delete(Transfer).where(~exists(select(TransferItem.id).where(TransferItem.transfer_id == Transfer.id))))
-
-@dataclass(frozen=True)
-class SameShotDemo:
-    number: int
-    name: str
-    candidates: tuple[int, ...]
-    camera: bool = True
-    size: bool = True
-    more_pixels: bool = False
-    edited: bool = False
-    crowded: bool = False
-    bulk: bool = False
-
-
-SAME_SHOTS: tuple[SameShotDemo, ...] = (
-    SameShotDemo(4101, "IMG_4201.JPG", (4101,), size=False, more_pixels=True),
-    SameShotDemo(4102, "IMG_4202.JPG", (4102,), edited=True),
-    SameShotDemo(4103, "IMG_4203.JPG", (4103, 4104)),
-    SameShotDemo(4105, "IMG_4204.JPG", (4105,), bulk=True),
-    SameShotDemo(4106, "IMG_4205.JPG", (4106,), size=False),
-    SameShotDemo(4107, "IMG_4206.JPG", (), crowded=True),
-)
-
-
-DEMO_OFFSET = -480
-
-
-def demo_asset(number: int) -> str:
-    return f"00000000-0000-4000-9000-{number:012d}"
-
-
-def demo_shot(number: int) -> immich.Nearby:
-    return next(shot for shot in transfer_shots() if shot.asset.id == demo_asset(number))
-
-
-def takeout_picture(spec: SameShotDemo) -> bytes:
-    with Image.open(BytesIO(transfer_picture(spec.number))) as image:
-        bigger = image.resize((TRANSFER_SIZE[0] * 2, TRANSFER_SIZE[1] * 2)) if spec.more_pixels else image.copy()
-    return thumbs.jpeg(bigger)
-
-
-def seed_same_shot(opened: Session, photos: Photos, people: dict[str, Person], now: float) -> None:
-    avery = people["avery"]
-    owner = IMMICH_USERS["avery"]
-    account = opened.execute(select(GoogleAccount).where(GoogleAccount.default_person_id == avery.id)).scalar_one()
-    export = opened.execute(select(Export).where(Export.google_id == "demo-export-1")).scalar_one()
-    intent = ManagedImportIntent(person_id=avery.id, kind=backfill.KIND, owner_id=owner, resource_manifest="[]", created_at=now - 5 * HOUR)
-    opened.add(intent)
-    opened.flush()
-    for spec in SAME_SHOTS:
-        moment = demo_shot(spec.number).taken
-        offset = DEMO_OFFSET
-        content = takeout_picture(spec)
-        path = create_only(photos.google_only(avery.slug, moment.year, moment.month) / spec.name, content, moment.timestamp())
-        sha1 = media.sha1_of(path)[0]
-        item = MediaItem(person_id=avery.id, source="takeout", path=path.relative_to(photos.root).as_posix(), sha1=sha1, bytes=len(content), captured_utc=moment.timestamp(),
-                         captured_local=moment.astimezone(timezone(timedelta(minutes=offset))).replace(tzinfo=None).isoformat(timespec="seconds"), offset_minutes=offset, time_source="sidecar_offset", width=TRANSFER_SIZE[0] * (2 if spec.more_pixels else 1),
-                         height=TRANSFER_SIZE[1] * (2 if spec.more_pixels else 1), make=MAKE, model=MODEL, export_id=export.id, indexed_at=now)
-        opened.add(item)
-        opened.flush()
-        intended = managed_metadata.Intended("single", "IMAGE", moment.timestamp(), offset, "media", None, None, None, None, None, (), None)
-        key = f"{same_shot.BACKFILL_KEY}{item.id}"
-        receipt = ManagedImportReceipt(intent_id=intent.id, resource_key=key, compound_key=key, source_sha1=sha1, expected_bytes=len(content),
-                                       expected_metadata=managed_metadata.snapshot(intended), metadata_hold=same_shot.HOLD, updated_at=now - 5 * HOUR)
-        opened.add(receipt)
-        opened.flush()
-        phone = seed_phone_match(opened, avery, owner, export, account, item, spec, now) if spec.bulk else None
-        stored = [{"asset_id": demo_asset(number), "sha1": f"{number:040x}" if phone is None else phone.sha1, "kind": "IMAGE", "library": "managed", "instant": moment.timestamp(), "camera": spec.camera,
-                   "size": spec.size, "more_pixels": spec.more_pixels} for number in spec.candidates]
-        opened.add(ManagedSameShotHold(person_id=avery.id, owner_id=owner, receipt_id=receipt.id, found_at=now - 5 * HOUR,
-                                       candidates=json.dumps({"schema": same_shot.SCHEMA, "edited": spec.edited, "crowded": spec.crowded, "candidates": stored}, sort_keys=True)))
-        opened.add(ManagedBackfillItem(person_id=avery.id, item_id=item.id, outcome="exception", reason="same_shot", receipt_id=receipt.id, checked_at=now - HOUR,
-                                       since=now - 5 * HOUR))
-    opened.flush()
-
-
-def seed_phone_match(opened: Session, person: Person, owner: str, export: Export, account: GoogleAccount, takeout: MediaItem, spec: SameShotDemo, now: float) -> MediaItem:
-    phone = opened.execute(select(MediaItem).where(MediaItem.person_id == person.id, MediaItem.source == "phone").order_by(MediaItem.id.desc())).scalars().first()
-    assert phone is not None
-    version = ManagedAssetVersion(person_id=person.id, owner_id=owner, asset_id=demo_asset(spec.number), sha1=phone.sha1, bytes=len(transfer_picture(spec.number)), kind="IMAGE",
-                                  state=same_shot.VERIFIED_VERSION, metadata_snapshot="{}", seen_at=now - HOUR, bytes_verified_at=now - HOUR)
-    opened.add(version)
-    opened.flush()
-    opened.add(ManagedBackfillItem(person_id=person.id, item_id=phone.id, outcome="mapped", version_id=version.id, checked_at=now - HOUR, since=now - 6 * HOUR))
-    opened.add(DedupeDecision(export_id=export.id, account_id=account.id, source_path=f"Takeout/Google Photos/{spec.name}", person_id=person.id,
-                              takeout_item_id=takeout.id, matched_item_id=phone.id, tier=2, reason="The same photo, one with other bytes", decided_by="auto", decided_at=now - 6 * HOUR))
-    return phone
-
-
-SAME_SHOT_STATES: tuple[str, ...] = ("reset", "asset_gone", "asset_back", "imports_only")
-ASSET_GONE: dict[str, bool] = {"down": False}
-
-
-def same_shot_state(opened: Session, state: str, now: float) -> None:
-    ASSET_GONE["down"] = state == "asset_gone"
-    if state == "imports_only":
-        opened.execute(delete(ManagedBackfillItem).where(ManagedBackfillItem.reason == "same_shot"))
-        opened.commit()
-        return
-    if state != "reset":
-        return
-    restore_exception_rows(opened, now)
-    for hold in opened.scalars(select(ManagedSameShotHold).where(ManagedSameShotHold.status != "pending").order_by(ManagedSameShotHold.id)).all():
-        person = opened.get(Person, hold.person_id)
-        if person is None:
-            continue
-        try:
-            same_shot_resolution.undo(opened, person, hold.id, None, now)
-            opened.commit()
-        except same_shot_resolution.Conflict:
-            opened.rollback()
-            for origin in opened.scalars(select(ManagedAssetOrigin).where(ManagedAssetOrigin.source_key == same_shot_resolution.source_key(hold))).all():
-                opened.delete(origin)
-            hold.status, hold.resolved_at, hold.resolved_by, hold.asset_id = "pending", None, None, None
-            opened.commit()
-
-
-def restore_exception_rows(opened: Session, now: float) -> None:
-    for hold in opened.scalars(select(ManagedSameShotHold)).all():
-        receipt = opened.get(ManagedImportReceipt, hold.receipt_id)
-        item_id = None if receipt is None or not receipt.resource_key.startswith(same_shot.BACKFILL_KEY) else int(receipt.resource_key.removeprefix(same_shot.BACKFILL_KEY))
-        if item_id is not None and opened.scalar(select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == item_id)) is None:
-            opened.add(ManagedBackfillItem(person_id=hold.person_id, item_id=item_id, outcome="exception", reason="same_shot", receipt_id=hold.receipt_id, checked_at=now - HOUR,
-                                           since=now - 5 * HOUR))
-    opened.commit()
-
-
-def same_shot_read_back(settings: Settings, client: immich.Client | None, person: Person, hold: ManagedSameShotHold, asset_id: str,
-                        candidate: dict[str, object]) -> tuple[immich.Asset, int]:
-    if ASSET_GONE["down"]:
-        raise same_shot_resolution.Conflict(same_shot_resolution.GONE)
-    number = int(asset_id[-12:])
-    return immich.Asset(asset_id, hold.owner_id, None, str(candidate.get("sha1")), f"IMG_{number}.JPG", "IMAGE", "timeline", None, False, False), len(transfer_picture(number))

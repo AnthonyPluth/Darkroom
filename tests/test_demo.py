@@ -156,7 +156,7 @@ class SeededDemo(unittest.TestCase):
             self.assertEqual(summary, self.summary)
             self.assertEqual(table_rows(engine), table_rows(self.engine))
             self.assertEqual(file_digests(again / "photos"), file_digests(self.root / "photos"))
-            self.assertEqual(len(file_digests(again / "photos")), self.summary.originals + 1 + len(demo.SAME_SHOTS))
+            self.assertEqual(len(file_digests(again / "photos")), self.summary.originals + 1)
 
     def test_the_demo_member_has_files_waiting_to_be_freed_and_the_others_have_none(self):
         with db.session(self.engine) as opened:

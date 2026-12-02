@@ -10,10 +10,10 @@ from typing import Final
 from sqlalchemy import ColumnElement, Select, String, and_, cast, exists, func, or_, select
 from sqlalchemy.orm import Session
 
-from darkroom.domain import backfill, backfill_live, managed_compound, managed_metadata, managed_upload, same_shot, same_shot_resolution, transfer_ledger
+from darkroom.domain import backfill, backfill_live, managed_compound, managed_metadata, same_shot, transfer_ledger
 from darkroom.providers import immich
 from darkroom.storage.models import (DedupeDecision, Export, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution,
-                                     ManagedImportIntent, ManagedImportReceipt, ManagedSameShotHold, MediaItem, Person, ReviewItem, TakeoutEntry, known_contents)
+                                     ManagedImportIntent, ManagedImportReceipt, MediaItem, Person, ReviewItem, TakeoutEntry, known_contents)
 
 BATCH: Final = 100
 MEMBER_CHUNK: Final = 500
@@ -42,10 +42,6 @@ MISMATCHES: Final[dict[str, str]] = {
     "compound_differs": "the compound's receipts are not exactly its members",
 }
 EXCEPTIONS: Final[dict[str, str]] = {
-    "same_shot": ("held: the same shot as an asset already in Immich with other bytes; nothing is sent until the owner decides "
-                  "(the Same-shot photos page, or python run.py same-shot list)"),
-    "same_shot_edited": ("held: an edited copy of a shot already in Immich; nothing is sent until the owner decides "
-                         "(the Same-shot photos page, or python run.py same-shot list)"),
     "resolution_recorded": "the owner decided a held photo's metadata, but the decision is not applied yet",
     "pending_enrichment": managed_metadata.REASONS["not_enriched"],
     "compound_held": "a Live Photo is held and has not been sent as one compound",
@@ -454,11 +450,9 @@ def waiting_photos(opened: Session, person: Person, rows: Sequence[Listed]) -> i
             found.link(token, found.receipt(receipt_id, resource_key, intent_id, compound_key, export_id))
         found.count(token)
     receipts = select(*RECEIPT_COLUMNS).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id).where(in_person)
-    held = receipts.join(ManagedSameShotHold, ManagedSameShotHold.receipt_id == ManagedImportReceipt.id).where(ManagedSameShotHold.status == "pending")
     resolved = receipts.join(ManagedHoldResolution, ManagedHoldResolution.receipt_id == ManagedImportReceipt.id).where(ManagedHoldResolution.state == "recorded")
-    open_ones = receipts.where(ManagedImportIntent.kind == "import", ManagedImportReceipt.state != RECEIPT_COMMITTED,
-                               or_(ManagedImportReceipt.metadata_hold.is_(None), ManagedImportReceipt.metadata_hold != managed_upload.SAME_SHOT_HOLD))
-    for receipts_query in (held, resolved, open_ones):
+    open_ones = receipts.where(ManagedImportIntent.kind == "import", ManagedImportReceipt.state != RECEIPT_COMMITTED)
+    for receipts_query in (resolved, open_ones):
         for receipt_id, resource_key, intent_id, compound_key, export_id in opened.execute(receipts_query):
             found.count(found.receipt(receipt_id, resource_key, intent_id, compound_key, export_id))
     open_compounds = (select(ManagedCompound.id, ManagedCompound.intent_id, ManagedCompound.compound_key, ManagedImportIntent.export_id)
@@ -498,9 +492,6 @@ def listed(opened: Session, person: Person) -> tuple[Listed, ...]:
                                                                                                       ManagedBackfillItem.reason.is_not(None))
                            .group_by(ManagedBackfillItem.reason).order_by(ManagedBackfillItem.reason)).all()
     rows += [Listed("backfill", str(reason), found, backfill.REASONS.get(str(reason), UNKNOWN_HOLD)) for reason, found in items]
-    pending = opened.execute(select(ManagedSameShotHold).where(ManagedSameShotHold.person_id == person.id, ManagedSameShotHold.status == "pending")).scalars()
-    held = Counter("same_shot_edited" if same_shot_resolution.stored_of(hold).get("edited") is True else "same_shot" for hold in pending)
-    rows += [Listed("same-shot", code, held[code], EXCEPTIONS[code]) for code in ("same_shot", "same_shot_edited") if held[code]]
     recorded = opened.scalar(select(func.count(ManagedHoldResolution.id)).join(ManagedImportReceipt, ManagedImportReceipt.id == ManagedHoldResolution.receipt_id)
                              .join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
                              .where(ManagedImportIntent.person_id == person.id, ManagedHoldResolution.state == "recorded")) or 0
@@ -508,8 +499,7 @@ def listed(opened: Session, person: Person) -> tuple[Listed, ...]:
         rows.append(Listed("holds", "resolution_recorded", recorded, EXCEPTIONS["resolution_recorded"]))
     open_receipts = opened.execute(select(ManagedImportReceipt.metadata_hold, func.count(ManagedImportReceipt.id)).join(ManagedImportIntent,
                                                                                                                    ManagedImportIntent.id == ManagedImportReceipt.intent_id)
-                                   .where(ManagedImportIntent.person_id == person.id, ManagedImportIntent.kind == "import", ManagedImportReceipt.state != RECEIPT_COMMITTED,
-                                          or_(ManagedImportReceipt.metadata_hold.is_(None), ManagedImportReceipt.metadata_hold != managed_upload.SAME_SHOT_HOLD))
+                                   .where(ManagedImportIntent.person_id == person.id, ManagedImportIntent.kind == "import", ManagedImportReceipt.state != RECEIPT_COMMITTED)
                                    .group_by(ManagedImportReceipt.metadata_hold).order_by(ManagedImportReceipt.metadata_hold)).all()
     for hold, found in open_receipts:
         if hold is None:

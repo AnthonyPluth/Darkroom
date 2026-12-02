@@ -23,13 +23,12 @@ const clean: ParityReport = {
   capped: false, stopped: false, mismatch_total: 0, mismatches: [], exception_total: 0, sections: [], checked_at: 999_970,
 };
 const messy: ParityReport = {
-  ...clean, at_parity: 40, mismatch_total: 4, exception_total: 5,
+  ...clean, at_parity: 40, mismatch_total: 4, exception_total: 3,
   mismatches: [
     { code: "gone", text: "Immich has no such photo that you can read", count: 3, link: null },
     { code: "trashed", text: "The photo is in Immich's trash", count: 1, link: null },
   ],
   sections: [
-    { group: "same-shot", title: "Same shot as a photo Immich already has", count: 2, lines: [{ code: "same_shot", text: "The same shot as a photo Immich already has, with a different file", count: 2, link: { path: "/same-shot", label: "Same-shot photos" } }] },
     { group: "held", title: "Held photos", count: 3, lines: [{ code: "unknown_offset", text: "The time zone is not known, so the photo waits for you", count: 3, link: { path: "/review", label: "Review" } }] },
   ],
 };
@@ -49,7 +48,7 @@ describe("the Immich check", () => {
     expect(matched).toHaveTextContent("40");
     expect(matched).toHaveTextContent("of 44 records checked");
     expect(screen.getByLabelText("Disagree")).toHaveTextContent("4");
-    expect(screen.getByLabelText("Waiting or held")).toHaveTextContent("5");
+    expect(screen.getByLabelText("Waiting or held")).toHaveTextContent("3");
     expect(screen.getByRole("status")).toHaveTextContent("Immich disagrees with Darkroom about 4 photos.");
     const disagree = screen.getByRole("region", { name: "Where Immich disagrees" });
     expect(within(disagree).getAllByRole("listitem")).toHaveLength(2);
@@ -58,17 +57,15 @@ describe("the Immich check", () => {
     expect(held).toHaveTextContent("Held photos, 3");
   });
 
-  it("links a held photo to Review and a same-shot photo to the Same-shot photos page", async () => {
+  it("links a held photo to Review", async () => {
     show(messy);
     await screen.findByLabelText("Match Immich");
-    await userEvent.click(screen.getByRole("link", { name: "Open Same-shot photos" }));
-    expect(router.path).toBe("/same-shot");
     await userEvent.click(screen.getByRole("link", { name: "Open Review" }));
     expect(router.path).toBe("/review");
   });
 
   it("shows no link to a page that does not exist", async () => {
-    const line = { code: "same_shot", text: "Some reason", count: 1, link: { path: "/nowhere", label: "Nowhere" } };
+    const line = { code: "unknown_offset", text: "Some reason", count: 1, link: { path: "/nowhere", label: "Nowhere" } };
     show({ ...messy, sections: [{ group: "x", title: "A group", count: 1, lines: [line] }] });
     await screen.findByLabelText("Match Immich");
     expect(screen.getByText("Some reason")).toBeInTheDocument();
