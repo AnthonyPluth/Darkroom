@@ -5,6 +5,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from darkroom.dates import utc_now
+from darkroom.server import jobs
 from darkroom.domain import transfer_camera_move, transfer_cameras, transfer_engine, transfer_library, transfer_view
 from darkroom.providers import immich
 from darkroom.storage import db
@@ -323,6 +324,38 @@ class TickBudgetTests(MoveCase):
         self.assertEqual(-(-6000 // immich.CAMERA_PAGE), 12)
         self.assertGreaterEqual(transfer_cameras.MOST_WALKED_PAGES * immich.CAMERA_PAGE, 6000)
         self.assertLessEqual(transfer_camera_move.TICK_BUDGET_SECONDS, 3.0)
+
+
+class SchedulerCadenceTests(MoveCase):
+    def test_a_six_thousand_photo_listing_completes_in_minutes_of_scheduled_time_through_the_scheduler(self):
+        data = cameras.jpeg(size=(40, 30))
+        for number in range(1, 6001):
+            self.fake.add_asset(cameras.FakeAsset(cameras.asset_id(number), cameras.OWNER, data, f"IMG_{number}.JPG",
+                                                  exif=cameras.exif("Example", "DemoPhone 1", f"2016-{number % 12 + 1:02d}-{number % 27 + 1:02d}")))
+        self.fake.state.page_size = 1000
+        transfer_library.invalidate_library()
+        started = self.begin(self.camera())[1]
+        wall = [0.0]
+        spent = [0.0]
+        real = transfer_view.start
+
+        def reading(*args, **kwargs):
+            spent[0] += 0.04 * len(args[4])
+            return real(*args, **kwargs)
+
+        scheduler = jobs.build(self.settings, self.engine)
+        scheduler.jobs = {"transfers.camera_moves": scheduler.jobs["transfers.camera_moves"]}
+        polls = 0
+        with mock.patch.object(transfer_view, "start", reading), mock.patch.object(transfer_camera_move.time, "monotonic", lambda: spent[0]):
+            while self.move(started["id"])[1]["state"] == "resolving" and polls < 2000:
+                before = spent[0]
+                scheduler.run_due(wall[0])
+                scheduler.wait()
+                wall[0] += max(jobs.SCHEDULER_POLL_SECONDS, spent[0] - before)
+                polls += 1
+        self.assertEqual((self.move(started["id"])[1]["state"], self.move(started["id"])[1]["found"]), ("done", 6000))
+        self.assertLessEqual(wall[0], 600.0)
+        self.assertLessEqual(jobs.SCHEDULER_POLL_SECONDS, 5.0)
 
 
 class StableListingTests(MoveCase):

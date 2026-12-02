@@ -23,7 +23,7 @@ from darkroom.storage.paths import Photos
 
 Job = Callable[[float], None]
 Describe = Callable[[], dict[str, int | str | bool]]
-SCHEDULER_POLL_SECONDS = 30.0
+SCHEDULER_POLL_SECONDS = 2.0
 STILL_RUNNING_SECONDS = 600.0
 SLOW_JOB_SECONDS = 5.0
 

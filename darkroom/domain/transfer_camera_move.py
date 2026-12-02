@@ -185,14 +185,16 @@ def step(opened: Session, settings: config.Settings, move_id: int, now: float, c
 
 
 def advance(opened: Session, settings: config.Settings, move_id: int, now: float, client: immich.Client | None = None, budget: float = 0.0,
-            clock: Callable[[], float] = time.monotonic) -> None:
+            clock: Callable[[], float] | None = None) -> None:
+    clock = clock or time.monotonic
     deadline = clock() + budget
     while step(opened, settings, move_id, now, client) and clock() < deadline:
         pass
 
 
 def run_all(opened: Session, settings: config.Settings, now: float, client: immich.Client | None = None, budget: float = 0.0,
-            clock: Callable[[], float] = time.monotonic) -> int:
+            clock: Callable[[], float] | None = None) -> int:
+    clock = clock or time.monotonic
     waiting = list(opened.execute(select(TransferCameraMove.id).where(TransferCameraMove.state == "resolving")
                                   .order_by(TransferCameraMove.updated_at, TransferCameraMove.id).limit(CAMERAS_PER_TICK)).scalars())
     started = clock()
