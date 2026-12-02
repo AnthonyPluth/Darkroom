@@ -1,0 +1,10 @@
+{
+  "name": "sign-out",
+  "page": "people",
+  "steps": [
+    { "expect_text": { "selector": "h1", "text": "People" } },
+    { "sign_out": true },
+    { "expect_text": { "selector": "h1", "text": "Sign in" } },
+    { "screenshot": "signed-out" }
+  ]
+}

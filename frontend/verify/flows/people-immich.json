@@ -1,0 +1,26 @@
+{
+  "name": "people-immich",
+  "page": "people",
+  "allow_console": ["409"],
+  "steps": [
+    { "expect_text": { "selector": "section[aria-label='Immich, Avery Example']", "text": "New Takeout exports are imported the old way" } },
+    { "expect_text": { "selector": "section[aria-label='Immich, Avery Example']", "text": "One half of the Live Photo is missing" } },
+    { "expect_text": { "selector": "section[aria-label='Immich, Blair Example']", "text": "Switching on" } },
+    { "expect_text": { "selector": "section[aria-label='Immich, Casey Example']", "text": "On for 3 days." } },
+    { "screenshot": "states" },
+    { "click": "button[aria-label='Start backfill for Blair Example']" },
+    { "expect_text": { "selector": "section[aria-label='Immich, Blair Example'] [role=alert]", "text": "so the backfill cannot be turned on" } },
+    { "screenshot": "refused" },
+    { "demo_post": { "path": "/api/demo/immich", "body": { "person": "blair", "state": "not_ready" } } },
+    { "reload": true },
+    { "expect_text": { "selector": "section[aria-label='Immich, Blair Example']", "text": "New Takeout exports are imported the old way" } },
+    { "screenshot": "not-ready" },
+    { "demo_post": { "path": "/api/demo/immich", "body": { "person": "blair", "state": "on" } } },
+    { "reload": true },
+    { "expect_text": { "selector": "section[aria-label='Immich, Blair Example']", "text": "New Takeout exports go to Immich." } },
+    { "screenshot": "on" },
+    { "demo_post": { "path": "/api/demo/immich", "body": { "person": "blair", "state": "pausing" } } },
+    { "reload": true },
+    { "expect_text": { "selector": "section[aria-label='Immich, Blair Example']", "text": "Switching on" } }
+  ]
+}

@@ -1,0 +1,1096 @@
+export interface AccountCreateBody {
+  email: string;
+  default_person_id: number;
+}
+
+export interface AccountPatchBody {
+  email?: string;
+  default_person_id?: number;
+}
+
+export interface AccountReply {
+  account: AccountView;
+}
+
+export interface AccountState {
+  id: number;
+  email: string;
+  session_state: string;
+  session_checked: number | null;
+  schedule_end: number | null;
+}
+
+export interface AccountView {
+  id: number;
+  email: string;
+  default_person_id: number;
+  session_state: string;
+  session_checked: number | null;
+  schedule_created: number | null;
+  schedule_end: number | null;
+  renew_from: number | null;
+  served_people: number[];
+  created: number;
+}
+
+export interface Accounts {
+  accounts: AccountView[];
+}
+
+export interface AlertView {
+  id: number;
+  kind: string;
+  subject: string;
+  message: string;
+  link: string | null;
+  opened: number;
+}
+
+export interface BrowserJobReply {
+  job: BrowserJobView;
+}
+
+export interface BrowserJobView {
+  id: number;
+  account_id: number;
+  kind: string;
+  status: string;
+  created: number;
+  started: number | null;
+  heartbeat: number | null;
+  finished: number | null;
+  message: string;
+  needs_check: boolean;
+  checked: string | null;
+  has_capture: boolean;
+  capture_files: string[];
+}
+
+export interface BrowserJobs {
+  jobs: BrowserJobView[];
+}
+
+export interface BrowserView {
+  vnc_url: string | null;
+  worker_last_seen: number | null;
+  on_screen_job: number | null;
+}
+
+export interface CheckNowReply {
+  jobs: BrowserJobView[];
+  skipped: number;
+}
+
+export interface ClaimBody {
+  worker?: string;
+  lane?: "any" | "interactive";
+}
+
+export interface DecisionReply {
+  decision: DecisionView;
+}
+
+export interface DecisionView {
+  id: number;
+  export_id: number;
+  account_id: number;
+  name: string | null;
+  path: string | null;
+  person_id: number | null;
+  tier: number;
+  reason: string;
+  decided_by: string;
+  decided_at: number;
+  reversed_at: number | null;
+  matched_item_id: number | null;
+  takeout_item_id: number | null;
+  review_status: string | null;
+}
+
+export interface Decisions {
+  decisions: DecisionView[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface DemoImmichBody {
+  person: string;
+  state: "not_ready" | "pausing" | "on";
+}
+
+export interface DemoParityBody {
+  state: "disagreements" | "stopped" | "no_key";
+}
+
+export interface DemoSameShotBody {
+  state: "reset" | "asset_gone" | "asset_back" | "imports_only";
+}
+
+export interface DemoSyncthingBody {
+  state: "running" | "down" | "share_check_failed";
+}
+
+export interface DemoTransfersBody {
+  state: "seeded";
+}
+
+export interface DoneBody {
+  result?: Record<string, unknown>;
+}
+
+export interface DownloadPartPlan {
+  number: number;
+  bytes: number | null;
+  status: string;
+  filename: string | null;
+  downloads_used: number;
+  attempts: number;
+  max_downloads: number;
+  max_attempts: number;
+  sign_in_prompts: number;
+}
+
+export interface DownloadPlan {
+  export_id: number;
+  google_id: string;
+  person: string;
+  folder: string;
+  part_count: number;
+  parts: DownloadPartPlan[];
+}
+
+export type DownloadPlanBody = Record<string, never>;
+
+export interface EnqueueBody {
+  account_id: number;
+  kind: string;
+}
+
+export interface EventView {
+  id: number;
+  time: number;
+  type: string;
+  subject: string;
+  detail: string | null;
+}
+
+export interface Events {
+  events: EventView[];
+}
+
+export interface ExportPartDetail {
+  number: number;
+  filename: string | null;
+  bytes: number | null;
+  progress: number;
+  downloads_used: number;
+  attempts: number;
+  status: string;
+  ingest_state: string;
+  entries: number;
+  entries_done: number;
+  held: number;
+  held_waiting_sidecar: number;
+  held_waiting_export: number;
+  failed_items: number;
+  kept_reason: "failed_item" | "missing" | "not_plain" | "empty" | "not_a_zip" | "damaged" | "symlink_entry" | "outside" | "file_and_folder" | "device_entry" | "unreadable_entry" | "name_too_long" | "duplicate_name" | "too_many_entries" | "too_large" | "zip_bomb" | "sidecars_too_big" | "size_lies" | "listing_differs" | "bytes_differ" | null;
+  import_failure: ImportFailure | null;
+  freed: boolean;
+  bytes_freed: number;
+}
+
+export interface ExportPartView {
+  number: number;
+  status: string;
+}
+
+export interface ExportReply {
+  export: ExportView;
+}
+
+export interface ExportSchedule {
+  account_id: number;
+  last_export_at: number | null;
+  next_export_at: number | null;
+}
+
+export interface ExportSide {
+  name: string | null;
+  path: string | null;
+  bytes: number | null;
+  captured_utc: number | null;
+  captured_local: string | null;
+  offset_minutes: number | null;
+  make: string | null;
+  model: string | null;
+  width: number | null;
+  height: number | null;
+  duration_ms: number | null;
+  is_video: boolean;
+  held: boolean;
+}
+
+export interface ExportView {
+  id: number;
+  account_id: number;
+  kind: string;
+  created_at: number | null;
+  ready_at: number | null;
+  expires_at: number | null;
+  part_count: number | null;
+  status: string;
+  stage: string | null;
+  parts: ExportPartDetail[];
+  finishing: FinishingView | null;
+  parts_ingested: number;
+  held_waiting_sidecar: number;
+  held_waiting_export: number;
+  bytes_freed: number;
+  retry_allowed: boolean;
+  retry_refusal: string | null;
+  import_retry_allowed: boolean;
+  failed_items: number;
+  item_retry_allowed: boolean;
+}
+
+export interface Exports {
+  exports: ExportView[];
+  schedules: ExportSchedule[];
+}
+
+export interface FailedBody {
+  message: string;
+  failure_dir?: string;
+  files?: string[];
+}
+
+export interface FinishingView {
+  phase: string;
+  done: number | null;
+  total: number | null;
+}
+
+export interface Health {
+  ok: boolean;
+  version: string;
+}
+
+export type HeartbeatBody = Record<string, never>;
+
+export interface HoldFacts {
+  wall_clock?: string | null;
+  file_utc?: number | null;
+  google_utc?: number | null;
+  place_known?: boolean;
+  description_length?: number | null;
+  description_unwritable?: boolean;
+  kind?: string;
+  differs?: string[];
+  immich_taken?: string | null;
+  immich_offset?: number | null;
+  intended_taken?: string | null;
+  intended_offset?: number | null;
+}
+
+export interface HoldReply {
+  resolution: HoldResolution;
+}
+
+export interface HoldResolution {
+  id: number;
+  receipt_id: number;
+  hold: "unknown_offset" | "no_instant" | "unwritable" | "not_enriched" | "not_settled" | "unusable";
+  action: "offset" | "use_google" | "capture_time" | "drop_description" | "accept" | "record_offset" | "recheck" | "skip";
+  offset_minutes: number | null;
+  taken_local: string | null;
+  state: "recorded" | "applied" | "undone" | "superseded";
+  result: string | null;
+  decided_by_person_id: number | null;
+  decided_at: number;
+  applied_at: number | null;
+  undone_at: number | null;
+  can_undo: boolean;
+}
+
+export interface HoldResolveBody {
+  action: "offset" | "use_google" | "capture_time" | "drop_description" | "accept" | "record_offset" | "recheck" | "skip";
+  offset_minutes?: number;
+  taken_local?: string;
+}
+
+export interface HoldView {
+  id: number;
+  source: "import" | "kept" | "backfill";
+  person_id: number;
+  export_id: number | null;
+  name: string | null;
+  hold: "unknown_offset" | "no_instant" | "unwritable" | "not_enriched" | "not_settled" | "unusable";
+  reason: string;
+  facts: HoldFacts | null;
+  actions: string[];
+  bytes_verified_at: number | null;
+  updated_at: number;
+  resolution: HoldResolution | null;
+}
+
+export interface Holds {
+  holds: HoldView[];
+  total: number;
+}
+
+export interface ImmichBackfillView {
+  on: boolean;
+  mapped: number;
+  already_in_immich: number;
+  left: number;
+  exceptions: ImmichException[];
+  held: ImmichHeld[];
+  last_run: number | null;
+}
+
+export interface ImmichChanged {
+  person: ImmichPersonView;
+  notes: string[];
+}
+
+export interface ImmichControls {
+  people: ImmichPersonView[];
+}
+
+export interface ImmichException {
+  reason: string;
+  text: string;
+  count: number;
+}
+
+export interface ImmichHeld {
+  kind: string;
+  count: number;
+}
+
+export interface ImmichPersonView {
+  person_id: number;
+  switch: ImmichSwitchView;
+  backfill: ImmichBackfillView;
+}
+
+export interface ImmichSwitchView {
+  state: "not_ready" | "pausing" | "on" | "unknown";
+  since: number | null;
+  key_saved: boolean;
+  waiting: ImmichWaiting | null;
+  side_effect: string | null;
+  given_up: number[];
+}
+
+export interface ImmichWaiting {
+  code: string | null;
+  text: string;
+  exports: number[];
+}
+
+export interface ImportFailure {
+  code: "files" | "database" | "metadata" | "placing" | "memory" | "unexpected";
+  error: string;
+}
+
+export interface ImportQueued {
+  export_id: number;
+  status: string;
+  stage: string | null;
+  per_part: boolean;
+  parts_requeued: number;
+  items_requeued: number;
+  run_requeued: boolean;
+}
+
+export interface ImportReply {
+  run: ImportView;
+}
+
+export interface ImportView {
+  id: number;
+  export_id: number;
+  account_id: number | null;
+  export_kind: string | null;
+  export_created_at: number | null;
+  part_count: number | null;
+  parts: ExportPartView[];
+  started: number;
+  finished: number | null;
+  stage: string | null;
+  status: string;
+  added: number;
+  skipped_t1: number;
+  skipped_t2: number;
+  skipped_t3: number;
+  review: number;
+  missing_gps: number;
+  failed: number;
+  sidecars_unreadable: number | null;
+  sidecars_repaired: number | null;
+  unmatched_by_person: Record<string, number>;
+  not_imported: Record<string, number> | null;
+  orphan_sidecars: number | null;
+  unpaired_media: number | null;
+  error: string | null;
+  phase: string | null;
+  phase_done: number | null;
+  phase_total: number | null;
+}
+
+export interface Imports {
+  imports: ImportView[];
+}
+
+export interface LibrarySide {
+  name: string | null;
+  path: string | null;
+  bytes: number | null;
+  captured_utc: number | null;
+  captured_local: string | null;
+  offset_minutes: number | null;
+  make: string | null;
+  model: string | null;
+  width: number | null;
+  height: number | null;
+  duration_ms: number | null;
+  is_video: boolean;
+  item_id: number;
+  person_id: number;
+  source: string;
+}
+
+export interface ManagedBackfillBody {
+  on: boolean;
+}
+
+export interface Me {
+  sub: string;
+  email: string;
+  name: string;
+  groups: string[];
+}
+
+export interface MediaList {
+  media: MediaView[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface MediaReply {
+  media: MediaView;
+}
+
+export interface MediaView {
+  name: string | null;
+  path: string | null;
+  bytes: number | null;
+  captured_utc: number | null;
+  captured_local: string | null;
+  offset_minutes: number | null;
+  make: string | null;
+  model: string | null;
+  width: number | null;
+  height: number | null;
+  duration_ms: number | null;
+  is_video: boolean;
+  item_id: number;
+  person_id: number;
+  source: string;
+  id: number;
+  export_id: number | null;
+  lat: number | null;
+  lon: number | null;
+}
+
+export interface Ok {
+  ok: boolean;
+}
+
+export type OnScreenBody = Record<string, never>;
+
+export interface OwnDevice {
+  device_id: string;
+}
+
+export interface ParityLine {
+  code: string;
+  text: string;
+  count: number;
+  link: ParityLink | null;
+}
+
+export interface ParityLink {
+  path: string;
+  label: string;
+}
+
+export interface ParityReport {
+  ready: boolean;
+  code: "no_person" | "no_key" | "refused" | null;
+  reason: string | null;
+  receipts: number;
+  versions: number;
+  compounds: number;
+  backfill_on: boolean;
+  imports_state: string;
+  checked: number;
+  at_parity: number;
+  limit: number;
+  capped: boolean;
+  stopped: boolean;
+  mismatch_total: number;
+  mismatches: ParityLine[];
+  exception_total: number;
+  sections: ParitySection[];
+  checked_at: number | null;
+}
+
+export interface ParitySection {
+  group: string;
+  title: string;
+  count: number;
+  lines: ParityLine[];
+}
+
+export interface PartBody {
+  event: "space" | "attempt" | "progress" | "done" | "failed" | "clicked" | "prompted";
+  bytes?: number;
+  filename?: string;
+  reason?: "corrupt" | "wrong_size" | "not_started" | "interrupted" | "bad_name" | "asked_to_verify";
+  downloading?: number;
+  since_click?: number;
+  since_answer?: number;
+  clicks?: number;
+  google_downloads?: number | null;
+}
+
+export interface PartReply {
+  allowed: boolean;
+  gave_up: boolean;
+  paused_for_space: boolean;
+  part: DownloadPartPlan;
+}
+
+export interface People {
+  people: PersonView[];
+}
+
+export interface PersonChoice {
+  id: number;
+  name: string;
+}
+
+export interface PersonCreateBody {
+  name: string;
+  slug?: string;
+  email?: string | null;
+  immich_user_id?: string | null;
+  immich_library_id?: string | null;
+  immich_api_key?: string | null;
+}
+
+export interface PersonPatchBody {
+  name?: string;
+  email?: string | null;
+  immich_user_id?: string | null;
+  immich_library_id?: string | null;
+  immich_api_key?: string | null;
+}
+
+export interface PersonReply {
+  person: PersonView;
+}
+
+export interface PersonStatus {
+  id: number;
+  slug: string;
+  name: string;
+  indexed: number;
+  with_gps: number;
+  unknown_time: number;
+  index_skipped: number;
+  accounts: AccountState[];
+  pixels: PixelState[];
+  last_import: number | null;
+  unmatched: number | null;
+  alerts: AlertView[];
+}
+
+export interface PersonView {
+  id: number;
+  name: string;
+  slug: string;
+  email: string | null;
+  immich_user_id: string | null;
+  immich_library_id: string | null;
+  has_immich_key: boolean;
+  created: number;
+}
+
+export interface PixelCreateBody {
+  name: string;
+  google_account_id: number;
+  syncthing_device_id?: string | null;
+  people_ids?: number[];
+}
+
+export interface PixelPairBody {
+  device_id: string;
+  confirmed: boolean;
+}
+
+export interface PixelPatchBody {
+  name?: string;
+  google_account_id?: number;
+  syncthing_device_id?: string | null;
+  people_ids?: number[];
+}
+
+export interface PixelReply {
+  pixel: PixelView;
+}
+
+export interface PixelState {
+  id: number;
+  name: string;
+  google_account_id: number;
+  last_sync: number | null;
+  syncthing: PixelSyncthing | null;
+}
+
+export interface PixelSyncthing {
+  pixel_id: number;
+  name: string;
+  state: "not_syncing" | "not_paired" | "device_id_invalid" | "device_id_shared" | "folder_removed" | "folder_path_refused" | "checking" | "held" | "waiting" | "not_seen" | "sending" | "connected" | "not_connected";
+  copies: number;
+  files: number;
+  days: number;
+  completion: number | null;
+  last_seen: number | null;
+  others: string[];
+}
+
+export interface PixelView {
+  id: number;
+  name: string;
+  syncthing_device_id: string | null;
+  google_account_id: number;
+  people_ids: number[];
+  last_sync: number | null;
+  created: number;
+}
+
+export interface Pixels {
+  pixels: PixelView[];
+  syncthing: PixelSyncthing[];
+}
+
+export interface ProgressBody {
+  message: string;
+}
+
+export interface ReassignBody {
+  person_id: number;
+}
+
+export interface ReleaseFolderBody {
+  confirmed: boolean;
+}
+
+export interface ResolveBody {
+  action: "keep_both";
+}
+
+export interface Retention {
+  totals: RetentionReason[];
+  exports: RetentionExport[];
+}
+
+export interface RetentionExport {
+  id: number;
+  created_at: number | null;
+  reasons: RetentionReason[];
+}
+
+export interface RetentionReason {
+  reason: "import_not_finished" | "receipt_not_committed" | "keeper_not_managed" | "held_for_review" | "metadata_not_in_immich" | "release_pending" | "held_copy_needed";
+  count: number;
+}
+
+export interface RetryDownloadReply {
+  export: ExportView;
+  retried: boolean;
+}
+
+export interface ReviewDetail {
+  review: ReviewSummary;
+  library: LibrarySide | null;
+  export: ExportSide;
+  phash_distance: number | null;
+  served_people: PersonChoice[];
+  default_person_id: number | null;
+}
+
+export interface ReviewReply {
+  review: ReviewSummary;
+}
+
+export interface ReviewSummary {
+  id: number;
+  status: string;
+  decision_id: number;
+  export_id: number;
+  account_id: number;
+  tier: number;
+  reason: string;
+  decided_at: number;
+  reversed: boolean;
+  resolved_at: number | null;
+  undo_until: number | null;
+  kept_in_immich: boolean;
+  name: string | null;
+  library_name: string | null;
+  person_id: number | null;
+  kept_item_id: number | null;
+  kept_person_id: number | null;
+  decided_by_person_id: number | null;
+}
+
+export interface Reviews {
+  reviews: ReviewSummary[];
+  pending: number;
+  before: number;
+}
+
+export interface SameShotBody {
+  action: "upload" | "represented" | "undo";
+  asset_id?: string;
+}
+
+export interface SameShotBulkBody {
+  hold_ids: number[];
+}
+
+export interface SameShotBulkReply {
+  resolved: number;
+  left: number;
+  unavailable: number;
+}
+
+export interface SameShotCandidate {
+  asset_id: string;
+  library: "managed" | "external" | "offline" | "trashed";
+  kind: "IMAGE" | "VIDEO";
+  camera: boolean;
+  size: boolean;
+  more_pixels: boolean;
+  locked: boolean;
+}
+
+export interface SameShotDecided {
+  id: number;
+  status: "pending" | "upload" | "represented";
+}
+
+export interface SameShotList {
+  ready: boolean;
+  reason: string | null;
+  holds: SameShotView[];
+  total: number;
+  bulk: number;
+  immich_url: string | null;
+}
+
+export interface SameShotReply {
+  hold: SameShotDecided;
+}
+
+export interface SameShotView {
+  id: number;
+  taken: string | null;
+  edited: boolean;
+  crowded: boolean;
+  source: "import" | "backfill" | null;
+  bulk: boolean;
+  candidates: SameShotCandidate[];
+}
+
+export interface ScheduleCheckedBody {
+  found?: boolean;
+}
+
+export interface SetupAddressBody {
+  public_url: string;
+}
+
+export interface SetupAlertsBody {
+  resend_api_key?: string;
+  alert_email_from: string;
+  alert_email_to: string;
+}
+
+export interface SetupImmichBody {
+  immich_url: string;
+}
+
+export interface SetupProposal {
+  oidc_issuer: string;
+  oidc_client_id: string;
+  has_client_secret: boolean;
+  oidc_allowed_groups: string[];
+  oidc_allowed_emails: string[];
+}
+
+export interface SetupSetting {
+  variable: string;
+  source: "environment" | "stored" | "default";
+  set: boolean;
+  value: string | null;
+}
+
+export interface SetupSignInBody {
+  oidc_issuer: string;
+  oidc_client_id: string;
+  oidc_client_secret?: string;
+  oidc_allowed_groups: string[];
+  oidc_allowed_emails: string[];
+}
+
+export interface SetupState {
+  settings: SetupSetting[];
+  redirect_uri: string | null;
+  proposal: SetupProposal | null;
+  phase: "before_test" | "after_test";
+  tested_email: string | null;
+}
+
+export interface SetupTestStart {
+  location: string;
+}
+
+export interface Status {
+  worker_last_seen: number | null;
+  people: PersonStatus[];
+  importing: ExportView[];
+  alerts: AlertView[];
+  syncthing: SyncthingCard;
+}
+
+export interface SyncthingCard {
+  state: "starting" | "running" | "down" | "settings_failed" | "version" | "key" | "share_check_failed";
+  reason: string | null;
+  since: number | null;
+  pixels: PixelSyncthing[];
+}
+
+export interface TransferCamera {
+  id: string;
+  label: string;
+  count: number;
+  samples: string[];
+  first: string;
+  last: string;
+  approximate: boolean;
+}
+
+export interface TransferCameraSummary {
+  id: string;
+  label: string;
+  count: number;
+  first: string;
+  last: string;
+  approximate: boolean;
+}
+
+export interface TransferCameras {
+  ready: boolean;
+  code: "no_person" | "no_key" | "no_immich" | null;
+  reason: string | null;
+  cameras: TransferCamera[];
+  recipients: TransferRecipient[];
+  complete: boolean;
+}
+
+export interface TransferCounts {
+  planned: number;
+  verified: number;
+  trash_requested: number;
+  trashed: number;
+  refused: number;
+  held: number;
+  total: number;
+}
+
+export interface TransferDetail {
+  transfer: TransferSummary;
+  items: TransferItemView[];
+}
+
+export interface TransferItemView {
+  id: number;
+  photo: string;
+  live: boolean;
+  state: "planned" | "verified" | "trash_requested" | "trashed" | "refused";
+  reason: string | null;
+  held: boolean;
+}
+
+export interface TransferList {
+  transfers: TransferSummary[];
+}
+
+export interface TransferPhoto {
+  id: string;
+  name: string;
+  taken: string;
+}
+
+export interface TransferPhotos {
+  camera: TransferCameraSummary;
+  photos: TransferPhoto[];
+  total: number;
+  complete: boolean;
+  recipients: TransferRecipient[];
+}
+
+export interface TransferRecipient {
+  id: number;
+  name: string;
+}
+
+export interface TransferStartBody {
+  recipient: number;
+  photos: string[];
+}
+
+export interface TransferStarted {
+  transfer: TransferSummary | null;
+  planned: number;
+  reopened: number;
+  refused: number;
+  skipped: number;
+}
+
+export interface TransferSummary {
+  id: number;
+  recipient: string;
+  state: "active" | "finished";
+  started: number;
+  counts: TransferCounts;
+}
+
+export interface Version {
+  version: string;
+  commit: string | null;
+}
+
+export interface WaitingBody {
+  reason: string;
+}
+
+export interface WaitingDevice {
+  device_id: string;
+  name: string;
+}
+
+export interface WaitingDevices {
+  devices: WaitingDevice[];
+}
+
+export interface WorkerJob {
+  id: number;
+  kind: string;
+  account: string;
+  payload: Record<string, unknown>;
+}
+
+export interface WorkerReply {
+  job: WorkerJob | null;
+}
+
+export interface Endpoints {
+  "GET /healthz": { body: never; reply: Health };
+  "GET /api/me": { body: never; reply: Me };
+  "GET /api/status": { body: never; reply: Status };
+  "GET /api/version": { body: never; reply: Version };
+  "GET /api/retention": { body: never; reply: Retention };
+  "GET /api/events": { body: never; reply: Events };
+  "POST /api/demo/syncthing": { body: DemoSyncthingBody; reply: Ok };
+  "POST /api/demo/immich": { body: DemoImmichBody; reply: Ok };
+  "POST /api/demo/same-shot": { body: DemoSameShotBody; reply: Ok };
+  "POST /api/demo/transfers": { body: DemoTransfersBody; reply: Ok };
+  "POST /api/demo/parity": { body: DemoParityBody; reply: Ok };
+  "GET /api/people": { body: never; reply: People };
+  "POST /api/people": { body: PersonCreateBody; reply: PersonReply };
+  "PATCH /api/people/{id}": { body: PersonPatchBody; reply: PersonReply };
+  "DELETE /api/people/{id}": { body: never; reply: Ok };
+  "GET /api/immich/people": { body: never; reply: ImmichControls };
+  "POST /api/people/{id}/managed-backfill": { body: ManagedBackfillBody; reply: ImmichChanged };
+  "GET /api/accounts": { body: never; reply: Accounts };
+  "POST /api/accounts": { body: AccountCreateBody; reply: AccountReply };
+  "PATCH /api/accounts/{id}": { body: AccountPatchBody; reply: AccountReply };
+  "DELETE /api/accounts/{id}": { body: never; reply: Ok };
+  "POST /api/accounts/{id}/connect": { body: never; reply: BrowserJobReply };
+  "POST /api/accounts/{id}/schedule": { body: never; reply: BrowserJobReply };
+  "POST /api/accounts/{id}/schedule/checked": { body: ScheduleCheckedBody; reply: BrowserJobReply };
+  "POST /api/accounts/{id}/schedule/renew": { body: never; reply: BrowserJobReply };
+  "GET /api/pixels": { body: never; reply: Pixels };
+  "POST /api/pixels": { body: PixelCreateBody; reply: PixelReply };
+  "PATCH /api/pixels/{id}": { body: PixelPatchBody; reply: PixelReply };
+  "DELETE /api/pixels/{id}": { body: never; reply: Ok };
+  "POST /api/pixels/{id}/pair": { body: PixelPairBody; reply: PixelReply };
+  "POST /api/pixels/{id}/release-folder": { body: ReleaseFolderBody; reply: Ok };
+  "GET /api/pairing/device": { body: never; reply: OwnDevice };
+  "GET /api/pairing/waiting": { body: never; reply: WaitingDevices };
+  "GET /api/browser/jobs": { body: never; reply: BrowserJobs };
+  "POST /api/browser/jobs": { body: EnqueueBody; reply: BrowserJobReply };
+  "GET /api/browser/view": { body: never; reply: BrowserView };
+  "GET /api/exports": { body: never; reply: Exports };
+  "POST /api/exports/check-now": { body: never; reply: CheckNowReply };
+  "GET /api/exports/{id}": { body: never; reply: ExportReply };
+  "POST /api/exports/{id}/import": { body: never; reply: ImportQueued };
+  "POST /api/exports/{id}/retry-download": { body: never; reply: RetryDownloadReply };
+  "GET /api/imports": { body: never; reply: Imports };
+  "GET /api/imports/{id}": { body: never; reply: ImportReply };
+  "GET /api/review": { body: never; reply: Reviews };
+  "GET /api/review/{id}": { body: never; reply: ReviewDetail };
+  "POST /api/review/{id}/resolve": { body: ResolveBody; reply: ReviewReply };
+  "POST /api/review/{id}/undo": { body: never; reply: ReviewReply };
+  "GET /api/holds": { body: never; reply: Holds };
+  "POST /api/holds/{id}/resolve": { body: HoldResolveBody; reply: HoldReply };
+  "POST /api/holds/{id}/undo": { body: never; reply: HoldReply };
+  "GET /api/parity": { body: never; reply: ParityReport };
+  "GET /api/same-shot": { body: never; reply: SameShotList };
+  "POST /api/same-shot/{id}/resolve": { body: SameShotBody; reply: SameShotReply };
+  "POST /api/same-shot/bulk": { body: SameShotBulkBody; reply: SameShotBulkReply };
+  "GET /api/transfer/cameras": { body: never; reply: TransferCameras };
+  "GET /api/transfer/cameras/{camera}/photos": { body: never; reply: TransferPhotos };
+  "GET /api/transfer/transfers": { body: never; reply: TransferList };
+  "POST /api/transfer/transfers": { body: TransferStartBody; reply: TransferStarted };
+  "GET /api/transfer/transfers/{transfer}": { body: never; reply: TransferDetail };
+  "GET /api/decisions": { body: never; reply: Decisions };
+  "POST /api/decisions/{id}/reverse": { body: never; reply: DecisionReply };
+  "GET /api/media": { body: never; reply: MediaList };
+  "POST /api/media/{id}/reassign": { body: ReassignBody; reply: MediaReply };
+  "GET /api/setup": { body: never; reply: SetupState };
+  "POST /api/setup/claim": { body: never; reply: SetupState };
+  "POST /api/setup/address": { body: SetupAddressBody; reply: SetupState };
+  "POST /api/setup/immich": { body: SetupImmichBody; reply: SetupState };
+  "POST /api/setup/alerts": { body: SetupAlertsBody; reply: SetupState };
+  "POST /api/setup/sign-in": { body: SetupSignInBody; reply: SetupState };
+  "POST /api/setup/sign-in/test": { body: never; reply: SetupTestStart };
+  "POST /api/setup/finish": { body: never; reply: Ok };
+  "POST /internal/browser/jobs/claim": { body: ClaimBody; reply: WorkerReply };
+  "POST /internal/browser/jobs/{id}/heartbeat": { body: HeartbeatBody; reply: WorkerReply };
+  "POST /internal/browser/jobs/{id}/progress": { body: ProgressBody; reply: WorkerReply };
+  "POST /internal/browser/jobs/{id}/waiting": { body: WaitingBody; reply: WorkerReply };
+  "POST /internal/browser/jobs/{id}/on-screen": { body: OnScreenBody; reply: WorkerReply };
+  "POST /internal/browser/jobs/{id}/done": { body: DoneBody; reply: WorkerReply };
+  "POST /internal/browser/jobs/{id}/failed": { body: FailedBody; reply: WorkerReply };
+  "POST /internal/browser/jobs/{id}/download": { body: DownloadPlanBody; reply: DownloadPlan };
+  "POST /internal/browser/jobs/{id}/parts/{number}": { body: PartBody; reply: PartReply };
+}

@@ -1,0 +1,192 @@
+name: Docker image
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-latest   # hosted: small repository
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+      new: ${{ steps.next.outputs.new }}
+      newest: ${{ steps.next.outputs.newest }}
+      skip: ${{ steps.next.outputs.skip }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Work out the next version
+        id: next
+        if: github.event_name != 'pull_request'
+        run: tools/fleet next-version
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069   # v4.4.1
+      - name: Build the image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc   # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: darkroom:smoke
+          build-args: |
+            DARKROOM_VERSION=${{ steps.next.outputs.version }}
+            DARKROOM_COMMIT=${{ github.sha }}
+          cache-from: type=gha
+      - name: Check the image answers /healthz
+        run: |
+          docker run -d --name smoke -p 8765:8000 darkroom:smoke
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8765/healthz; then docker rm -f smoke; exit 0; fi
+            sleep 1
+          done
+          docker logs smoke; exit 1
+      - name: Check the image knows its own version and commit (dev on a pull request, where no version is worked out)
+        env:
+          VERSION: ${{ steps.next.outputs.version }}
+        run: |
+          docker run --rm --entrypoint python darkroom:smoke -c 'import sys; from darkroom import config; b = config.read_build(); print(b.shown); sys.exit(0 if b.commit == sys.argv[1][:7] and b.version == (sys.argv[2] or "dev") else 1)' "$GITHUB_SHA" "$VERSION"
+      - name: Validate the compose file
+        env:
+          PHOTOS_ROOT: /tmp/photos
+        run: |
+          docker compose config --quiet
+
+  single:
+    runs-on: ubuntu-latest   # hosted: small repository
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069   # v4.4.1
+      - name: Build the image for the one container's checks
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc   # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: darkroom:smoke
+          cache-from: type=gha
+      - name: Check the image's default command (the init) answers /healthz with the deployment sandbox
+        run: |
+          docker run -d --name single --cap-drop=ALL --security-opt no-new-privileges:true --security-opt seccomp=deploy/browser/seccomp.json -p 8765:8000 darkroom:smoke
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8765/healthz; then docker rm -f single; exit 0; fi
+            sleep 1
+          done
+          docker logs single; exit 1
+      - name: Launch Chrome and Chromium in the image with the deployment sandbox
+        run: |
+          docker run --rm --cap-drop=ALL --security-opt no-new-privileges:true --security-opt seccomp=deploy/browser/seccomp.json --shm-size=1g -w /opt/worker/app -e PATH=/opt/worker/bin:/usr/local/bin:/usr/bin:/bin darkroom:smoke bash -c 'test -x /opt/google/chrome/chrome && bash /opt/worker/app/smoke.sh'
+      - name: Check that the image's Chromium resolves Takeout's links to the addresses the parser checked, with the deployment sandbox (tests/browser/test_chromium_links.py, which skips where there is no Chromium), and that the worker's real open_context records downloads on every tab (tests/browser/test_chromium_downloads.py)
+        run: |
+          docker run --rm --cap-drop=ALL --security-opt no-new-privileges:true --security-opt seccomp=deploy/browser/seccomp.json --shm-size=1g -v "$PWD/tests:/opt/worker/app/tests:ro" -w /opt/worker/app -e DARKROOM_CHROMIUM_TESTS=1 darkroom:smoke /opt/worker/bin/python -m unittest -v tests.browser.test_chromium_links tests.browser.test_chromium_downloads
+      - name: Check that the Chrome window brought to the front with bring_to_front is the one on top of the virtual screen, under Xvfb with no window manager and the deployment sandbox (tests/browser/two_windows.py; not gating until it has passed here once, #494)
+        continue-on-error: true
+        run: |
+          docker run --rm --cap-drop=ALL --security-opt no-new-privileges:true --security-opt seccomp=deploy/browser/seccomp.json --shm-size=1g -v "$PWD/tests:/opt/worker/app/tests:ro" -w /opt/worker/app darkroom:smoke bash -c 'Xvfb :99 -screen 0 1280x900x24 -nolisten tcp -nolisten local & for _ in $(seq 1 30); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 1; done; DISPLAY=:99 /opt/worker/bin/python -m tests.browser.two_windows'
+      - name: Copy browser profiles across mounts with the deployment sandbox, where cp -a is refused
+        run: |
+          docker run --rm --cap-drop=ALL --security-opt no-new-privileges:true --security-opt seccomp=deploy/browser/seccomp.json --tmpfs /photos:uid=99,gid=100 --tmpfs /data:uid=99,gid=100 -v "$PWD/tests/browser/copy_under_profile.sh:/probe.sh:ro" -w /app darkroom:smoke bash /probe.sh
+      - name: Run the one container's default command with the deployment sandbox (a noop job, the viewer through the relay, the worker killed under its browser, no secret in any process, Darkroom's Syncthing started even with the removed DARKROOM_SYNCTHING=0, one warning for it, and stopped last)
+        run: |
+          docker run -d --name init --cap-drop=ALL --security-opt no-new-privileges:true --security-opt seccomp=deploy/browser/seccomp.json --shm-size=1g --tmpfs /photos:uid=99,gid=100 -e POLL_SECONDS=1 -e DARKROOM_SYNCTHING=0 -e OIDC_ISSUER=https://id.example -e OIDC_CLIENT_ID=darkroom -e DARKROOM_PUBLIC_URL=http://127.0.0.1:8000 -p 8766:8000 darkroom:smoke
+          bash tests/browser/one_container.sh init 8766
+          docker exec init test -d /data/syncthing
+          docker logs init 2>&1 | grep -c -F '"event": "DARKROOM_SYNCTHING is no longer supported and is ignored' | grep -Fx 1
+          docker stop init
+          docker logs init 2>&1 | grep -F '"event": "child stopped"' | grep -o '"child": "[a-z]*"' | tr '\n' ' ' | grep -Fx '"child": "worker" "child": "viewer" "child": "vnc" "child": "display" "child": "app" "child": "syncthing" '
+      - name: Run the one container with Syncthing on under the deployment sandbox (the pinned release, started paused, its API on a private socket only, nothing synced with a peer until resumed)
+        run: bash tests/browser/syncthing_paused.sh darkroom:smoke 8767
+      - name: Run the one container with Syncthing on and a made-up Pixel against a hostile peer (the whole share's SHA-1 unchanged by the peer's edits, a removed folder keeps both sides' files, a persisted folder that is not Send Only never runs)
+        run: bash tests/browser/syncthing_peer.sh darkroom:smoke 8768
+      - name: Check that the same run fails on its share comparison when a test-only build makes the Pixel's folder Send and Receive
+        run: |
+          docker buildx build --builder default -t darkroom:sendreceive - <<'EOF'
+          FROM darkroom:smoke
+          USER root
+          RUN sed -i 's/^SEND_ONLY = "sendonly"$/SEND_ONLY = "sendreceive"/' /app/darkroom/providers/syncthing.py \
+              && grep -qx 'SEND_ONLY = "sendreceive"' /app/darkroom/providers/syncthing.py
+          USER darkroom
+          EOF
+          found=0
+          bash tests/browser/syncthing_peer.sh darkroom:sendreceive 8769 || found=$?
+          [ "$found" = 3 ] || { echo "expected the share comparison to fail (exit 3; the peer comparison exits 4 and any other failure 1), got $found" >&2; exit 1; }
+      - name: Run the one container with host networking and Syncthing on under the deployment sandbox (5900, 6080 and 8384 refused from the host, from another local user and from another user inside; only 8000, 22000 and 21027 listen; the viewer through the relay and the reconciler on their sockets)
+        run: bash tests/browser/host_network.sh darkroom:smoke
+
+  publish:
+    needs: [build, single]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.outputs.skip != 'true'
+    runs-on: ubuntu-latest   # hosted: small repository
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Image name (registry names must be lowercase)
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/darkroom" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069   # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550   # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image tags (latest, 1.2.3, v1.2.3, 1.2 and 1)
+        id: tags
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          NEWEST: ${{ needs.build.outputs.newest }}
+        run: |
+          v="${VERSION#v}"
+          IFS=. read -r major minor patch <<< "$v"
+          {
+            echo "image<<EOF"
+            echo "$IMAGE:$v"
+            echo "$IMAGE:v$v"
+            if [ "$NEWEST" = true ]; then
+              echo "$IMAGE:latest"
+              echo "$IMAGE:$major.$minor"
+              echo "$IMAGE:$major"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      - name: Push the image (amd64 only, the platform its checks run on)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc   # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.tags.outputs.image }}
+          build-args: |
+            DARKROOM_VERSION=${{ needs.build.outputs.version }}
+            DARKROOM_COMMIT=${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.build.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Tag and publish the release
+        if: needs.build.outputs.new == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: gh release create "$VERSION" --target "$GITHUB_SHA" --title "Darkroom $VERSION" --generate-notes

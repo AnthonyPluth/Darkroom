@@ -1,0 +1,152 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  python:
+    runs-on: ubuntu-latest   # hosted: small repository
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install exiftool and noVNC
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libimage-exiftool-perl libheif1 libfaketime novnc
+      - uses: ./.github/actions/setup-python-poetry   # zizmor: ignore[self-repository] -- GitHub's documented form for a local action
+      - name: Tests (parallel) with coverage
+        env:
+          TMPDIR: /dev/shm   # the tests' folders and SQLite databases in RAM: no fsync or directory churn on the runner's disk
+        run: poetry run unittest-parallel -t . -s tests --level class -j 4 --coverage --coverage-rcfile pyproject.toml
+      - name: Coverage floor (fleet coverage-floor, [tool.fleet.coverage] in pyproject.toml)
+        run: |
+          poetry run coverage json -q -o coverage.json
+          tools/fleet coverage-floor coverage.json
+      - name: Check dependencies for known vulnerabilities
+        run: poetry run pip-audit
+      - name: Lint (ruff)
+        run: poetry run ruff check .
+      - name: Type-check (mypy)
+        run: poetry run mypy
+      - name: Check import boundaries (import-linter)
+        run: poetry run lint-imports
+      - name: No comments or docstrings (fleet no-comments)
+        run: tools/fleet no-comments
+
+  python-postgres:
+    runs-on: ubuntu-latest   # hosted: small repository
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install exiftool and noVNC
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libimage-exiftool-perl libheif1 libfaketime novnc
+      - uses: ./.github/actions/setup-python-poetry   # zizmor: ignore[self-repository] -- GitHub's documented form for a local action
+      - name: Start PostgreSQL 17 on a RAM disk, without durability (a throwaway test server)
+        run: |
+          docker run -d --name postgres -p 5432:5432 \
+            -e POSTGRES_PASSWORD=postgres \
+            --tmpfs /var/lib/postgresql/data:rw,size=8g \
+            --shm-size=1g \
+            postgres:17 \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
+            -c wal_level=minimal -c max_wal_senders=0 \
+            -c checkpoint_timeout=1d -c max_wal_size=4GB -c min_wal_size=1GB \
+            -c shared_buffers=1GB -c max_connections=200 \
+            -c autovacuum=off -c log_checkpoints=off
+          for _ in $(seq 60); do
+            docker exec postgres pg_isready -U postgres -h 127.0.0.1 && exit 0
+            sleep 1
+          done
+          docker logs postgres
+          exit 1
+      - name: Tests against PostgreSQL (each test makes its own database)
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+          TMPDIR: /dev/shm
+        run: make test-pg
+
+  generated:
+    runs-on: ubuntu-latest   # hosted: small repository
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-python-poetry   # zizmor: ignore[self-repository] -- GitHub's documented form for a local action
+      - name: Feature map is current and every route has a test
+        run: poetry run python tools/feature_map.py --check
+      - name: API contract is current
+        run: poetry run python tools/api_contract.py --check
+
+  # Checks that replaced instructions agents kept getting wrong, run by fleet's reusable workflow (AnthonyPluth/fleet,
+  # .github/workflows/checks.yml) from fleet at the pin below, never from a ref the pull request names: `fleet checks`
+  # ([tool.fleet] in pyproject.toml, plus Darkroom's own tools/app_checks.py; on a pull request also the commits'
+  # trailers and removed or skipped tests) and `fleet drift` (the AGENTS.md blocks and the vendored .claude/ files equal
+  # to fleet's at .fleet/version). The job reads the repository and nothing else.
+  fleet-checks:
+    permissions:
+      contents: read
+    uses: AnthonyPluth/fleet/.github/workflows/checks.yml@100abcdba67b4c60b8bfc973ae3d1f9ae2285ac5   # v7.1.1
+
+  semgrep-rules:
+    runs-on: ubuntu-latest   # hosted: small repository
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-python-poetry   # zizmor: ignore[self-repository] -- GitHub's documented form for a local action
+      - name: Darkroom's own Semgrep rules, then the code
+        run: |
+          pipx run semgrep==1.146.0 --version
+          poetry run python .semgrep/check_examples.py pipx run semgrep==1.146.0
+          pipx run semgrep==1.146.0 scan --metrics=off --disable-version-check --error --config .semgrep/darkroom.yml darkroom darkroom_browser darkroom_init run.py
+
+  web:
+    runs-on: ubuntu-latest   # hosted: small repository
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1   # v7.1.0
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install the web app's dependencies
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+      - name: Install the browser (frontend/verify's tests drive Chromium; the version is the locked @playwright/test's)
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - name: Type-check (svelte-check, tsc)
+        working-directory: frontend
+        run: npm run typecheck
+      - name: Lint (ESLint, with the paved-path rules)
+        working-directory: frontend
+        run: npm run lint
+      - name: Tests (Vitest) with the coverage floor
+        working-directory: frontend
+        run: npm run coverage
+      - name: Build
+        working-directory: frontend
+        run: npm run build

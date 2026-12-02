@@ -1,0 +1,73 @@
+name: Merge gate
+
+# One commit status, "Merge gate", on each pull request's head: passing once every check on it has passed, through
+# fleet's reusable merge gate (its .github/scripts/merge-gate.sh, fetched at the pinned commit). The ruleset on main
+# requires that one status and nothing else. It also merges Dependabot's pull requests once it passes, fleet's pin
+# bumps included (automerge-fleet-bumps, the owner's decision in #82), then starts fleet-sync.yml on main, whose
+# "chore: fleet content" pull request the owner still merges by hand. It never marks a draft ready for review
+# (auto-ready: false below, the owner's decision): only the owner marks a pull request ready.
+#
+# This caller keeps the triggers (a called workflow can't declare them): each of the pull request's own workflows
+# finishing, CodeQL's default setup included (the last one to finish decides), other apps' checks finishing, and workflow_dispatch with a pull request
+# number (the agent review starts it this way once it has set its status, and merge-gate-threads.yml when a review,
+# a review comment or a comment by Codex arrives). It runs from main's copy with a write token and never checks out or runs a pull request's code.
+# workflow_run is safe here: nothing of the pull request is checked out; fleet's script only reads its checks,
+# statuses and review threads through the API.
+on:  # zizmor: ignore[dangerous-triggers]
+  workflow_run:
+    workflows: [CI, Docker image, Security scans, CodeQL, Control smoke]
+    types: [completed]
+  check_suite:
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Pull request number"
+        required: true
+
+permissions: {}
+
+# The newest evaluation of a commit wins: an older one still running would only report older news.
+concurrency:
+  group: merge-gate-${{ github.event.workflow_run.head_sha || github.event.check_suite.head_sha || inputs.pr }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  gate:
+    # Pull requests only (main's own runs and scheduled scans have none).
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.name == 'CodeQL' && github.event.workflow_run.event == 'dynamic' && join(github.event.workflow_run.pull_requests.*.number, '') != '') ||
+      (github.event_name == 'check_suite' && github.event.check_suite.app.slug != 'github-actions')
+    permissions:
+      contents: write          # merge Dependabot's pull requests
+      pull-requests: write     # merge them, and read their commits, files and review threads
+      statuses: write          # the "Merge gate" status
+      actions: write           # read the pull request's workflow runs, and start main's release after a merge
+      checks: read             # other apps' check runs
+    uses: AnthonyPluth/fleet/.github/workflows/merge-gate.yml@100abcdba67b4c60b8bfc973ae3d1f9ae2285ac5   # v7.1.1
+    with:
+      sha: ${{ github.event.workflow_run.head_sha || github.event.check_suite.head_sha }}
+      pr: ${{ inputs.pr }}
+      required-workflows: |
+        CI
+        Docker image
+        Security scans
+        ${{ (github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name != github.repository) && 'Security scans' || 'CodeQL' }}
+      # Owner decision of Nov 3 (issue #76): Codex reviews every pull request. The gate stays pending until Codex has
+      # reviewed the head commit; fleet's defaults already require "Second review" alone and fail on an open Codex P1
+      # or P2 thread. merge-gate-threads.yml starts the gate when Codex's review or comment arrives.
+      require-codex-review: true
+      # Owner decision (issue #82): Dependabot's fleet pin bumps merge through the gate like any other Dependabot
+      # pull request. A merge made with the gate's token starts no push workflow, so the gate starts fleet-sync.yml
+      # (beside fleet's default docker.yml and security.yml) to open the content's pull request, merged by hand.
+      automerge-fleet-bumps: true
+      after-merge-workflows: docker.yml security.yml fleet-sync.yml
+      # Owner decision: fleet 4.0.0's gate marks a passing draft ready by default; Darkroom turns that off. Stacked and
+      # held drafts must stay drafts with no keep-draft label needed, and only the owner marks a pull request ready.
+      auto-ready: false

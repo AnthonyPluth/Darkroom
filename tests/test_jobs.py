@@ -1,0 +1,655 @@
+import threading
+import unittest
+from datetime import UTC, datetime
+
+from darkroom import config
+from darkroom.domain import alerts, events
+from darkroom.server import jobs
+from darkroom.domain import renewal
+from darkroom.storage import db
+from darkroom.storage.models import Alert, GoogleAccount
+from tests.shared import add_person, bound_share, own_database
+
+
+def at(day, hour, minute=0):
+    return datetime(2026, 1, day, hour, minute, tzinfo=UTC).timestamp()
+
+
+class SchedulerTests(unittest.TestCase):
+    def test_an_every_job_runs_once_per_interval_under_a_fake_clock(self):
+        scheduler = jobs.Scheduler()
+        runs = []
+        scheduler.every("a", 600, runs.append, now=0)
+        self.assertEqual(scheduler.run_due(0), ["a"])
+        scheduler.wait()
+        self.assertEqual(scheduler.run_due(599), [])
+        self.assertEqual(scheduler.run_due(600), ["a"])
+        scheduler.wait()
+        self.assertEqual(runs, [0, 600])
+
+    def test_first_after_delays_the_first_run(self):
+        scheduler = jobs.Scheduler()
+        scheduler.every("a", 600, lambda now: None, first_after=100, now=0)
+        self.assertEqual(scheduler.run_due(99), [])
+        self.assertEqual(scheduler.run_due(100), ["a"])
+
+    def test_one_failing_job_never_stops_the_others(self):
+        scheduler = jobs.Scheduler()
+        ran = []
+
+        def broken(now):
+            raise RuntimeError("boom")
+
+        scheduler.every("broken", 10, broken)
+        scheduler.every("fine", 10, ran.append)
+        self.assertEqual(scheduler.run_due(0), ["broken", "fine"])
+        scheduler.wait()
+        self.assertEqual(ran, [0])
+        self.assertEqual(scheduler.run_due(10), ["broken", "fine"])
+        scheduler.wait()
+        self.assertEqual(ran, [0, 10])
+
+    def test_a_slow_job_registered_first_does_not_delay_a_later_due_job(self):
+        scheduler = jobs.Scheduler()
+        release, started, quick_ran = threading.Event(), threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def slow(now):
+            started.set()
+            release.wait(30)
+
+        scheduler.every("slow", 10, slow)
+        scheduler.every("quick", 10, lambda now: quick_ran.set())
+        self.assertEqual(scheduler.run_due(0), ["slow", "quick"])
+        self.assertTrue(started.wait(5))
+        self.assertTrue(quick_ran.wait(5))
+        self.assertTrue(scheduler.jobs["slow"].worker.is_alive())
+        release.set()
+        scheduler.wait(5)
+
+    def test_every_job_runs_on_a_daemon_thread_named_for_it(self):
+        scheduler = jobs.Scheduler()
+        seen = []
+        scheduler.every("a", 10, lambda now: seen.append((threading.current_thread().name, threading.current_thread().daemon)))
+        scheduler.run_due(0)
+        scheduler.wait(5)
+        self.assertEqual(seen, [("job-a", True)])
+
+    def test_a_job_still_running_is_skipped_and_retried_on_the_next_poll(self):
+        scheduler = jobs.Scheduler()
+        release, started, ran = threading.Event(), threading.Event(), []
+        self.addCleanup(release.set)
+
+        def slow(now):
+            ran.append(now)
+            started.set()
+            release.wait(30)
+
+        scheduler.every("slow", 100, slow)
+        self.assertEqual(scheduler.run_due(0), ["slow"])
+        self.assertTrue(started.wait(5))
+        self.assertEqual(scheduler.run_due(100), [])
+        self.assertEqual(scheduler.jobs["slow"].next_due, 100)
+        self.assertEqual(scheduler.run_due(130), [])
+        release.set()
+        scheduler.wait(5)
+        self.assertEqual(scheduler.run_due(160), ["slow"])
+        scheduler.wait(5)
+        self.assertEqual(ran, [0, 160])
+        self.assertEqual(scheduler.jobs["slow"].next_due, 260)
+
+    def test_a_job_never_runs_twice_at_once(self):
+        scheduler = jobs.Scheduler()
+        release, started = threading.Event(), threading.Event()
+        lock, running, most = threading.Lock(), [0], [0]
+        self.addCleanup(release.set)
+
+        def work(now):
+            with lock:
+                running[0] += 1
+                most[0] = max(most[0], running[0])
+            started.set()
+            release.wait(30)
+            with lock:
+                running[0] -= 1
+
+        scheduler.every("work", 1, work)
+        scheduler.run_due(0)
+        self.assertTrue(started.wait(5))
+        for now in range(1, 6):
+            self.assertEqual(scheduler.run_due(now), [])
+        release.set()
+        scheduler.wait(5)
+        self.assertEqual(most[0], 1)
+
+    def test_a_failing_job_does_not_stop_a_job_running_beside_it(self):
+        from unittest import mock
+
+        scheduler = jobs.Scheduler()
+        release, ran = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def broken(now):
+            raise RuntimeError("boom")
+
+        scheduler.every("slow", 10, lambda now: release.wait(30))
+        scheduler.every("broken", 10, broken)
+        scheduler.every("fine", 10, lambda now: ran.set())
+        with mock.patch.object(jobs.monitoring, "log") as logged:
+            self.assertEqual(scheduler.run_due(0), ["slow", "broken", "fine"])
+            self.assertTrue(ran.wait(5))
+            scheduler.jobs["broken"].worker.join(5)
+        logged.assert_any_call("job failed", job="broken", error="RuntimeError")
+        release.set()
+        scheduler.wait(5)
+
+    def test_a_job_logs_how_long_it_took_the_first_time_and_after_that_only_when_slow(self):
+        from unittest import mock
+
+        scheduler = jobs.Scheduler()
+        scheduler.every("a", 10, lambda now: None)
+        with mock.patch.object(jobs.monitoring, "log") as logged, mock.patch.object(jobs.time, "monotonic", side_effect=[100.0, 100.4, 200.0, 201.0, 300.0, 307.6]):
+            for now in (0, 10, 20):
+                scheduler.run_due(now)
+                scheduler.wait(5)
+        self.assertEqual([call.kwargs for call in logged.call_args_list if call.args == ("job finished",)], [{"job": "a", "seconds": 0}, {"job": "a", "seconds": 8}])
+
+    def test_a_failed_job_still_logs_its_first_run_time(self):
+        from unittest import mock
+
+        scheduler = jobs.Scheduler()
+
+        def broken(now):
+            raise RuntimeError("boom")
+
+        scheduler.every("broken", 10, broken)
+        with mock.patch.object(jobs.monitoring, "log") as logged:
+            scheduler.run_due(0)
+            scheduler.wait(5)
+        logged.assert_called_with("job finished", job="broken", seconds=0)
+
+    def test_a_job_that_cannot_get_the_write_lock_is_postponed_and_runs_again_on_the_next_tick(self):
+        from unittest import mock
+
+        from sqlalchemy.exc import OperationalError
+
+        scheduler = jobs.Scheduler()
+        calls = []
+
+        def locked_out(now):
+            calls.append(now)
+            raise OperationalError("SELECT", {}, type("LockNotAvailable", (Exception,), {"sqlstate": "55P03"})("lock timeout"))
+
+        scheduler.every("locked", 10, locked_out)
+        with mock.patch.object(jobs.monitoring, "log") as logged:
+            self.assertEqual(scheduler.run_due(0), ["locked"])
+            scheduler.wait()
+            self.assertEqual(scheduler.run_due(10), ["locked"])
+            scheduler.wait()
+        self.assertEqual(calls, [0, 10])
+        logged.assert_any_call("job postponed: the database was busy", job="locked")
+
+    def test_a_job_with_its_own_thread_that_fails_is_logged_and_runs_again(self):
+        from unittest import mock
+
+        scheduler = jobs.Scheduler()
+        calls = []
+
+        def broken(now):
+            calls.append(now)
+            raise RuntimeError("boom")
+
+        scheduler.every("broken", 10, broken, own_thread=True)
+        with mock.patch.object(jobs.monitoring, "log") as logged:
+            scheduler.run_due(0)
+            scheduler.jobs["broken"].worker.join(5)
+            scheduler.run_due(10)
+            scheduler.jobs["broken"].worker.join(5)
+        self.assertEqual(calls, [0, 10])
+        logged.assert_any_call("job failed", job="broken", error="RuntimeError")
+
+    def test_daily_at_runs_at_the_local_hour_each_day(self):
+        scheduler = jobs.Scheduler("UTC")
+        ran = []
+        scheduler.daily_at("nightly", 3, ran.append, now=at(1, 1))
+        self.assertEqual(scheduler.run_due(at(1, 2, 59)), [])
+        self.assertEqual(scheduler.run_due(at(1, 3)), ["nightly"])
+        scheduler.wait()
+        self.assertEqual(scheduler.run_due(at(1, 23)), [])
+        self.assertEqual(scheduler.run_due(at(2, 3)), ["nightly"])
+        scheduler.wait()
+        self.assertEqual(len(ran), 2)
+
+    def test_daily_at_after_the_hour_waits_for_tomorrow(self):
+        scheduler = jobs.Scheduler("UTC")
+        scheduler.daily_at("nightly", 3, lambda now: None, now=at(1, 5))
+        self.assertEqual(scheduler.run_due(at(1, 6)), [])
+        self.assertEqual(scheduler.run_due(at(2, 3)), ["nightly"])
+
+    def test_daily_at_uses_the_configured_zone(self):
+        scheduler = jobs.Scheduler("America/New_York")
+        scheduler.daily_at("nightly", 3, lambda now: None, now=at(1, 0))
+        self.assertEqual(scheduler.run_due(at(1, 7)), [])
+        self.assertEqual(scheduler.run_due(at(1, 8)), ["nightly"])
+
+    def test_run_one_and_the_loop(self):
+        scheduler = jobs.Scheduler()
+        ran = []
+        scheduler.every("a", 10, ran.append)
+        scheduler.run_one("a", 5.0)
+        self.assertEqual(ran, [5.0])
+        thread = scheduler.start(lambda: 0.0, poll=0.01)
+        for _ in range(200):
+            if len(ran) > 1:
+                break
+            thread.join(0.01)
+        scheduler.stop()
+        thread.join(2)
+        self.assertGreater(len(ran), 1)
+
+
+class BuildTests(unittest.TestCase):
+    def test_the_alert_tick_is_registered_every_ten_minutes_and_sends_due_repeats(self):
+        engine = own_database(self)
+        settings = config.load()
+        scheduler = jobs.build(settings, engine)
+        self.assertEqual(scheduler.jobs["alerts.tick"].interval, 600.0)
+        with db.session(engine) as opened:
+            alerts.open_alert(opened, settings, "k", "sign_in_needed", "x", alerts.sign_in_needed("x"), None, 0.0, notifier=lambda *a: "sent",
+                              about=alerts.NOBODY)
+        scheduler.run_one("alerts.tick", 24 * 3600.0)
+        with db.session(engine) as opened:
+            self.assertEqual([e.type for e in events.recent(opened)], ["alert_disabled", "alert_sent"])
+
+    def test_the_alert_tick_rewords_a_renewal_alert_for_a_schedule_that_has_ended_before_it_repeats(self):
+        engine = own_database(self)
+        settings = config.load()
+        end = 1_900_000_000.0
+        with db.session(engine) as opened:
+            account = GoogleAccount(email="jo@example.test", default_person_id=add_person(opened, "jo"), created=1.0, schedule_created=end - 365 * 86400, schedule_end=end)
+            opened.add(account)
+            opened.flush()
+            key = renewal.failed_key(account.id)
+            wording = alerts.schedule_renewal_failed(account.email, "17 Mar 2030")
+            alerts.open_alert(opened, settings, key, renewal.RENEWAL_FAILED, account.email, wording, None, end - 3600, notifier=lambda *a: "sent", about=alerts.account(account.id))
+        jobs.build(settings, engine).run_one("alerts.tick", end - 3600 + 86400)
+        with db.session(engine) as opened:
+            alert = opened.query(Alert).one()
+            self.assertEqual(alert.sent_count, 2)
+            self.assertIn("and it ended on", alert.message)
+
+    def test_the_session_recheck_runs_hourly_and_records_only_notable_outcomes(self):
+        from unittest import mock
+
+        from darkroom import oidc
+
+        engine = own_database(self)
+        scheduler = jobs.build(config.load(), engine)
+        self.assertEqual(scheduler.jobs["sessions.recheck"].interval, 3600.0)
+        with mock.patch.object(oidc, "recheck_due", return_value=oidc.RecheckSummary(checked=2, kept=2)):
+            scheduler.run_one("sessions.recheck", 10.0)
+        with mock.patch.object(oidc, "recheck_due", return_value=oidc.RecheckSummary(checked=3, kept=1, ended=1, unreachable=1)):
+            scheduler.run_one("sessions.recheck", 20.0)
+        with db.session(engine) as opened:
+            found = events.recent(opened)
+            self.assertEqual([(e.type, e.detail) for e in found], [("sessions_rechecked", "checked=3 kept=1 ended=1 capped=0 unreachable=1")])
+
+    def test_the_index_job_indexes_each_person(self):
+        import tempfile
+        from pathlib import Path
+
+        from darkroom.storage.models import MediaItem
+        from darkroom.storage.paths import Photos
+        from tests.fixtures import media as fixtures
+        from tests.shared import add_person
+
+        engine = own_database(self)
+        with tempfile.TemporaryDirectory() as folder:
+            settings = config.Settings(**{**config.load().__dict__, "photos_root": Path(folder)})
+            with db.session(engine) as opened:
+                add_person(opened, "jo")
+            originals = Photos(Path(folder)).ensure_person_tree("jo")[0]
+            fixtures.make_jpeg(originals / "a.jpg", taken="2019:07:04 12:30:15")
+            scheduler = jobs.build(settings, engine)
+            self.assertEqual(scheduler.jobs["index"].interval, 3600.0)
+            scheduler.run_one("index", 5.0)
+            with db.session(engine) as opened:
+                self.assertEqual(opened.query(MediaItem).count(), 1)
+
+
+    def test_a_long_import_does_not_delay_the_session_recheck(self):
+        import threading
+        from unittest import mock
+
+        from darkroom import oidc
+        from darkroom.domain.ingest import run
+        from darkroom.storage.models import Export
+        from tests.import_world import NOW, World
+
+        world = World(self, immich_configured=False)
+        export_id = world.hand_dropped().id
+        run.request_import(world.opened, export_id)
+        world.opened.commit()
+        scheduler = jobs.build(world.settings, world.engine, NOW)
+        scheduler.jobs["imports"].next_due = scheduler.jobs["sessions.recheck"].next_due = NOW
+        release, started, rechecked = threading.Event(), threading.Event(), []
+        real = run.run_waiting
+
+        def long_import(opened, settings, at, tools=None):
+            started.set()
+            release.wait(10)
+            return real(opened, settings, at, tools)
+
+        def recheck(opened, settings, at):
+            rechecked.append(at)
+            return oidc.RecheckSummary()
+
+        self.addCleanup(release.set)
+        with mock.patch.object(run, "run_waiting", long_import), mock.patch.object(oidc, "recheck_due", recheck):
+            ran = scheduler.run_due(NOW)
+            self.assertTrue(started.wait(5))
+            self.assertIn("sessions.recheck", ran)
+            self.assertIn("imports", ran)
+            scheduler.jobs["sessions.recheck"].worker.join(30)
+            self.assertEqual(rechecked, [NOW])
+            self.assertTrue(scheduler.jobs["imports"].worker.is_alive())
+            self.assertNotEqual(world.reopen().get(Export, export_id).status, "imported")
+            release.set()
+            scheduler.jobs["imports"].worker.join(30)
+        self.assertEqual(world.reopen().get(Export, export_id).status, "imported")
+
+    def test_the_import_job_runs_requested_imports_in_its_own_thread(self):
+        from darkroom.domain.ingest import run
+        from darkroom.storage.models import Export
+        from tests.import_world import NOW, World
+
+        world = World(self, immich_configured=False)
+        export_id = world.hand_dropped().id
+        scheduler = jobs.build(world.settings, world.engine)
+        self.assertEqual((scheduler.jobs["imports"].interval, scheduler.jobs["imports"].own_thread), (60.0, True))
+        self.assertFalse(any(job.own_thread for name, job in scheduler.jobs.items() if name not in ("imports", "pixels.tend", "immich.reconcile", "transfers.tick", "alerts.push")))
+        scheduler.run_one("imports", NOW)
+        self.assertEqual(world.reopen().get(Export, export_id).status, "downloaded")
+        run.request_import(world.opened, export_id)
+        world.opened.commit()
+        scheduler.run_one("imports", NOW)
+        self.assertEqual(world.reopen().get(Export, export_id).status, "imported")
+
+    def test_the_pixel_job_runs_hourly_in_its_own_thread_and_fills_each_pixel_folder(self):
+        import hashlib
+        import tempfile
+        from pathlib import Path
+
+        from darkroom.domain import pixel_folder
+        from darkroom.storage.models import MediaItem, Pixel, PixelCopy, PixelPerson
+
+        engine = own_database(self)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            settings = config.Settings(**{**config.load().__dict__, "photos_root": root, "pixel_folder_cap_gb": 1})
+            (root / "jo/originals").mkdir(parents=True)
+            (root / "jo/originals/a.jpg").write_bytes(b"photo")
+            with db.session(engine) as opened:
+                person = add_person(opened, "jo")
+                account = GoogleAccount(email="jo@x.test", default_person_id=person, created=1.0)
+                opened.add(account)
+                opened.flush()
+                pixel = Pixel(name="Pixel", google_account_id=account.id, created=1.0)
+                opened.add(pixel)
+                opened.flush()
+                opened.add(PixelPerson(pixel_id=pixel.id, person_id=person))
+                item = MediaItem(person_id=person, source="phone", path="jo/originals/a.jpg", sha1=hashlib.sha1(b"photo", usedforsecurity=False).hexdigest(),
+                                 bytes=5, indexed_at=1.0)
+                opened.add(item)
+                opened.flush()
+                pixel_folder.queue(opened, item, 2.0)
+            bound_share(engine, root)
+            scheduler = jobs.build(settings, engine)
+            self.assertEqual((scheduler.jobs["pixels.tend"].interval, scheduler.jobs["pixels.tend"].own_thread), (3600.0, True))
+            scheduler.run_one("pixels.tend", 5.0)
+            self.assertEqual((root / f"_pixels/{pixel.id}/jo/a.jpg").read_bytes(), b"photo")
+            with db.session(engine) as opened:
+                self.assertEqual([row.state for row in opened.query(PixelCopy)], ["placed"])
+
+    def test_the_placed_copy_check_runs_before_the_first_tend_and_again_only_while_a_pixel_is_held(self):
+        import hashlib
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        from darkroom import monitoring
+        from darkroom.domain import pixel_check
+        from darkroom.storage.models import MediaItem, Pixel, PixelCopy, PixelPerson
+
+        engine = own_database(self)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            settings = config.Settings(**{**config.load().__dict__, "photos_root": root, "pixel_folder_cap_gb": 1})
+            (root / "jo/originals").mkdir(parents=True)
+            (root / "jo/originals/a.jpg").write_bytes(b"photo")
+            with db.session(engine) as opened:
+                person = add_person(opened, "jo")
+                account = GoogleAccount(email="jo@x.test", default_person_id=person, created=1.0)
+                opened.add(account)
+                opened.flush()
+                pixel = Pixel(name="Pixel", google_account_id=account.id, created=1.0)
+                opened.add(pixel)
+                opened.flush()
+                opened.add(PixelPerson(pixel_id=pixel.id, person_id=person))
+                item = MediaItem(person_id=person, source="phone", path="jo/originals/a.jpg", sha1=hashlib.sha1(b"photo", usedforsecurity=False).hexdigest(),
+                                 bytes=5, indexed_at=1.0)
+                opened.add(item)
+                opened.flush()
+                opened.add(PixelCopy(pixel_id=pixel.id, item_id=item.id, person_id=person, state="placed", name="a.jpg", bytes=5, sha1=item.sha1,
+                                     queued_at=1.0, placed_at=2.0))
+            bound_share(engine, root)
+            scheduler = jobs.build(settings, engine)
+            with db.session(engine) as opened:
+                self.assertTrue(scheduler.placed_copies.held(opened, pixel.id))
+            (root / "jo/originals/a.jpg").rename(root / "jo/originals/b.jpg")
+            order = []
+            real_check, real_tend = pixel_check.check, jobs.pixel_folder.tend
+            with mock.patch.object(pixel_check, "check", side_effect=lambda *a: order.append("check") or real_check(*a)), \
+                    mock.patch.object(jobs.pixel_folder, "tend", side_effect=lambda *a: order.append("tend") or real_tend(*a)), \
+                    mock.patch.object(monitoring, "log") as log:
+                scheduler.run_one("pixels.tend", 5.0)
+                self.assertEqual(order, ["check", "tend"])
+                log.assert_any_call("placed copies checked", checked=1, intact=0, requeued=1, adopted=0, unaccounted=0, held=1)
+                scheduler.run_one("pixels.tend", 6.0)
+                self.assertEqual(order, ["check", "tend", "check", "tend"])
+                (root / "jo/originals/b.jpg").rename(root / "jo/originals/a.jpg")
+                scheduler.run_one("pixels.tend", 7.0)
+                scheduler.run_one("pixels.tend", 8.0)
+                self.assertEqual(order, ["check", "tend", "check", "tend", "check", "tend", "tend"])
+            self.assertEqual((root / f"_pixels/{pixel.id}/jo/a.jpg").read_bytes(), b"photo")
+            with db.session(engine) as opened:
+                self.assertEqual([(row.state, row.placed_at) for row in opened.query(PixelCopy)], [("placed", 2.0)])
+                self.assertFalse(scheduler.placed_copies.held(opened, pixel.id))
+
+    def test_the_placed_copy_check_logs_only_counts_for_files_it_cannot_account_for(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        from darkroom import monitoring
+        from darkroom.domain import pixel_check
+        from darkroom.storage.models import Pixel, PixelPerson
+        from tests.privacy import no_leaks
+
+        canary = "canary-unaccounted-3c9f1b.HEIC"
+        engine = own_database(self)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            settings = config.Settings(**{**config.load().__dict__, "photos_root": root, "pixel_folder_cap_gb": 1})
+            with db.session(engine) as opened:
+                person = add_person(opened, "jo")
+                account = GoogleAccount(email="jo@x.test", default_person_id=person, created=1.0)
+                opened.add(account)
+                opened.flush()
+                pixel = Pixel(name="Pixel", google_account_id=account.id, created=1.0)
+                opened.add(pixel)
+                opened.flush()
+                opened.add(PixelPerson(pixel_id=pixel.id, person_id=person))
+            (root / f"_pixels/{pixel.id}/jo").mkdir(parents=True)
+            (root / f"_pixels/{pixel.id}/jo/{canary}").write_bytes(b"made up")
+            bound_share(engine, root)
+            scheduler = jobs.build(settings, engine)
+            with no_leaks(self, canary, database=engine), mock.patch.object(monitoring, "log", wraps=monitoring.log) as log:
+                scheduler.run_one("pixels.tend", 5.0)
+                scheduler.run_one("pixels.tend", 6.0)
+                self.assertEqual([call.args[0] for call in log.call_args_list].count("placed copies checked"), 1)
+                scheduler.run_one("pixels.tend", 5.0 + pixel_check.RECHECK_SECONDS)
+            log.assert_any_call("placed copies checked", checked=0, intact=0, requeued=0, adopted=0, unaccounted=1, held=1)
+            self.assertEqual([call.args[0] for call in log.call_args_list].count("placed copies checked"), 2)
+            self.assertEqual((root / f"_pixels/{pixel.id}/jo/{canary}").read_bytes(), b"made up")
+            with db.session(engine) as opened:
+                self.assertTrue(scheduler.placed_copies.held(opened, pixel.id))
+
+    def test_the_reconcile_job_does_nothing_without_an_immich_address_and_runs_every_quarter_hour(self):
+        import tempfile
+        from unittest import mock
+        from tests.shared import settings_from
+
+        with tempfile.TemporaryDirectory() as folder:
+            settings = settings_from(DARKROOM_PHOTOS_ROOT=folder, DARKROOM_DATA_DIR=folder)
+            engine = own_database(self)
+            scheduler = jobs.build(settings, engine)
+            self.assertEqual((scheduler.jobs["immich.reconcile"].interval, scheduler.jobs["immich.reconcile"].own_thread), (900.0, True))
+            scheduler.run_one("immich.reconcile", 5.0)
+            with mock.patch.object(jobs.immich_reconcile, "reconcile_all", return_value={}) as called:
+                jobs.build(settings_from(DARKROOM_PHOTOS_ROOT=folder, DARKROOM_DATA_DIR=folder, IMMICH_URL="http://127.0.0.1:9"), engine).run_one("immich.reconcile", 5.0)
+            called.assert_called_once()
+
+    def test_the_tend_job_checks_day_old_held_copies_with_the_immich_source_off(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from tests.shared import settings_from
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            engine = own_database(self)
+            settings = settings_from(DARKROOM_PHOTOS_ROOT=folder, DARKROOM_DATA_DIR=folder)
+            self.assertFalse(settings.pixel_immich_source)
+            bound_share(engine, root)
+            scheduler = jobs.build(settings, engine)
+            with mock.patch.object(jobs.pixel_folder, "alert_held", return_value=0) as checked:
+                scheduler.run_one("pixels.tend", 5.0)
+            self.assertEqual([call.args[2] for call in checked.call_args_list], [5.0])
+
+    def test_the_reconcile_job_runs_the_backfill_only_while_the_share_check_passes(self):
+        import tempfile
+        from unittest import mock
+        from darkroom.domain import backfill
+        from tests.shared import settings_from
+
+        with tempfile.TemporaryDirectory() as folder:
+            engine = own_database(self)
+            scheduler = jobs.build(settings_from(DARKROOM_PHOTOS_ROOT=folder, DARKROOM_DATA_DIR=folder, IMMICH_URL="http://127.0.0.1:9"), engine)
+            for problem, runs in (("moved", 0), (None, 1)):
+                with self.subTest(problem=problem), mock.patch.object(jobs.immich_reconcile, "reconcile_all", return_value={}), \
+                        mock.patch.object(scheduler.share, "problem", return_value=problem), \
+                        mock.patch.object(jobs.backfill, "run_all", return_value=backfill.Summary()) as ran:
+                    scheduler.run_one("immich.reconcile", 5.0)
+                self.assertEqual(ran.call_count, runs)
+
+    def test_the_cleanup_job_runs_daily_and_removes_old_staging(self):
+        from darkroom.storage.models import Export
+        from tests.import_world import DAY, NOW, World
+
+        world = World(self, immich_configured=False)
+        export_id = world.hand_dropped().id
+        world.run_import(export_id)
+        scheduler = jobs.build(world.settings, world.engine)
+        self.assertEqual((scheduler.jobs["cleanup"].interval, scheduler.jobs["cleanup"].hour), (None, 4))
+        scheduler.run_one("cleanup", NOW + 15 * DAY)
+        self.assertFalse((world.root / "_inbox/jo/export-1").exists())
+        self.assertEqual(world.reopen().get(Export, export_id).status, "imported")
+
+    def test_the_cleanup_job_closes_the_old_backup_alerts_before_it_cleans(self):
+        from unittest import mock
+
+        from tests.import_world import DAY, NOW, World
+
+        world = World(self, immich_configured=False)
+        scheduler = jobs.build(world.settings, world.engine)
+        order = []
+        with mock.patch.object(jobs.retention_gate, "close_legacy_alerts", side_effect=lambda *args, **kwargs: order.append("close") or 0), \
+                mock.patch.object(jobs.cleanup, "clean", side_effect=lambda *args, **kwargs: order.append("clean") or jobs.cleanup.CleanupReport()):
+            scheduler.run_one("cleanup", NOW + 15 * DAY)
+        self.assertEqual(order, ["close", "clean"])
+
+    def test_closing_the_old_backup_alerts_failing_is_logged_without_its_message_and_the_cleanup_still_runs(self):
+        import io
+        from unittest import mock
+
+        from tests.import_world import DAY, NOW, World
+        from tests.privacy import no_leaks
+
+        world = World(self, immich_configured=False)
+        export_id = world.hand_dropped().id
+        world.run_import(export_id)
+        scheduler = jobs.build(world.settings, world.engine)
+        canary = "private-watch-failure-canary"
+        logged = io.StringIO()
+        with no_leaks(self, canary), mock.patch.object(jobs.retention_gate, "close_legacy_alerts", side_effect=RuntimeError(canary)), \
+                mock.patch.object(jobs.monitoring, "log", side_effect=lambda event, **fields: print(event, fields, file=logged)):
+            scheduler.run_one("cleanup", NOW + 15 * DAY)
+        self.assertIn("backup alerts not closed this tick", logged.getvalue())
+        self.assertIn("RuntimeError", logged.getvalue())
+        self.assertNotIn(canary, logged.getvalue())
+        self.assertFalse((world.root / "_inbox/jo/export-1").exists())
+        self.assertIn("inbox cleaned", logged.getvalue())
+
+    def test_the_export_check_runs_every_ten_minutes_and_queues_a_status_job_once_a_day_per_connected_account(self):
+        from zoneinfo import ZoneInfo
+
+        from sqlalchemy import select
+
+        from darkroom.domain import exports
+        from darkroom.storage.models import BrowserJob, GoogleAccount
+        from tests.shared import add_person, settings_from
+
+        engine = own_database(self)
+        settings = settings_from()
+        with db.session(engine) as opened:
+            person = add_person(opened, "jo")
+            opened.add(GoogleAccount(email="jo@example.test", default_person_id=person, created=1.0, session_state="ok"))
+            opened.add(GoogleAccount(email="signed-out@example.test", default_person_id=person, created=1.0, session_state="needs_sign_in"))
+        scheduler = jobs.build(settings, engine, 0)
+        self.assertEqual(scheduler.jobs["exports.check"].interval, 600.0)
+        morning = exports.check_slot(1, at(5, 12), ZoneInfo("UTC"))
+        scheduler.run_one("exports.check", morning - 1)
+        scheduler.run_one("exports.check", morning + 1)
+        scheduler.run_one("exports.check", morning + 600)
+        with db.session(engine) as opened:
+            queued = [(job.account_id, job.kind) for job in opened.execute(select(BrowserJob)).scalars()]
+        self.assertEqual(queued, [(1, "status")])
+
+    def test_the_daily_check_is_postponed_when_the_database_is_busy_and_runs_on_the_next_tick(self):
+        from unittest import mock
+        from zoneinfo import ZoneInfo
+
+        from sqlalchemy import select
+
+        from darkroom.domain import browser_jobs, exports
+        from darkroom.storage.models import BrowserJob, GoogleAccount
+        from tests.shared import add_person, settings_from
+
+        engine = own_database(self)
+        with db.session(engine) as opened:
+            person = add_person(opened, "jo")
+            opened.add(GoogleAccount(email="jo@example.test", default_person_id=person, created=1.0, session_state="ok"))
+        scheduler = jobs.build(settings_from(), engine, 0)
+        morning = exports.check_slot(1, at(5, 12), ZoneInfo("UTC"))
+        with mock.patch.object(browser_jobs, "enqueue_once", side_effect=browser_jobs.Busy("busy")):
+            scheduler.run_one("exports.check", morning + 1)
+        with db.session(engine) as opened:
+            self.assertEqual(opened.execute(select(BrowserJob)).scalars().all(), [])
+        scheduler.run_one("exports.check", morning + 601)
+        with db.session(engine) as opened:
+            self.assertEqual([(job.account_id, job.kind) for job in opened.execute(select(BrowserJob)).scalars()], [(1, "status")])
+
+
+if __name__ == "__main__":
+    unittest.main()

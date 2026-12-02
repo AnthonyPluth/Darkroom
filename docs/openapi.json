@@ -1,0 +1,7228 @@
+{
+  "components": {
+    "responses": {
+      "Error": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "properties": {
+                "error": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "error"
+              ],
+              "type": "object"
+            }
+          }
+        },
+        "description": "Refused (4xx) or failed (5xx): what went wrong, to show as it is."
+      }
+    },
+    "schemas": {
+      "AccountCreateBody": {
+        "additionalProperties": false,
+        "properties": {
+          "default_person_id": {
+            "type": "integer"
+          },
+          "email": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "default_person_id",
+          "email"
+        ],
+        "type": "object"
+      },
+      "AccountPatchBody": {
+        "additionalProperties": false,
+        "properties": {
+          "default_person_id": {
+            "type": "integer"
+          },
+          "email": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "AccountReply": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "$ref": "#/components/schemas/AccountView"
+          }
+        },
+        "required": [
+          "account"
+        ],
+        "type": "object"
+      },
+      "AccountState": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "schedule_end": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "session_checked": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "session_state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "id",
+          "schedule_end",
+          "session_checked",
+          "session_state"
+        ],
+        "type": "object"
+      },
+      "AccountView": {
+        "additionalProperties": false,
+        "properties": {
+          "created": {
+            "type": "number"
+          },
+          "default_person_id": {
+            "type": "integer"
+          },
+          "email": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "renew_from": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "schedule_created": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "schedule_end": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "served_people": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "session_checked": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "session_state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "created",
+          "default_person_id",
+          "email",
+          "id",
+          "renew_from",
+          "schedule_created",
+          "schedule_end",
+          "served_people",
+          "session_checked",
+          "session_state"
+        ],
+        "type": "object"
+      },
+      "Accounts": {
+        "additionalProperties": false,
+        "properties": {
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/AccountView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "accounts"
+        ],
+        "type": "object"
+      },
+      "AlertView": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "opened": {
+            "type": "number"
+          },
+          "subject": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "link",
+          "message",
+          "opened",
+          "subject"
+        ],
+        "type": "object"
+      },
+      "BrowserJobReply": {
+        "additionalProperties": false,
+        "properties": {
+          "job": {
+            "$ref": "#/components/schemas/BrowserJobView"
+          }
+        },
+        "required": [
+          "job"
+        ],
+        "type": "object"
+      },
+      "BrowserJobView": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "type": "integer"
+          },
+          "capture_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "checked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created": {
+            "type": "number"
+          },
+          "finished": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "has_capture": {
+            "type": "boolean"
+          },
+          "heartbeat": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "needs_check": {
+            "type": "boolean"
+          },
+          "started": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "capture_files",
+          "checked",
+          "created",
+          "finished",
+          "has_capture",
+          "heartbeat",
+          "id",
+          "kind",
+          "message",
+          "needs_check",
+          "started",
+          "status"
+        ],
+        "type": "object"
+      },
+      "BrowserJobs": {
+        "additionalProperties": false,
+        "properties": {
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/BrowserJobView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "jobs"
+        ],
+        "type": "object"
+      },
+      "BrowserView": {
+        "additionalProperties": false,
+        "properties": {
+          "on_screen_job": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "vnc_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "worker_last_seen": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "on_screen_job",
+          "vnc_url",
+          "worker_last_seen"
+        ],
+        "type": "object"
+      },
+      "CheckNowReply": {
+        "additionalProperties": false,
+        "properties": {
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/BrowserJobView"
+            },
+            "type": "array"
+          },
+          "skipped": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "jobs",
+          "skipped"
+        ],
+        "type": "object"
+      },
+      "ClaimBody": {
+        "additionalProperties": false,
+        "properties": {
+          "lane": {
+            "enum": [
+              "any",
+              "interactive"
+            ]
+          },
+          "worker": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "DecisionReply": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/DecisionView"
+          }
+        },
+        "required": [
+          "decision"
+        ],
+        "type": "object"
+      },
+      "DecisionView": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "type": "integer"
+          },
+          "decided_at": {
+            "type": "number"
+          },
+          "decided_by": {
+            "type": "string"
+          },
+          "export_id": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "matched_item_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "reversed_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "review_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "takeout_item_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tier": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "account_id",
+          "decided_at",
+          "decided_by",
+          "export_id",
+          "id",
+          "matched_item_id",
+          "name",
+          "path",
+          "person_id",
+          "reason",
+          "reversed_at",
+          "review_status",
+          "takeout_item_id",
+          "tier"
+        ],
+        "type": "object"
+      },
+      "Decisions": {
+        "additionalProperties": false,
+        "properties": {
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/DecisionView"
+            },
+            "type": "array"
+          },
+          "page": {
+            "type": "integer"
+          },
+          "page_size": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "decisions",
+          "page",
+          "page_size",
+          "total"
+        ],
+        "type": "object"
+      },
+      "DemoImmichBody": {
+        "additionalProperties": false,
+        "properties": {
+          "person": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "not_ready",
+              "pausing",
+              "on"
+            ]
+          }
+        },
+        "required": [
+          "person",
+          "state"
+        ],
+        "type": "object"
+      },
+      "DemoParityBody": {
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "enum": [
+              "disagreements",
+              "stopped",
+              "no_key"
+            ]
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "DemoSameShotBody": {
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "enum": [
+              "reset",
+              "asset_gone",
+              "asset_back",
+              "imports_only"
+            ]
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "DemoSyncthingBody": {
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "enum": [
+              "running",
+              "down",
+              "share_check_failed"
+            ]
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "DemoTransfersBody": {
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "const": "seeded"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "DoneBody": {
+        "additionalProperties": false,
+        "properties": {
+          "result": {
+            "additionalProperties": {},
+            "type": "object"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "DownloadPartPlan": {
+        "additionalProperties": false,
+        "properties": {
+          "attempts": {
+            "type": "integer"
+          },
+          "bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "downloads_used": {
+            "type": "integer"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "max_attempts": {
+            "type": "integer"
+          },
+          "max_downloads": {
+            "type": "integer"
+          },
+          "number": {
+            "type": "integer"
+          },
+          "sign_in_prompts": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "attempts",
+          "bytes",
+          "downloads_used",
+          "filename",
+          "max_attempts",
+          "max_downloads",
+          "number",
+          "sign_in_prompts",
+          "status"
+        ],
+        "type": "object"
+      },
+      "DownloadPlan": {
+        "additionalProperties": false,
+        "properties": {
+          "export_id": {
+            "type": "integer"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "google_id": {
+            "type": "string"
+          },
+          "part_count": {
+            "type": "integer"
+          },
+          "parts": {
+            "items": {
+              "$ref": "#/components/schemas/DownloadPartPlan"
+            },
+            "type": "array"
+          },
+          "person": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "export_id",
+          "folder",
+          "google_id",
+          "part_count",
+          "parts",
+          "person"
+        ],
+        "type": "object"
+      },
+      "DownloadPlanBody": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "EnqueueBody": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "EventView": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "integer"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "time": {
+            "type": "number"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "detail",
+          "id",
+          "subject",
+          "time",
+          "type"
+        ],
+        "type": "object"
+      },
+      "Events": {
+        "additionalProperties": false,
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/EventView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "events"
+        ],
+        "type": "object"
+      },
+      "ExportPartDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "attempts": {
+            "type": "integer"
+          },
+          "bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "bytes_freed": {
+            "type": "integer"
+          },
+          "downloads_used": {
+            "type": "integer"
+          },
+          "entries": {
+            "type": "integer"
+          },
+          "entries_done": {
+            "type": "integer"
+          },
+          "failed_items": {
+            "type": "integer"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "freed": {
+            "type": "boolean"
+          },
+          "held": {
+            "type": "integer"
+          },
+          "held_waiting_export": {
+            "type": "integer"
+          },
+          "held_waiting_sidecar": {
+            "type": "integer"
+          },
+          "import_failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImportFailure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ingest_state": {
+            "type": "string"
+          },
+          "kept_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "failed_item",
+                  "missing",
+                  "not_plain",
+                  "empty",
+                  "not_a_zip",
+                  "damaged",
+                  "symlink_entry",
+                  "outside",
+                  "file_and_folder",
+                  "device_entry",
+                  "unreadable_entry",
+                  "name_too_long",
+                  "duplicate_name",
+                  "too_many_entries",
+                  "too_large",
+                  "zip_bomb",
+                  "sidecars_too_big",
+                  "size_lies",
+                  "listing_differs",
+                  "bytes_differ"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "number": {
+            "type": "integer"
+          },
+          "progress": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "attempts",
+          "bytes",
+          "bytes_freed",
+          "downloads_used",
+          "entries",
+          "entries_done",
+          "failed_items",
+          "filename",
+          "freed",
+          "held",
+          "held_waiting_export",
+          "held_waiting_sidecar",
+          "import_failure",
+          "ingest_state",
+          "kept_reason",
+          "number",
+          "progress",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ExportPartView": {
+        "additionalProperties": false,
+        "properties": {
+          "number": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "number",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ExportReply": {
+        "additionalProperties": false,
+        "properties": {
+          "export": {
+            "$ref": "#/components/schemas/ExportView"
+          }
+        },
+        "required": [
+          "export"
+        ],
+        "type": "object"
+      },
+      "ExportSchedule": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "type": "integer"
+          },
+          "last_export_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next_export_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "account_id",
+          "last_export_at",
+          "next_export_at"
+        ],
+        "type": "object"
+      },
+      "ExportSide": {
+        "additionalProperties": false,
+        "properties": {
+          "bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "captured_local": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "captured_utc": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "held": {
+            "type": "boolean"
+          },
+          "is_video": {
+            "type": "boolean"
+          },
+          "make": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "offset_minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "width": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "bytes",
+          "captured_local",
+          "captured_utc",
+          "duration_ms",
+          "height",
+          "held",
+          "is_video",
+          "make",
+          "model",
+          "name",
+          "offset_minutes",
+          "path",
+          "width"
+        ],
+        "type": "object"
+      },
+      "ExportView": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "type": "integer"
+          },
+          "bytes_freed": {
+            "type": "integer"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "failed_items": {
+            "type": "integer"
+          },
+          "finishing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FinishingView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "held_waiting_export": {
+            "type": "integer"
+          },
+          "held_waiting_sidecar": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "import_retry_allowed": {
+            "type": "boolean"
+          },
+          "item_retry_allowed": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "part_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parts": {
+            "items": {
+              "$ref": "#/components/schemas/ExportPartDetail"
+            },
+            "type": "array"
+          },
+          "parts_ingested": {
+            "type": "integer"
+          },
+          "ready_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "retry_allowed": {
+            "type": "boolean"
+          },
+          "retry_refusal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "bytes_freed",
+          "created_at",
+          "expires_at",
+          "failed_items",
+          "finishing",
+          "held_waiting_export",
+          "held_waiting_sidecar",
+          "id",
+          "import_retry_allowed",
+          "item_retry_allowed",
+          "kind",
+          "part_count",
+          "parts",
+          "parts_ingested",
+          "ready_at",
+          "retry_allowed",
+          "retry_refusal",
+          "stage",
+          "status"
+        ],
+        "type": "object"
+      },
+      "Exports": {
+        "additionalProperties": false,
+        "properties": {
+          "exports": {
+            "items": {
+              "$ref": "#/components/schemas/ExportView"
+            },
+            "type": "array"
+          },
+          "schedules": {
+            "items": {
+              "$ref": "#/components/schemas/ExportSchedule"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "exports",
+          "schedules"
+        ],
+        "type": "object"
+      },
+      "FailedBody": {
+        "additionalProperties": false,
+        "properties": {
+          "failure_dir": {
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "FinishingView": {
+        "additionalProperties": false,
+        "properties": {
+          "done": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "phase": {
+            "type": "string"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "done",
+          "phase",
+          "total"
+        ],
+        "type": "object"
+      },
+      "Health": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "version"
+        ],
+        "type": "object"
+      },
+      "HeartbeatBody": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "HoldFacts": {
+        "additionalProperties": false,
+        "properties": {
+          "description_length": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description_unwritable": {
+            "type": "boolean"
+          },
+          "differs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "file_utc": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "google_utc": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "immich_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "immich_taken": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "intended_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "intended_taken": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "place_known": {
+            "type": "boolean"
+          },
+          "wall_clock": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "HoldReply": {
+        "additionalProperties": false,
+        "properties": {
+          "resolution": {
+            "$ref": "#/components/schemas/HoldResolution"
+          }
+        },
+        "required": [
+          "resolution"
+        ],
+        "type": "object"
+      },
+      "HoldResolution": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "offset",
+              "use_google",
+              "capture_time",
+              "drop_description",
+              "accept",
+              "record_offset",
+              "recheck",
+              "skip"
+            ]
+          },
+          "applied_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "can_undo": {
+            "type": "boolean"
+          },
+          "decided_at": {
+            "type": "number"
+          },
+          "decided_by_person_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hold": {
+            "enum": [
+              "unknown_offset",
+              "no_instant",
+              "unwritable",
+              "not_enriched",
+              "not_settled",
+              "unusable"
+            ]
+          },
+          "id": {
+            "type": "integer"
+          },
+          "offset_minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "receipt_id": {
+            "type": "integer"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "enum": [
+              "recorded",
+              "applied",
+              "undone",
+              "superseded"
+            ]
+          },
+          "taken_local": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "undone_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "applied_at",
+          "can_undo",
+          "decided_at",
+          "decided_by_person_id",
+          "hold",
+          "id",
+          "offset_minutes",
+          "receipt_id",
+          "result",
+          "state",
+          "taken_local",
+          "undone_at"
+        ],
+        "type": "object"
+      },
+      "HoldResolveBody": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "offset",
+              "use_google",
+              "capture_time",
+              "drop_description",
+              "accept",
+              "record_offset",
+              "recheck",
+              "skip"
+            ]
+          },
+          "offset_minutes": {
+            "type": "integer"
+          },
+          "taken_local": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "HoldView": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "bytes_verified_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "export_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "facts": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HoldFacts"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hold": {
+            "enum": [
+              "unknown_offset",
+              "no_instant",
+              "unwritable",
+              "not_enriched",
+              "not_settled",
+              "unusable"
+            ]
+          },
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "person_id": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HoldResolution"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "enum": [
+              "import",
+              "kept",
+              "backfill"
+            ]
+          },
+          "updated_at": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "actions",
+          "bytes_verified_at",
+          "export_id",
+          "facts",
+          "hold",
+          "id",
+          "name",
+          "person_id",
+          "reason",
+          "resolution",
+          "source",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "Holds": {
+        "additionalProperties": false,
+        "properties": {
+          "holds": {
+            "items": {
+              "$ref": "#/components/schemas/HoldView"
+            },
+            "type": "array"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "holds",
+          "total"
+        ],
+        "type": "object"
+      },
+      "ImmichBackfillView": {
+        "additionalProperties": false,
+        "properties": {
+          "already_in_immich": {
+            "type": "integer"
+          },
+          "exceptions": {
+            "items": {
+              "$ref": "#/components/schemas/ImmichException"
+            },
+            "type": "array"
+          },
+          "held": {
+            "items": {
+              "$ref": "#/components/schemas/ImmichHeld"
+            },
+            "type": "array"
+          },
+          "last_run": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "left": {
+            "type": "integer"
+          },
+          "mapped": {
+            "type": "integer"
+          },
+          "on": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "already_in_immich",
+          "exceptions",
+          "held",
+          "last_run",
+          "left",
+          "mapped",
+          "on"
+        ],
+        "type": "object"
+      },
+      "ImmichChanged": {
+        "additionalProperties": false,
+        "properties": {
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "person": {
+            "$ref": "#/components/schemas/ImmichPersonView"
+          }
+        },
+        "required": [
+          "notes",
+          "person"
+        ],
+        "type": "object"
+      },
+      "ImmichControls": {
+        "additionalProperties": false,
+        "properties": {
+          "people": {
+            "items": {
+              "$ref": "#/components/schemas/ImmichPersonView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "people"
+        ],
+        "type": "object"
+      },
+      "ImmichException": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "count",
+          "reason",
+          "text"
+        ],
+        "type": "object"
+      },
+      "ImmichHeld": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "count",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "ImmichPersonView": {
+        "additionalProperties": false,
+        "properties": {
+          "backfill": {
+            "$ref": "#/components/schemas/ImmichBackfillView"
+          },
+          "person_id": {
+            "type": "integer"
+          },
+          "switch": {
+            "$ref": "#/components/schemas/ImmichSwitchView"
+          }
+        },
+        "required": [
+          "backfill",
+          "person_id",
+          "switch"
+        ],
+        "type": "object"
+      },
+      "ImmichSwitchView": {
+        "additionalProperties": false,
+        "properties": {
+          "given_up": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "key_saved": {
+            "type": "boolean"
+          },
+          "side_effect": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "enum": [
+              "not_ready",
+              "pausing",
+              "on",
+              "unknown"
+            ]
+          },
+          "waiting": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImmichWaiting"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "given_up",
+          "key_saved",
+          "side_effect",
+          "since",
+          "state",
+          "waiting"
+        ],
+        "type": "object"
+      },
+      "ImmichWaiting": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "exports": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "exports",
+          "text"
+        ],
+        "type": "object"
+      },
+      "ImportFailure": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "files",
+              "database",
+              "metadata",
+              "placing",
+              "memory",
+              "unexpected"
+            ]
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "error"
+        ],
+        "type": "object"
+      },
+      "ImportQueued": {
+        "additionalProperties": false,
+        "properties": {
+          "export_id": {
+            "type": "integer"
+          },
+          "items_requeued": {
+            "type": "integer"
+          },
+          "parts_requeued": {
+            "type": "integer"
+          },
+          "per_part": {
+            "type": "boolean"
+          },
+          "run_requeued": {
+            "type": "boolean"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "export_id",
+          "items_requeued",
+          "parts_requeued",
+          "per_part",
+          "run_requeued",
+          "stage",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ImportReply": {
+        "additionalProperties": false,
+        "properties": {
+          "run": {
+            "$ref": "#/components/schemas/ImportView"
+          }
+        },
+        "required": [
+          "run"
+        ],
+        "type": "object"
+      },
+      "ImportView": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "added": {
+            "type": "integer"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "export_created_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "export_id": {
+            "type": "integer"
+          },
+          "export_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "failed": {
+            "type": "integer"
+          },
+          "finished": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "integer"
+          },
+          "missing_gps": {
+            "type": "integer"
+          },
+          "not_imported": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "orphan_sidecars": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "part_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parts": {
+            "items": {
+              "$ref": "#/components/schemas/ExportPartView"
+            },
+            "type": "array"
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "phase_done": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "phase_total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "review": {
+            "type": "integer"
+          },
+          "sidecars_repaired": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sidecars_unreadable": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "skipped_t1": {
+            "type": "integer"
+          },
+          "skipped_t2": {
+            "type": "integer"
+          },
+          "skipped_t3": {
+            "type": "integer"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "started": {
+            "type": "number"
+          },
+          "status": {
+            "type": "string"
+          },
+          "unmatched_by_person": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "unpaired_media": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "account_id",
+          "added",
+          "error",
+          "export_created_at",
+          "export_id",
+          "export_kind",
+          "failed",
+          "finished",
+          "id",
+          "missing_gps",
+          "not_imported",
+          "orphan_sidecars",
+          "part_count",
+          "parts",
+          "phase",
+          "phase_done",
+          "phase_total",
+          "review",
+          "sidecars_repaired",
+          "sidecars_unreadable",
+          "skipped_t1",
+          "skipped_t2",
+          "skipped_t3",
+          "stage",
+          "started",
+          "status",
+          "unmatched_by_person",
+          "unpaired_media"
+        ],
+        "type": "object"
+      },
+      "Imports": {
+        "additionalProperties": false,
+        "properties": {
+          "imports": {
+            "items": {
+              "$ref": "#/components/schemas/ImportView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "imports"
+        ],
+        "type": "object"
+      },
+      "LibrarySide": {
+        "additionalProperties": false,
+        "properties": {
+          "bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "captured_local": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "captured_utc": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "is_video": {
+            "type": "boolean"
+          },
+          "item_id": {
+            "type": "integer"
+          },
+          "make": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "offset_minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "person_id": {
+            "type": "integer"
+          },
+          "source": {
+            "type": "string"
+          },
+          "width": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "bytes",
+          "captured_local",
+          "captured_utc",
+          "duration_ms",
+          "height",
+          "is_video",
+          "item_id",
+          "make",
+          "model",
+          "name",
+          "offset_minutes",
+          "path",
+          "person_id",
+          "source",
+          "width"
+        ],
+        "type": "object"
+      },
+      "ManagedBackfillBody": {
+        "additionalProperties": false,
+        "properties": {
+          "on": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "on"
+        ],
+        "type": "object"
+      },
+      "Me": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sub": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "groups",
+          "name",
+          "sub"
+        ],
+        "type": "object"
+      },
+      "MediaList": {
+        "additionalProperties": false,
+        "properties": {
+          "media": {
+            "items": {
+              "$ref": "#/components/schemas/MediaView"
+            },
+            "type": "array"
+          },
+          "page": {
+            "type": "integer"
+          },
+          "page_size": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "media",
+          "page",
+          "page_size",
+          "total"
+        ],
+        "type": "object"
+      },
+      "MediaReply": {
+        "additionalProperties": false,
+        "properties": {
+          "media": {
+            "$ref": "#/components/schemas/MediaView"
+          }
+        },
+        "required": [
+          "media"
+        ],
+        "type": "object"
+      },
+      "MediaView": {
+        "additionalProperties": false,
+        "properties": {
+          "bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "captured_local": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "captured_utc": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "export_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "integer"
+          },
+          "is_video": {
+            "type": "boolean"
+          },
+          "item_id": {
+            "type": "integer"
+          },
+          "lat": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lon": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "make": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "offset_minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "person_id": {
+            "type": "integer"
+          },
+          "source": {
+            "type": "string"
+          },
+          "width": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "bytes",
+          "captured_local",
+          "captured_utc",
+          "duration_ms",
+          "export_id",
+          "height",
+          "id",
+          "is_video",
+          "item_id",
+          "lat",
+          "lon",
+          "make",
+          "model",
+          "name",
+          "offset_minutes",
+          "path",
+          "person_id",
+          "source",
+          "width"
+        ],
+        "type": "object"
+      },
+      "Ok": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "type": "object"
+      },
+      "OnScreenBody": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "OwnDevice": {
+        "additionalProperties": false,
+        "properties": {
+          "device_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "type": "object"
+      },
+      "ParityLine": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "link": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ParityLink"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "count",
+          "link",
+          "text"
+        ],
+        "type": "object"
+      },
+      "ParityLink": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "path"
+        ],
+        "type": "object"
+      },
+      "ParityReport": {
+        "additionalProperties": false,
+        "properties": {
+          "at_parity": {
+            "type": "integer"
+          },
+          "backfill_on": {
+            "type": "boolean"
+          },
+          "capped": {
+            "type": "boolean"
+          },
+          "checked": {
+            "type": "integer"
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "code": {
+            "anyOf": [
+              {
+                "enum": [
+                  "no_person",
+                  "no_key",
+                  "refused"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "compounds": {
+            "type": "integer"
+          },
+          "exception_total": {
+            "type": "integer"
+          },
+          "imports_state": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "mismatch_total": {
+            "type": "integer"
+          },
+          "mismatches": {
+            "items": {
+              "$ref": "#/components/schemas/ParityLine"
+            },
+            "type": "array"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "receipts": {
+            "type": "integer"
+          },
+          "sections": {
+            "items": {
+              "$ref": "#/components/schemas/ParitySection"
+            },
+            "type": "array"
+          },
+          "stopped": {
+            "type": "boolean"
+          },
+          "versions": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "at_parity",
+          "backfill_on",
+          "capped",
+          "checked",
+          "checked_at",
+          "code",
+          "compounds",
+          "exception_total",
+          "imports_state",
+          "limit",
+          "mismatch_total",
+          "mismatches",
+          "ready",
+          "reason",
+          "receipts",
+          "sections",
+          "stopped",
+          "versions"
+        ],
+        "type": "object"
+      },
+      "ParitySection": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "group": {
+            "type": "string"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/ParityLine"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "count",
+          "group",
+          "lines",
+          "title"
+        ],
+        "type": "object"
+      },
+      "PartBody": {
+        "additionalProperties": false,
+        "properties": {
+          "bytes": {
+            "type": "integer"
+          },
+          "clicks": {
+            "type": "integer"
+          },
+          "downloading": {
+            "type": "integer"
+          },
+          "event": {
+            "enum": [
+              "space",
+              "attempt",
+              "progress",
+              "done",
+              "failed",
+              "clicked",
+              "prompted"
+            ]
+          },
+          "filename": {
+            "type": "string"
+          },
+          "google_downloads": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "enum": [
+              "corrupt",
+              "wrong_size",
+              "not_started",
+              "interrupted",
+              "bad_name",
+              "asked_to_verify"
+            ]
+          },
+          "since_answer": {
+            "type": "integer"
+          },
+          "since_click": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "event"
+        ],
+        "type": "object"
+      },
+      "PartReply": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "gave_up": {
+            "type": "boolean"
+          },
+          "part": {
+            "$ref": "#/components/schemas/DownloadPartPlan"
+          },
+          "paused_for_space": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "allowed",
+          "gave_up",
+          "part",
+          "paused_for_space"
+        ],
+        "type": "object"
+      },
+      "People": {
+        "additionalProperties": false,
+        "properties": {
+          "people": {
+            "items": {
+              "$ref": "#/components/schemas/PersonView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "people"
+        ],
+        "type": "object"
+      },
+      "PersonChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "PersonCreateBody": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "immich_api_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "immich_library_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "immich_user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "PersonPatchBody": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "immich_api_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "immich_library_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "immich_user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "PersonReply": {
+        "additionalProperties": false,
+        "properties": {
+          "person": {
+            "$ref": "#/components/schemas/PersonView"
+          }
+        },
+        "required": [
+          "person"
+        ],
+        "type": "object"
+      },
+      "PersonStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/AccountState"
+            },
+            "type": "array"
+          },
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/AlertView"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "index_skipped": {
+            "type": "integer"
+          },
+          "indexed": {
+            "type": "integer"
+          },
+          "last_import": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "pixels": {
+            "items": {
+              "$ref": "#/components/schemas/PixelState"
+            },
+            "type": "array"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "unknown_time": {
+            "type": "integer"
+          },
+          "unmatched": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "with_gps": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "accounts",
+          "alerts",
+          "id",
+          "index_skipped",
+          "indexed",
+          "last_import",
+          "name",
+          "pixels",
+          "slug",
+          "unknown_time",
+          "unmatched",
+          "with_gps"
+        ],
+        "type": "object"
+      },
+      "PersonView": {
+        "additionalProperties": false,
+        "properties": {
+          "created": {
+            "type": "number"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "has_immich_key": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "immich_library_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "immich_user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "created",
+          "email",
+          "has_immich_key",
+          "id",
+          "immich_library_id",
+          "immich_user_id",
+          "name",
+          "slug"
+        ],
+        "type": "object"
+      },
+      "PixelCreateBody": {
+        "additionalProperties": false,
+        "properties": {
+          "google_account_id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "people_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "syncthing_device_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "google_account_id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "PixelPairBody": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed": {
+            "type": "boolean"
+          },
+          "device_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "confirmed",
+          "device_id"
+        ],
+        "type": "object"
+      },
+      "PixelPatchBody": {
+        "additionalProperties": false,
+        "properties": {
+          "google_account_id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "people_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "syncthing_device_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "PixelReply": {
+        "additionalProperties": false,
+        "properties": {
+          "pixel": {
+            "$ref": "#/components/schemas/PixelView"
+          }
+        },
+        "required": [
+          "pixel"
+        ],
+        "type": "object"
+      },
+      "PixelState": {
+        "additionalProperties": false,
+        "properties": {
+          "google_account_id": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "last_sync": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "syncthing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PixelSyncthing"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "google_account_id",
+          "id",
+          "last_sync",
+          "name",
+          "syncthing"
+        ],
+        "type": "object"
+      },
+      "PixelSyncthing": {
+        "additionalProperties": false,
+        "properties": {
+          "completion": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "copies": {
+            "type": "integer"
+          },
+          "days": {
+            "type": "integer"
+          },
+          "files": {
+            "type": "integer"
+          },
+          "last_seen": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "others": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pixel_id": {
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "not_syncing",
+              "not_paired",
+              "device_id_invalid",
+              "device_id_shared",
+              "folder_removed",
+              "folder_path_refused",
+              "checking",
+              "held",
+              "waiting",
+              "not_seen",
+              "sending",
+              "connected",
+              "not_connected"
+            ]
+          }
+        },
+        "required": [
+          "completion",
+          "copies",
+          "days",
+          "files",
+          "last_seen",
+          "name",
+          "others",
+          "pixel_id",
+          "state"
+        ],
+        "type": "object"
+      },
+      "PixelView": {
+        "additionalProperties": false,
+        "properties": {
+          "created": {
+            "type": "number"
+          },
+          "google_account_id": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "last_sync": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "people_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "syncthing_device_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "created",
+          "google_account_id",
+          "id",
+          "last_sync",
+          "name",
+          "people_ids",
+          "syncthing_device_id"
+        ],
+        "type": "object"
+      },
+      "Pixels": {
+        "additionalProperties": false,
+        "properties": {
+          "pixels": {
+            "items": {
+              "$ref": "#/components/schemas/PixelView"
+            },
+            "type": "array"
+          },
+          "syncthing": {
+            "items": {
+              "$ref": "#/components/schemas/PixelSyncthing"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "pixels",
+          "syncthing"
+        ],
+        "type": "object"
+      },
+      "ProgressBody": {
+        "additionalProperties": false,
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "ReassignBody": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "person_id"
+        ],
+        "type": "object"
+      },
+      "ReleaseFolderBody": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "confirmed"
+        ],
+        "type": "object"
+      },
+      "ResolveBody": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "keep_both"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "Retention": {
+        "additionalProperties": false,
+        "properties": {
+          "exports": {
+            "items": {
+              "$ref": "#/components/schemas/RetentionExport"
+            },
+            "type": "array"
+          },
+          "totals": {
+            "items": {
+              "$ref": "#/components/schemas/RetentionReason"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "exports",
+          "totals"
+        ],
+        "type": "object"
+      },
+      "RetentionExport": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "integer"
+          },
+          "reasons": {
+            "items": {
+              "$ref": "#/components/schemas/RetentionReason"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "created_at",
+          "id",
+          "reasons"
+        ],
+        "type": "object"
+      },
+      "RetentionReason": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "reason": {
+            "enum": [
+              "import_not_finished",
+              "receipt_not_committed",
+              "keeper_not_managed",
+              "held_for_review",
+              "metadata_not_in_immich",
+              "release_pending",
+              "held_copy_needed"
+            ]
+          }
+        },
+        "required": [
+          "count",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "RetryDownloadReply": {
+        "additionalProperties": false,
+        "properties": {
+          "export": {
+            "$ref": "#/components/schemas/ExportView"
+          },
+          "retried": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "export",
+          "retried"
+        ],
+        "type": "object"
+      },
+      "ReviewDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "default_person_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "export": {
+            "$ref": "#/components/schemas/ExportSide"
+          },
+          "library": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LibrarySide"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "phash_distance": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "review": {
+            "$ref": "#/components/schemas/ReviewSummary"
+          },
+          "served_people": {
+            "items": {
+              "$ref": "#/components/schemas/PersonChoice"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "default_person_id",
+          "export",
+          "library",
+          "phash_distance",
+          "review",
+          "served_people"
+        ],
+        "type": "object"
+      },
+      "ReviewReply": {
+        "additionalProperties": false,
+        "properties": {
+          "review": {
+            "$ref": "#/components/schemas/ReviewSummary"
+          }
+        },
+        "required": [
+          "review"
+        ],
+        "type": "object"
+      },
+      "ReviewSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "type": "integer"
+          },
+          "decided_at": {
+            "type": "number"
+          },
+          "decided_by_person_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "decision_id": {
+            "type": "integer"
+          },
+          "export_id": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "kept_in_immich": {
+            "type": "boolean"
+          },
+          "kept_item_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kept_person_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "library_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "resolved_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reversed": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
+          },
+          "tier": {
+            "type": "integer"
+          },
+          "undo_until": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "account_id",
+          "decided_at",
+          "decided_by_person_id",
+          "decision_id",
+          "export_id",
+          "id",
+          "kept_in_immich",
+          "kept_item_id",
+          "kept_person_id",
+          "library_name",
+          "name",
+          "person_id",
+          "reason",
+          "resolved_at",
+          "reversed",
+          "status",
+          "tier",
+          "undo_until"
+        ],
+        "type": "object"
+      },
+      "Reviews": {
+        "additionalProperties": false,
+        "properties": {
+          "before": {
+            "type": "integer"
+          },
+          "pending": {
+            "type": "integer"
+          },
+          "reviews": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewSummary"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "before",
+          "pending",
+          "reviews"
+        ],
+        "type": "object"
+      },
+      "SameShotBody": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "upload",
+              "represented",
+              "undo"
+            ]
+          },
+          "asset_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "SameShotBulkBody": {
+        "additionalProperties": false,
+        "properties": {
+          "hold_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "hold_ids"
+        ],
+        "type": "object"
+      },
+      "SameShotBulkReply": {
+        "additionalProperties": false,
+        "properties": {
+          "left": {
+            "type": "integer"
+          },
+          "resolved": {
+            "type": "integer"
+          },
+          "unavailable": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "left",
+          "resolved",
+          "unavailable"
+        ],
+        "type": "object"
+      },
+      "SameShotCandidate": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_id": {
+            "type": "string"
+          },
+          "camera": {
+            "type": "boolean"
+          },
+          "kind": {
+            "enum": [
+              "IMAGE",
+              "VIDEO"
+            ]
+          },
+          "library": {
+            "enum": [
+              "managed",
+              "external",
+              "offline",
+              "trashed"
+            ]
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "more_pixels": {
+            "type": "boolean"
+          },
+          "size": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "asset_id",
+          "camera",
+          "kind",
+          "library",
+          "locked",
+          "more_pixels",
+          "size"
+        ],
+        "type": "object"
+      },
+      "SameShotDecided": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "upload",
+              "represented"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ],
+        "type": "object"
+      },
+      "SameShotList": {
+        "additionalProperties": false,
+        "properties": {
+          "bulk": {
+            "type": "integer"
+          },
+          "holds": {
+            "items": {
+              "$ref": "#/components/schemas/SameShotView"
+            },
+            "type": "array"
+          },
+          "immich_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "bulk",
+          "holds",
+          "immich_url",
+          "ready",
+          "reason",
+          "total"
+        ],
+        "type": "object"
+      },
+      "SameShotReply": {
+        "additionalProperties": false,
+        "properties": {
+          "hold": {
+            "$ref": "#/components/schemas/SameShotDecided"
+          }
+        },
+        "required": [
+          "hold"
+        ],
+        "type": "object"
+      },
+      "SameShotView": {
+        "additionalProperties": false,
+        "properties": {
+          "bulk": {
+            "type": "boolean"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/SameShotCandidate"
+            },
+            "type": "array"
+          },
+          "crowded": {
+            "type": "boolean"
+          },
+          "edited": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "import",
+                  "backfill"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "taken": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "bulk",
+          "candidates",
+          "crowded",
+          "edited",
+          "id",
+          "source",
+          "taken"
+        ],
+        "type": "object"
+      },
+      "ScheduleCheckedBody": {
+        "additionalProperties": false,
+        "properties": {
+          "found": {
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "SetupAddressBody": {
+        "additionalProperties": false,
+        "properties": {
+          "public_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "public_url"
+        ],
+        "type": "object"
+      },
+      "SetupAlertsBody": {
+        "additionalProperties": false,
+        "properties": {
+          "alert_email_from": {
+            "type": "string"
+          },
+          "alert_email_to": {
+            "type": "string"
+          },
+          "resend_api_key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "alert_email_from",
+          "alert_email_to"
+        ],
+        "type": "object"
+      },
+      "SetupImmichBody": {
+        "additionalProperties": false,
+        "properties": {
+          "immich_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "immich_url"
+        ],
+        "type": "object"
+      },
+      "SetupProposal": {
+        "additionalProperties": false,
+        "properties": {
+          "has_client_secret": {
+            "type": "boolean"
+          },
+          "oidc_allowed_emails": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "oidc_allowed_groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "oidc_client_id": {
+            "type": "string"
+          },
+          "oidc_issuer": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "has_client_secret",
+          "oidc_allowed_emails",
+          "oidc_allowed_groups",
+          "oidc_client_id",
+          "oidc_issuer"
+        ],
+        "type": "object"
+      },
+      "SetupSetting": {
+        "additionalProperties": false,
+        "properties": {
+          "set": {
+            "type": "boolean"
+          },
+          "source": {
+            "enum": [
+              "environment",
+              "stored",
+              "default"
+            ]
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "variable": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "set",
+          "source",
+          "value",
+          "variable"
+        ],
+        "type": "object"
+      },
+      "SetupSignInBody": {
+        "additionalProperties": false,
+        "properties": {
+          "oidc_allowed_emails": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "oidc_allowed_groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "oidc_client_id": {
+            "type": "string"
+          },
+          "oidc_client_secret": {
+            "type": "string"
+          },
+          "oidc_issuer": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "oidc_allowed_emails",
+          "oidc_allowed_groups",
+          "oidc_client_id",
+          "oidc_issuer"
+        ],
+        "type": "object"
+      },
+      "SetupState": {
+        "additionalProperties": false,
+        "properties": {
+          "phase": {
+            "enum": [
+              "before_test",
+              "after_test"
+            ]
+          },
+          "proposal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SetupProposal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "redirect_uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "settings": {
+            "items": {
+              "$ref": "#/components/schemas/SetupSetting"
+            },
+            "type": "array"
+          },
+          "tested_email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "phase",
+          "proposal",
+          "redirect_uri",
+          "settings",
+          "tested_email"
+        ],
+        "type": "object"
+      },
+      "SetupTestStart": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "location"
+        ],
+        "type": "object"
+      },
+      "Status": {
+        "additionalProperties": false,
+        "properties": {
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/AlertView"
+            },
+            "type": "array"
+          },
+          "importing": {
+            "items": {
+              "$ref": "#/components/schemas/ExportView"
+            },
+            "type": "array"
+          },
+          "people": {
+            "items": {
+              "$ref": "#/components/schemas/PersonStatus"
+            },
+            "type": "array"
+          },
+          "syncthing": {
+            "$ref": "#/components/schemas/SyncthingCard"
+          },
+          "worker_last_seen": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "alerts",
+          "importing",
+          "people",
+          "syncthing",
+          "worker_last_seen"
+        ],
+        "type": "object"
+      },
+      "SyncthingCard": {
+        "additionalProperties": false,
+        "properties": {
+          "pixels": {
+            "items": {
+              "$ref": "#/components/schemas/PixelSyncthing"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "enum": [
+              "starting",
+              "running",
+              "down",
+              "settings_failed",
+              "version",
+              "key",
+              "share_check_failed"
+            ]
+          }
+        },
+        "required": [
+          "pixels",
+          "reason",
+          "since",
+          "state"
+        ],
+        "type": "object"
+      },
+      "TransferCamera": {
+        "additionalProperties": false,
+        "properties": {
+          "approximate": {
+            "type": "boolean"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "first": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "last": {
+            "type": "string"
+          },
+          "samples": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "approximate",
+          "count",
+          "first",
+          "id",
+          "label",
+          "last",
+          "samples"
+        ],
+        "type": "object"
+      },
+      "TransferCameraSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "approximate": {
+            "type": "boolean"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "first": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "last": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "approximate",
+          "count",
+          "first",
+          "id",
+          "label",
+          "last"
+        ],
+        "type": "object"
+      },
+      "TransferCameras": {
+        "additionalProperties": false,
+        "properties": {
+          "cameras": {
+            "items": {
+              "$ref": "#/components/schemas/TransferCamera"
+            },
+            "type": "array"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "enum": [
+                  "no_person",
+                  "no_key",
+                  "no_immich"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "complete": {
+            "type": "boolean"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recipients": {
+            "items": {
+              "$ref": "#/components/schemas/TransferRecipient"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "cameras",
+          "code",
+          "complete",
+          "ready",
+          "reason",
+          "recipients"
+        ],
+        "type": "object"
+      },
+      "TransferCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "held": {
+            "type": "integer"
+          },
+          "planned": {
+            "type": "integer"
+          },
+          "refused": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "trash_requested": {
+            "type": "integer"
+          },
+          "trashed": {
+            "type": "integer"
+          },
+          "verified": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "held",
+          "planned",
+          "refused",
+          "total",
+          "trash_requested",
+          "trashed",
+          "verified"
+        ],
+        "type": "object"
+      },
+      "TransferDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TransferItemView"
+            },
+            "type": "array"
+          },
+          "transfer": {
+            "$ref": "#/components/schemas/TransferSummary"
+          }
+        },
+        "required": [
+          "items",
+          "transfer"
+        ],
+        "type": "object"
+      },
+      "TransferItemView": {
+        "additionalProperties": false,
+        "properties": {
+          "held": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "live": {
+            "type": "boolean"
+          },
+          "photo": {
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "enum": [
+              "planned",
+              "verified",
+              "trash_requested",
+              "trashed",
+              "refused"
+            ]
+          }
+        },
+        "required": [
+          "held",
+          "id",
+          "live",
+          "photo",
+          "reason",
+          "state"
+        ],
+        "type": "object"
+      },
+      "TransferList": {
+        "additionalProperties": false,
+        "properties": {
+          "transfers": {
+            "items": {
+              "$ref": "#/components/schemas/TransferSummary"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "transfers"
+        ],
+        "type": "object"
+      },
+      "TransferPhoto": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "taken": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "taken"
+        ],
+        "type": "object"
+      },
+      "TransferPhotos": {
+        "additionalProperties": false,
+        "properties": {
+          "camera": {
+            "$ref": "#/components/schemas/TransferCameraSummary"
+          },
+          "complete": {
+            "type": "boolean"
+          },
+          "photos": {
+            "items": {
+              "$ref": "#/components/schemas/TransferPhoto"
+            },
+            "type": "array"
+          },
+          "recipients": {
+            "items": {
+              "$ref": "#/components/schemas/TransferRecipient"
+            },
+            "type": "array"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "camera",
+          "complete",
+          "photos",
+          "recipients",
+          "total"
+        ],
+        "type": "object"
+      },
+      "TransferRecipient": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "TransferStartBody": {
+        "additionalProperties": false,
+        "properties": {
+          "photos": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "recipient": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "photos",
+          "recipient"
+        ],
+        "type": "object"
+      },
+      "TransferStarted": {
+        "additionalProperties": false,
+        "properties": {
+          "planned": {
+            "type": "integer"
+          },
+          "refused": {
+            "type": "integer"
+          },
+          "reopened": {
+            "type": "integer"
+          },
+          "skipped": {
+            "type": "integer"
+          },
+          "transfer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TransferSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "planned",
+          "refused",
+          "reopened",
+          "skipped",
+          "transfer"
+        ],
+        "type": "object"
+      },
+      "TransferSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/TransferCounts"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "recipient": {
+            "type": "string"
+          },
+          "started": {
+            "type": "number"
+          },
+          "state": {
+            "enum": [
+              "active",
+              "finished"
+            ]
+          }
+        },
+        "required": [
+          "counts",
+          "id",
+          "recipient",
+          "started",
+          "state"
+        ],
+        "type": "object"
+      },
+      "Version": {
+        "additionalProperties": false,
+        "properties": {
+          "commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "commit",
+          "version"
+        ],
+        "type": "object"
+      },
+      "WaitingBody": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
+      "WaitingDevice": {
+        "additionalProperties": false,
+        "properties": {
+          "device_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "WaitingDevices": {
+        "additionalProperties": false,
+        "properties": {
+          "devices": {
+            "items": {
+              "$ref": "#/components/schemas/WaitingDevice"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "devices"
+        ],
+        "type": "object"
+      },
+      "WorkerJob": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "payload": {
+            "additionalProperties": {},
+            "type": "object"
+          }
+        },
+        "required": [
+          "account",
+          "id",
+          "kind",
+          "payload"
+        ],
+        "type": "object"
+      },
+      "WorkerReply": {
+        "additionalProperties": false,
+        "properties": {
+          "job": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkerJob"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "job"
+        ],
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "Generated by tools/api_contract.py (`make api-contract`) from the routes and their handlers' annotations; don't edit by hand.",
+    "title": "Darkroom",
+    "version": "1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/accounts": {
+      "get": {
+        "operationId": "list_accounts",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Accounts"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      },
+      "post": {
+        "operationId": "create_account",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountCreateBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/accounts/{id}": {
+      "delete": {
+        "operationId": "delete_account",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      },
+      "patch": {
+        "operationId": "update_account",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountPatchBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/accounts/{id}/connect": {
+      "post": {
+        "operationId": "connect",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserJobReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/accounts/{id}/schedule": {
+      "post": {
+        "operationId": "create_schedule",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserJobReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/accounts/{id}/schedule/checked": {
+      "post": {
+        "operationId": "schedule_checked",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleCheckedBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserJobReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/accounts/{id}/schedule/renew": {
+      "post": {
+        "operationId": "renew_schedule",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserJobReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/browser/failures/{id}/page.html": {
+      "get": {
+        "operationId": "page_snapshot",
+        "responses": {
+          "2XX": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/browser/failures/{id}/screenshot.png": {
+      "get": {
+        "operationId": "screenshot",
+        "responses": {
+          "2XX": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/browser/jobs": {
+      "get": {
+        "operationId": "list_jobs",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserJobs"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      },
+      "post": {
+        "operationId": "enqueue",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnqueueBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserJobReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/browser/view": {
+      "get": {
+        "operationId": "view",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/decisions": {
+      "get": {
+        "operationId": "list_decisions",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Decisions"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/decisions/{id}/reverse": {
+      "post": {
+        "operationId": "reverse",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/demo/immich": {
+      "post": {
+        "operationId": "immich_state",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DemoImmichBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/demo/parity": {
+      "post": {
+        "operationId": "parity_state",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DemoParityBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/demo/same-shot": {
+      "post": {
+        "operationId": "same_shot_state",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DemoSameShotBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/demo/syncthing": {
+      "post": {
+        "operationId": "syncthing_state",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DemoSyncthingBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/demo/transfers": {
+      "post": {
+        "operationId": "transfers_state",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DemoTransfersBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/events": {
+      "get": {
+        "operationId": "recent_events",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Events"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/exports": {
+      "get": {
+        "operationId": "list_exports",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Exports"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/exports/check-now": {
+      "post": {
+        "operationId": "check_now",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckNowReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/exports/{id}": {
+      "get": {
+        "operationId": "export_one",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/exports/{id}/import": {
+      "post": {
+        "operationId": "request",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportQueued"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/exports/{id}/retry-download": {
+      "post": {
+        "operationId": "retry_download",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetryDownloadReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/holds": {
+      "get": {
+        "operationId": "list_holds",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Holds"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/holds/{id}/resolve": {
+      "post": {
+        "operationId": "resolve_hold",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HoldResolveBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HoldReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/holds/{id}/undo": {
+      "post": {
+        "operationId": "undo_hold",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HoldReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/immich/people": {
+      "get": {
+        "operationId": "list_controls",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImmichControls"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/imports": {
+      "get": {
+        "operationId": "list_imports",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Imports"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/imports/{id}": {
+      "get": {
+        "operationId": "import_one",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/me": {
+      "get": {
+        "operationId": "me",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/media": {
+      "get": {
+        "operationId": "list_media",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/media/{id}/reassign": {
+      "post": {
+        "operationId": "reassign",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReassignBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/pairing/device": {
+      "get": {
+        "operationId": "own_device",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnDevice"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/pairing/waiting": {
+      "get": {
+        "operationId": "waiting_devices",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WaitingDevices"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/parity": {
+      "get": {
+        "operationId": "report",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ParityReport"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/people": {
+      "get": {
+        "operationId": "list_people",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/People"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      },
+      "post": {
+        "operationId": "create_person",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonCreateBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/people/{id}": {
+      "delete": {
+        "operationId": "delete_person",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      },
+      "patch": {
+        "operationId": "update_person",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonPatchBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/people/{id}/managed-backfill": {
+      "post": {
+        "operationId": "set_managed_backfill",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagedBackfillBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImmichChanged"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/pixels": {
+      "get": {
+        "operationId": "list_pixels",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pixels"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      },
+      "post": {
+        "operationId": "create_pixel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PixelCreateBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PixelReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/pixels/{id}": {
+      "delete": {
+        "operationId": "delete_pixel",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      },
+      "patch": {
+        "operationId": "update_pixel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PixelPatchBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PixelReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/pixels/{id}/pair": {
+      "post": {
+        "operationId": "pair_pixel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PixelPairBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PixelReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/pixels/{id}/release-folder": {
+      "post": {
+        "operationId": "release_folder",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseFolderBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/retention": {
+      "get": {
+        "operationId": "release_waiting",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Retention"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/review": {
+      "get": {
+        "operationId": "list_reviews",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reviews"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/review/{id}": {
+      "get": {
+        "operationId": "review_one",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewDetail"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/review/{id}/resolve": {
+      "post": {
+        "operationId": "resolve",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/review/{id}/thumb/{side}": {
+      "get": {
+        "operationId": "thumb",
+        "responses": {
+          "2XX": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/review/{id}/undo": {
+      "post": {
+        "operationId": "undo",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/same-shot": {
+      "get": {
+        "operationId": "list_same_shot",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SameShotList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/same-shot/bulk": {
+      "post": {
+        "operationId": "bulk_same_shot",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SameShotBulkBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SameShotBulkReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/same-shot/{id}/candidates/{asset}/thumb": {
+      "get": {
+        "operationId": "same_shot_candidate_thumb",
+        "responses": {
+          "2XX": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/same-shot/{id}/photo/thumb": {
+      "get": {
+        "operationId": "same_shot_photo_thumb",
+        "responses": {
+          "2XX": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/same-shot/{id}/resolve": {
+      "post": {
+        "operationId": "resolve_same_shot",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SameShotBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SameShotReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/setup": {
+      "get": {
+        "operationId": "setup_state",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupState"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "setup"
+      }
+    },
+    "/api/setup/address": {
+      "post": {
+        "operationId": "set_address",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetupAddressBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupState"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "setup"
+      }
+    },
+    "/api/setup/alerts": {
+      "post": {
+        "operationId": "set_alerts",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetupAlertsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupState"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "setup"
+      }
+    },
+    "/api/setup/claim": {
+      "post": {
+        "operationId": "claim_setup",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupState"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "setup-claim"
+      }
+    },
+    "/api/setup/finish": {
+      "post": {
+        "operationId": "finish_setup",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "setup"
+      }
+    },
+    "/api/setup/immich": {
+      "post": {
+        "operationId": "set_immich",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetupImmichBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupState"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "setup"
+      }
+    },
+    "/api/setup/sign-in": {
+      "post": {
+        "operationId": "propose_sign_in",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetupSignInBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupState"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "setup"
+      }
+    },
+    "/api/setup/sign-in/test": {
+      "post": {
+        "operationId": "test_sign_in",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupTestStart"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "setup"
+      }
+    },
+    "/api/status": {
+      "get": {
+        "operationId": "status",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/transfer/cameras": {
+      "get": {
+        "operationId": "list_cameras",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferCameras"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/transfer/cameras/{camera}/photos": {
+      "get": {
+        "operationId": "camera_photos",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferPhotos"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/transfer/photos/{asset}/thumb": {
+      "get": {
+        "operationId": "photo_thumb",
+        "responses": {
+          "2XX": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/transfer/transfers": {
+      "get": {
+        "operationId": "list_transfers",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      },
+      "post": {
+        "operationId": "start_transfer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferStartBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferStarted"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/transfer/transfers/{transfer}": {
+      "get": {
+        "operationId": "transfer_one",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferDetail"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/version": {
+      "get": {
+        "operationId": "version",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Version"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/auth/callback": {
+      "get": {
+        "operationId": "callback",
+        "responses": {
+          "2XX": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "public"
+      }
+    },
+    "/auth/login": {
+      "get": {
+        "operationId": "login",
+        "responses": {
+          "2XX": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "public"
+      }
+    },
+    "/auth/logout": {
+      "post": {
+        "operationId": "logout",
+        "responses": {
+          "2XX": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/auth/signed-out": {
+      "get": {
+        "operationId": "signed_out",
+        "responses": {
+          "2XX": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "public"
+      }
+    },
+    "/healthz": {
+      "get": {
+        "operationId": "healthz",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "public"
+      }
+    },
+    "/internal/browser/jobs/claim": {
+      "post": {
+        "operationId": "claim",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "worker"
+      }
+    },
+    "/internal/browser/jobs/{id}/done": {
+      "post": {
+        "operationId": "done",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DoneBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "worker"
+      }
+    },
+    "/internal/browser/jobs/{id}/download": {
+      "post": {
+        "operationId": "download_plan",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DownloadPlanBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DownloadPlan"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "worker"
+      }
+    },
+    "/internal/browser/jobs/{id}/failed": {
+      "post": {
+        "operationId": "failed",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FailedBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "worker"
+      }
+    },
+    "/internal/browser/jobs/{id}/heartbeat": {
+      "post": {
+        "operationId": "heartbeat",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HeartbeatBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "worker"
+      }
+    },
+    "/internal/browser/jobs/{id}/on-screen": {
+      "post": {
+        "operationId": "on_screen",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OnScreenBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "worker"
+      }
+    },
+    "/internal/browser/jobs/{id}/parts/{number}": {
+      "post": {
+        "operationId": "part",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PartBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "worker"
+      }
+    },
+    "/internal/browser/jobs/{id}/progress": {
+      "post": {
+        "operationId": "progress",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProgressBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "worker"
+      }
+    },
+    "/internal/browser/jobs/{id}/waiting": {
+      "post": {
+        "operationId": "waiting",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WaitingBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "worker"
+      }
+    },
+    "/viewer/{path*}": {
+      "get": {
+        "operationId": "relay",
+        "responses": {
+          "2XX": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    }
+  }
+}

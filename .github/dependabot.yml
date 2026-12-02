@@ -1,0 +1,64 @@
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    groups:
+      python:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: deps
+
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/*
+    # Daily, with a 3-day cooldown for every action, fleet's pins included (the owner's decision, #82): a fleet release
+    # gets its bump PR 3 days after it, and the merge gate merges that PR once it passes (automerge-fleet-bumps), like
+    # any other Dependabot PR; fleet-sync.yml then opens the "chore: fleet content" PR, which the owner merges by hand.
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 3
+    groups:
+      fleet:
+        patterns: ["AnthonyPluth/fleet", "AnthonyPluth/fleet/*"]   # by repository alone or with the workflow path
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    ignore:
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
+    commit-message:
+      prefix: deps
+
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 14
+    groups:
+      web:
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
+    commit-message:
+      prefix: deps

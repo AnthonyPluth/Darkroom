@@ -1,0 +1,1131 @@
+{
+  "routes": [
+    {
+      "route": "GET /healthz",
+      "auth": "public",
+      "handler": "darkroom.server.api.status.healthz",
+      "frontend": [],
+      "tests": [
+        "tests/browser/test_image.py",
+        "tests/test_auth_routes.py",
+        "tests/test_build_version.py",
+        "tests/test_every_route.py",
+        "tests/test_healthz.py",
+        "tests/test_routes_table.py",
+        "tests/test_secretbox.py",
+        "tests/test_stored_settings.py",
+        "tests/test_tools.py",
+        "tests/test_verify_env.py",
+        "tests/test_wizard_api.py"
+      ]
+    },
+    {
+      "route": "GET /auth/login",
+      "auth": "public",
+      "handler": "darkroom.server.auth.login",
+      "frontend": [],
+      "tests": [
+        "tests/test_auth_routes.py",
+        "tests/test_demo_session.py",
+        "tests/test_every_route.py",
+        "tests/test_static.py",
+        "tests/test_wizard_api.py"
+      ]
+    },
+    {
+      "route": "GET /auth/callback",
+      "auth": "public",
+      "handler": "darkroom.server.wizard.callback",
+      "frontend": [],
+      "tests": [
+        "tests/test_auth_routes.py",
+        "tests/test_every_route.py",
+        "tests/test_oidc.py",
+        "tests/test_wizard_api.py",
+        "tests/test_wizard_failure_pages.py"
+      ]
+    },
+    {
+      "route": "POST /auth/logout",
+      "auth": "session",
+      "handler": "darkroom.server.auth.logout",
+      "frontend": [],
+      "tests": [
+        "tests/test_auth_routes.py",
+        "tests/test_demo_session.py",
+        "tests/test_routes_table.py",
+        "tests/test_viewer_relay.py",
+        "tests/test_wizard_api.py"
+      ]
+    },
+    {
+      "route": "GET /auth/signed-out",
+      "auth": "public",
+      "handler": "darkroom.server.auth.signed_out",
+      "frontend": [],
+      "tests": [
+        "tests/test_auth_routes.py",
+        "tests/test_demo_session.py",
+        "tests/test_every_route.py",
+        "tests/test_oidc.py"
+      ]
+    },
+    {
+      "route": "GET /api/me",
+      "auth": "session",
+      "handler": "darkroom.server.auth.me",
+      "frontend": [
+        "frontend/src/lib/session.svelte.ts"
+      ],
+      "tests": [
+        "tests/test_auth_routes.py",
+        "tests/test_demo.py",
+        "tests/test_demo_session.py",
+        "tests/test_every_route.py",
+        "tests/test_pixel_immich_source.py",
+        "tests/test_reassign.py",
+        "tests/test_review_api.py",
+        "tests/test_secretbox.py",
+        "tests/test_static.py",
+        "tests/test_stored_settings.py",
+        "tests/test_tools.py",
+        "tests/test_verify_env.py",
+        "tests/test_wizard_api.py"
+      ]
+    },
+    {
+      "route": "GET /api/status",
+      "auth": "session",
+      "handler": "darkroom.server.api.status.status",
+      "frontend": [
+        "frontend/src/pages/Status.svelte"
+      ],
+      "tests": [
+        "tests/test_browser_internal_api.py",
+        "tests/test_demo.py",
+        "tests/test_demo_session.py",
+        "tests/test_every_route.py",
+        "tests/test_imports_api.py",
+        "tests/test_pixels_api.py",
+        "tests/test_secretbox.py",
+        "tests/test_status_api.py",
+        "tests/test_stored_settings.py",
+        "tests/test_tools.py",
+        "tests/test_verify_env.py"
+      ]
+    },
+    {
+      "route": "GET /api/version",
+      "auth": "session",
+      "handler": "darkroom.server.api.status.version",
+      "frontend": [
+        "frontend/src/pages/Status.svelte"
+      ],
+      "tests": [
+        "tests/test_build_version.py",
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "GET /api/retention",
+      "auth": "session",
+      "handler": "darkroom.server.api.retention.release_waiting",
+      "frontend": [
+        "frontend/src/components/RetentionWaiting.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_retention_api.py"
+      ]
+    },
+    {
+      "route": "GET /api/events",
+      "auth": "session",
+      "handler": "darkroom.server.api.status.recent_events",
+      "frontend": [
+        "frontend/src/pages/Status.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_people_api.py",
+        "tests/test_secretbox.py",
+        "tests/test_status_api.py",
+        "tests/test_stored_settings.py"
+      ]
+    },
+    {
+      "route": "POST /api/demo/syncthing",
+      "auth": "session",
+      "handler": "darkroom.server.api.demo.syncthing_state",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_status_api.py"
+      ]
+    },
+    {
+      "route": "POST /api/demo/immich",
+      "auth": "session",
+      "handler": "darkroom.server.api.demo.immich_state",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_status_api.py"
+      ]
+    },
+    {
+      "route": "POST /api/demo/same-shot",
+      "auth": "session",
+      "handler": "darkroom.server.api.demo.same_shot_state",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_same_shot_api.py"
+      ]
+    },
+    {
+      "route": "POST /api/demo/transfers",
+      "auth": "session",
+      "handler": "darkroom.server.api.demo.transfers_state",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_status_api.py",
+        "tests/test_transfer_start.py"
+      ]
+    },
+    {
+      "route": "POST /api/demo/parity",
+      "auth": "session",
+      "handler": "darkroom.server.api.demo.parity_state",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_parity_api.py"
+      ]
+    },
+    {
+      "route": "GET /api/people",
+      "auth": "session",
+      "handler": "darkroom.server.api.people.list_people",
+      "frontend": [
+        "frontend/src/pages/Imports.svelte",
+        "frontend/src/pages/Review.svelte",
+        "frontend/src/people/family.ts"
+      ],
+      "tests": [
+        "tests/api_world.py",
+        "tests/test_busy_api.py",
+        "tests/test_every_route.py",
+        "tests/test_immich_controls_api.py",
+        "tests/test_people_api.py",
+        "tests/test_pixels_api.py",
+        "tests/test_secretbox.py",
+        "tests/test_static.py",
+        "tests/test_stored_settings.py",
+        "tests/test_wizard_api.py"
+      ]
+    },
+    {
+      "route": "POST /api/people",
+      "auth": "session",
+      "handler": "darkroom.server.api.people.create_person",
+      "frontend": [
+        "frontend/src/forms/PersonForm.svelte"
+      ],
+      "tests": [
+        "tests/api_world.py",
+        "tests/test_busy_api.py",
+        "tests/test_every_route.py",
+        "tests/test_immich_controls_api.py",
+        "tests/test_people_api.py",
+        "tests/test_pixels_api.py",
+        "tests/test_secretbox.py",
+        "tests/test_static.py",
+        "tests/test_stored_settings.py",
+        "tests/test_wizard_api.py"
+      ]
+    },
+    {
+      "route": "PATCH /api/people/{id}",
+      "auth": "session",
+      "handler": "darkroom.server.api.people.update_person",
+      "frontend": [
+        "frontend/src/forms/PersonForm.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "DELETE /api/people/{id}",
+      "auth": "session",
+      "handler": "darkroom.server.api.people.delete_person",
+      "frontend": [
+        "frontend/src/people/FamilyEditor.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "GET /api/immich/people",
+      "auth": "session",
+      "handler": "darkroom.server.api.immich_controls.list_controls",
+      "frontend": [
+        "frontend/src/people/ImmichControls.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_immich_controls_api.py",
+        "tests/test_same_shot_api.py"
+      ]
+    },
+    {
+      "route": "POST /api/people/{id}/managed-backfill",
+      "auth": "session",
+      "handler": "darkroom.server.api.immich_controls.set_managed_backfill",
+      "frontend": [
+        "frontend/src/people/PersonImmich.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "GET /api/accounts",
+      "auth": "session",
+      "handler": "darkroom.server.api.accounts.list_accounts",
+      "frontend": [
+        "frontend/src/pages/Browser.svelte",
+        "frontend/src/pages/Exports.svelte",
+        "frontend/src/people/family.ts"
+      ],
+      "tests": [
+        "tests/api_world.py",
+        "tests/test_accounts_jobs_api.py",
+        "tests/test_busy_api.py",
+        "tests/test_every_route.py",
+        "tests/test_pixels_api.py",
+        "tests/test_served_people_guard.py"
+      ]
+    },
+    {
+      "route": "POST /api/accounts",
+      "auth": "session",
+      "handler": "darkroom.server.api.accounts.create_account",
+      "frontend": [
+        "frontend/src/forms/AccountForm.svelte"
+      ],
+      "tests": [
+        "tests/api_world.py",
+        "tests/test_accounts_jobs_api.py",
+        "tests/test_busy_api.py",
+        "tests/test_every_route.py",
+        "tests/test_pixels_api.py",
+        "tests/test_served_people_guard.py"
+      ]
+    },
+    {
+      "route": "PATCH /api/accounts/{id}",
+      "auth": "session",
+      "handler": "darkroom.server.api.accounts.update_account",
+      "frontend": [
+        "frontend/src/forms/AccountForm.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "DELETE /api/accounts/{id}",
+      "auth": "session",
+      "handler": "darkroom.server.api.accounts.delete_account",
+      "frontend": [
+        "frontend/src/people/FamilyEditor.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /api/accounts/{id}/connect",
+      "auth": "session",
+      "handler": "darkroom.server.api.accounts.connect",
+      "frontend": [
+        "frontend/src/pages/Exports.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /api/accounts/{id}/schedule",
+      "auth": "session",
+      "handler": "darkroom.server.api.accounts.create_schedule",
+      "frontend": [
+        "frontend/src/pages/Exports.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /api/accounts/{id}/schedule/checked",
+      "auth": "session",
+      "handler": "darkroom.server.api.accounts.schedule_checked",
+      "frontend": [
+        "frontend/src/pages/Exports.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /api/accounts/{id}/schedule/renew",
+      "auth": "session",
+      "handler": "darkroom.server.api.accounts.renew_schedule",
+      "frontend": [
+        "frontend/src/pages/Exports.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "GET /api/pixels",
+      "auth": "session",
+      "handler": "darkroom.server.api.pixels.list_pixels",
+      "frontend": [
+        "frontend/src/people/family.ts"
+      ],
+      "tests": [
+        "tests/api_world.py",
+        "tests/test_busy_api.py",
+        "tests/test_every_route.py",
+        "tests/test_people_api.py",
+        "tests/test_pixels_api.py",
+        "tests/test_served_people_guard.py",
+        "tests/test_status_api.py"
+      ]
+    },
+    {
+      "route": "POST /api/pixels",
+      "auth": "session",
+      "handler": "darkroom.server.api.pixels.create_pixel",
+      "frontend": [
+        "frontend/src/forms/PixelForm.svelte"
+      ],
+      "tests": [
+        "tests/api_world.py",
+        "tests/test_busy_api.py",
+        "tests/test_every_route.py",
+        "tests/test_people_api.py",
+        "tests/test_pixels_api.py",
+        "tests/test_served_people_guard.py",
+        "tests/test_status_api.py"
+      ]
+    },
+    {
+      "route": "PATCH /api/pixels/{id}",
+      "auth": "session",
+      "handler": "darkroom.server.api.pixels.update_pixel",
+      "frontend": [
+        "frontend/src/forms/PixelForm.svelte",
+        "frontend/src/forms/PixelPairing.svelte",
+        "frontend/src/people/FamilyEditor.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_pixels_api.py"
+      ]
+    },
+    {
+      "route": "DELETE /api/pixels/{id}",
+      "auth": "session",
+      "handler": "darkroom.server.api.pixels.delete_pixel",
+      "frontend": [
+        "frontend/src/people/FamilyEditor.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_pixels_api.py"
+      ]
+    },
+    {
+      "route": "POST /api/pixels/{id}/pair",
+      "auth": "session",
+      "handler": "darkroom.server.api.pixels.pair_pixel",
+      "frontend": [
+        "frontend/src/forms/PixelPairing.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_pixels_api.py"
+      ]
+    },
+    {
+      "route": "POST /api/pixels/{id}/release-folder",
+      "auth": "session",
+      "handler": "darkroom.server.api.pixels.release_folder",
+      "frontend": [
+        "frontend/src/people/FamilyEditor.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_pixels_api.py"
+      ]
+    },
+    {
+      "route": "GET /api/pairing/device",
+      "auth": "session",
+      "handler": "darkroom.server.api.pixels.own_device",
+      "frontend": [
+        "frontend/src/lib/pairing.ts"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_pixels_api.py",
+        "tests/test_verify_env.py"
+      ]
+    },
+    {
+      "route": "GET /api/pairing/waiting",
+      "auth": "session",
+      "handler": "darkroom.server.api.pixels.waiting_devices",
+      "frontend": [
+        "frontend/src/forms/PixelPairing.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_pixels_api.py",
+        "tests/test_verify_env.py"
+      ]
+    },
+    {
+      "route": "GET /api/browser/jobs",
+      "auth": "session",
+      "handler": "darkroom.server.api.browser.list_jobs",
+      "frontend": [
+        "frontend/src/pages/Browser.svelte",
+        "frontend/src/pages/Exports.svelte"
+      ],
+      "tests": [
+        "tests/test_accounts_jobs_api.py",
+        "tests/test_browser_internal_api.py",
+        "tests/test_exports_api.py",
+        "tests/test_tools.py"
+      ]
+    },
+    {
+      "route": "POST /api/browser/jobs",
+      "auth": "session",
+      "handler": "darkroom.server.api.browser.enqueue",
+      "frontend": [],
+      "tests": [
+        "tests/test_accounts_jobs_api.py",
+        "tests/test_browser_internal_api.py",
+        "tests/test_exports_api.py",
+        "tests/test_tools.py"
+      ]
+    },
+    {
+      "route": "GET /api/browser/view",
+      "auth": "session",
+      "handler": "darkroom.server.api.browser.view",
+      "frontend": [
+        "frontend/src/pages/Browser.svelte"
+      ],
+      "tests": [
+        "tests/test_accounts_jobs_api.py",
+        "tests/test_every_route.py",
+        "tests/test_viewer_relay.py"
+      ]
+    },
+    {
+      "route": "GET /api/browser/failures/{id}/screenshot.png",
+      "auth": "session",
+      "handler": "darkroom.server.api.browser.screenshot",
+      "frontend": [],
+      "tests": [
+        "tests/test_browser_internal_api.py",
+        "tests/test_tools.py"
+      ]
+    },
+    {
+      "route": "GET /api/browser/failures/{id}/page.html",
+      "auth": "session",
+      "handler": "darkroom.server.api.browser.page_snapshot",
+      "frontend": [],
+      "tests": [
+        "tests/test_browser_internal_api.py"
+      ]
+    },
+    {
+      "route": "GET /viewer/{path*}",
+      "auth": "session",
+      "handler": "darkroom.server.viewer.relay",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_viewer_relay.py"
+      ]
+    },
+    {
+      "route": "GET /api/exports",
+      "auth": "session",
+      "handler": "darkroom.server.api.exports.list_exports",
+      "frontend": [
+        "frontend/src/pages/Exports.svelte"
+      ],
+      "tests": [
+        "tests/test_download_api.py",
+        "tests/test_every_route.py",
+        "tests/test_exports_api.py",
+        "tests/test_imports_api.py"
+      ]
+    },
+    {
+      "route": "POST /api/exports/check-now",
+      "auth": "session",
+      "handler": "darkroom.server.api.exports.check_now",
+      "frontend": [
+        "frontend/src/pages/Exports.svelte"
+      ],
+      "tests": [
+        "tests/test_exports_api.py"
+      ]
+    },
+    {
+      "route": "GET /api/exports/{id}",
+      "auth": "session",
+      "handler": "darkroom.server.api.exports.export_one",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_imports_api.py"
+      ]
+    },
+    {
+      "route": "POST /api/exports/{id}/import",
+      "auth": "session",
+      "handler": "darkroom.server.api.imports.request",
+      "frontend": [
+        "frontend/src/pages/Exports.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_imports_api.py"
+      ]
+    },
+    {
+      "route": "POST /api/exports/{id}/retry-download",
+      "auth": "session",
+      "handler": "darkroom.server.api.exports.retry_download",
+      "frontend": [
+        "frontend/src/pages/Exports.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "GET /api/imports",
+      "auth": "session",
+      "handler": "darkroom.server.api.imports.list_imports",
+      "frontend": [
+        "frontend/src/pages/Exports.svelte",
+        "frontend/src/pages/Imports.svelte"
+      ],
+      "tests": [
+        "tests/test_demo_import.py",
+        "tests/test_every_route.py",
+        "tests/test_imports_api.py"
+      ]
+    },
+    {
+      "route": "GET /api/imports/{id}",
+      "auth": "session",
+      "handler": "darkroom.server.api.imports.import_one",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_imports_api.py"
+      ]
+    },
+    {
+      "route": "GET /api/review",
+      "auth": "session",
+      "handler": "darkroom.server.api.review.list_reviews",
+      "frontend": [
+        "frontend/src/lib/pending.svelte.ts",
+        "frontend/src/pages/Review.svelte"
+      ],
+      "tests": [
+        "tests/test_demo.py",
+        "tests/test_demo_import.py",
+        "tests/test_every_route.py",
+        "tests/test_pixel_immich_source.py",
+        "tests/test_reassign.py",
+        "tests/test_review_api.py",
+        "tests/test_thumbs.py"
+      ]
+    },
+    {
+      "route": "GET /api/review/{id}",
+      "auth": "session",
+      "handler": "darkroom.server.api.review.review_one",
+      "frontend": [
+        "frontend/src/pages/Review.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_review_api.py"
+      ]
+    },
+    {
+      "route": "GET /api/review/{id}/thumb/{side}",
+      "auth": "session",
+      "handler": "darkroom.server.api.review.thumb",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_review_api.py"
+      ]
+    },
+    {
+      "route": "POST /api/review/{id}/resolve",
+      "auth": "session",
+      "handler": "darkroom.server.api.review.resolve",
+      "frontend": [
+        "frontend/src/pages/Review.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_review_api.py"
+      ]
+    },
+    {
+      "route": "POST /api/review/{id}/undo",
+      "auth": "session",
+      "handler": "darkroom.server.api.review.undo",
+      "frontend": [
+        "frontend/src/pages/Review.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_review_api.py"
+      ]
+    },
+    {
+      "route": "GET /api/holds",
+      "auth": "session",
+      "handler": "darkroom.server.api.holds.list_holds",
+      "frontend": [
+        "frontend/src/components/HeldPhotos.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_managed_hold_resolutions.py",
+        "tests/test_managed_holds.py"
+      ]
+    },
+    {
+      "route": "POST /api/holds/{id}/resolve",
+      "auth": "session",
+      "handler": "darkroom.server.api.holds.resolve_hold",
+      "frontend": [
+        "frontend/src/components/HeldPhoto.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_managed_hold_resolutions.py"
+      ]
+    },
+    {
+      "route": "POST /api/holds/{id}/undo",
+      "auth": "session",
+      "handler": "darkroom.server.api.holds.undo_hold",
+      "frontend": [
+        "frontend/src/components/HeldPhoto.svelte",
+        "frontend/src/components/HeldPhotos.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_managed_hold_resolutions.py"
+      ]
+    },
+    {
+      "route": "GET /api/parity",
+      "auth": "session",
+      "handler": "darkroom.server.api.parity.report",
+      "frontend": [
+        "frontend/src/pages/ImmichCheck.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_parity_api.py"
+      ]
+    },
+    {
+      "route": "GET /api/same-shot",
+      "auth": "session",
+      "handler": "darkroom.server.api.same_shot.list_same_shot",
+      "frontend": [
+        "frontend/src/pages/SameShot.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_same_shot_api.py"
+      ]
+    },
+    {
+      "route": "GET /api/same-shot/{id}/photo/thumb",
+      "auth": "session",
+      "handler": "darkroom.server.api.same_shot.same_shot_photo_thumb",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "GET /api/same-shot/{id}/candidates/{asset}/thumb",
+      "auth": "session",
+      "handler": "darkroom.server.api.same_shot.same_shot_candidate_thumb",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /api/same-shot/{id}/resolve",
+      "auth": "session",
+      "handler": "darkroom.server.api.same_shot.resolve_same_shot",
+      "frontend": [
+        "frontend/src/pages/SameShot.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /api/same-shot/bulk",
+      "auth": "session",
+      "handler": "darkroom.server.api.same_shot.bulk_same_shot",
+      "frontend": [
+        "frontend/src/pages/SameShot.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_same_shot_api.py"
+      ]
+    },
+    {
+      "route": "GET /api/transfer/cameras",
+      "auth": "session",
+      "handler": "darkroom.server.api.transfer.list_cameras",
+      "frontend": [
+        "frontend/src/pages/Transfer.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_transfer_caches.py",
+        "tests/test_transfer_cameras.py",
+        "tests/test_transfer_start.py"
+      ]
+    },
+    {
+      "route": "GET /api/transfer/cameras/{camera}/photos",
+      "auth": "session",
+      "handler": "darkroom.server.api.transfer.camera_photos",
+      "frontend": [
+        "frontend/src/pages/Transfer.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_transfer_caches.py",
+        "tests/test_transfer_cameras.py"
+      ]
+    },
+    {
+      "route": "GET /api/transfer/photos/{asset}/thumb",
+      "auth": "session",
+      "handler": "darkroom.server.api.transfer.photo_thumb",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_transfer_cameras.py"
+      ]
+    },
+    {
+      "route": "GET /api/transfer/transfers",
+      "auth": "session",
+      "handler": "darkroom.server.api.transfer.list_transfers",
+      "frontend": [
+        "frontend/src/pages/Transfer.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_transfer_start.py"
+      ]
+    },
+    {
+      "route": "POST /api/transfer/transfers",
+      "auth": "session",
+      "handler": "darkroom.server.api.transfer.start_transfer",
+      "frontend": [
+        "frontend/src/pages/Transfer.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_transfer_start.py"
+      ]
+    },
+    {
+      "route": "GET /api/transfer/transfers/{transfer}",
+      "auth": "session",
+      "handler": "darkroom.server.api.transfer.transfer_one",
+      "frontend": [
+        "frontend/src/components/MoveProgress.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "GET /api/decisions",
+      "auth": "session",
+      "handler": "darkroom.server.api.review.list_decisions",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_review_api.py"
+      ]
+    },
+    {
+      "route": "POST /api/decisions/{id}/reverse",
+      "auth": "session",
+      "handler": "darkroom.server.api.review.reverse",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_review_api.py"
+      ]
+    },
+    {
+      "route": "GET /api/media",
+      "auth": "session",
+      "handler": "darkroom.server.api.review.list_media",
+      "frontend": [
+        "frontend/src/pages/Imports.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_pixel_immich_source.py",
+        "tests/test_reassign.py",
+        "tests/test_review_api.py"
+      ]
+    },
+    {
+      "route": "POST /api/media/{id}/reassign",
+      "auth": "session",
+      "handler": "darkroom.server.api.review.reassign",
+      "frontend": [
+        "frontend/src/pages/Review.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_review_api.py"
+      ]
+    },
+    {
+      "route": "GET /api/setup",
+      "auth": "setup",
+      "handler": "darkroom.server.api.wizard.setup_state",
+      "frontend": [
+        "frontend/src/setup/Setup.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_wizard_api.py",
+        "tests/test_wizard_failure_pages.py"
+      ]
+    },
+    {
+      "route": "POST /api/setup/claim",
+      "auth": "setup-claim",
+      "handler": "darkroom.server.api.wizard.claim_setup",
+      "frontend": [
+        "frontend/src/setup/Setup.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_wizard_api.py"
+      ]
+    },
+    {
+      "route": "POST /api/setup/address",
+      "auth": "setup",
+      "handler": "darkroom.server.api.wizard.set_address",
+      "frontend": [
+        "frontend/src/setup/AddressStep.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_wizard_api.py"
+      ]
+    },
+    {
+      "route": "POST /api/setup/immich",
+      "auth": "setup",
+      "handler": "darkroom.server.api.wizard.set_immich",
+      "frontend": [
+        "frontend/src/setup/ImmichStep.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_wizard_api.py"
+      ]
+    },
+    {
+      "route": "POST /api/setup/alerts",
+      "auth": "setup",
+      "handler": "darkroom.server.api.wizard.set_alerts",
+      "frontend": [
+        "frontend/src/setup/AlertsStep.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_wizard_api.py"
+      ]
+    },
+    {
+      "route": "POST /api/setup/sign-in",
+      "auth": "setup",
+      "handler": "darkroom.server.api.wizard.propose_sign_in",
+      "frontend": [
+        "frontend/src/setup/SignInStep.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_wizard_api.py",
+        "tests/test_wizard_failure_pages.py"
+      ]
+    },
+    {
+      "route": "POST /api/setup/sign-in/test",
+      "auth": "setup",
+      "handler": "darkroom.server.api.wizard.test_sign_in",
+      "frontend": [
+        "frontend/src/setup/SignInStep.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_wizard_api.py",
+        "tests/test_wizard_failure_pages.py"
+      ]
+    },
+    {
+      "route": "POST /api/setup/finish",
+      "auth": "setup",
+      "handler": "darkroom.server.api.wizard.finish_setup",
+      "frontend": [
+        "frontend/src/setup/DoneStep.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_wizard_api.py"
+      ]
+    },
+    {
+      "route": "POST /internal/browser/jobs/claim",
+      "auth": "worker",
+      "handler": "darkroom.server.api.browser_internal.claim",
+      "frontend": [],
+      "tests": [
+        "tests/browser/fake_darkroom.py",
+        "tests/browser/host_network.py",
+        "tests/browser/test_client_socket.py",
+        "tests/browser/test_runner.py",
+        "tests/test_accounts_jobs_api.py",
+        "tests/test_browser_internal_api.py",
+        "tests/test_end_to_end.py",
+        "tests/test_every_route.py",
+        "tests/test_exports_api.py"
+      ]
+    },
+    {
+      "route": "POST /internal/browser/jobs/{id}/heartbeat",
+      "auth": "worker",
+      "handler": "darkroom.server.api.browser_internal.heartbeat",
+      "frontend": [],
+      "tests": [
+        "tests/test_browser_internal_api.py",
+        "tests/test_routes_table.py"
+      ]
+    },
+    {
+      "route": "POST /internal/browser/jobs/{id}/progress",
+      "auth": "worker",
+      "handler": "darkroom.server.api.browser_internal.progress",
+      "frontend": [],
+      "tests": [
+        "tests/test_browser_internal_api.py"
+      ]
+    },
+    {
+      "route": "POST /internal/browser/jobs/{id}/waiting",
+      "auth": "worker",
+      "handler": "darkroom.server.api.browser_internal.waiting",
+      "frontend": [],
+      "tests": [
+        "tests/test_browser_internal_api.py"
+      ]
+    },
+    {
+      "route": "POST /internal/browser/jobs/{id}/on-screen",
+      "auth": "worker",
+      "handler": "darkroom.server.api.browser_internal.on_screen",
+      "frontend": [],
+      "tests": [
+        "tests/test_browser_internal_api.py"
+      ]
+    },
+    {
+      "route": "POST /internal/browser/jobs/{id}/done",
+      "auth": "worker",
+      "handler": "darkroom.server.api.browser_internal.done",
+      "frontend": [],
+      "tests": [
+        "tests/test_browser_internal_api.py"
+      ]
+    },
+    {
+      "route": "POST /internal/browser/jobs/{id}/failed",
+      "auth": "worker",
+      "handler": "darkroom.server.api.browser_internal.failed",
+      "frontend": [],
+      "tests": [
+        "tests/test_browser_internal_api.py"
+      ]
+    },
+    {
+      "route": "POST /internal/browser/jobs/{id}/download",
+      "auth": "worker",
+      "handler": "darkroom.server.api.browser_internal.download_plan",
+      "frontend": [],
+      "tests": [
+        "tests/test_browser_internal_api.py"
+      ]
+    },
+    {
+      "route": "POST /internal/browser/jobs/{id}/parts/{number}",
+      "auth": "worker",
+      "handler": "darkroom.server.api.browser_internal.part",
+      "frontend": [],
+      "tests": [
+        "tests/test_browser_internal_api.py"
+      ]
+    }
+  ]
+}
