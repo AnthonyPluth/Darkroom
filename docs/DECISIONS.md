@@ -692,3 +692,17 @@ This section adds to, and does not rewrite, the rows of "Move photos: a fast cam
 | The "Use Google's time" button | Offered only where it still has something to decide: `holds.offers_google_time` uses the same 5 seconds, so a photo the rule now releases is not also offered the button |
 | Unchanged | A place in another zone at that instant still holds the photo; a Live Photo half is still held; the event is `managed_hold_auto_google` with its existing texts, which for these files reads "no clock in the file" although the file has a clock with no zone |
 | Held by | `tests/test_unknown_offset_table.py` (rows for 0, 2 and 4 seconds apart, 5 seconds apart still held, a place deciding instead) and `tests/test_offset_release.py`'s `AutomaticGoogleTimeTests` (sent at once, 5 seconds and more still held and not released, an already-held video released by the next tick) |
+
+## Moves: one pass per photo, on a time budget (#669, 2026-12-02)
+
+**Owner request, in the owner's own words in the session of 2026-12-02:** "moving photos from one user to another - it's slow and the screen just hangs while a move is in progress", and, on what they saw, "It spends a lot of time in 'waiting to copy' And in 'copied and checked'", with one move of over 10,000 photos to come. The design the owner approved on #694 is `docs/superpowers/specs/2026-12-02-faster-moves-design.md`.
+
+| Item | As built |
+| --- | --- |
+| The pace before | `transfers.tick` ran every 60 seconds, took 5 photos per transfer and moved each one state, so a photo needed three runs (copy, re-check, trash) and sat idle between them: about 100 photos an hour |
+| One pass | `transfer_engine.Engine.carry` calls the unchanged single-step `advance` until the photo's state stops changing or is final, at most `MOST_STEPS` (3) times. A photo that is noted, parked or refused ends its pass as before |
+| The budget | `run_all` works every due photo, in the same order, until `RUN_BUDGET_SECONDS` (30) are spent, always finishing the photo in hand; several active transfers share the budget evenly, as camera moves do. The job runs every 5 seconds and the scheduler never starts it while it is still running. Immich being unreachable still ends the run at once |
+| What did not change | Every check before a trash call, the order of each record and the Immich call it guards, one `transfer_item_trashed` event per photo, the retry waits, the wait while a camera move of that person is still listing and the check of it before each trash |
+| The camera list cache | Dropped for both people once per run that moved something, not once per photo |
+| After a restart | Nothing is kept in memory: the first run after a start carries on every active transfer from the database |
+| Held by | `tests/test_transfer_engine.py`'s `OnePassTests` (one run from planned to trashed for a photo and a Live Photo, 12 photos in one run, a spent budget, two transfers sharing it, Immich unreachable, the cache, a restart, and a crash at every database step of one pass); the existing engine tests run one step per run (`steps=1`) and are unchanged |

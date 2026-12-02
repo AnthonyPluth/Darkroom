@@ -21,7 +21,8 @@ from darkroom.storage import db
 from darkroom.storage.models import ManagedAssetVersion, ManagedImportIntent, ManagedImportReceipt, ManagedPixelSource, Person, PixelCopy, Transfer, TransferCameraMove, TransferItem
 
 SPOOL_FOLDER = "transfer-spool"
-BATCH = 5
+RUN_BUDGET_SECONDS = 30.0
+MOST_STEPS = 3
 KEY = "transfer-item:"
 LIVE_KEY = "transfer-live:"
 TERMINAL = ("trashed", "refused")
@@ -376,6 +377,15 @@ class Engine:
             self.trash(item)
         return self.item(item_id).state
 
+    def carry(self, item_id: int, steps: int = MOST_STEPS) -> str:
+        state = self.item(item_id).state
+        for _ in range(steps):
+            reached = self.advance(item_id)
+            if reached == state or reached in TERMINAL:
+                return reached
+            state = reached
+        return state
+
     def custody(self, item: TransferItem) -> tuple[immich.Asset, immich.Asset | None]:
         still = self.readers.source.get_asset(item.source_asset_id)
         video = None if item.video_asset_id is None else self.readers.source.get_asset(item.video_asset_id)
@@ -645,8 +655,6 @@ class Engine:
             self.supersede(item)
             events.record(self.opened, self.now, "transfer_item_trashed", self.source.slug, f"to {self.target.slug}")
             self.opened.commit()
-            transfer_library.invalidate_library(self.source.id)
-            transfer_library.invalidate_library(self.target.id)
 
     def supersede(self, item: TransferItem) -> None:
         db.write_lock(self.opened)
@@ -656,7 +664,14 @@ class Engine:
         self.opened.commit()
 
 
-def run_transfer(opened: Session, settings: config.Settings, transfer_id: int, now: float, client: immich.Client | None, tools: Tools, limit: int) -> Summary:
+@dataclass(frozen=True)
+class Pace:
+    deadline: float
+    clock: Callable[[], float]
+    steps: int = MOST_STEPS
+
+
+def run_transfer(opened: Session, settings: config.Settings, transfer_id: int, now: float, client: immich.Client | None, tools: Tools, pace: Pace) -> Summary:
     summary = Summary()
     transfer = opened.get(Transfer, transfer_id, populate_existing=True)
     if transfer is None or transfer.state != "active":
@@ -679,11 +694,13 @@ def run_transfer(opened: Session, settings: config.Settings, transfer_id: int, n
         return summary
     queued = opened.execute(select(TransferItem.id, TransferItem.attempts, TransferItem.updated_at, TransferItem.reason).where(TransferItem.transfer_id == transfer_id, TransferItem.state.not_in(TERMINAL))
                             .order_by(TransferItem.updated_at, TransferItem.id)).all()
-    waiting = [row.id for row in queued if now >= row.updated_at + (POLL_SECONDS if row.reason == PIXEL_HOLD else wait_after(row.attempts))][:limit]
-    for item_id in waiting:
+    waiting = [row.id for row in queued if now >= row.updated_at + (POLL_SECONDS if row.reason == PIXEL_HOLD else wait_after(row.attempts))]
+    for position, item_id in enumerate(waiting):
+        if position > 0 and pace.clock() >= pace.deadline:
+            break
         try:
             before = engine.item(item_id).state
-            after = engine.advance(item_id)
+            after = engine.carry(item_id, pace.steps)
         except immich.Unavailable:
             opened.rollback()
             engine.note(item_id, "Immich could not be reached")
@@ -702,6 +719,9 @@ def run_transfer(opened: Session, settings: config.Settings, transfer_id: int, n
         summary.advanced += before != after
         summary.trashed += after == "trashed"
         summary.refused += after == "refused"
+    if summary.trashed:
+        transfer_library.invalidate_library(source.id)
+        transfer_library.invalidate_library(target.id)
     left = opened.execute(select(TransferItem.id).where(TransferItem.transfer_id == transfer_id, TransferItem.state.not_in(TERMINAL)).limit(1)).first()
     if left is None:
         opened.connection().execute(update(Transfer).where(Transfer.id == transfer_id, Transfer.state == "active").values(state="finished", updated_at=now))
@@ -709,14 +729,18 @@ def run_transfer(opened: Session, settings: config.Settings, transfer_id: int, n
     return summary
 
 
-def run_all(opened: Session, settings: config.Settings, now: float, client: immich.Client | None = None, tools: Tools | None = None, limit: int = BATCH) -> Summary:
+def run_all(opened: Session, settings: config.Settings, now: float, client: immich.Client | None = None, tools: Tools | None = None,
+            budget: float = RUN_BUDGET_SECONDS, clock: Callable[[], float] | None = None, steps: int = MOST_STEPS) -> Summary:
+    clock = clock or time.monotonic
     total = Summary()
     active = opened.execute(select(Transfer.id).where(Transfer.state == "active").order_by(Transfer.id)).scalars().all()
     if not active:
         return total
     clear_spool(settings)
-    for transfer_id in active:
-        found = run_transfer(opened, settings, transfer_id, now, client, tools or Tools(), limit)
+    started = clock()
+    for position, transfer_id in enumerate(active):
+        share = max(budget - (clock() - started), 0.0) / (len(active) - position)
+        found = run_transfer(opened, settings, transfer_id, now, client, tools or Tools(), Pace(clock() + share, clock, steps))
         total.advanced, total.trashed, total.refused, total.waiting = (total.advanced + found.advanced, total.trashed + found.trashed,
                                                                       total.refused + found.refused, total.waiting + found.waiting)
     monitoring.log("transfers ran", advanced=total.advanced, trashed=total.trashed, refused=total.refused, waiting=total.waiting)
