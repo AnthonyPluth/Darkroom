@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import BinaryIO, Literal
+from typing import Any, BinaryIO, Literal
 
 from sqlalchemy import Engine as Database, case, exists, select, update
 from sqlalchemy.orm import Session
@@ -234,8 +234,8 @@ def spooled(settings: config.Settings, reader: immich.ManagedReader, asset: immi
             path.unlink()
 
 
-def source_size(reader: immich.ManagedReader, asset_id: str) -> int:
-    size = immich.stored_size(reader.custody(asset_id).get("exifInfo"))
+def source_size(found: dict[str, Any]) -> int:
+    size = immich.stored_size(found.get("exifInfo"))
     if size is None:
         raise Refused("Immich has not reported the original's size")
     return size
@@ -401,12 +401,17 @@ class Engine:
         return state
 
     def custody(self, item: TransferItem) -> tuple[immich.Asset, immich.Asset | None]:
-        still = self.readers.source.get_asset(item.source_asset_id)
-        video = None if item.video_asset_id is None else self.readers.source.get_asset(item.video_asset_id)
+        still, video = self.chosen(item)
+        return immich.asset_of(still), None if video is None else immich.asset_of(video)
+
+    def chosen(self, item: TransferItem) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        found = self.readers.source.custody(item.source_asset_id)
+        other = None if item.video_asset_id is None else self.readers.source.custody(item.video_asset_id)
+        still, video = immich.asset_of(found), None if other is None else immich.asset_of(other)
         if (still.sha1 != item.source_sha1 or still.kind != "IMAGE" or still.live_video_id != item.video_asset_id
                 or (video is not None and (video.sha1 != item.video_sha1 or video.kind != "VIDEO" or video.visibility != "hidden"))):
             raise Refused("the photo in the library is no longer the one that was chosen")
-        return still, video
+        return found, other
 
     def receipts(self, item: TransferItem) -> list[ManagedImportReceipt]:
         ids = [found for found in (item.still_receipt_id, item.video_receipt_id) if found is not None]
@@ -419,13 +424,15 @@ class Engine:
 
     def copy_over(self, item: TransferItem) -> None:
         try:
-            still, video = self.custody(item)
+            found, other = self.chosen(item)
         except (immich.NotCustody, immich.NotVisible):
             self.refuse(item.id, "the photo is no longer an available photo in the library")
             return
         except Refused as error:
             self.refuse(item.id, str(error))
             return
+        still, video = immich.asset_of(found), None if other is None else immich.asset_of(other)
+        read = {still.id: found} | ({} if video is None or other is None else {video.id: other})
         rows = self.receipts(item)
         if rows and len(rows) == (1 if video is None else 2) and all(row.state == "committed" for row in rows):
             self.confirm(item, still, video, rows)
@@ -439,8 +446,9 @@ class Engine:
             names: dict[str, tuple[Path, int]] = {}
             for half in (still, video):
                 if half is not None:
-                    names[half.id] = stack.enter_context(spooled(self.settings, self.readers.source, half, source_size(self.readers.source, half.id)))
-            resources = self.resources(item, still, video, names, handles)
+                    names[half.id] = stack.enter_context(spooled(self.settings, self.readers.source, half, source_size(read[half.id])))
+            seen = {asset_id: immich.extracted_of(entry.get("exifInfo")) for asset_id, entry in read.items()}
+            resources = self.resources(item, still, video, names, seen, handles)
             stack.callback(lambda: [handle.close() for handle in handles])
             if resources is None:
                 return
@@ -461,7 +469,7 @@ class Engine:
         return f"{managed_metadata.REASONS.get(hold, hold)}; nothing was moved out of the library"
 
     def resources(self, item: TransferItem, still: immich.Asset, video: immich.Asset | None, names: dict[str, tuple[Path, int]],
-                  handles: list[BinaryIO]) -> list[managed_metadata.Resource] | None:
+                  extracted: dict[str, immich.Extracted | None], handles: list[BinaryIO]) -> list[managed_metadata.Resource] | None:
         planned: list[Half] = []
         halves: list[tuple[immich.Asset, Role]] = [(still, "live_still" if video is not None else "single")]
         if video is not None:
@@ -472,7 +480,7 @@ class Engine:
             if tags is None or "Error" in tags:
                 self.note(item.id, "the original could not be read for its metadata; it is tried again later")
                 return None
-            _, seen = self.readers.source.extracted(half.id)
+            seen = extracted[half.id]
             kind: managed_metadata.Kind = "VIDEO" if half.kind == "VIDEO" else "IMAGE"
             intended = carried(managed_metadata.intend(tags, google_like(seen), kind, role, corrects=False, owner=owner_values(seen), google_clock=False), seen)
             planned.append(Half(half, role, f"{KEY}{item.id}.{item.transfer_id}:{role}" if video is not None else f"{KEY}{item.id}.{item.transfer_id}", size, intended))
@@ -576,22 +584,22 @@ class Engine:
         return found
 
     def copies_intact(self, halves: list[tuple[str, str, str, int]]) -> None:
+        copies: list[dict[str, Any]] = []
         for _, sha1, target_id, size in halves:
-            self.readers.target.verify_stored(target_id, sha1, size)
+            copies.append(self.readers.target.verify_stored(target_id, sha1, size))
             try:
                 self.readers.source.get_asset(target_id)
             except (immich.NotCustody, immich.NotVisible):
                 continue
             raise NotConfirmed(COPY_IN_SOURCE_LIBRARY)
-        assets = [self.readers.target.get_asset(target_id) for _, _, target_id, _ in halves]
+        assets = [immich.asset_of(copy) for copy in copies]
         if len(assets) == 2 and not (assets[0].live_video_id == assets[1].id and assets[1].visibility == "hidden" and assets[0].kind == "IMAGE" and assets[1].kind == "VIDEO"):
             raise NotConfirmed("the copies of the Live Photo are not linked in the other library")
-        for asset_id, _, target_id, _ in halves:
-            if self.readers.source.is_in_trash(asset_id):
+        for (asset_id, _, _, _), copy in zip(halves, copies, strict=True):
+            source = self.readers.source.unless_trashed(asset_id)
+            if source is None:
                 continue
-            _, seen_source = self.readers.source.extracted(asset_id)
-            _, seen_copy = self.readers.target.extracted(target_id)
-            if not matches_source(seen_source, seen_copy):
+            if not matches_source(immich.extracted_of(source.get("exifInfo")), immich.extracted_of(copy.get("exifInfo"))):
                 raise Drifted(DRIFTED)
 
     def drifted(self, item: TransferItem, halves: list[tuple[str, str, str, int]]) -> None:
@@ -628,7 +636,9 @@ class Engine:
         self.move(item.id, ("verified",), state="trash_requested", trash_requested_at=self.now, reason=None)
 
     def source_unchanged(self, item: TransferItem, asset_id: str, sha1: str) -> None:
-        current = self.readers.source.get_asset(asset_id)
+        self.unchanged(item, asset_id, sha1, self.readers.source.get_asset(asset_id))
+
+    def unchanged(self, item: TransferItem, asset_id: str, sha1: str, current: immich.Asset) -> None:
         is_still = asset_id == item.source_asset_id
         if current.sha1 != sha1 or current.kind != ("IMAGE" if is_still else "VIDEO"):
             raise NotConfirmed("the photo in the library changed since it was verified")
@@ -642,11 +652,17 @@ class Engine:
             if self.pixel_dependents(item):
                 self.park(item.id, PIXEL_HOLD)
                 return
+            in_trash: set[str] = set()
             for asset_id, sha1, _, _ in halves:
-                if not self.readers.source.is_in_trash(asset_id):
-                    self.source_unchanged(item, asset_id, sha1)
+                current = self.readers.source.unless_trashed(asset_id)
+                if current is None:
+                    in_trash.add(asset_id)
+                else:
+                    self.unchanged(item, asset_id, sha1, immich.asset_of(current))
+            sent = False
             for asset_id, sha1, _, _ in halves:
-                if self.readers.source.is_in_trash(asset_id):
+                if self.readers.source.is_in_trash(asset_id) if sent else asset_id in in_trash:
+                    in_trash.add(asset_id)
                     continue
                 self.copies_intact(halves)
                 self.source_unchanged(item, asset_id, sha1)
@@ -654,9 +670,11 @@ class Engine:
                     self.park(item.id, LISTING_HOLD)
                     return
                 self.readers.source.transfer_trash(asset_id)
+                sent = True
                 if not self.readers.source.is_in_trash(asset_id):
                     raise NotConfirmed("Immich did not report the photo as moved to its trash")
-            if not all(self.readers.source.is_in_trash(asset_id) for asset_id, _, _, _ in halves):
+                in_trash = {asset_id}
+            if not all(asset_id in in_trash or self.readers.source.is_in_trash(asset_id) for asset_id, _, _, _ in halves):
                 raise NotConfirmed("a half of the photo is not in Immich's trash")
         except Drifted:
             self.drifted(item, halves)

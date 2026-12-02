@@ -181,7 +181,8 @@ class ReaderTests(StoredCheckCase):
         return self.reader.verify_stored(EXISTING, sha1(DATA), len(DATA))
 
     def test_an_equal_checksum_and_size_pass(self):
-        self.assertIsNone(self.verify())
+        verified = self.verify()
+        self.assertEqual((verified["id"], verified["checksum"]), (EXISTING, base64.b64encode(bytes.fromhex(sha1(DATA))).decode()))
 
     def test_a_missing_or_unusable_size_is_never_trusted(self):
         for label, size in (("zero", 0), ("negative", -3), ("bool", True), ("text", "31"), ("float", 31.0)):

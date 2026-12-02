@@ -168,6 +168,23 @@ def custody_kind(found: object, asset_id: str, owner_id: str) -> str:
     return "unavailable"
 
 
+def custody_of(found: object, asset_id: str, owner_id: str) -> dict[str, Any]:
+    if (not isinstance(found, dict) or found.get("id") != asset_id or found.get("ownerId") != owner_id
+            or "libraryId" not in found or found["libraryId"] is not None
+            or found.get("isTrashed") is not False or found.get("isOffline") is not False
+            or found.get("type") not in ("IMAGE", "VIDEO")
+            or (found.get("livePhotoVideoId") is not None and not is_canonical_id(found["livePhotoVideoId"]))):
+        raise NotCustody("the asset is not an available managed original of this person", custody_kind(found, asset_id, owner_id))
+    return found
+
+
+def trashed_of(found: object, asset_id: str, owner_id: str) -> bool:
+    if (not isinstance(found, dict) or found.get("id") != asset_id or found.get("ownerId") != owner_id or found.get("libraryId") is not None
+            or not isinstance(found.get("isTrashed"), bool)):
+        raise NotCustody("the asset is not this person's own managed original", custody_kind(found, asset_id, owner_id))
+    return bool(found["isTrashed"])
+
+
 def checksum_of(sha1: str) -> str:
     if not isinstance(sha1, str) or not re.fullmatch(r"[a-f0-9]{40}", sha1):
         raise ImmichFailed("not a source checksum")
@@ -951,14 +968,7 @@ class ManagedReader:
 
     @guarded
     def _read_custody(self, asset_id: str) -> dict[str, Any]:
-        found = self.client.call("GET", asset_path(asset_id), key=self.key)
-        if (not isinstance(found, dict) or found.get("id") != asset_id or found.get("ownerId") != self.owner_id
-                or "libraryId" not in found or found["libraryId"] is not None
-                or found.get("isTrashed") is not False or found.get("isOffline") is not False
-                or found.get("type") not in ("IMAGE", "VIDEO")
-                or (found.get("livePhotoVideoId") is not None and not is_canonical_id(found["livePhotoVideoId"]))):
-            raise NotCustody("the asset is not an available managed original of this person", custody_kind(found, asset_id, self.owner_id))
-        return found
+        return custody_of(self.client.call("GET", asset_path(asset_id), key=self.key), asset_id, self.owner_id)
 
     @guarded
     def get_asset(self, asset_id: str) -> Asset:
@@ -1053,11 +1063,15 @@ class ManagedReader:
         if not is_canonical_id(asset_id):
             raise ImmichFailed("not a managed asset id")
         self.check_access()
+        return trashed_of(self.client.call("GET", asset_path(asset_id), key=self.key), asset_id, self.owner_id)
+
+    @guarded
+    def unless_trashed(self, asset_id: str) -> dict[str, Any] | None:
+        if not is_canonical_id(asset_id):
+            raise ImmichFailed("not a managed asset id")
+        self.check_access()
         found = self.client.call("GET", asset_path(asset_id), key=self.key)
-        if (not isinstance(found, dict) or found.get("id") != asset_id or found.get("ownerId") != self.owner_id or found.get("libraryId") is not None
-                or not isinstance(found.get("isTrashed"), bool)):
-            raise NotCustody("the asset is not this person's own managed original", custody_kind(found, asset_id, self.owner_id))
-        return bool(found["isTrashed"])
+        return None if trashed_of(found, asset_id, self.owner_id) else custody_of(found, asset_id, self.owner_id)
 
     @guarded
     def verify_original(self, asset_id: str, sha1: str, size: int) -> None:
@@ -1071,7 +1085,7 @@ class ManagedReader:
             raise ChecksumMismatch("the downloaded original's size differs from the source")
 
     @guarded
-    def verify_stored(self, asset_id: str, sha1: str, size: int) -> None:
+    def verify_stored(self, asset_id: str, sha1: str, size: int) -> dict[str, Any]:
         if not isinstance(sha1, str) or not re.fullmatch(r"[a-f0-9]{40}", sha1) or type(size) is not int or size <= 0:
             raise ImmichFailed("not a recorded source")
         found = self.custody(asset_id)
@@ -1082,6 +1096,7 @@ class ManagedReader:
             raise SizeNotReported("Immich has not reported the stored file's size")
         if reported != size:
             raise ChecksumMismatch("the stored original's size differs from the source")
+        return found
 
     @guarded
     def original_chunks(self, asset_id: str, expected_sha1: str) -> Iterator[bytes]:
