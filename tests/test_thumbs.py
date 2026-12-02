@@ -148,7 +148,7 @@ def preview_answer(**tags):
 
 
 class EmbeddedPreviewTests(unittest.TestCase):
-    def test_the_first_tag_holding_an_image_is_returned_from_one_call(self):
+    def test_the_first_tag_holding_an_image_is_returned(self):
         image = jpeg_bytes()
         answers = [preview_answer(PreviewImage=b"not an image", ThumbnailImage=image, CoverArt=jpeg_bytes(colour=(1, 2, 3)))]
         with mock.patch("shutil.which", return_value="/usr/bin/exiftool"), mock.patch.object(exiftool, "run_binary", side_effect=answers) as run:

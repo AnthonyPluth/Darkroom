@@ -315,7 +315,6 @@ class ConcurrencyTests(Folder):
 
 
 class WaitTests(unittest.TestCase):
-    @unittest.skipUnless(hasattr(os, "pidfd_open"), "needs pidfd_open")
     def test_waits_on_the_process_instead_of_polling(self):
         with mock.patch.object(select, "select", side_effect=AssertionError("polled")):
             done = exiftool.run([sys.executable, "-c", "import time; time.sleep(0.2); print('ok')"])
