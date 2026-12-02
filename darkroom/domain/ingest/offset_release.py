@@ -35,7 +35,10 @@ def google_derivable(raw: str | None, snapshot: str, now: float) -> bool:
     instant = managed_metadata.automatic_google_instant(facts.get("google_utc"), now)
     if intended is None or intended.role != "single" or instant is None:
         return False
-    if "wall_clock" not in facts or facts["wall_clock"] is not None or facts.get("file_utc") is not None:
+    file_utc = managed_metadata.number_of(facts.get("file_utc"))
+    if "wall_clock" not in facts or facts["wall_clock"] is not None:
+        return False
+    if facts.get("file_utc") is not None and (file_utc is None or not managed_metadata.same_moment(file_utc, instant)):
         return False
     return media.wall_clock_at(instant, intended.latitude, intended.longitude)[1] in (None, managed_metadata.GOOGLE_OFFSET)
 

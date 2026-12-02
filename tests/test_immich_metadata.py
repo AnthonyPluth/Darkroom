@@ -189,7 +189,9 @@ class ManagedMetadataTests(unittest.TestCase):
         quicktime = {"QuickTime:CreateDate": "2019:07:04 12:30:15"}
         placed = intend(quicktime, xmp.GoogleMetadata(*ROME, SUMMER, None), "VIDEO")
         self.assertEqual((placed.taken_utc, placed.offset, placed.taken_from, placed.place_from, placed.hold), (SUMMER, 120, "media", "sidecar", None))
-        self.assertEqual(intend(quicktime, xmp.GoogleMetadata(None, None, SUMMER, None), "VIDEO").hold, "unknown_offset")
+        self.assertEqual(intend(quicktime, xmp.GoogleMetadata(None, None, SUMMER + 5, None), "VIDEO").hold, "unknown_offset")
+        agreeing = intend(quicktime, xmp.GoogleMetadata(None, None, SUMMER + 4, None), "VIDEO")
+        self.assertEqual((agreeing.taken_utc, agreeing.offset, agreeing.taken_from, agreeing.hold), (SUMMER + 4, 0, "google", None))
 
     def test_a_wall_clock_that_agrees_with_googles_instant_takes_their_difference_and_one_that_disagrees_stays_held(self):
         data, tags = photo("agreed-clock", "2019:07:04 14:30:15")
@@ -596,8 +598,8 @@ class ManagedMetadataTests(unittest.TestCase):
         self.assertEqual(json.loads(nothing), {"wall_clock": None, "file_utc": None, "google_utc": None, "place_known": True,
                                                "description_length": None, "description_unwritable": False})
         video_tags = {"QuickTime:CreateDate": "2019:07:04 12:30:15"}
-        video = intend(video_tags, xmp.GoogleMetadata(None, None, SUMMER, None), "VIDEO")
-        self.assertEqual(json.loads(managed_metadata.held_facts(video_tags, xmp.GoogleMetadata(None, None, SUMMER, None), video))["file_utc"], SUMMER)
+        video = intend(video_tags, xmp.GoogleMetadata(None, None, SUMMER + 3600, None), "VIDEO")
+        self.assertEqual(json.loads(managed_metadata.held_facts(video_tags, xmp.GoogleMetadata(None, None, SUMMER + 3600, None), video))["file_utc"], SUMMER)
         text = "made-up \ud800 caption"
         unwritable_google = xmp.GoogleMetadata(*ROME, SUMMER, text)
         _, ok_tags = photo("facts-text", "2019:07:04 14:30:15", "+02:00", ROME)

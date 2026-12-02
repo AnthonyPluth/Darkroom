@@ -88,10 +88,10 @@ def offers_google_time(facts: dict[str, object] | None, now: float) -> bool:
     try:
         moment = datetime.fromtimestamp(google, UTC)
         if isinstance(wall, str):
-            return ingest_metadata.zone_offset(wall, moment) is None
+            return ingest_metadata.zone_offset(wall, moment, managed_metadata.AGREED_UNDER_SECONDS) is None
     except (OverflowError, OSError, ValueError):
         return False
-    return file_utc is None or abs(file_utc - google) > ingest_metadata.AGREEMENT_SECONDS
+    return file_utc is None or not managed_metadata.same_moment(file_utc, google)
 
 
 def allowed(hold: str, facts: dict[str, object] | None, now: float | None = None) -> list[str]:
