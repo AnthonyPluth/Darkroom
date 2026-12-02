@@ -93,6 +93,10 @@ def require_allowed_request(method: str, path: str, *, importing: bool = False, 
     raise ImmichFailed("the Immich operation is not allowed")
 
 
+def safe_to_repeat(method: str, path: str) -> bool:
+    return method == "GET" or (method, path) in READ_ROUTES or (method, path) == ("POST", BULK_CHECK_PATH)
+
+
 def trash_body(method: str, body: object) -> None:
     if (method, "/api/assets") != TRASH_ROUTE or not isinstance(body, dict) or set(body) != {"ids", "force"} or body["force"] is not False:
         raise ImmichFailed("the Immich operation is not allowed")
@@ -577,7 +581,8 @@ class Client:
             timeout = min(timeout, self.deadline - time.monotonic())
             if timeout <= 0:
                 raise ImmichFailed("the Immich read deadline passed")
-        return tls.urlopen(f"{self.url}{path}", method=method, headers=headers, data=data, timeout=timeout, allow_http=config.local_host(host))
+        return tls.urlopen(f"{self.url}{path}", method=method, headers=headers, data=data, timeout=timeout, allow_http=config.local_host(host),
+                           keep_alive=True, repeatable=upload is None and safe_to_repeat(method, path))
 
     def call(self, method: str, path: str, keyed: bool = True, key: str | None = None, body: object | None = None, *,
              importing: bool = False, enriching: bool = False, trashing: bool = False) -> object:
