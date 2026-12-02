@@ -12,16 +12,19 @@ from pathlib import Path
 from typing import get_args
 from unittest import mock
 
-from sqlalchemy import func, inspect, select
+from collections import Counter
+
+from sqlalchemy import event, func, inspect, select
 from sqlalchemy.exc import OperationalError
 
 from darkroom.domain import dedupe, exports, media
-from darkroom.domain.ingest import metadata, part_ingest, part_reader, place, run
+from darkroom.domain.ingest import metadata, part_ingest, part_pairing, part_reader, place, run
 from darkroom.server import contract
 from darkroom.storage import db, paths
 from darkroom.providers import exiftool
 from darkroom.storage.models import (
     INGEST_FAILURES, INGEST_REFUSALS, Alert, DedupeDecision, DuplicateRemoval, Event, Export, ExportPart, MediaItem, Person, ReviewItem, TakeoutEntry,
+    TakeoutSidecar,
 )
 from tests.exiftool_memo import memoized
 from tests.import_world import DAY, NOW, World, tree
@@ -1591,6 +1594,217 @@ class ExactProgressTests(unittest.TestCase):
         part = world.part(export, 1)
         self.assertEqual((part.ingest_state, part.entries, part.entries_done), ("ingested", self.ITEMS, self.ITEMS))
         self.assertEqual(set(world.outcomes().values()), {"skipped"})
+
+
+@contextlib.contextmanager
+def per_call_costs(world, owner, name, found):
+    real = getattr(owner, name)
+    loads, statements, active = [0], [0], [False]
+
+    def loaded(*args):
+        if active[0]:
+            loads[0] += 1
+
+    def executed(*args):
+        if active[0]:
+            statements[0] += 1
+
+    def measured(*args, **kwargs):
+        loads[0] = statements[0] = 0
+        active[0] = True
+        try:
+            return real(*args, **kwargs)
+        finally:
+            active[0] = False
+            found.append((statements[0], loads[0]))
+
+    hooks = [(model, kind, loaded) for model in (TakeoutEntry, TakeoutSidecar) for kind in ("load", "refresh")]
+    hooks.append((world.engine, "before_cursor_execute", executed))
+    for target, kind, hook in hooks:
+        event.listen(target, kind, hook)
+    try:
+        with mock.patch.object(owner, name, measured):
+            yield
+    finally:
+        for target, kind, hook in hooks:
+            event.remove(target, kind, hook)
+
+
+class BatchCostTests(unittest.TestCase):
+    BATCH, LATE = 2, 6
+
+    def batch_costs(self, earlier):
+        world = memoized(PartWorld(self))
+
+        def build(builder):
+            for number in range(earlier):
+                builder.photo(f"IMG_7{number:03d}.JPG", part=0, gps=(45.0 + number / 100, 12.0))
+            for number in range(self.LATE):
+                builder.photo(f"IMG_8{number:03d}.JPG", year=2020, part=1, gps=(46.0 + number / 100, 12.0))
+
+        export = world.create(build, parts=2)
+        world.ingest(export, 1)
+        found = []
+        with mock.patch.object(part_reader, "BATCH_FILES", self.BATCH), per_call_costs(world, part_ingest.Ingest, "process", found):
+            world.ingest(export, 2)
+        self.assertEqual(sum(1 for outcome in world.outcomes().values() if outcome == "placed"), earlier + self.LATE)
+        return found
+
+    def test_the_statements_and_rows_each_batch_reads_do_not_grow_with_the_export(self):
+        small, large = self.batch_costs(3), self.batch_costs(30)
+        self.assertEqual(len(small), self.LATE // self.BATCH + 1)
+        self.assertEqual([statements for statements, _ in large], [statements for statements, _ in small])
+        self.assertEqual([loads for _, loads in large], [loads for _, loads in small])
+        self.assertLessEqual(max(loads for _, loads in large), 8 * self.BATCH)
+
+
+class SamePairingTests(unittest.TestCase):
+    def build(self, world):
+        def build(builder):
+            world.scenario(builder)
+            data = builder.image_bytes(".JPG")
+            builder.add("IMG_5101.JPG", data, "Photos from 2019", 0, "json", 2, (45.4, 12.3), "")
+            builder.add("IMG_5101.JPG", data, "Holiday", 1, "json", None, (45.4, 12.3), "")
+            builder.add("IMG_5101.JPG", data, "Trip", 2, "json", 0, (45.4, 12.3), "")
+            again = builder.image_bytes(".JPG")
+            builder.add("IMG_5102.JPG", again, "Holiday", 2, "json", 1, (45.5, 12.3), "")
+            builder.add("IMG_5102.JPG", again, "Photos from 2019", 0, "json", 2, (45.5, 12.3), "")
+            builder.add("IMG_5103.JPG", builder.image_bytes(".JPG"), TRASH, 1, "json", 0, (45.4, 12.3), "")
+            builder.live_photo("IMG_6101", part=2, video_sidecar=False)
+            builder.photo("IMG_5104.JPG", part=1, sidecar_part=0)
+
+        return world.create(build)
+
+    def whole_pairing(self, world, export, number, index, real):
+        with db.session(world.engine) as other:
+            entries = list(other.execute(select(TakeoutEntry).where(TakeoutEntry.export_id == export.id)).scalars())
+            sidecars = list(other.execute(select(TakeoutSidecar).where(TakeoutSidecar.export_id == export.id)).scalars())
+            with mock.patch.object(part_pairing, "pair_chosen", real):
+                result = part_pairing.pair_part(entries, sidecars, number, index)
+            fields = {row.id: (row.outcome, row.copy_of_id, row.sidecar_entry_id, row.metadata_pending) for row in entries if row.kind == "media"}
+            found = ([row.id for row in result.ready], [row.id for row in result.metadata_due], fields)
+            other.rollback()
+        return found
+
+    def paired(self, order):
+        world = memoized(PartWorld(self))
+        export = self.build(world)
+        seen = []
+        real = part_pairing.pair_chosen
+
+        def pairing(entries, chosen, texts, number, index):
+            expected = self.whole_pairing(world, export, number, index, real)
+            result = real(entries, chosen, texts, number, index)
+            world.opened.flush()
+            rows = world.opened.execute(select(TakeoutEntry.id, TakeoutEntry.outcome, TakeoutEntry.copy_of_id, TakeoutEntry.sidecar_entry_id,
+                                               TakeoutEntry.metadata_pending).where(TakeoutEntry.export_id == export.id, TakeoutEntry.kind == "media"))
+            fields = {row_id: tuple(values) for row_id, *values in rows}
+            seen.append(([row.id for row in result.ready], [row.id for row in result.metadata_due], fields) == expected)
+            return result
+
+        with mock.patch.object(part_reader, "BATCH_FILES", 2), mock.patch.object(part_pairing, "pair_chosen", pairing):
+            for number in order:
+                world.ingest(export, number)
+        return seen, world.ledger()
+
+    def test_each_batch_pairs_exactly_as_pairing_the_whole_export_would(self):
+        for order in ((1, 2, 3), (3, 1, 2), (2, 3, 1)):
+            with self.subTest(order=order):
+                seen, ledger = self.paired(order)
+                self.assertGreaterEqual(len(seen), 9)
+                self.assertEqual(set(seen), {True})
+                copies = {(part, name) for part, name, kind, *_, copy_of, _, _, _, _ in ledger if kind == "media" and copy_of is not None}
+                self.assertEqual(len(copies), 3)
+
+
+class ProgressCountTests(unittest.TestCase):
+    ITEMS, BATCH, BATCHES = 12, 5, 3
+
+    def world_of(self):
+        world = memoized(PartWorld(self))
+
+        def build(builder):
+            for number in range(self.ITEMS):
+                data = builder.image_bytes(".JPG")
+                world.original("jo", f"IMG_{5200 + number}.JPG", data)
+                builder.photo(f"IMG_{5200 + number}.JPG", data=data, form=None, part=0)
+
+        return world, world.create(build, parts=1)
+
+    def exact(self, world, export, seen):
+        def hook():
+            part = world.part(export, 1)
+            outcomes = Counter(world.opened.execute(select(TakeoutEntry.outcome).where(TakeoutEntry.export_id == export.id,
+                                                                                         TakeoutEntry.part_number == 1)).scalars())
+            seen.append(((part.entries_done, part.held, part.failed_items),
+                         (sum(count for outcome, count in outcomes.items() if outcome != "listed"),
+                          outcomes["waiting_sidecar"] + outcomes["waiting_export"], outcomes["failed"])))
+
+        return mock.patch.object(part_ingest, "COMMIT_HOOK", hook)
+
+    def test_the_part_is_counted_once_per_batch_not_after_every_item(self):
+        world, export = self.world_of()
+        counts = []
+
+        def executed(connection, cursor, statement, *args):
+            if "GROUP BY takeout_entries.outcome" in statement:
+                counts.append(statement)
+
+        event.listen(world.engine, "before_cursor_execute", executed)
+        try:
+            with mock.patch.object(part_reader, "BATCH_FILES", self.BATCH):
+                world.ingest(export, 1)
+        finally:
+            event.remove(world.engine, "before_cursor_execute", executed)
+        self.assertEqual(set(world.outcomes().values()), {"skipped"})
+        self.assertEqual(len(counts), self.BATCHES + 1)
+
+    def test_the_counts_shown_stay_exact_through_a_crash_and_the_resume(self):
+        world, export = self.world_of()
+        seen, commits = [], [0]
+
+        def crash():
+            commits[0] += 1
+            if commits[0] == 7:
+                raise Crash
+
+        with mock.patch.object(part_reader, "BATCH_FILES", self.BATCH):
+            with mock.patch.object(part_ingest, "COMMIT_HOOK", crash), self.assertRaises(Crash):
+                world.ingest(export, 1)
+            world.opened.rollback()
+            part = world.part(export, 1)
+            self.assertEqual(part.ingest_state, "ingesting")
+            self.assertGreater(part.entries_done, 0)
+            with self.exact(world, export, seen):
+                world.ingest(export, 1)
+        self.assertGreater(len(seen), self.ITEMS // 2)
+        self.assertEqual([shown for shown, found in seen if shown != found], [])
+        part = world.part(export, 1)
+        self.assertEqual((part.ingest_state, part.entries_done, part.held, part.failed_items), ("ingested", self.ITEMS, 0, 0))
+
+    def test_the_counts_shown_stay_exact_when_items_fail_and_others_wait(self):
+        world = memoized(PartWorld(self))
+
+        def build(builder):
+            for number in range(4):
+                builder.photo(f"IMG_53{number:02d}.JPG", part=0, gps=(45.0 + number, 12.0))
+            for number in range(3):
+                builder.photo(f"IMG_54{number:02d}.JPG", part=0, sidecar_part=1, gps=(45.0 + number, 12.0))
+
+        export = world.create(build, parts=2)
+        seen = []
+        real_place = place.place
+
+        def place_or_fail(opened, photos, export_row, entries, *args, **kwargs):
+            if any(entry.named is not None and entry.named.name == "IMG_5301.JPG" for entry in entries):
+                raise place.PlaceFailed("made up")
+            return real_place(opened, photos, export_row, entries, *args, **kwargs)
+
+        with mock.patch.object(part_reader, "BATCH_FILES", 2), mock.patch.object(place, "place", place_or_fail), self.exact(world, export, seen):
+            world.ingest(export, 1)
+        self.assertEqual([shown for shown, found in seen if shown != found], [])
+        part = world.part(export, 1)
+        self.assertEqual((part.entries_done, part.held, part.failed_items), (part.entries, 3, 1))
 
 
 if __name__ == "__main__":

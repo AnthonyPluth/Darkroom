@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import bisect
 import dataclasses
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Final, Literal
+from typing import Final, Literal, Protocol
 
 from darkroom.domain import dedupe, media
 from darkroom.domain.ingest import metadata, pairing, sidecar
@@ -28,6 +28,28 @@ ANY_ZONE_MINUTES: Final = 16 * 60
 
 Verdict = Literal["ready", "waiting_sidecar", "waiting_export"]
 Moment = tuple[float | None, str | None]
+
+
+class Named(Protocol):
+    @property
+    def id(self) -> int: ...
+    @property
+    def name(self) -> str: ...
+
+
+class StoredSidecar(Protocol):
+    @property
+    def id(self) -> int: ...
+    @property
+    def part_number(self) -> int: ...
+    @property
+    def entry_id(self) -> int: ...
+    @property
+    def folder(self) -> str: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def text(self) -> str: ...
 
 
 @dataclass(frozen=True)
@@ -180,8 +202,8 @@ def named_alone(media_path: Path, found: Path) -> bool:
     return found.parent == media_path.parent and any(rule(media_path, {found.name: found}) == found for rule in NAME_ONLY_RULES)
 
 
-def sidecar_choices(rows: Iterable[TakeoutEntry], sidecars: Sequence[TakeoutSidecar]) -> dict[int, Choice]:
-    by_path: dict[Path, list[TakeoutEntry]] = {}
+def sidecar_choices(rows: Iterable[Named], sidecars: Sequence[StoredSidecar]) -> dict[int, Choice]:
+    by_path: dict[Path, list[Named]] = {}
     for row in rows:
         by_path.setdefault(Path(row.name), []).append(row)
     folders: dict[Path, list[str]] = {}
@@ -205,7 +227,7 @@ def sidecar_choices(rows: Iterable[TakeoutEntry], sidecars: Sequence[TakeoutSide
     return chosen
 
 
-def choice_for(group: Sequence[TakeoutEntry], chosen: dict[int, Choice]) -> Choice:
+def choice_for(group: Sequence[TakeoutEntry], chosen: Mapping[int, Choice]) -> Choice:
     return next((chosen[member.id] for member in group if chosen[member.id].entry_id is not None), NO_CHOICE)
 
 
@@ -221,9 +243,13 @@ def was_seen(root: TakeoutEntry) -> bool:
 
 def pair_part(entries: Sequence[TakeoutEntry], sidecars: Sequence[TakeoutSidecar], part_number: int, index: dedupe.PersonIndex) -> PartPairing:
     rows = listed_media(entries)
+    return pair_chosen(rows, sidecar_choices(rows, sidecars), {found.entry_id: found.text for found in sidecars}, part_number, index)
+
+
+def pair_chosen(entries: Sequence[TakeoutEntry], chosen: Mapping[int, Choice], texts: Mapping[int, str], part_number: int,
+                index: dedupe.PersonIndex) -> PartPairing:
+    rows = listed_media(entries)
     members, attached = attach_copies(rows, part_number)
-    chosen = sidecar_choices(rows, sidecars)
-    texts = {found.entry_id: found.text for found in sidecars}
     walls = sorted(index.phone_times.by_local)
     for row in rows:
         if row.part_number == part_number and row.outcome == COPY:

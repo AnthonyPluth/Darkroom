@@ -474,9 +474,7 @@ class FreeingOrderTests(OrderCase):
 
 
 def own_part_sidecars_only(self):
-    rows = [row for row in REAL_SIDECAR_ROWS(self) if row.part_number == self.part.number]
-    self.texts = {row.entry_id: row.text for row in rows}
-    return rows
+    return [row for row in REAL_STORED_SIDECARS(self) if row.part_number == self.part.number]
 
 
 def own_part_texts_only(self, entry_id, /):
@@ -487,7 +485,7 @@ def edits_as_originals(self, unit):
     return dataclasses.replace(REAL_CANDIDATE(self, unit), is_edited=False, edited_of=None)
 
 
-REAL_SIDECAR_ROWS = part_ingest.Ingest.sidecar_rows
+REAL_STORED_SIDECARS = part_ingest.Ingest.stored_sidecars
 REAL_CANDIDATE = finish_export.Finish.candidate
 
 
@@ -497,7 +495,7 @@ class BrokenVariantTests(OrderCase):
         self.twin = self.whole(self.fixture)
 
     def test_the_gate_fails_when_a_part_pairs_only_with_its_own_sidecars(self):
-        with mock.patch.object(part_ingest.Ingest, "sidecar_rows", own_part_sidecars_only), mock.patch.object(finish_export.StoredTexts, "get", own_part_texts_only):
+        with mock.patch.object(part_ingest.Ingest, "stored_sidecars", own_part_sidecars_only), mock.patch.object(finish_export.StoredTexts, "get", own_part_texts_only):
             broken = self.per_part(OrderWorld(self), self.fixture, (1, 2, 3, 4, 5))
         self.assertNotEqual(broken.snapshot(), self.twin.snapshot())
         self.assertEqual(round(self.twin.item_decided_as("IMG_4000(1).JPG").lat, 5), 41.0)
