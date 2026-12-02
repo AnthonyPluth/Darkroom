@@ -8,15 +8,14 @@
 
   let { row, immichUrl, error, early = false, decide }: { row: SameShotView; immichUrl: string | null; error: string; early?: boolean; decide: (choice: Choice) => Promise<boolean> } = $props();
 
-  let choosing = $state<Choice | null>(null);
+  let choosing = $state<Extract<Choice, { kind: "represented" }> | null>(null);
   let busy = $state(false);
   let panel = $state<HTMLElement>();
   let trigger: HTMLElement | null = null;
 
-  const text = $derived(choosing?.kind === "upload" ? UPLOAD : REPRESENTED);
   const source = $derived(sourceLine(row.source));
 
-  async function choose(choice: Choice, button: HTMLElement): Promise<void> {
+  async function choose(choice: Extract<Choice, { kind: "represented" }>, button: HTMLElement): Promise<void> {
     trigger = button;
     choosing = choice;
     await tick();
@@ -27,6 +26,16 @@
     choosing = null;
     await tick();
     trigger?.focus();
+  }
+
+  async function upload(): Promise<void> {
+    if (busy) return;
+    busy = true;
+    try {
+      await decide({ kind: "upload" });
+    } finally {
+      busy = false;
+    }
   }
 
   async function confirm(): Promise<void> {
@@ -80,16 +89,16 @@
   </div>
 
   <div class="flex flex-wrap items-center gap-3 border-t border-line pt-3">
-    <button type="button" class="btn btn-primary" disabled={busy || choosing !== null} onclick={(event) => choose({ kind: "upload" }, event.currentTarget)}>{UPLOAD.button}</button>
+    <button type="button" class="btn btn-primary" disabled={busy || choosing !== null} onclick={upload}>{UPLOAD.button}</button>
     <p class="text-sm text-ink-muted">{LEAVE}</p>
   </div>
 
   {#if choosing !== null}
     <div class="flex flex-col gap-3 rounded-md border border-line bg-raised p-3" role="group" aria-labelledby="same-shot-confirm-{row.id}" tabindex="-1" bind:this={panel}>
-      <h4 id="same-shot-confirm-{row.id}" class="font-semibold">{text.title}</h4>
-      <p>{choosing === null ? "" : consequence(choosing, row.candidates)}</p>
+      <h4 id="same-shot-confirm-{row.id}" class="font-semibold">{REPRESENTED.title}</h4>
+      <p>{consequence(choosing, row.candidates)}</p>
       <div class="flex flex-wrap items-center gap-3">
-        <button type="button" class="btn btn-primary" disabled={busy} onclick={confirm}>{text.confirm}</button>
+        <button type="button" class="btn btn-primary" disabled={busy} onclick={confirm}>{REPRESENTED.confirm}</button>
         <button type="button" class="btn" disabled={busy} onclick={cancel}>Cancel</button>
       </div>
     </div>

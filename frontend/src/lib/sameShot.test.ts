@@ -29,7 +29,7 @@ describe("sentences", () => {
     expect(sourceLine("import")).toBe("Found in a Takeout import.");
     expect(sourceLine("backfill")).toBe("Found while checking your older photos.");
     expect(sourceLine(null)).toBeNull();
-    expect(decidedLine({ kind: "upload" })).toBe("Will be uploaded at the next run.");
+    expect(decidedLine({ kind: "upload" })).toBe("Will be uploaded at the next run. You can undo this until the photo has been sent; after that it can't be taken back out of Immich.");
     expect(decidedLine({ kind: "represented", asset: "a" })).toBe("Recorded as already in Immich.");
   });
 });
@@ -51,9 +51,6 @@ describe("addresses and labels", () => {
 
 describe("consequence", () => {
   const open = { asset_id: "a", library: "managed" as const, kind: "IMAGE" as const, camera: true, size: true, more_pixels: false, locked: false };
-  it("says the upload can be undone only until it is sent, and what it does not touch", () => {
-    expect(consequence({ kind: "upload" }, [])).toMatch(/Nothing in Immich is changed, replaced or deleted.*can't be taken back out of Immich\.$/);
-  });
   it("says whether an already-in-Immich decision can be undone, for the asset chosen", () => {
     expect(consequence({ kind: "represented", asset: "a" }, [open])).toMatch(/You can undo this until a Pixel copy or the backfill comes to rely on that Immich photo\.$/);
     expect(consequence({ kind: "represented", asset: "a" }, [{ ...open, locked: true }])).toMatch(/You will not be able to undo this, because Darkroom already relies on that Immich photo/);

@@ -17,10 +17,7 @@ export type Choice = { kind: "upload" } | { kind: "represented"; asset: string }
 
 export const UPLOAD = {
   button: "Upload it too",
-  title: "Upload this photo too?",
-  text: "Darkroom sends this photo to Immich at its next run, so Immich then holds both this photo and the one already there. Nothing in Immich is changed, replaced or deleted, and your files stay where they are. You can undo this until the photo has been sent; after that it can't be taken back out of Immich.",
-  confirm: "Yes, upload it",
-  done: "Will be uploaded at the next run.",
+  done: "Will be uploaded at the next run. You can undo this until the photo has been sent; after that it can't be taken back out of Immich.",
 };
 
 export const REPRESENTED = {
@@ -114,8 +111,7 @@ export function immichLink(url: string | null, asset: string): string | null {
   return url === null ? null : `${url.replace(/\/+$/, "")}/photos/${encodeURIComponent(asset)}`;
 }
 
-export function consequence(choice: Choice, candidates: readonly SameShotCandidate[]): string {
-  if (choice.kind === "upload") return UPLOAD.text;
+export function consequence(choice: Extract<Choice, { kind: "represented" }>, candidates: readonly SameShotCandidate[]): string {
   const locked = candidates.find((each) => each.asset_id === choice.asset)?.locked === true;
   return `${REPRESENTED.text} ${locked ? REPRESENTED.undoLocked : REPRESENTED.undoOpen}`;
 }

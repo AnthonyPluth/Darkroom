@@ -329,7 +329,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 - **Starts at:** `same-shot`.
 - **Widths:** phone, desktop.
-- **Touches:** `article >> nth=0 >> button:has-text('Upload it too')`, `button:has-text('Yes, upload it')`.
+- **Touches:** `article >> nth=0 >> button:has-text('Upload it too')`.
 - **Expects to see:** `6 photos waiting for you`, `5 photos waiting for you`, `4 photos waiting for you`, `3 photos waiting for you`, `2 photos waiting for you`, `1 photo waiting for you`, `Nothing is waiting for you.`.
 - **Drive it:** `tools/control flow same-shot-empty`; or `poetry run python tools/verify.py run --flow same-shot-empty`.
 
@@ -346,8 +346,8 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 - **Starts at:** `same-shot`.
 - **Widths:** phone, desktop.
-- **Touches:** `article >> nth=0 >> button:has-text('Upload it too')`, `button:has-text('Yes, upload it')`, `button:has-text('Undo')`.
-- **Expects to see:** `6 photos waiting for you`, `Upload this photo too?`, `Will be uploaded at the next run.`, `5 photos waiting for you`.
+- **Touches:** `article >> nth=0 >> button:has-text('Upload it too')`, `button:has-text('Undo')`.
+- **Expects to see:** `6 photos waiting for you`, `Will be uploaded at the next run.`, `5 photos waiting for you`.
 - **Drive it:** `tools/control flow same-shot-upload`; or `poetry run python tools/verify.py run --flow same-shot-upload`.
 
 ## setup-welcome (`setup-welcome`)

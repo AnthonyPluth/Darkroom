@@ -585,6 +585,17 @@ Approved by the owner on 2026-12-01 as shown (all screens and copy, the bulk "Ma
 | Failed bulk | After a failed bulk request the page reloads the list and says "<server reason> The list has been reloaded, because some photos may already have been decided."; the owner approved this string on 2026-12-01, relayed by the coordinating session from an in-session answer, not the owner's own text | #683 review |
 | Held by | `tests/test_same_shot_api.py`, `tests/test_every_route.py`, `frontend/src/pages/SameShot.svelte.test.ts` | |
 
+## Same-shot page: Upload it too acts at once (#689, 2026-12-02)
+
+The owner asked in words, relayed by the coordinating session, not the owner's own text, that "Upload it too" should not need a confirmation. The owner has not yet seen the result: sign-off is pending (promise 6).
+
+| Item | Decision | Source |
+| --- | --- | --- |
+| The step | The confirmation was on the page only ("Upload this photo too?" with "Yes, upload it" and "Cancel"); `POST /api/same-shot/{id}/resolve` never took a confirm token, so the server is unchanged | Owner request relayed, #689 |
+| Upload it too | One click sends `{action: upload}`. The line "Will be uploaded at the next run. You can undo this until the photo has been sent; after that it can't be taken back out of Immich." with Undo carries what the old panel said. The click is the explicit choice; nothing is sent to Immich by it, only at the next run, and Undo works until the send is claimed | #689 |
+| Kept as they were | "Already in Immich" and the bulk "Mark them as already in Immich" keep their confirmation: the request was about upload, and those record a decision Darkroom later relies on, some of which can't be undone | Not asked about; said in the pull request |
+| Held by | `frontend/src/pages/SameShot.svelte.test.ts`, `frontend/src/lib/sameShot.test.ts`, the `same-shot-upload` and `same-shot-empty` flows | |
+
 ## The held-photo offset entry takes whole hours and starts at minus 0 (2026-12-01, approved)
 
 | Item | Decision | Source |
