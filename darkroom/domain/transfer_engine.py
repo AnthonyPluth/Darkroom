@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO, Literal
 
-from sqlalchemy import Engine as Database, case, select, update
+from sqlalchemy import Engine as Database, case, exists, select, update
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
@@ -792,9 +792,9 @@ def run_transfer(opened: Session, settings: config.Settings, transfer_id: int, n
             if summary.trashed:
                 transfer_library.invalidate_library(source.id)
                 transfer_library.invalidate_library(target.id)
-    left = opened.execute(select(TransferItem.id).where(TransferItem.transfer_id == transfer_id, TransferItem.state.not_in(TERMINAL)).limit(1)).first()
-    if left is None:
-        opened.connection().execute(update(Transfer).where(Transfer.id == transfer_id, Transfer.state == "active").values(state="finished", updated_at=now))
+    db.write_lock(opened)
+    left = exists().where(TransferItem.transfer_id == transfer_id, TransferItem.state.not_in(TERMINAL))
+    opened.connection().execute(update(Transfer).where(Transfer.id == transfer_id, Transfer.state == "active", ~left).values(state="finished", updated_at=now))
     opened.commit()
     return summary
 
