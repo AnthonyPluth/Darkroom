@@ -330,6 +330,26 @@ class BackfillReleaseTests(unittest.TestCase):
         self.assertEqual((receipt.state, receipt.metadata_hold, row.outcome, len(world.uploads())), ("committed", None, "mapped", 1))
         self.assertIn(b'exif:DateTimeOriginal="2016-04-24T12:01:08-05:00"', world.fake.state.assets[0].sidecar)
 
+    def test_a_backfilled_video_held_although_its_own_utc_time_is_googles_is_released_and_uploaded(self):
+        world = BackfillWorld(self)
+        world.run_managed(clocked_video(GOOGLE_UNDATED), parts=1)
+        with LEGACY_HOLD:
+            world.backfill()
+        self.assertEqual((world.report(), world.uploads()), ({"unknown_offset": [CLOCKED_VIDEO]}, []))
+        held = world.opened.scalars(select(ManagedImportReceipt)).one()
+        facts = holds.facts_of(held.hold_facts)
+        self.assertEqual((facts["wall_clock"], facts["file_utc"], facts["google_utc"], facts["place_known"]), (None, GOOGLE_UNDATED, GOOGLE_UNDATED, False))
+        self.assertEqual(offset_release.held_due(world.opened, NOW + 150), [held.id])
+        finish_export.finish_ready(world.opened, world.settings, NOW + 150, world.tools)
+        world.opened.expire_all()
+        self.assertEqual(world.report(), {"pending": [CLOCKED_VIDEO]})
+        world.backfill(at=NOW + 200)
+        receipt = world.opened.scalars(select(ManagedImportReceipt)).one()
+        intended = managed_metadata.intended_of(receipt.expected_metadata)
+        self.assertEqual((receipt.state, receipt.metadata_hold, len(world.uploads())), ("committed", None, 1))
+        self.assertEqual((intended.taken_from, intended.offset, intended.taken_utc), ("google", 0, GOOGLE_UNDATED))
+        self.assertEqual(holds.listing(world.opened, None, None, None, NOW + 300)[0], [])
+
     def test_a_backfill_hold_the_owner_skipped_is_not_released(self):
         world = BackfillWorld(self)
         world.run_managed(clock_photo, parts=1)
