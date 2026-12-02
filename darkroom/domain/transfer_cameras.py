@@ -18,7 +18,7 @@ PAGE = CAMERA_PAGE
 PARTIAL_PAGE = 100
 UNKNOWN_SAMPLE = 1000
 PROBE = 100
-MOST_WALKED_PAGES = 60
+MOST_WALKED_PAGES = 20
 TOO_WIDE = "that camera has too many photos to count one date range here; narrow the dates or move without dates"
 
 
