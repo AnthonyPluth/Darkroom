@@ -7,9 +7,10 @@ from unittest import mock
 from sqlalchemy import select
 
 from darkroom.domain import alerts, managed_ingest, review, same_shot, same_shot_resolution
-from darkroom.domain.ingest import finish_export, same_shot_apply
+from darkroom.domain.ingest import finish_export, hold_apply, same_shot_apply
 from darkroom.domain.managed_upload import Report
-from darkroom.storage.models import DedupeDecision, Event, ManagedCompound, ManagedCompoundMember, ManagedImportReceipt, ManagedSameShotHold, MediaItem, TakeoutEntry
+from darkroom.providers import immich
+from darkroom.storage.models import Alert, DedupeDecision, Event, ManagedCompound, ManagedCompoundMember, ManagedImportReceipt, ManagedSameShotHold, MediaItem, TakeoutEntry
 from tests.fakes.immich import FakeAsset
 from tests.import_world import NOW
 from tests.test_managed_ingest import OWNER, ManagedWorld, single
@@ -171,27 +172,74 @@ class LiveHeld:
 
 class LivePhotoReleaseTests(unittest.TestCase, LiveHeld):
     def test_a_released_live_photo_is_committed_once_as_a_compound_with_the_still_linked_to_the_hidden_video_and_its_alert_closed(self):
-        world, export, still = self.held_still()
+        world, export, _ = self.held_still()
         (hold,) = holds(world)
         key = same_shot_apply.upload_key(hold)
-        alerts.open_alert(world.opened, world.settings, key, "managed_same_shot_upload", "receipt 1", alerts.Wording("Same-shot upload", "could not complete"),
-                          None, NOW, notifier=None, about=alerts.person(world.ids["jo"]))
+        alerts.open_alert(world.opened, world.settings, key, "failure", f"receipt {hold.receipt_id}", alerts.Wording("Darkroom needs a look", "could not complete"), None, NOW,
+                          notifier=None, about=alerts.person(world.ids["jo"]), keep_open=True)
         world.opened.commit()
         world.fake.state.intercept = lambda method, path, slug: 503 if (method, path) == ("POST", "/api/assets") else None
         with mock.patch.object(managed_ingest.time, "sleep"):
             finish_export.finish_ready(world.opened, world.settings, NOW + 5, world.tools)
-        self.assertEqual((world.compound().committed_at, holds(world)[0].status), (None, "upload"))
-        self.assertIsNone(world.alert(key).closed)
+            finish_export.finish_ready(world.opened, world.settings, NOW + 5 + same_shot_apply.WAITING_DAY, world.tools)
+        self.assertEqual((world.compound().committed_at, holds(world)[0].status, world.alert(key).closed), (None, "upload", None))
         world.fake.state.intercept = None
         with mock.patch.object(managed_ingest.time, "sleep"):
-            finish_export.finish_ready(world.opened, world.settings, NOW + 10, world.tools)
-            finish_export.finish_ready(world.opened, world.settings, NOW + 11, world.tools)
-        self.assertEqual(world.compound().committed_at, NOW + 10)
+            finish_export.finish_ready(world.opened, world.settings, NOW + 10 + same_shot_apply.WAITING_DAY, world.tools)
+            finish_export.finish_ready(world.opened, world.settings, NOW + 11 + same_shot_apply.WAITING_DAY, world.tools)
+        self.assertEqual(world.compound().committed_at, NOW + 10 + same_shot_apply.WAITING_DAY)
         still, video = world.asset_named("IMG_3001.HEIC"), world.asset_named("IMG_3001.MOV")
         self.assertEqual((still.live_video_id, video.visibility, len(world.fake.state.assets)), (video.id, "hidden", 2))
         self.assertEqual(world.count(ManagedCompound), 1)
         self.assertIsNotNone(world.alert(key).closed)
         self.assertEqual(world.status(export), ("imported", "done"))
+
+
+class FailedSendTests(unittest.TestCase, World):
+    def released(self):
+        world = ManagedWorld(self)
+        export = self.photo(world)
+        self.held(world, export)
+        world.finish(export)
+        return world
+
+    def stopped(self, patched):
+        try:
+            patched.stop()
+        except RuntimeError:
+            return
+
+    def keyed(self, world, key):
+        return len(world.opened.execute(select(Alert).where(Alert.key == key)).scalars().all())
+
+    def tick(self, world, at):
+        finish_export.finish_ready(world.opened, world.settings, at, world.tools)
+
+    def assert_waits_a_day_then_alerts_once_and_sends_when_it_can(self, world, recover):
+        (hold,) = holds(world)
+        key = same_shot_apply.upload_key(hold)
+        self.tick(world, NOW + 5)
+        self.assertEqual((len(self.posted(world)), holds(world)[0].status, world.alert(key)), (0, "upload", None))
+        self.tick(world, NOW + 5 + same_shot_apply.WAITING_DAY)
+        self.tick(world, NOW + 6 + same_shot_apply.WAITING_DAY)
+        self.assertEqual((world.alert(key).opened, self.keyed(world, key)), (NOW + 5 + same_shot_apply.WAITING_DAY, 1))
+        recover()
+        self.tick(world, NOW + 10 + same_shot_apply.WAITING_DAY)
+        self.assertEqual((len(self.posted(world)), world.receipts(), self.keyed(world, key)), (1, {"IMG_5001.JPG": ("committed", "created", None)}, 1))
+
+    def test_a_copy_that_cannot_be_read_is_not_sent_alerts_after_a_day_and_is_sent_once_it_can(self):
+        world = self.released()
+        patched = mock.patch.object(hold_apply, "tags_of", side_effect=hold_apply.UnreadableSource)
+        patched.start()
+        self.addCleanup(self.stopped, patched)
+        self.assert_waits_a_day_then_alerts_once_and_sends_when_it_can(world, lambda: self.stopped(patched))
+
+    def test_an_immich_that_cannot_answer_is_not_sent_to_alerts_after_a_day_and_is_sent_once_it_can(self):
+        world = self.released()
+        patched = mock.patch.object(managed_ingest, "reader_of", side_effect=immich.ImmichFailed("down"))
+        patched.start()
+        self.addCleanup(self.stopped, patched)
+        self.assert_waits_a_day_then_alerts_once_and_sends_when_it_can(world, lambda: self.stopped(patched))
 
 
 class NotUploadTests(unittest.TestCase, World, LiveHeld):
