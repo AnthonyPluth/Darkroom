@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blockedReason, confirmSentence, confirmTitle, itemLabel, limitBlocks, moveProgress, recentLine, dayLabel, photoCount, selectedIds, selectedSentence, spanLabel, summarySentence, thumbUrl, toggled } from "./transfer";
+import { blockedReason, confirmSentence, confirmTitle, dayLabel, foundSoFar, hiddenLink, itemLabel, moveLabel, moveProgress, photoCount, previewSentence, rangeText, recentLine, spanLabel, summarySentence, thumbUrl } from "./transfer";
 
 describe("transfer words", () => {
   it("names a day and a span of days", () => {
@@ -13,16 +13,30 @@ describe("transfer words", () => {
     expect([1, 2, 0].map(photoCount)).toEqual(["1 photo", "2 photos", "0 photos"]);
   });
 
-  it("says how many are ticked", () => {
-    expect(selectedSentence(24, 24)).toBe("All 24 photos selected");
-    expect(selectedSentence(3, 24)).toBe("3 of 24 photos selected");
-    expect(selectedSentence(1, 1)).toBe("All 1 photo selected");
+  it("says how many photos the preview shows", () => {
+    expect(previewSentence(24, 24)).toBe("All 24 photos");
+    expect(previewSentence(50, 1234)).toBe("Showing 50 of 1234 photos");
+    expect(previewSentence(1, 1)).toBe("All 1 photo");
+  });
+
+  it("names the dates a move is limited to", () => {
+    expect(rangeText("", "")).toBe("");
+    expect(rangeText("2016-03-05", "")).toBe(" from 5 Mar 2016");
+    expect(rangeText("", "2016-03-05")).toBe(" up to 5 Mar 2016");
+    expect(rangeText("2016-03-05", "2016-03-05")).toBe(" on 5 Mar 2016");
+    expect(rangeText("2016-03-05", "2016-04-05")).toBe(" from 5 Mar 2016 to 5 Apr 2016");
   });
 
   it("states what a transfer would do, with or without a chosen person", () => {
-    expect(summarySentence(3, "Sam Example")).toBe("3 photos would move to Sam Example, leave your library and be kept in your Immich trash.");
-    expect(summarySentence(1, null)).toBe("1 photo would move to the person you choose, leave your library and be kept in your Immich trash.");
-    expect(summarySentence(0, "Sam Example")).toBe("Tick at least one photo to see what a transfer would do.");
+    expect(summarySentence(3, "Sam Example", "Example Cam", "")).toBe("All 3 photos from Example Cam would move to Sam Example, leave your library and be kept in your Immich trash.");
+    expect(summarySentence(1, null, "Example Cam", " from 5 Mar 2016")).toBe("All 1 photo from Example Cam from 5 Mar 2016 would move to the person you choose, leave your library and be kept in your Immich trash.");
+    expect(summarySentence(0, "Sam Example", "Example Cam", "")).toBe("There are no photos from this camera in those dates.");
+  });
+
+  it("counts hidden cameras and photos found so far", () => {
+    expect([1, 2].map(hiddenLink)).toEqual(["1 hidden camera", "2 hidden cameras"]);
+    expect(foundSoFar(500)).toBe("500 photos found so far.");
+    expect([1, 7].map(moveLabel)).toEqual(["Move the photo", "Move all 7 photos"]);
   });
 
   it("points a thumbnail at the session proxy, never at Immich", () => {
@@ -31,32 +45,19 @@ describe("transfer words", () => {
   });
 });
 
-describe("ticks", () => {
-  it("toggles without changing the set it was given", () => {
-    const none = new Set<string>();
-    const one = toggled(none, "a");
-    expect([...none]).toEqual([]);
-    expect([...one]).toEqual(["a"]);
-    expect([...toggled(one, "a")]).toEqual([]);
-  });
-
-  it("keeps the ids that are not unticked, in order", () => {
-    expect(selectedIds(["a", "b", "c"], new Set(["b"]))).toEqual(["a", "c"]);
-  });
-
+describe("the move", () => {
   it("words the confirmation", () => {
-    expect(confirmTitle(2, "Sam Example")).toBe("Move 2 photos to Sam Example?");
-    expect(confirmSentence(1, "Sam Example")).toBe("1 photo moves to Sam Example, leaves your library and is kept in your Immich trash.");
-    expect(confirmSentence(2, "Sam Example")).toBe("2 photos move to Sam Example, leave your library and are kept in your Immich trash.");
+    expect(confirmTitle(2, "Sam Example")).toBe("Move all 2 photos to Sam Example?");
+    expect(confirmTitle(1, "Sam Example")).toBe("Move the photo to Sam Example?");
+    expect(confirmSentence(1, "Sam Example", "Example Cam", "")).toBe("1 photo from Example Cam moves to Sam Example, leaves your library and is kept in your Immich trash.");
+    expect(confirmSentence(2, "Sam Example", "Example Cam", " on 5 Mar 2016")).toBe("All 2 photos from Example Cam on 5 Mar 2016 move to Sam Example, leave your library and are kept in your Immich trash.");
     expect(recentLine({ id: 1, recipient: "Sam Example", state: "active", started: 0, counts: { planned: 0, verified: 0, trash_requested: 0, trashed: 0, refused: 0, held: 0, total: 4 } })).toBe("4 photos to Sam Example");
   });
 
   it("names why the move button is off, in order", () => {
-    expect(blockedReason(0, "Sam")).toBe("Tick at least one photo to continue.");
-    expect(blockedReason(1001, "Sam")).toMatch(/at most 1000 photos/);
-    expect(blockedReason(5, null)).toBe("Choose who receives them to continue.");
-    expect(blockedReason(5, "Sam")).toBeNull();
-    expect([limitBlocks(1000), limitBlocks(1001)]).toEqual([false, true]);
+    expect(blockedReason(0, "Sam")).toBe("There are no photos from this camera in those dates.");
+    expect(blockedReason(5000, null)).toBe("Choose who receives them to continue.");
+    expect(blockedReason(5000, "Sam")).toBeNull();
   });
 
   it("labels each photo's state, a held one as waiting", () => {

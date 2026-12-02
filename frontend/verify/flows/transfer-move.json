@@ -9,24 +9,9 @@
       "wait_for": "ul[aria-label='Photos']"
     },
     {
-      "click": "button:has-text('Untick all')"
-    },
-    {
-      "click": "label:has-text('IMG_4101.JPG') input[type=checkbox]"
-    },
-    {
-      "click": "label:has-text('IMG_4102.JPG') input[type=checkbox]"
-    },
-    {
-      "click": "label:has-text('IMG_4103.JPG') input[type=checkbox]"
-    },
-    {
-      "click": "label:has-text('IMG_4104.JPG') input[type=checkbox]"
-    },
-    {
       "expect_text": {
         "selector": "main",
-        "text": "4 of 24 photos selected"
+        "text": "All 24 photos"
       }
     },
     {
@@ -38,35 +23,36 @@
     {
       "expect_text": {
         "selector": "main",
-        "text": "4 photos would move to Blair Example"
+        "text": "All 24 photos from Example DemoPhone 1 would move to Blair Example"
       }
     },
     {
-      "click": "button:has-text('Move 4 photos')"
+      "click": "button:has-text('Move all 24 photos')"
     },
     {
       "expect_text": {
         "selector": "[role=dialog]",
-        "text": "Move 4 photos to Blair Example?"
+        "text": "Move all 24 photos to Blair Example?"
       }
     },
     {
       "expect_text": {
         "selector": "[role=dialog]",
-        "text": "4 photos move to Blair Example, leave your library and are kept in your Immich trash."
+        "text": "All 24 photos from Example DemoPhone 1 move to Blair Example, leave your library and are kept in your Immich trash."
       }
     },
     {
       "screenshot": "confirm"
     },
     {
-      "click": "[role=dialog] button:has-text('Move 4 photos')"
+      "click": "[role=dialog] button:has-text('Move all 24 photos')"
     },
     {
       "expect_text": {
         "selector": "section[aria-label='Progress']",
         "text": "Moving to Blair Example"
-      }
+      },
+      "timeout": 30000
     },
     {
       "expect_text": {

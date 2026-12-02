@@ -86,17 +86,17 @@ def recipient_of(opened: Session, person: Person, recipient_id: int) -> Person:
 
 
 def start(opened: Session, settings: config.Settings, person: Person, recipient_id: int, asset_ids: list[str], now: float,
-          client: immich.Client | None = None) -> Started:
+          client: immich.Client | None = None, into: int | None = None) -> Started:
     wanted = checked(asset_ids)
     target = recipient_of(opened, person, recipient_id)
     if config.demo_allowed(settings):
         if target.slug == demo.NOT_ADMIN_RECIPIENT:
             raise CannotStart(NOT_ADMIN, transfer_engine.NOT_ADMIN)
-        found = demo.plan_transfer(opened, person, target, wanted, now)
+        found = demo.plan_transfer(opened, person, target, wanted, now, into)
         return Started(found.transfer_id, found.planned, 0, found.refused, found.skipped)
     try:
         readers = transfer_engine.readers_of(settings, person, target, client)
-        planned = transfer_engine.plan(opened, person, target, wanted, readers, now)
+        planned = transfer_engine.plan(opened, person, target, wanted, readers, now, into)
     except transfer_engine.Refused as error:
         raise CannotStart(NOT_ADMIN if str(error) == transfer_engine.NOT_ADMIN else REFUSED, str(error)) from None
     except immich_reconcile.NotReady as error:

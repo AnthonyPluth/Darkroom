@@ -7,6 +7,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Protocol
 
@@ -15,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from darkroom import config
-from darkroom.domain import demo, immich_reconcile, thumbs
+from darkroom.domain import demo, immich_reconcile, thumbs, transfer_cameras
 from darkroom.providers import immich
 from darkroom.storage import thumb_cache
 from darkroom.storage.models import Person
@@ -40,7 +41,11 @@ class NoSuchPhoto(LookupError):
 
 
 class Source(Protocol):
-    def shots(self) -> immich.LibraryShots: ...
+    def cameras(self) -> list[transfer_cameras.Camera]: ...
+
+    def preview(self, camera: transfer_cameras.Camera, since: date | None, until: date | None) -> transfer_cameras.Preview: ...
+
+    def id_page(self, camera: transfer_cameras.Camera, since: date | None, until: date | None, cursor: str | None) -> transfer_cameras.IdPage: ...
 
     def thumbnail(self, asset_id: str, known_tags: frozenset[str] = frozenset()) -> thumbs.Thumb: ...
 
@@ -51,7 +56,7 @@ class Source(Protocol):
 class ListingEntry:
     stamp: float
     fingerprint: str
-    shots: immich.LibraryShots
+    cameras: list[transfer_cameras.Camera]
 
 
 @dataclass
@@ -63,7 +68,7 @@ class ListingCache:
     lock: threading.Lock = field(default_factory=threading.Lock)
     invalidations: int = 0
 
-    def get(self, person_id: int, owner_id: str, key: str, load: Callable[[], immich.LibraryShots]) -> immich.LibraryShots:
+    def get(self, person_id: int, owner_id: str, key: str, load: Callable[[], list[transfer_cameras.Camera]]) -> list[transfer_cameras.Camera]:
         fingerprint = hashlib.sha256(key.encode("utf-8")).hexdigest()
         now = self.clock()
         with self.lock:
@@ -73,16 +78,16 @@ class ListingCache:
             held = self.entries.get((person_id, owner_id))
             if held is not None and held.fingerprint == fingerprint:
                 self.entries.move_to_end((person_id, owner_id))
-                return held.shots
+                return held.cameras
             self.entries.pop((person_id, owner_id), None)
             seen = self.invalidations
-        shots = load()
+        cameras = load()
         with self.lock:
             if self.invalidations == seen:
-                self.entries[(person_id, owner_id)] = ListingEntry(self.clock(), fingerprint, shots)
+                self.entries[(person_id, owner_id)] = ListingEntry(self.clock(), fingerprint, cameras)
                 while len(self.entries) > self.limit:
                     self.entries.popitem(last=False)
-        return shots
+        return cameras
 
     def drop_stale(self, now: float) -> None:
         for slot in [slot for slot, entry in self.entries.items() if now - entry.stamp >= self.ttl]:
@@ -136,9 +141,17 @@ class ImmichSource:
     person_id: int = 0
     cache: thumb_cache.ThumbCache | None = None
 
-    def shots(self) -> immich.LibraryShots:
+    def cameras(self) -> list[transfer_cameras.Camera]:
         self.reader.check_access()
-        return LISTINGS.get(self.person_id, self.reader.owner_id, self.reader.key, self.reader.library_shots)
+        return LISTINGS.get(self.person_id, self.reader.owner_id, self.reader.key, lambda: transfer_cameras.survey(self.reader))
+
+    def preview(self, camera: transfer_cameras.Camera, since: date | None, until: date | None) -> transfer_cameras.Preview:
+        self.reader.check_access()
+        return transfer_cameras.preview(self.reader, camera, since, until)
+
+    def id_page(self, camera: transfer_cameras.Camera, since: date | None, until: date | None, cursor: str | None) -> transfer_cameras.IdPage:
+        self.reader.check_access()
+        return transfer_cameras.id_page(self.reader, camera, since, until, cursor)
 
     def cached(self, asset_id: str, sha1: str) -> bytes | None:
         if self.cache is None:
@@ -223,7 +236,7 @@ def open_source(settings: config.Settings, person: Person) -> Source:
     try:
         key = immich_reconcile.person_key(settings, person)
         client = immich.Client.at(settings)
-        return ImmichSource(immich.ManagedReader(client, key, person.immich_user_id, access="read_or_import"), person.id, thumb_cache_of(settings.data_dir))
+        return ImmichSource(immich.ManagedReader(client, key, person.immich_user_id, access="browse"), person.id, thumb_cache_of(settings.data_dir))
     except immich.NotConfigured:
         raise NotReady("no_immich", NO_IMMICH) from None
     except immich.ImmichFailed as failure:

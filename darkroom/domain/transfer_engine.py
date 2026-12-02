@@ -18,7 +18,7 @@ from darkroom import config, monitoring
 from darkroom.domain import events, immich_reconcile, managed_compound, managed_manifest, managed_metadata, managed_upload, transfer_library, xmp
 from darkroom.providers import exiftool, immich
 from darkroom.storage import db
-from darkroom.storage.models import ManagedAssetVersion, ManagedImportIntent, ManagedImportReceipt, ManagedPixelSource, Person, PixelCopy, Transfer, TransferItem
+from darkroom.storage.models import ManagedAssetVersion, ManagedImportIntent, ManagedImportReceipt, ManagedPixelSource, Person, PixelCopy, Transfer, TransferCameraMove, TransferItem
 
 SPOOL_FOLDER = "transfer-spool"
 BATCH = 5
@@ -120,7 +120,7 @@ class Plan:
         return self.planned + self.reopened
 
 
-def plan(opened: Session, source: Person, target: Person, asset_ids: list[str], readers: Readers, now: float) -> Plan:
+def plan(opened: Session, source: Person, target: Person, asset_ids: list[str], readers: Readers, now: float, into: int | None = None) -> Plan:
     if source.id == target.id:
         raise Refused("a transfer needs two different people")
     for person in (source, target):
@@ -154,8 +154,15 @@ def plan(opened: Session, source: Person, target: Person, asset_ids: list[str], 
     if not wanted:
         opened.commit()
         return Plan(None, 0, 0, 0, skipped)
-    moved = Transfer(source_person_id=source.id, target_person_id=target.id, created_at=now, updated_at=now)
-    opened.add(moved)
+    if into is None:
+        moved = Transfer(source_person_id=source.id, target_person_id=target.id, created_at=now, updated_at=now)
+        opened.add(moved)
+    else:
+        found = opened.get(Transfer, into, populate_existing=True)
+        if found is None or found.source_person_id != source.id or found.target_person_id != target.id:
+            raise Refused("this move belongs to other people")
+        moved = found
+        moved.state, moved.updated_at = "active", now
     opened.flush()
     planned = reopened = refused = 0
     for asset_id, sha1, video_id, video_sha1, refusal in wanted:
@@ -636,6 +643,9 @@ def run_transfer(opened: Session, settings: config.Settings, transfer_id: int, n
     summary = Summary()
     transfer = opened.get(Transfer, transfer_id, populate_existing=True)
     if transfer is None or transfer.state != "active":
+        return summary
+    if opened.execute(select(TransferCameraMove.id).where(TransferCameraMove.transfer_id == transfer_id, TransferCameraMove.state == "resolving").limit(1)).first() is not None:
+        summary.waiting += 1
         return summary
     source, target = opened.get(Person, transfer.source_person_id), opened.get(Person, transfer.target_person_id)
     if source is None or target is None or ready_reason(source) or ready_reason(target) or source.immich_user_id == target.immich_user_id:

@@ -203,7 +203,7 @@ describe("readFlows", () => {
   it("reads every flow of the repository", () => {
     const { flows, error } = readFlows(join(import.meta.dirname, "flows"));
     expect(error).toBeUndefined();
-    expect(flows.map((f) => f.name)).toEqual(["browser-fullscreen", "exports-download", "exports-part-import", "exports-renewal", "exports-retry-items", "exports", "immich-check", "import-progress", "open-immich-check", "open-people", "people-immich", "people-share-again", "pixel-pairing", "pixel-unpair", "review-held-photos", "review-item", "same-shot-already-in-immich", "same-shot-bulk", "same-shot-empty", "same-shot-held-count", "same-shot-line", "same-shot-refused", "same-shot-upload", "sign-out", "status-retention", "status-syncthing", "transfer-camera-grid", "transfer-key", "transfer-move", "transfer-progress"]);
+    expect(flows.map((f) => f.name)).toEqual(["browser-fullscreen", "exports-download", "exports-part-import", "exports-renewal", "exports-retry-items", "exports", "immich-check", "import-progress", "open-immich-check", "open-people", "people-immich", "people-share-again", "pixel-pairing", "pixel-unpair", "review-held-photos", "review-item", "same-shot-already-in-immich", "same-shot-bulk", "same-shot-empty", "same-shot-held-count", "same-shot-line", "same-shot-refused", "same-shot-upload", "sign-out", "status-retention", "status-syncthing", "transfer-camera-grid", "transfer-hide", "transfer-key", "transfer-move", "transfer-progress"]);
   });
 
   it("says which file is not JSON or not a flow, instead of ending the process", () => {

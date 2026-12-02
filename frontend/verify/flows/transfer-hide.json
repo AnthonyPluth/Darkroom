@@ -1,0 +1,68 @@
+{
+  "name": "transfer-hide",
+  "page": "transfer",
+  "steps": [
+    {
+      "expect_text": {
+        "selector": "main",
+        "text": "Example DemoPhone 2"
+      }
+    },
+    {
+      "click": "button[aria-label='Hide Example DemoPhone 2']"
+    },
+    {
+      "expect_text": {
+        "selector": "main",
+        "text": "Example DemoPhone 2 is hidden."
+      }
+    },
+    {
+      "expect_text": {
+        "selector": "main",
+        "text": "1 hidden camera"
+      }
+    },
+    {
+      "screenshot": "hidden"
+    },
+    {
+      "click": "button:has-text('Undo')"
+    },
+    {
+      "expect_text": {
+        "selector": "main",
+        "text": "Example DemoPhone 2"
+      }
+    },
+    {
+      "click": "button[aria-label='Hide Example DemoPhone 2']"
+    },
+    {
+      "click": "button:has-text('1 hidden camera')"
+    },
+    {
+      "expect_text": {
+        "selector": "section[aria-label='Hidden cameras']",
+        "text": "Example DemoPhone 2"
+      }
+    },
+    {
+      "screenshot": "list"
+    },
+    {
+      "click": "button[aria-label='Show Example DemoPhone 2']"
+    },
+    {
+      "wait_for": "button:has-text('Example DemoPhone 2')"
+    },
+    {
+      "demo_post": {
+        "path": "/api/demo/transfers",
+        "body": {
+          "state": "seeded"
+        }
+      }
+    }
+  ]
+}

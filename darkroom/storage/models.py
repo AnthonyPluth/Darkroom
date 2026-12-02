@@ -227,6 +227,41 @@ class TransferItem(Base):
     updated_at: Mapped[float] = mapped_column(Float, nullable=False)
 
 
+CAMERA_MOVE_STATES = ("resolving", "done", "failed")
+
+
+class TransferHiddenCamera(Base):
+    __tablename__ = "transfer_hidden_cameras"
+    __table_args__ = (UniqueConstraint("person_id", "camera_id", name="uq_transfer_hidden_cameras"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    person_id: Mapped[int] = mapped_column(ForeignKey("people.id", ondelete="CASCADE"), nullable=False)
+    camera_id: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[float] = mapped_column(Float, nullable=False)
+
+
+class TransferCameraMove(Base):
+    __tablename__ = "transfer_camera_moves"
+    __table_args__ = (
+        one_of("state", CAMERA_MOVE_STATES, "ck_transfer_camera_moves_state"),
+        CheckConstraint("source_person_id != target_person_id", name="ck_transfer_camera_moves_people"),
+        CheckConstraint("state != 'failed' OR reason IS NOT NULL", name="ck_transfer_camera_moves_reason"),
+        Index("ix_transfer_camera_moves_state", "state"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_person_id: Mapped[int] = mapped_column(ForeignKey("people.id", ondelete="RESTRICT"), nullable=False)
+    target_person_id: Mapped[int] = mapped_column(ForeignKey("people.id", ondelete="RESTRICT"), nullable=False)
+    camera_id: Mapped[str] = mapped_column(String, nullable=False)
+    since: Mapped[str | None] = mapped_column(String)
+    until: Mapped[str | None] = mapped_column(String)
+    state: Mapped[str] = mapped_column(String, nullable=False, default="resolving", server_default="resolving")
+    cursor: Mapped[str | None] = mapped_column(String)
+    transfer_id: Mapped[int | None] = mapped_column(ForeignKey("transfers.id", ondelete="RESTRICT"))
+    found: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[float] = mapped_column(Float, nullable=False)
+    updated_at: Mapped[float] = mapped_column(Float, nullable=False)
+
+
 COMPOUND_HOLDS = ("unknown_offset", "no_instant", "unwritable", "compound_conflict", "unusable")
 COMPOUND_ROLES = ("live_still", "live_video")
 

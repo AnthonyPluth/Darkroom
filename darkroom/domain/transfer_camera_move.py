@@ -1,0 +1,154 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
+
+from darkroom import config
+from darkroom.domain import events, transfer_engine, transfer_library, transfer_view
+from darkroom.providers import immich
+from darkroom.storage import db
+from darkroom.storage.models import Person, TransferCameraMove, TransferHiddenCamera
+
+NO_CAMERA = "that camera is no longer in your library"
+ALREADY = "a move of this camera is already being prepared"
+CAMERAS_PER_TICK = 10
+MOST_SLICES_AT_ONCE = 1000
+
+
+class CannotMove(RuntimeError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class Days:
+    since: date | None
+    until: date | None
+
+
+def days_of(move: TransferCameraMove) -> Days:
+    return Days(None if move.since is None else date.fromisoformat(move.since), None if move.until is None else date.fromisoformat(move.until))
+
+
+def hidden_ids(opened: Session, person: Person) -> frozenset[str]:
+    return frozenset(opened.execute(select(TransferHiddenCamera.camera_id).where(TransferHiddenCamera.person_id == person.id)).scalars())
+
+
+def hide(opened: Session, person: Person, camera_id: str, now: float) -> None:
+    db.write_lock(opened)
+    if camera_id not in hidden_ids(opened, person):
+        opened.add(TransferHiddenCamera(person_id=person.id, camera_id=camera_id, created_at=now))
+    opened.commit()
+
+
+def show(opened: Session, person: Person, camera_id: str) -> None:
+    db.write_lock(opened)
+    opened.execute(delete(TransferHiddenCamera).where(TransferHiddenCamera.person_id == person.id, TransferHiddenCamera.camera_id == camera_id))
+    opened.commit()
+
+
+def begin(opened: Session, person: Person, recipient_id: int, camera_id: str, since: date | None, until: date | None, now: float) -> TransferCameraMove:
+    try:
+        target = transfer_view.recipient_of(opened, person, recipient_id)
+    except transfer_view.CannotStart as refusal:
+        raise CannotMove(refusal.code, str(refusal)) from None
+    db.write_lock(opened)
+    if opened.execute(select(TransferCameraMove.id).where(TransferCameraMove.source_person_id == person.id, TransferCameraMove.camera_id == camera_id,
+                                                         TransferCameraMove.state == "resolving").limit(1)).first() is not None:
+        raise CannotMove(transfer_view.REFUSED, ALREADY)
+    move = TransferCameraMove(source_person_id=person.id, target_person_id=target.id, camera_id=camera_id, since=None if since is None else since.isoformat(),
+                              until=None if until is None else until.isoformat(), created_at=now, updated_at=now)
+    opened.add(move)
+    opened.flush()
+    events.record(opened, now, "transfer_camera_move_started", person.slug, f"to {target.slug}")
+    opened.commit()
+    return move
+
+
+def fail(opened: Session, move: TransferCameraMove, reason: str, now: float) -> None:
+    move.state, move.reason, move.updated_at = "failed", reason, now
+    opened.commit()
+
+
+def fail_by_id(opened: Session, move_id: int, reason: str, now: float) -> None:
+    held = opened.get(TransferCameraMove, move_id, populate_existing=True)
+    if held is not None:
+        fail(opened, held, reason, now)
+
+
+def advance(opened: Session, settings: config.Settings, move_id: int, now: float, client: immich.Client | None = None) -> None:
+    move = opened.get(TransferCameraMove, move_id, populate_existing=True)
+    if move is None or move.state != "resolving":
+        return
+    person, target = opened.get(Person, move.source_person_id), opened.get(Person, move.target_person_id)
+    if person is None or target is None:
+        fail(opened, move, transfer_view.NO_RECIPIENT, now)
+        return
+    wanted = days_of(move)
+    try:
+        source = transfer_library.open_source(settings, person)
+        camera = next((found for found in source.cameras() if found.id == move.camera_id), None)
+        if camera is None:
+            fail(opened, move, NO_CAMERA, now)
+            return
+        page = source.id_page(camera, wanted.since, wanted.until, move.cursor)
+    except transfer_library.NotReady:
+        return
+    except immich.Unavailable:
+        return
+    except (immich.ImmichFailed, ValueError) as failure:
+        fail(opened, move, str(failure), now)
+        return
+    transfer_id = move.transfer_id
+    if page.ids:
+        try:
+            started = transfer_view.start(opened, settings, person, target.id, list(page.ids), now, client, into=transfer_id)
+        except transfer_view.CannotStart as refusal:
+            opened.rollback()
+            if refusal.code != transfer_view.NOT_READY:
+                fail_by_id(opened, move_id, str(refusal), now)
+            return
+        except immich.Unavailable:
+            opened.rollback()
+            return
+        except immich.ImmichFailed as failure:
+            opened.rollback()
+            fail_by_id(opened, move_id, str(failure), now)
+            return
+        transfer_id = started.transfer_id or transfer_id
+    move = opened.get(TransferCameraMove, move_id, populate_existing=True)
+    if move is None:
+        return
+    move.transfer_id, move.cursor = transfer_id, page.following
+    move.found += len(page.ids)
+    move.state = "resolving" if page.following is not None else "done"
+    move.updated_at = now
+    opened.commit()
+
+
+def run_all(opened: Session, settings: config.Settings, now: float, client: immich.Client | None = None) -> int:
+    waiting = list(opened.execute(select(TransferCameraMove.id).where(TransferCameraMove.state == "resolving").order_by(TransferCameraMove.id).limit(CAMERAS_PER_TICK)).scalars())
+    for move_id in waiting:
+        advance(opened, settings, move_id, now, client)
+    return len(waiting)
+
+
+def settle(opened: Session, settings: config.Settings, move_id: int, now: float) -> None:
+    for _ in range(MOST_SLICES_AT_ONCE):
+        move = opened.get(TransferCameraMove, move_id, populate_existing=True)
+        if move is None or move.state != "resolving":
+            return
+        advance(opened, settings, move_id, now)
+
+
+def view_of(opened: Session, person: Person, move_id: int) -> dict[str, object]:
+    move = opened.get(TransferCameraMove, move_id)
+    if move is None or move.source_person_id != person.id:
+        raise LookupError("no such move")
+    transfer = None if move.transfer_id is None else transfer_view.detail(opened, person, move.transfer_id)["transfer"]
+    return {"id": move.id, "state": move.state, "found": move.found, "reason": move.reason,
+            "code": "not_admin" if move.reason == transfer_engine.NOT_ADMIN else None, "transfer": transfer}

@@ -805,7 +805,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0062")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0072")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0073")
             for table, _, point, _ in columns:
                 self.assertIsNone(connection.exec_driver_sql(f"SELECT {point} FROM {table}").scalar_one())
             config.attributes["connection"] = connection
@@ -852,7 +852,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0063")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0072")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0073")
             config.attributes["connection"] = connection
             command.downgrade(config, "0063")
             self.assertEqual(connection.exec_driver_sql("SELECT status, hold_path FROM review_items").one(), ("pending", "_inbox/jo/review/export-1/a.jpg"))
@@ -1077,6 +1077,39 @@ class MigrationTests(unittest.TestCase):
         self.assertNotIn("transfers", inspect(self.engine).get_table_names())
         with self.assertRaises(IntegrityError), self.engine.begin() as connection:
             connection.exec_driver_sql(insert.format(export="NULL", kind="transfer"))
+        db.migrate(self.engine)
+
+    def test_0073_hidden_cameras_are_unique_for_a_person_and_camera_moves_are_kept_on_undo(self):
+        self.start_at("0072")
+        config = db.alembic_config(self.engine)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
+            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (2, 'Sam', 'sam', 'o2', 'g2', 1.0)")
+            before = snapshot(connection, ("people",), " ORDER BY id")
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+            connection.exec_driver_sql("INSERT INTO transfer_hidden_cameras (person_id, camera_id, created_at) VALUES (1, 'abc', 1.0)")
+            connection.exec_driver_sql("INSERT INTO transfer_hidden_cameras (person_id, camera_id, created_at) VALUES (2, 'abc', 1.0)")
+        with self.assertRaises(IntegrityError), self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO transfer_hidden_cameras (person_id, camera_id, created_at) VALUES (1, 'abc', 2.0)")
+        move = "INSERT INTO transfer_camera_moves (source_person_id, target_person_id, camera_id, state, {extra}created_at, updated_at) VALUES ({people} 'abc', '{state}', {values}1.0, 1.0)"
+        for people, state, extra, values in ((" 1, 1,", "resolving", "", ""), (" 1, 2,", "invented", "", ""), (" 1, 2,", "failed", "", "")):
+            with self.subTest(people=people, state=state), self.assertRaises(IntegrityError), self.engine.begin() as connection:
+                connection.exec_driver_sql(move.format(people=people, state=state, extra=extra, values=values))
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql(move.format(people=" 1, 2,", state="resolving", extra="", values=""))
+            connection.exec_driver_sql(move.format(people=" 1, 2,", state="failed", extra="reason, ", values="'Immich was unreachable', "))
+        with self.assertRaisesRegex(RuntimeError, "camera moves are kept"), self.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0072")
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("DELETE FROM transfer_camera_moves")
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0072")
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+        self.assertNotIn("transfer_hidden_cameras", inspect(self.engine).get_table_names())
         db.migrate(self.engine)
 
     def test_0054_retention_attestations_hold_one_active_record_of_each_kind_in_its_shape_and_keep_them_on_undo(self):

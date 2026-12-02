@@ -8,7 +8,9 @@ import hashlib
 import html
 import io
 import json
+import random
 import re
+import urllib.parse
 import uuid
 import threading
 import time
@@ -254,15 +256,48 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
                      and (not a.trashed or taken is not None or bool(window) or asked.get("withDeleted") is True)
                      and window.get("gte", "") <= a.updated_at <= window.get("lte", "9999")
                      and in_range(a.taken_at(), taken or flat_taken)
+                     and asked.get("type") in (None, a.kind) and ("make" not in asked or (a.exif or {}).get("make") == asked["make"]) and ("model" not in asked or (a.exif or {}).get("model") == asked["model"])
                      and (asked.get("filter", {}).get("checksum", {}).get("eq") or asked.get("checksum")) in (None, a.json()["checksum"])]
             if taken is not None:
                 found.sort(key=lambda a: utc(a.taken_at()))
+            if asked.get("order") in ("asc", "desc"):
+                found.sort(key=lambda a: (utc(a.taken_at()), a.id), reverse=asked["order"] == "desc")
             start = int(asked.get("cursor") or 0) if shaped else (int(asked.get("page", 1)) - 1) * min(int(asked.get("size", 250)), state.page_size)
             size = min(int(asked.get("size", 250)), state.page_size)
             end = start + size
             more = str(end) if end < len(found) else None
             self.reply(200, {"assets": {"items": [a.json() for a in found[start:end]], "nextCursor": more if shaped else None,
                                         "nextPage": None if shaped or more is None else str(end // size + 1)}})
+
+        def visible_to(self, person: FakePerson, asked: dict[str, object]) -> list[FakeAsset]:
+            granted = set(state.key_permissions.get(person.key, state.permissions))
+            exif = lambda a, name: (a.exif or {}).get(name) if a.extracted() else None
+            taken = {name: asked[flat] for name, flat in (("gte", "takenAfter"), ("lte", "takenBefore")) if asked.get(flat)}
+            return [a for a in state.assets if (a.owner_id == person.user_id or (state.search_shared and a.id in state.shared)) and not a.trashed
+                    and asked.get("type") in (None, a.kind) and ("make" not in asked or exif(a, "make") == asked["make"]) and ("model" not in asked or exif(a, "model") == asked["model"])
+                    and in_range(a.taken_at(), taken)] if granted else []
+
+        def camera_search(self, person: FakePerson, path: str, body: bytes) -> None:
+            asked = json.loads(body or b"{}")
+            granted = state.key_permissions.get(person.key, state.permissions)
+            needed = "asset.statistics" if path.endswith("statistics") else "asset.read"
+            if not {"all", needed} & set(granted):
+                self.reply(403, {"message": f"Missing required permission: {needed}"})
+                return
+            found = self.visible_to(person, asked)
+            if path.endswith("statistics"):
+                self.reply(200, {"total": len(found)})
+                return
+            size = min(int(asked.get("size", 250)), 1000)
+            self.reply(200, [a.json() for a in random.sample(found, min(size, len(found)))])
+
+        def suggestions(self, person: FakePerson, asked: dict[str, list[str]]) -> None:
+            exif = [a.exif or {} for a in self.visible_to(person, {}) if a.extracted()]
+            if asked.get("type") == ["camera-make"]:
+                names = {str(e["make"]) for e in exif if e.get("make")}
+            else:
+                names = {str(e["model"]) for e in exif if e.get("model") and ("make" not in asked or e.get("make") == asked["make"][0])}
+            self.reply(200, sorted(names))
 
         def asset(self, person: FakePerson, parts: list[str]) -> None:
             found = next((a for a in state.assets if a.id == parts[3] and (a.owner_id == person.user_id or a.id in state.shared)), None)
@@ -322,6 +357,10 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
                 self.bulk_check(person)
             elif self.command == "POST" and path == "/api/search/metadata" and person is not None:
                 self.search(person, self.body)
+            elif self.command == "POST" and path in ("/api/search/statistics", "/api/search/random") and person is not None:
+                self.camera_search(person, path, self.body)
+            elif self.command == "GET" and path == "/api/search/suggestions" and person is not None:
+                self.suggestions(person, urllib.parse.parse_qs(self.path.partition("?")[2]))
             elif self.command == "GET" and path.startswith("/api/assets/") and person is not None:
                 self.asset(person, path.split("/"))
             elif self.command == "POST" and path.startswith("/api/libraries/") and path.endswith("/scan"):

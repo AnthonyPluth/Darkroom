@@ -817,17 +817,18 @@ class BindingTests(Reaching):
         source = self.photo()
         self.plan(source)
 
-        def listed():
-            owner = self.readers().source
-            return transfer_library.LISTINGS.get(1, OWNER, JO_KEY, owner.library_shots)
+        loads = []
 
-        self.assertEqual([found.asset.id for found in listed().found], [source.id])
-        self.assertEqual([found.asset.id for found in listed().found], [source.id])
-        before = len(self.fake.requests())
+        def listed():
+            return transfer_library.LISTINGS.get(1, OWNER, JO_KEY, lambda: loads.append(1) or [])
+
+        listed()
+        listed()
+        self.assertEqual(len(loads), 1)
         self.finish()
         self.assertEqual(self.states(), ["trashed"])
-        self.assertEqual([found.asset.id for found in listed().found], [])
-        self.assertGreater(len(self.fake.requests()), before)
+        listed()
+        self.assertEqual(len(loads), 2)
 
     def test_an_upload_that_answers_with_the_source_asset_is_never_a_copy(self):
         source = self.photo()
@@ -1239,7 +1240,7 @@ class JobTests(TransferWorld):
 
     def test_a_tick_drops_listings_that_have_expired(self):
         cache = transfer_library.ListingCache(ttl=120.0, clock=lambda: NOW)
-        cache.entries[(1, OWNER)] = transfer_library.ListingEntry(NOW - 500, "x", immich.LibraryShots((), True))
+        cache.entries[(1, OWNER)] = transfer_library.ListingEntry(NOW - 500, "x", [])
         scheduler = jobs.build(dataclasses.replace(self.settings, immich_url=""), self.engine)
         with mock.patch.object(transfer_library, "LISTINGS", cache):
             scheduler.run_one("transfers.tick", NOW)

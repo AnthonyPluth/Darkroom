@@ -24,7 +24,7 @@ OTHER = "22222222-2222-4222-8222-222222222222"
 KEY = "transfer-person-key-canary-0123456789"
 OTHER_KEY = "transfer-other-key-canary-0123456789"
 SECRET_NAME = "IMG_9999-other-person-canary.JPG"
-GRANTS = ("asset.download", "asset.read", "server.about", "user.read")
+GRANTS = ("asset.download", "asset.read", "asset.statistics", "server.about", "user.read")
 EMAIL = "jo@example.com"
 FILES = tuple(f"IMG_{4100 + number}.JPG" for number in range(1, 12))
 
@@ -105,7 +105,7 @@ class CameraListTests(TransferCase):
         self.library()
         status, body = self.cameras()
         self.assertEqual(status, 200)
-        self.assertEqual((body["ready"], body["code"], body["reason"], body["complete"]), (True, None, None, True))
+        self.assertEqual((body["ready"], body["code"], body["reason"], body["hidden"]), (True, None, None, []))
         self.assertEqual([(camera["label"], camera["count"]) for camera in body["cameras"]],
                          [("Example DemoPhone 1", 3), ("Unknown camera", 2), ("Example Compact C3", 1)])
         first = body["cameras"][0]
@@ -148,17 +148,17 @@ class CameraListTests(TransferCase):
         self.assertEqual(body["recipients"], [{"id": sam["id"], "name": "Sam Example"}])
         self.assertNotIn(jo["id"], [found["id"] for found in body["recipients"]])
 
-    def test_a_library_longer_than_a_page_is_read_to_the_end_and_a_longer_one_says_it_is_partial(self):
+    def test_a_library_of_any_size_is_counted_without_paging_through_it(self):
         self.person_signed_in()
-        for number in range(1, 6):
+        for number in range(1, 121):
             self.add(number)
-        self.fake.state.page_size = 2
+        marked = len(self.fake.requests())
         body = self.cameras()[1]
-        self.assertEqual((body["cameras"][0]["count"], body["complete"]), (5, True))
-        transfer_library.invalidate_library()
-        with mock.patch.object(immich, "LIBRARY_PAGES", 1), mock.patch.object(immich, "LIBRARY_PAGE", 2):
-            body = self.cameras()[1]
-        self.assertEqual((body["cameras"][0]["count"], body["complete"]), (2, False))
+        self.assertEqual(body["cameras"][0]["count"], 120)
+        sent = self.fake.requests()[marked:]
+        self.assertLess(len(sent), 20)
+        self.assertEqual([found for found in sent if found == ("POST", "/api/search/metadata")].__len__(), 2)
+        self.assertNotIn(("POST", "/api/search/random"), sent)
 
     def test_nothing_is_written_to_immich_or_the_database(self):
         self.person_signed_in()
@@ -172,9 +172,9 @@ class CameraListTests(TransferCase):
         self.assertEqual(self.row_counts(), before)
         sent = self.fake.requests()[marked:]
         self.assertTrue(sent)
-        self.assertEqual({(method, path) for method, path in sent if method != "GET" and path != "/api/search/metadata"}, set())
+        self.assertEqual({(method, path) for method, path in sent if method != "GET" and not path.startswith("/api/search/")}, set())
         self.assertEqual({method for method, _ in sent}, {"GET", "POST"})
-        self.assertEqual({path for method, path in sent if method == "POST"}, {"/api/search/metadata"})
+        self.assertEqual({path for method, path in sent if method == "POST"}, {"/api/search/metadata", "/api/search/statistics", "/api/search/random"})
 
     def test_the_camera_list_is_never_another_persons_and_leaks_no_key_or_photo(self):
         self.person_signed_in()
@@ -369,9 +369,11 @@ class ThumbnailTests(TransferCase):
 
 
 class RouteTests(unittest.TestCase):
-    def test_every_transfer_route_is_a_get_session_route(self):
+    def test_every_transfer_route_is_a_session_route(self):
         found = {f"{route.method} {route.path}": route.auth for route in routes.ROUTES if "/transfer/" in route.path and "/transfer/transfers" not in route.path}
         self.assertEqual(found, {"GET /api/transfer/cameras": "session", "GET /api/transfer/cameras/{camera}/photos": "session",
+                                 "POST /api/transfer/cameras/{camera}/hide": "session", "POST /api/transfer/cameras/{camera}/show": "session",
+                                 "POST /api/transfer/cameras/{camera}/move": "session", "GET /api/transfer/moves/{move}": "session",
                                  "GET /api/transfer/photos/{asset}/thumb": "session"})
 
     def test_the_immich_allowlist_gained_no_write_route(self):
@@ -411,46 +413,37 @@ class GroupingTests(unittest.TestCase):
                 found = transfer_cameras.local_day(self.shot(1, "A", "B", day, zone, clock))
                 self.assertEqual((found[0].isoformat(), found[1]), (expected, exact))
 
-    def test_a_non_utc_evening_photo_is_in_its_own_days_range_and_not_the_next(self):
-        evening = self.shot(1, "A", "B", "2016-03-05", "UTC-5", "01:30:00")
-        camera = transfer_cameras.camera_id("A", "B")
-        self.assertEqual([photo.id for photo in transfer_cameras.photos_of([evening], camera, None, date(2016, 3, 4))], [asset_id(1)])
-        self.assertEqual(transfer_cameras.photos_of([evening], camera, date(2016, 3, 5), None), [])
-        self.assertEqual(transfer_cameras.day_of(evening), "2016-03-04")
+    def test_a_range_is_whole_utc_days_inclusive_at_both_ends(self):
+        late = self.shot(1, "A", "B", "2016-03-05")
+        camera = transfer_cameras.cameras_from([late])[0]
+        for since, until, expected in ((date(2016, 3, 5), date(2016, 3, 5), 1), (date(2016, 3, 6), None, 0), (None, date(2016, 3, 4), 0), (None, None, 1)):
+            with self.subTest(since=since, until=until):
+                self.assertEqual(len(transfer_cameras.chosen_from([late], camera, since, until)), expected)
 
-    def test_both_date_inputs_on_the_same_day_select_that_local_day_not_the_utc_day(self):
-        late = self.shot(1, "A", "B", "2016-03-06", "UTC-8", "07:30:00")
-        early = self.shot(2, "A", "B", "2016-03-05", "UTC+5:30", "20:30:00")
-        unzoned = self.shot(3, "A", "B", "2016-03-05", None, "23:30:00")
-        camera = transfer_cameras.camera_id("A", "B")
-        shots = [late, early, unzoned]
-        for day, expected in (("2016-03-05", [asset_id(1), asset_id(3)]), ("2016-03-06", [asset_id(2)]), ("2016-03-07", [])):
-            with self.subTest(day=day):
-                found = transfer_cameras.photos_of(shots, camera, date.fromisoformat(day), date.fromisoformat(day))
-                self.assertEqual([photo.id for photo in found], expected)
-
-    def test_sorting_stays_on_the_utc_instant_while_days_are_local(self):
+    def test_the_preview_is_newest_first_and_counts_every_matching_photo(self):
         west = self.shot(1, "A", "B", "2016-03-06", "UTC-8", "07:30:00")
         east = self.shot(2, "A", "B", "2016-03-06", "UTC+9", "01:00:00")
-        found = transfer_cameras.photos_of([east, west], transfer_cameras.camera_id("A", "B"), None, None)
-        self.assertEqual([photo.id for photo in found], [asset_id(1), asset_id(2)])
-        self.assertEqual([photo.taken for photo in found], ["2016-03-06T07:30:00Z", "2016-03-06T01:00:00Z"])
+        camera = transfer_cameras.cameras_from([east, west])[0]
+        found = transfer_cameras.preview_from([east, west], camera, None, None)
+        self.assertEqual(([photo.id for photo in found.photos], found.total), ([asset_id(1), asset_id(2)], 2))
+        self.assertEqual([photo.taken for photo in found.photos], ["2016-03-06T07:30:00Z", "2016-03-06T01:00:00Z"])
+
+    def test_a_preview_of_more_than_fifty_shows_fifty_distinct_photos_and_the_full_total(self):
+        shots = [self.shot(number, "A", "B", "2016-03-05") for number in range(1, 131)]
+        camera = transfer_cameras.cameras_from(shots)[0]
+        found = transfer_cameras.preview_from(shots, camera, None, None)
+        self.assertEqual((len(found.photos), len({photo.id for photo in found.photos}), found.total), (50, 50, 130))
 
     def test_a_cameras_span_is_in_local_days_and_is_approximate_only_when_a_photo_has_no_zone(self):
         zoned = [self.shot(1, "A", "B", "2016-03-06", "UTC-8", "07:30:00"), self.shot(2, "A", "B", "2016-03-05", "UTC+5:30", "20:30:00")]
-        (camera,) = transfer_cameras.group(zoned)
+        (camera,) = transfer_cameras.cameras_from(zoned)
         self.assertEqual((camera.first, camera.last, camera.approximate), ("2016-03-05", "2016-03-06", False))
-        (mixed,) = transfer_cameras.group([*zoned, self.shot(3, "A", "B", "2016-03-04", None, "23:30:00")])
+        (mixed,) = transfer_cameras.cameras_from([*zoned, self.shot(3, "A", "B", "2016-03-04", None, "23:30:00")])
         self.assertEqual((mixed.first, mixed.last, mixed.approximate), ("2016-03-04", "2016-03-06", True))
-
-    def test_a_late_evening_photo_belongs_to_its_own_day_for_the_range(self):
-        shots = [self.shot(1, "A", "B", "2016-03-05")]
-        self.assertEqual(len(transfer_cameras.photos_of(shots, transfer_cameras.camera_id("A", "B"), date(2016, 3, 5), date(2016, 3, 5))), 1)
-        self.assertEqual(transfer_cameras.photos_of(shots, transfer_cameras.camera_id("A", "B"), date(2016, 3, 6), None), [])
 
     def test_ties_in_the_count_are_ordered_by_label(self):
         shots = [self.shot(1, "B", "Two", "2016-03-05"), self.shot(2, "A", "One", "2016-03-05")]
-        self.assertEqual([camera.label for camera in transfer_cameras.group(shots)], ["A One", "B Two"])
+        self.assertEqual([camera.label for camera in transfer_cameras.cameras_from(shots)], ["A One", "B Two"])
 
 
 class LibraryFilterTests(TransferCase):
@@ -491,23 +484,26 @@ class LibraryFilterTests(TransferCase):
 
     def test_a_trashed_asset_in_the_search_answer_is_not_listed_or_thumbnailed(self):
         self.add(1)
-        trashed = self.add(5, make="Stranger", model="Trash Cam", trashed=True)
-        shots = immich.LibraryShots(tuple(immich.nearby_of(found.json()) for found in (self.fake.state.assets[0], trashed)), True)
-        self.assertTrue(shots.found[1].asset.trashed)
-        with mock.patch.object(immich.Client, "search_library", return_value=shots):
-            listed = self.cameras()[1]
+        self.add(5, make="Stranger", model="Trash Cam", trashed=True)
+        listed = self.cameras()[1]
         self.assertEqual([(camera["label"], camera["count"]) for camera in listed["cameras"]], [("Example DemoPhone 1", 1)])
         self.assertEqual(self.thumb(asset_id(5))[0], 404)
 
-    def test_the_grid_says_when_the_listing_was_cut_short(self):
-        for number in range(1, 4):
+    def test_the_grid_shows_at_most_fifty_random_photos_and_says_how_many_there_are(self):
+        for number in range(1, 121):
             self.add(number)
         camera = self.cameras()[1]["cameras"][0]["id"]
-        self.assertTrue(self.call("GET", f"/api/transfer/cameras/{camera}/photos")[1]["complete"])
-        transfer_library.invalidate_library()
-        with mock.patch.object(immich, "LIBRARY_PAGES", 1), mock.patch.object(immich, "LIBRARY_PAGE", 2):
-            body = self.call("GET", f"/api/transfer/cameras/{camera}/photos")[1]
-        self.assertEqual((body["complete"], body["total"]), (False, 2))
+        body = self.call("GET", f"/api/transfer/cameras/{camera}/photos")[1]
+        self.assertEqual((len(body["photos"]), len({photo["id"] for photo in body["photos"]}), body["total"]), (50, 50, 120))
+        again = self.call("GET", f"/api/transfer/cameras/{camera}/photos")[1]
+        self.assertEqual(again["total"], 120)
+
+    def test_a_key_without_the_counting_permission_is_told_so_and_nothing_is_listed(self):
+        self.add(1)
+        self.fake.state.key_permissions[KEY] = ("asset.download", "asset.read", "server.about", "user.read")
+        status, body = self.cameras()
+        self.assertEqual(status, 502)
+        self.assertIn("Asset statistics", body["error"])
 
 
 class LocalDayThroughImmichTests(TransferCase):
@@ -521,13 +517,13 @@ class LocalDayThroughImmichTests(TransferCase):
             found["timeZone"] = zone
         return self.fake.add_asset(FakeAsset(asset_id(number), OWNER, jpeg(), f"IMG_{4100 + number}.JPG", exif=found, **extra))
 
-    def test_a_late_evening_photo_west_of_utc_is_on_its_local_day_in_the_summary_and_the_filter(self):
+    def test_a_late_evening_photo_west_of_utc_is_on_its_local_day_in_the_summary_and_its_utc_day_in_the_filter(self):
         self.zoned(1, "2016-03-06T07:30:00.000Z", "UTC-8")
         camera = self.cameras()[1]["cameras"][0]
         self.assertEqual((camera["first"], camera["last"], camera["approximate"]), ("2016-03-05", "2016-03-05", False))
         grid = f"/api/transfer/cameras/{camera['id']}/photos"
-        self.assertEqual(self.call("GET", f"{grid}?from=2016-03-05&to=2016-03-05")[1]["total"], 1)
-        self.assertEqual(self.call("GET", f"{grid}?from=2016-03-06&to=2016-03-06")[1]["total"], 0)
+        self.assertEqual(self.call("GET", f"{grid}?from=2016-03-06&to=2016-03-06")[1]["total"], 1)
+        self.assertEqual(self.call("GET", f"{grid}?from=2016-03-05&to=2016-03-05")[1]["total"], 0)
         body = self.call("GET", grid)[1]
         self.assertEqual((body["camera"]["first"], body["camera"]["approximate"], body["photos"][0]["taken"]), ("2016-03-05", False, "2016-03-06T07:30:00Z"))
 
@@ -539,7 +535,7 @@ class LocalDayThroughImmichTests(TransferCase):
         self.assertEqual(status, 200)
         (camera,) = body["cameras"]
         self.assertEqual((camera["count"], camera["first"], camera["last"], camera["approximate"]), (3, "0001-01-01", "9999-12-31", True))
-        status, grid = self.call("GET", f"/api/transfer/cameras/{camera['id']}/photos?from=2016-03-05&to=2016-03-05")
+        status, grid = self.call("GET", f"/api/transfer/cameras/{camera['id']}/photos?from=2016-03-06&to=2016-03-06")
         self.assertEqual((status, [photo["id"] for photo in grid["photos"]]), (200, [asset_id(1)]))
         self.assertEqual(self.call("GET", f"/api/transfer/cameras/{camera['id']}/photos")[1]["total"], 3)
 
@@ -559,9 +555,9 @@ class LocalDayThroughImmichTests(TransferCase):
 class DemoLibraryTests(unittest.TestCase):
     def test_the_demo_library_has_made_up_cameras_an_unknown_group_and_a_picture_for_each_photo(self):
         shots = demo.transfer_shots()
-        cameras = transfer_cameras.group(shots)
+        cameras = transfer_cameras.cameras_from(shots)
         self.assertEqual([(camera.label, camera.count) for camera in cameras],
-                         [("Example DemoPhone 1", 24), ("Example DemoPhone 2", 12), ("Example Compact C3", 9), ("Unknown camera", 6)])
+                         [("Example ProCam 7", 120), ("Example DemoPhone 1", 24), ("Example DemoPhone 2", 12), ("Example Compact C3", 9), ("Unknown camera", 6)])
         self.assertEqual(shots[0].asset.file_name, "IMG_4101.JPG")
         source = demo.TransferSource()
         self.assertEqual(Image.open(io.BytesIO(source.thumbnail(shots[0].asset.id).data)).format, "JPEG")
@@ -575,7 +571,7 @@ class DemoLibraryTests(unittest.TestCase):
                         originals_path="a", google_only_path="b", created=1.0)
         source = transfer_library.open_source(settings, person)
         self.assertIsInstance(source, demo.TransferSource)
-        self.assertEqual(len(source.shots().found), 51)
+        self.assertEqual(sum(camera.count for camera in source.cameras()), 171)
         person.immich_api_key_sealed = None
         with self.assertRaises(transfer_library.NotReady):
             transfer_library.open_source(settings, person)

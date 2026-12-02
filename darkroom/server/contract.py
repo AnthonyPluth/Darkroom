@@ -715,13 +715,23 @@ class TransferCamera(TypedDict):
     approximate: bool
 
 
+class TransferHiddenCamera(TypedDict):
+    id: str
+    label: str
+    count: int
+
+
+class TransferHidden(TypedDict):
+    hidden: bool
+
+
 class TransferCameras(TypedDict):
     ready: bool
     code: Literal["no_person", "no_key", "no_immich"] | None
     reason: str | None
     cameras: list[TransferCamera]
+    hidden: list[TransferHiddenCamera]
     recipients: list[TransferRecipient]
-    complete: bool
 
 
 class TransferCameraSummary(TypedDict):
@@ -743,7 +753,6 @@ class TransferPhotos(TypedDict):
     camera: TransferCameraSummary
     photos: list[TransferPhoto]
     total: int
-    complete: bool
     recipients: list[TransferRecipient]
 
 
@@ -833,6 +842,21 @@ class TransferStarted(TypedDict):
     reopened: int
     refused: int
     skipped: int
+
+
+class TransferCameraMoveBody(TypedDict):
+    recipient: int
+    since: str
+    until: str
+
+
+class TransferCameraMoveView(TypedDict):
+    id: int
+    state: Literal["resolving", "done", "failed"]
+    found: int
+    reason: str | None
+    code: Literal["not_admin"] | None
+    transfer: TransferSummary | None
 
 
 class TransferList(TypedDict):

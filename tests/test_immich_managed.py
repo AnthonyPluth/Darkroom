@@ -21,7 +21,7 @@ DATA = b"generated managed original bytes"
 SHA1 = hashlib.sha1(DATA, usedforsecurity=False).hexdigest()
 READ_GRANTS = frozenset({"user.read", "server.about", "asset.read", "asset.download"})
 IMPORT_GRANTS = READ_GRANTS | {"asset.upload"}
-EXTRA_GRANTS = ("asset.delete", "asset.update", "asset.replace", "asset.copy", "asset.share", "asset.view", "asset.statistics",
+EXTRA_GRANTS = ("asset.delete", "asset.update", "asset.replace", "asset.copy", "asset.share", "asset.view",
                 "library.read", "library.update", "user.update", "userProfileImage.update", "adminUser.read", "adminUser.update",
                 "adminAuth.unlinkAll", "apiKey.create", "partner.read", "sharedLink.create", "trash.delete", "trash.restore",
                 "passkey.read", "clusterGroup.admin", "unknown")
@@ -210,8 +210,8 @@ class ManagedAccessTests(unittest.TestCase):
 
     def test_read_path_still_requires_exactly_the_four_read_grants(self):
         self.fake.state.version = "v3.4.1"
-        accepted = [tuple(READ_GRANTS)]
-        refused = [(), tuple(IMPORT_GRANTS), ("all",), (*READ_GRANTS, "all")]
+        accepted = [tuple(READ_GRANTS), (*READ_GRANTS, "asset.statistics")]
+        refused = [(), tuple(IMPORT_GRANTS), ("all",), (*READ_GRANTS, "all"), (*IMPORT_GRANTS, "asset.statistics")]
         refused += [tuple(READ_GRANTS - {missing}) for missing in READ_GRANTS]
         refused += [(*READ_GRANTS, extra) for extra in EXTRA_GRANTS]
         self.check_grants(self.reader, accepted, refused, "approved read permissions")
@@ -219,7 +219,7 @@ class ManagedAccessTests(unittest.TestCase):
     def test_import_path_requires_exactly_the_four_read_grants_and_asset_upload(self):
         self.fake.state.version = "v3.4.1"
         reader = self.importer()
-        accepted = [tuple(IMPORT_GRANTS), (*READ_GRANTS, "asset.upload"), ("asset.upload", *sorted(READ_GRANTS, reverse=True))]
+        accepted = [tuple(IMPORT_GRANTS), (*READ_GRANTS, "asset.upload"), ("asset.upload", *sorted(READ_GRANTS, reverse=True)), (*IMPORT_GRANTS, "asset.statistics")]
         refused = [(), tuple(READ_GRANTS), ("asset.upload",), ("all",), (*IMPORT_GRANTS, "all")]
         refused += [tuple(IMPORT_GRANTS - {missing}) for missing in IMPORT_GRANTS]
         refused += [(*IMPORT_GRANTS, extra) for extra in EXTRA_GRANTS]
@@ -229,7 +229,7 @@ class ManagedAccessTests(unittest.TestCase):
     def test_the_pixel_path_takes_exactly_the_read_or_exactly_the_import_grants_and_only_reads(self):
         self.fake.state.version = "v3.4.1"
         reader = immich.ManagedReader(self.client, PERSON_KEY, OWNER, access="read_or_import")
-        accepted = [tuple(READ_GRANTS), tuple(IMPORT_GRANTS)]
+        accepted = [tuple(READ_GRANTS), tuple(IMPORT_GRANTS), (*READ_GRANTS, "asset.statistics"), (*IMPORT_GRANTS, "asset.statistics")]
         refused = [(), ("asset.upload",), ("all",), (*IMPORT_GRANTS, "all")]
         refused += [tuple(READ_GRANTS - {missing}) for missing in READ_GRANTS]
         refused += [(*IMPORT_GRANTS, extra) for extra in EXTRA_GRANTS] + [(*READ_GRANTS, extra) for extra in EXTRA_GRANTS if extra != "asset.upload"]

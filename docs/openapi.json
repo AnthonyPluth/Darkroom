@@ -4579,6 +4579,83 @@
         ],
         "type": "object"
       },
+      "TransferCameraMoveBody": {
+        "additionalProperties": false,
+        "properties": {
+          "recipient": {
+            "type": "integer"
+          },
+          "since": {
+            "type": "string"
+          },
+          "until": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "recipient",
+          "since",
+          "until"
+        ],
+        "type": "object"
+      },
+      "TransferCameraMoveView": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "const": "not_admin"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "found": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "enum": [
+              "resolving",
+              "done",
+              "failed"
+            ]
+          },
+          "transfer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TransferSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "code",
+          "found",
+          "id",
+          "reason",
+          "state",
+          "transfer"
+        ],
+        "type": "object"
+      },
       "TransferCameraSummary": {
         "additionalProperties": false,
         "properties": {
@@ -4634,8 +4711,11 @@
               }
             ]
           },
-          "complete": {
-            "type": "boolean"
+          "hidden": {
+            "items": {
+              "$ref": "#/components/schemas/TransferHiddenCamera"
+            },
+            "type": "array"
           },
           "ready": {
             "type": "boolean"
@@ -4660,7 +4740,7 @@
         "required": [
           "cameras",
           "code",
-          "complete",
+          "hidden",
           "ready",
           "reason",
           "recipients"
@@ -4719,6 +4799,38 @@
         "required": [
           "items",
           "transfer"
+        ],
+        "type": "object"
+      },
+      "TransferHidden": {
+        "additionalProperties": false,
+        "properties": {
+          "hidden": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "hidden"
+        ],
+        "type": "object"
+      },
+      "TransferHiddenCamera": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "count",
+          "id",
+          "label"
         ],
         "type": "object"
       },
@@ -4808,9 +4920,6 @@
           "camera": {
             "$ref": "#/components/schemas/TransferCameraSummary"
           },
-          "complete": {
-            "type": "boolean"
-          },
           "photos": {
             "items": {
               "$ref": "#/components/schemas/TransferPhoto"
@@ -4829,7 +4938,6 @@
         },
         "required": [
           "camera",
-          "complete",
           "photos",
           "recipients",
           "total"
@@ -6727,6 +6835,58 @@
         "x-auth": "session"
       }
     },
+    "/api/transfer/cameras/{camera}/hide": {
+      "post": {
+        "operationId": "hide_camera",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferHidden"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/transfer/cameras/{camera}/move": {
+      "post": {
+        "operationId": "start_camera_move",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferCameraMoveBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferCameraMoveView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
     "/api/transfer/cameras/{camera}/photos": {
       "get": {
         "operationId": "camera_photos",
@@ -6736,6 +6896,48 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TransferPhotos"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/transfer/cameras/{camera}/show": {
+      "post": {
+        "operationId": "show_camera",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferHidden"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/transfer/moves/{move}": {
+      "get": {
+        "operationId": "camera_move_one",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferCameraMoveView"
                 }
               }
             },
