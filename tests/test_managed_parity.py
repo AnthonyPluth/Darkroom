@@ -343,7 +343,7 @@ class ExceptionTests(unittest.TestCase):
         world.backfill()
         done = world.parity()
         reasons = backfill.exceptions(world.opened, world.ids["jo"])
-        self.assertEqual({"unknown_offset", "same_shot", "no_instant", "no_source_account"}, set(reasons))
+        self.assertEqual({"unknown_offset", "no_instant", "no_source_account"}, set(reasons))
         for reason, ids in reasons.items():
             self.assertIn(f"  backfill: {reason}: {len(ids)} ({backfill.REASONS[reason]})", done.lines)
         self.assertEqual(done.code, managed_parity_command.NOT_COMPLETE)

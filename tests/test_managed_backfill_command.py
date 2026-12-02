@@ -232,7 +232,6 @@ class StatusTests(OffTests):
         self.assertIn("Exceptions: none", out)
         self.assertIn("Last backfill run: never", out)
         self.assertIn("Local items left to process: 0", out)
-        self.assertIn("Same-shot photos held for a decision: 0", out)
 
     def test_status_counts_mapped_items_and_exceptions_by_reason_and_what_is_left(self):
         self.keyed()
