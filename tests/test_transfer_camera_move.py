@@ -5,6 +5,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from darkroom.dates import utc_now
+from darkroom.server import jobs
 from darkroom.domain import transfer_camera_move, transfer_cameras, transfer_engine, transfer_library, transfer_view
 from darkroom.providers import immich
 from darkroom.storage import db
@@ -31,10 +32,10 @@ class MoveCase(StartCase):
         wanted = self.sam["id"] if recipient is None else recipient
         return self.call("POST", f"/api/transfer/cameras/{camera}/move", {"recipient": wanted, "since": since, "until": until})
 
-    def job(self, times=1):
+    def job(self, times=1, budget=0.0, clock=None):
         for step in range(times):
             with db.session(self.engine) as opened:
-                transfer_camera_move.run_all(opened, self.settings, utc_now().timestamp() + step, immich.Client.at(self.settings))
+                transfer_camera_move.run_all(opened, self.settings, utc_now().timestamp() + step, immich.Client.at(self.settings), budget, *([clock] if clock else []))
 
     def move(self, move_id):
         return self.call("GET", f"/api/transfer/moves/{move_id}")
@@ -76,7 +77,7 @@ class WholeCameraTests(MoveCase):
             self.add(number)
         status, started = self.begin(self.camera())
         self.assertEqual(status, 201)
-        self.job(times=12)
+        self.job(times=3, budget=600.0)
         done = self.move(started["id"])[1]
         self.assertEqual((done["state"], done["found"], done["transfer"]["counts"]["total"]), ("done", 1201, 1201))
         self.assertGreater(done["found"], transfer_view.MOST_PER_START)
@@ -251,6 +252,139 @@ class LinkIsAtomicTests(MoveCase):
         self.assertEqual(set(self.states()), {"planned"})
         self.job(times=10)
         self.assertEqual((len(self.states()), self.move(started["id"])[1]["state"]), (5, "done"))
+
+
+class TickBudgetTests(MoveCase):
+    def clocked(self, per_start=1.0):
+        now = [0.0]
+        real = transfer_view.start
+
+        def costly(*args, **kwargs):
+            now[0] += per_start
+            return real(*args, **kwargs)
+
+        patch = mock.patch.object(transfer_view, "start", costly)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return lambda: now[0]
+
+    def planned(self):
+        with db.session(self.engine) as opened:
+            return sorted(row.source_asset_id for row in opened.execute(select(TransferItem)).scalars())
+
+    def test_a_page_is_planned_in_chunks_without_skipping_or_doubling_a_photo(self):
+        patch = mock.patch.object(transfer_camera_move, "CHUNK", 2)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for name in ("CAMERA_PAGE", "PAGE"):
+            page = mock.patch.object(transfer_cameras, name, 6)
+            page.start()
+            self.addCleanup(page.stop)
+        for number in range(1, 14):
+            self.add(number)
+        _status, started = self.begin(self.camera())
+        seen = []
+        for _ in range(60):
+            self.job()
+            seen.append(len(self.planned()))
+            if self.move(started["id"])[1]["state"] == "done":
+                break
+        self.assertEqual(self.planned(), [cameras.asset_id(number) for number in range(1, 14)])
+        self.assertEqual(seen[:3], [2, 4, 6])
+        self.assertEqual(self.move(started["id"])[1]["found"], 13)
+
+    def test_a_tick_stops_starting_work_once_its_budget_is_used(self):
+        patch = mock.patch.object(transfer_camera_move, "CHUNK", 1)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for number in range(1, 11):
+            self.add(number)
+        self.begin(self.camera())
+        clock = self.clocked(1.0)
+        self.job(budget=2.5, clock=clock)
+        self.assertEqual(len(self.planned()), 3)
+        self.job(budget=0.0, clock=clock)
+        self.assertEqual(len(self.planned()), 4)
+
+    def test_two_moves_share_one_ticks_budget(self):
+        patch = mock.patch.object(transfer_camera_move, "CHUNK", 1)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for number in range(1, 7):
+            self.add(number)
+            self.add(number + 20, model="Compact C3")
+        transfer_library.invalidate_library()
+        first = self.begin(self.camera("Example DemoPhone 1"))[1]
+        second = self.begin(self.camera("Example Compact C3"))[1]
+        clock = self.clocked(1.0)
+        self.job(budget=4.0, clock=clock)
+        self.assertEqual((self.move(first["id"])[1]["found"], self.move(second["id"])[1]["found"]), (2, 2))
+
+
+class SchedulerCadenceTests(MoveCase):
+    def test_a_six_thousand_photo_listing_completes_in_minutes_of_scheduled_time_through_the_scheduler(self):
+        data = cameras.jpeg(size=(40, 30))
+        for number in range(1, 6001):
+            self.fake.add_asset(cameras.FakeAsset(cameras.asset_id(number), cameras.OWNER, data, f"IMG_{number}.JPG",
+                                                  exif=cameras.exif("Example", "DemoPhone 1", f"2016-{number % 12 + 1:02d}-{number % 27 + 1:02d}")))
+        self.fake.state.page_size = 1000
+        transfer_library.invalidate_library()
+        started = self.begin(self.camera())[1]
+        wall = [0.0]
+        spent = [0.0]
+        real = transfer_view.start
+
+        def reading(*args, **kwargs):
+            spent[0] += 0.04 * len(args[4])
+            return real(*args, **kwargs)
+
+        scheduler = jobs.build(self.settings, self.engine)
+        scheduler.jobs = {"transfers.camera_moves": scheduler.jobs["transfers.camera_moves"]}
+        polls = 0
+        with mock.patch.object(transfer_view, "start", reading), mock.patch.object(transfer_camera_move.time, "monotonic", lambda: spent[0]):
+            while self.move(started["id"])[1]["state"] == "resolving" and polls < 2000:
+                before = spent[0]
+                scheduler.run_due(wall[0])
+                scheduler.wait()
+                wall[0] += max(jobs.SCHEDULER_POLL_SECONDS, spent[0] - before)
+                polls += 1
+        self.assertEqual((self.move(started["id"])[1]["state"], self.move(started["id"])[1]["found"]), ("done", 6000))
+        self.assertLessEqual(wall[0], 600.0)
+        self.assertLessEqual(jobs.SCHEDULER_POLL_SECONDS, 5.0)
+
+
+class ChunkCrashTests(MoveCase):
+    def test_a_crash_after_a_chunk_mid_page_leaves_a_consistent_move_that_finishes_without_a_skip_or_a_double(self):
+        for target, value in ((transfer_camera_move, "CHUNK"), (transfer_cameras, "CAMERA_PAGE"), (transfer_cameras, "PAGE")):
+            patch = mock.patch.object(target, value, 2 if value == "CHUNK" else 6)
+            patch.start()
+            self.addCleanup(patch.stop)
+        for number in range(1, 7):
+            self.add(number)
+        started = self.begin(self.camera())[1]
+        real = Session.commit
+        calls = []
+
+        def crashing(opened):
+            calls.append(1)
+            real(opened)
+            if len(calls) == 1:
+                raise Crash()
+
+        with mock.patch.object(Session, "commit", crashing), self.assertRaises(Crash):
+            self.job()
+        with db.session(self.engine) as opened:
+            row = opened.get(TransferCameraMove, started["id"])
+            items = opened.execute(select(TransferItem)).scalars().all()
+            self.assertEqual((row.transfer_id is not None, row.found, row.cursor, len(items), {item.transfer_id for item in items} == {row.transfer_id}), (True, 2, None, 2, True))
+        self.job(times=30)
+        self.assertEqual(self.planned(), [cameras.asset_id(number) for number in range(1, 7)])
+        done = self.move(started["id"])[1]
+        self.assertEqual((done["state"], done["found"], done["transfer"]["counts"]["total"]), ("done", 6, 6))
+
+    def planned(self):
+        with db.session(self.engine) as opened:
+            return sorted(row.source_asset_id for row in opened.execute(select(TransferItem)).scalars())
 
 
 class StableListingTests(MoveCase):

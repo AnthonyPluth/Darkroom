@@ -9,6 +9,7 @@
         "tests/browser/test_image.py",
         "tests/test_auth_routes.py",
         "tests/test_build_version.py",
+        "tests/test_client_disconnect.py",
         "tests/test_every_route.py",
         "tests/test_healthz.py",
         "tests/test_routes_table.py",

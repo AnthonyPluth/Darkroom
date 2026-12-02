@@ -3,11 +3,11 @@ from __future__ import annotations
 from contextlib import ExitStack
 from typing import Final
 
-from sqlalchemy import String, cast, exists, func, or_, select, update
+from sqlalchemy import String, and_, cast, exists, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from darkroom import config, dates, monitoring
-from darkroom.domain import alerts, events, hold_resolutions, holds, managed_ingest, managed_metadata, media, xmp
+from darkroom.domain import alerts, backfill, events, hold_resolutions, holds, managed_ingest, managed_metadata, media, xmp
 from darkroom.domain.ingest import hold_apply, run
 from darkroom.providers import immich
 from darkroom.storage import db
@@ -88,8 +88,10 @@ def unsent_due(opened: Session) -> list[int]:
     receipt, intent = ManagedImportReceipt, ManagedImportIntent
     released = exists().where(Event.type == managed_ingest.AUTO_GOOGLE_EVENT, Event.detail == managed_ingest.RELEASED_GOOGLE_TEXT,
                               Event.subject == "receipt " + cast(receipt.id, String))
-    query = (select(receipt.id, receipt.expected_metadata, released).join(intent, intent.id == receipt.intent_id).join(Export, Export.id == intent.export_id)
-             .where(intent.kind == "import", Export.status == IMPORTED, receipt.resource_key.startswith("takeout-entry:"), receipt.resource_key == receipt.compound_key,
+    imported = and_(intent.kind == "import", Export.status == IMPORTED, receipt.resource_key.startswith("takeout-entry:"))
+    backfilled = and_(intent.kind == backfill.KIND, receipt.resource_key.startswith(backfill.KEY))
+    query = (select(receipt.id, receipt.expected_metadata, released).join(intent, intent.id == receipt.intent_id).outerjoin(Export, Export.id == intent.export_id)
+             .where(or_(imported, backfilled), receipt.resource_key == receipt.compound_key,
                     receipt.state != "committed", or_(receipt.metadata_hold.is_(None), receipt.metadata_hold.not_in(managed_ingest.TERMINAL)),
                     ~exists().where(ManagedHoldResolution.receipt_id == receipt.id, ManagedHoldResolution.state.in_(hold_resolutions.OPEN)),
                     ~exists().where(ManagedSameShotHold.receipt_id == receipt.id))
@@ -161,7 +163,8 @@ def context_of(opened: Session, receipt_id: int) -> tuple[ManagedImportReceipt, 
     return receipt, intent, person
 
 
-def release_one(opened: Session, settings: config.Settings, photos: Photos, receipt_id: int, now: float, tools: run.Tools, import_source: hold_apply.ImportSource) -> None:
+def release_one(opened: Session, settings: config.Settings, photos: Photos, receipt_id: int, now: float, tools: run.Tools, import_source: hold_apply.ImportSource,
+                send: bool = True) -> None:
     found = context_of(opened, receipt_id)
     if found is None:
         return
@@ -183,6 +186,8 @@ def release_one(opened: Session, settings: config.Settings, photos: Photos, rece
             return
         if intended.hold is not None or intended.taken_utc is None or not clear(opened, receipt, intent, person, intended, tags, google, now):
             opened.rollback()
+            return
+        if not send:
             return
         reader = managed_ingest.reader_of(settings, person, intent, tools.immich)
         hold_apply.send(opened, reader, source, receipt, intent, now, lambda: hold_apply.resolved(opened, receipt, intent, person, now))
@@ -234,7 +239,7 @@ def alert_stuck(opened: Session, settings: config.Settings, receipt_id: int, now
 def apply(opened: Session, settings: config.Settings, photos: Photos, now: float, tools: run.Tools, import_source: hold_apply.ImportSource) -> None:
     for receipt_id in held_due(opened, now):
         try:
-            release_one(opened, settings, photos, receipt_id, now, tools, import_source)
+            release_one(opened, settings, photos, receipt_id, now, tools, import_source, send=False)
         except (hold_apply.UnreadableSource, *hold_apply.SOURCE_ERRORS):
             opened.rollback()
             monitoring.log("photo copy for a derived offset could not be read", receipt=receipt_id)

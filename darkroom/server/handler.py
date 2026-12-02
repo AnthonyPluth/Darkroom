@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import socketserver
 import stat
+import sys
 from collections.abc import Callable
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -109,6 +110,17 @@ def safe_dispatch(request: Request) -> Response:
     return response
 
 
+DISCONNECTED = (BrokenPipeError, ConnectionResetError)
+
+
+def report_unless_disconnected() -> None:
+    error = sys.exc_info()[1]
+    if isinstance(error, DISCONNECTED):
+        monitoring.log("client disconnected", kind=type(error).__name__)
+        return
+    monitoring.report()
+
+
 class Handler(BaseHTTPRequestHandler):
     settings: Settings
     engine: Engine | None = None
@@ -129,7 +141,11 @@ class Handler(BaseHTTPRequestHandler):
         request = Request(self.command, parts.path, parse_qs(parts.query), dict(self.headers.items()),
                           self.rfile.read(length) if length else b"", self.settings, self.engine, client=self.peer(), target=self.path,
                           worker_socket=self.worker_socket)
-        self.answer(safe_dispatch(request))
+        try:
+            self.answer(safe_dispatch(request))
+        except DISCONNECTED as error:
+            self.close_connection = True
+            monitoring.log("client disconnected", method=self.command, kind=type(error).__name__)
 
     def answer(self, response: Response) -> None:
         if response.takeover is not None:
@@ -157,8 +173,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", response.content_type)
         self.send_header("Content-Length", str(len(response.body)))
         self.send_header("Connection", "close")
-        self.end_headers()
-        self.wfile.write(response.body)
+        try:
+            self.end_headers()
+            self.wfile.write(response.body)
+        except DISCONNECTED as error:
+            monitoring.log("client disconnected", method=self.command, kind=type(error).__name__)
 
     do_GET = do_POST = do_PATCH = do_PUT = do_DELETE = handle_any
 
@@ -181,7 +200,7 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
 
     def handle_error(self, request: object, client_address: object) -> None:
-        monitoring.report()
+        report_unless_disconnected()
 
 
 def make_server(settings: Settings, host: str | None = None, port: int | None = None, engine: Engine | None = None) -> ThreadingHTTPServer:
@@ -215,7 +234,7 @@ class WorkerSocketServer(socketserver.ThreadingUnixStreamServer):
         os.chmod(self.socket_path, SOCKET_MODE)
 
     def handle_error(self, request: object, client_address: object) -> None:
-        monitoring.report()
+        report_unless_disconnected()
 
 
 def clear_stale_socket(socket_path: str) -> None:

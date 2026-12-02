@@ -23,7 +23,7 @@ from darkroom.storage.paths import Photos
 
 Job = Callable[[float], None]
 Describe = Callable[[], dict[str, int | str | bool]]
-SCHEDULER_POLL_SECONDS = 30.0
+SCHEDULER_POLL_SECONDS = 2.0
 STILL_RUNNING_SECONDS = 600.0
 SLOW_JOB_SECONDS = 5.0
 
@@ -147,7 +147,7 @@ CLEANUP_HOUR = 4
 PIXEL_TEND_SECONDS = 3600.0
 IMMICH_RECONCILE_SECONDS = 900.0
 TRANSFER_TICK_SECONDS = 60.0
-CAMERA_MOVE_TICK_SECONDS = 5.0
+CAMERA_MOVE_TICK_SECONDS = 2.0
 SCHEDULE_WATCH_HOUR = 5
 SYNCTHING_RECHECK_SECONDS = 60.0
 SYNCTHING_RECONCILE_SECONDS = 60.0
@@ -488,7 +488,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
         except immich.NotConfigured:
             client = None
         with db.session(engine) as opened:
-            transfer_camera_move.run_all(opened, current, at, client)
+            transfer_camera_move.run_all(opened, current, at, client, transfer_camera_move.TICK_BUDGET_SECONDS)
 
     def send_pushes(at: float) -> None:
         current = live()
