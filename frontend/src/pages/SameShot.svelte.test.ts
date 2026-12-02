@@ -106,28 +106,16 @@ describe("deciding", () => {
     await userEvent.click(within((await screen.findAllByRole("article"))[0]).getByRole("button", { name: button }));
   }
 
-  it("asks before uploading, says what it does and sends nothing until confirmed", async () => {
-    const { server } = show(list([hold(1)]));
-    await ask("Upload it too");
-    const panel = screen.getByRole("group", { name: "Upload this photo too?" });
-    expect(panel).toHaveTextContent("Darkroom sends this photo to Immich at its next run");
-    expect(panel).toHaveTextContent("Nothing in Immich is changed, replaced or deleted");
-    expect(panel).toHaveTextContent("after that it can't be taken back out of Immich");
-    expect(server.sent("POST /api/same-shot/1/resolve")).toHaveLength(0);
-    await userEvent.click(within(panel).getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByRole("group", { name: "Upload this photo too?" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Upload it too" })).toHaveFocus();
-    expect(server.sent("POST /api/same-shot/1/resolve")).toHaveLength(0);
-  });
-
-  it("uploads on confirm and the photo leaves the list, with a way to undo", async () => {
+  it("uploads on one click, with no confirmation, and the photo leaves the list with a way to undo", async () => {
     const { server, set } = show(list([hold(1), hold(2)]), { "POST /api/same-shot/1/resolve": () => ({ hold: { id: 1, status: "upload" } }) });
-    await ask("Upload it too");
     set(list([hold(2)]));
-    await userEvent.click(screen.getByRole("button", { name: "Yes, upload it" }));
+    await ask("Upload it too");
+    expect(screen.queryByRole("group", { name: "Upload this photo too?" })).toBeNull();
     await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(1));
+    expect(server.sent("POST /api/same-shot/1/resolve")).toHaveLength(1);
     expect(server.sent("POST /api/same-shot/1/resolve")[0].body).toEqual({ action: "upload" });
-    expect(screen.getByText("Will be uploaded at the next run.")).toBeInTheDocument();
+    expect(screen.getByText(/Will be uploaded at the next run\./)).toHaveTextContent("You can undo this until the photo has been sent; after that it can't be taken back out of Immich.");
+    expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "1 photo waiting for you" })).toBeInTheDocument();
   });
 
@@ -171,9 +159,8 @@ describe("deciding", () => {
 
   it("reloads and says so when the photo was already decided elsewhere", async () => {
     const { set } = show(list([hold(1), hold(2)]), { "POST /api/same-shot/1/resolve": () => reply(409, { error: "this hold is not waiting for a decision" }) });
-    await ask("Upload it too");
     set(list([hold(2)]));
-    await userEvent.click(screen.getByRole("button", { name: "Yes, upload it" }));
+    await ask("Upload it too");
     expect(await screen.findByRole("status")).toHaveTextContent("this hold is not waiting for a decision");
     await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(1));
   });
@@ -191,14 +178,13 @@ describe("deciding", () => {
     const { server, set } = show(list([hold(1)]), {
       "POST /api/same-shot/1/resolve": (body: unknown) => ({ hold: { id: 1, status: (body as { action: string }).action === "undo" ? "pending" : "upload" } }),
     });
-    await ask("Upload it too");
     set(list([]));
-    await userEvent.click(screen.getByRole("button", { name: "Yes, upload it" }));
-    await screen.findByText("Will be uploaded at the next run.");
+    await ask("Upload it too");
+    await screen.findByText(/Will be uploaded at the next run\./);
     set(list([hold(1)]));
     await userEvent.click(screen.getByRole("button", { name: "Undo" }));
     await screen.findByRole("article");
-    expect(screen.queryByText("Will be uploaded at the next run.")).toBeNull();
+    expect(screen.queryByText(/Will be uploaded at the next run\./)).toBeNull();
     expect(server.sent("POST /api/same-shot/1/resolve").map((call) => call.body)).toEqual([{ action: "upload" }, { action: "undo" }]);
   });
 
@@ -206,12 +192,11 @@ describe("deciding", () => {
     const { set } = show(list([hold(1)]), {
       "POST /api/same-shot/1/resolve": (body: unknown) => ((body as { action: string }).action === "undo" ? reply(409, { error: "already sent, so it can't be undone: Darkroom never takes a photo back out of Immich" }) : { hold: { id: 1, status: "upload" } }),
     });
-    await ask("Upload it too");
     set(list([]));
-    await userEvent.click(screen.getByRole("button", { name: "Yes, upload it" }));
+    await ask("Upload it too");
     await userEvent.click(await screen.findByRole("button", { name: "Undo" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("already sent, so it can't be undone");
-    expect(screen.getByText("Will be uploaded at the next run.")).toBeInTheDocument();
+    expect(screen.getByText(/Will be uploaded at the next run\./)).toBeInTheDocument();
   });
 });
 

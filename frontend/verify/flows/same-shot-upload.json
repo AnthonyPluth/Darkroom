@@ -4,9 +4,6 @@
   "steps": [
     { "expect_text": { "selector": "main", "text": "6 photos waiting for you" } },
     { "click": "article >> nth=0 >> button:has-text('Upload it too')" },
-    { "expect_text": { "selector": "main", "text": "Upload this photo too?" } },
-    { "screenshot": "confirm" },
-    { "click": "button:has-text('Yes, upload it')" },
     { "expect_text": { "selector": "main", "text": "Will be uploaded at the next run." } },
     { "expect_text": { "selector": "main", "text": "5 photos waiting for you" } },
     { "screenshot": "done" },
