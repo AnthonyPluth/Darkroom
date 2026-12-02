@@ -99,7 +99,7 @@ class TransferWorld(unittest.TestCase):
     def tick(self, times=1, at=NOW):
         found = None
         for step in range(times):
-            found = transfer_engine.run_all(self.opened, self.settings, at + step, self.client, NO_PAUSE)
+            found = transfer_engine.run_all(self.opened, self.settings, at + step, self.client, NO_PAUSE, steps=1)
         return found
 
     def finish(self, limit=12, at=NOW):
@@ -1288,6 +1288,157 @@ class JobTests(TransferWorld):
         with mock.patch.object(transfer_library, "LISTINGS", cache):
             scheduler.run_one("transfers.tick", NOW)
         self.assertEqual(len(cache.entries), 0)
+
+
+class Ticking:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+class OnePassTests(TransferWorld):
+    def run_once(self, at=NOW, **options):
+        return transfer_engine.run_all(self.opened, self.settings, at, self.client, NO_PAUSE, **options)
+
+    def slow_photos(self, clock, seconds):
+        real = transfer_engine.Engine.carry
+
+        def carrying(engine, item_id, steps):
+            found = real(engine, item_id, steps)
+            clock.now += seconds
+            return found
+        return mock.patch.object(transfer_engine.Engine, "carry", carrying)
+
+    def test_one_run_takes_a_photo_from_planned_to_trashed(self):
+        source = self.photo()
+        self.plan(source)
+        summary = self.run_once()
+        self.assertEqual((self.states(), source.trashed, summary.trashed), (["trashed"], True, 1))
+        self.assertEqual(self.fake.state.trashes, [{"ids": [source.id], "force": False}])
+        self.opened.expire_all()
+        self.assertEqual(self.opened.execute(select(Transfer.state)).scalar_one(), "finished")
+
+    def test_one_run_takes_a_live_photo_from_planned_to_trashed(self):
+        still, video = self.live()
+        self.plan(still)
+        self.run_once()
+        self.assertEqual((self.states(), still.trashed, video.trashed), (["trashed"], True, True))
+
+    def test_one_run_moves_more_than_five_photos_when_the_budget_allows(self):
+        sources = [self.photo() for _ in range(12)]
+        self.plan(*sources)
+        summary = self.run_once()
+        self.assertEqual((self.states(), summary.trashed), (["trashed"] * 12, 12))
+        self.assertEqual(len(self.owned(RECEIVER)), 12)
+
+    def test_a_spent_budget_stops_after_the_photo_in_hand_and_the_next_run_carries_on(self):
+        sources = [self.photo() for _ in range(4)]
+        self.plan(*sources)
+        clock = Ticking()
+        with self.slow_photos(clock, 100.0):
+            self.run_once(budget=30.0, clock=clock)
+        self.assertEqual(sorted(self.states()), ["planned"] * 3 + ["trashed"])
+        self.assertEqual(len(self.owned(RECEIVER)), 1)
+        self.run_once(at=NOW + 1)
+        self.assertEqual(self.states(), ["trashed"] * 4)
+        self.assertEqual(len(self.owned(RECEIVER)), 4)
+
+    def test_two_transfers_share_the_budget(self):
+        first, second = [self.photo() for _ in range(5)], [self.photo() for _ in range(5)]
+        one, two = self.plan(*first).transfer.id, self.plan(*second).transfer.id
+        clock = Ticking()
+        with self.slow_photos(clock, 10.0):
+            self.run_once(budget=30.0, clock=clock)
+        done = {transfer: sum(1 for item in self.items(("trashed",)) if item.transfer_id == transfer) for transfer in (one, two)}
+        self.assertGreaterEqual(done[one], 1)
+        self.assertGreaterEqual(done[two], 1)
+        self.assertLess(done[one] + done[two], 10)
+
+    def test_immich_unreachable_stops_the_run_at_once(self):
+        self.plan(*[self.photo() for _ in range(3)])
+
+        def down(reader, asset_id):
+            raise immich.Unavailable("Immich could not be reached")
+        with mock.patch.object(immich.ManagedReader, "get_asset", down):
+            summary = self.run_once()
+        self.assertEqual(sorted(item.attempts for item in self.items()), [0, 0, 1])
+        self.assertEqual((self.states(), summary.waiting), (["planned"] * 3, 1))
+
+    def test_the_camera_list_cache_is_dropped_once_per_run_for_each_person(self):
+        self.plan(*[self.photo() for _ in range(5)])
+        with mock.patch.object(transfer_library, "invalidate_library") as dropped:
+            self.run_once()
+        self.assertEqual(sorted(call.args for call in dropped.call_args_list), [(1,), (2,)])
+
+    def test_a_run_that_moved_nothing_keeps_the_camera_list_cache(self):
+        _, hidden = self.live()
+        self.plan(hidden)
+        with mock.patch.object(transfer_library, "invalidate_library") as dropped:
+            self.run_once()
+        self.assertEqual(dropped.call_args_list, [])
+
+    def test_a_restarted_server_carries_on_an_unfinished_move(self):
+        sources = [self.photo() for _ in range(6)]
+        self.plan(*sources)
+        clock = Ticking()
+        with self.slow_photos(clock, 20.0):
+            self.run_once(budget=30.0, clock=clock)
+        self.assertEqual(len(self.items(("trashed",))), 2)
+        self.opened.close()
+        self.engine.dispose()
+        self.opened = Session(self.engine, expire_on_commit=False)
+        self.addCleanup(self.opened.close)
+        scheduler = jobs.build(dataclasses.replace(self.settings, immich_url=self.fake.url, immich_admin_key=ADMIN_KEY), self.engine)
+        scheduler.run_one("transfers.tick", NOW + 60)
+        self.assertEqual(self.states(), ["trashed"] * 6)
+        self.assertEqual(len(self.owned(RECEIVER)), 6)
+        self.assertEqual(len(self.fake.state.trashes), 6)
+
+    def test_a_crash_at_every_database_step_of_one_pass_resumes_without_a_second_copy_or_a_lost_photo(self):
+        probe = self.photo()
+        self.plan(probe)
+        calls = 0
+        real = transfer_engine.Engine.move
+
+        def counting(engine, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return real(engine, *args, **kwargs)
+        with mock.patch.object(transfer_engine.Engine, "move", counting):
+            self.run_once()
+        self.assertEqual(self.states(), ["trashed"])
+        steps = calls
+        self.assertGreaterEqual(steps, 3)
+        for crash_at in range(1, steps + 1):
+            with self.subTest(crash_at=crash_at):
+                self.fake.state.assets.clear()
+                self.fake.state.trashes.clear()
+                self.opened.execute(update(TransferItem).values(state="refused", reason="again"))
+                self.opened.commit()
+                source = self.photo()
+                self.plan(source)
+                seen = 0
+
+                def crashing(engine, *args, wanted=crash_at, **kwargs):
+                    nonlocal seen
+                    seen += 1
+                    if seen == wanted:
+                        raise Crash
+                    return real(engine, *args, **kwargs)
+                with mock.patch.object(transfer_engine.Engine, "move", crashing), self.assertRaises(Crash):
+                    self.run_once()
+                self.opened.rollback()
+                self.opened.close()
+                self.opened = Session(self.engine, expire_on_commit=False)
+                self.addCleanup(self.opened.close)
+                self.run_once(at=NOW + 1)
+                live = [item for item in self.items() if item.source_asset_id == source.id]
+                self.assertEqual([item.state for item in live], ["trashed"])
+                self.assertEqual(len(self.owned(RECEIVER)), 1)
+                self.assertTrue(source.trashed)
+                self.assertEqual(self.fake.state.trashes, [{"ids": [source.id], "force": False}])
 
 
 class MatchTests(unittest.TestCase):
