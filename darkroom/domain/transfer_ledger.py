@@ -7,8 +7,8 @@ from darkroom.storage.models import LEDGER_STATES, TransferItem
 
 
 def covers(person_id: int, sha1: ColumnElement[str] | InstrumentedAttribute[str] | str) -> ColumnElement[bool]:
-    return exists(select(TransferItem.id).where(TransferItem.source_person_id == person_id, TransferItem.state.in_(LEDGER_STATES),
-                                                or_(TransferItem.source_sha1 == sha1, TransferItem.video_sha1 == sha1)))
+    return or_(*(exists(select(TransferItem.id).where(TransferItem.source_person_id == person_id, TransferItem.state.in_(LEDGER_STATES), column == sha1))
+                 for column in (TransferItem.source_sha1, TransferItem.video_sha1)))
 
 
 def transferred(opened: Session, person_id: int, sha1: str | None) -> bool:

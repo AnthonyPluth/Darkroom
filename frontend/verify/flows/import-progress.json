@@ -13,8 +13,8 @@
     { "scroll_to": "section[aria-label='Current export parts for avery.photos@example.com']" },
     { "screenshot": "exports" },
     { "goto": "/" },
-    { "expect_text": { "selector": "section[aria-label='Imports in progress']", "text": "Importing part 3" } },
-    { "expect_text": { "selector": "section[aria-label='Imports in progress']", "text": "1,200 of 4,000" } },
+    { "expect_text": { "selector": "section[aria-label='In progress']", "text": "Part 3 of 8" } },
+    { "expect_text": { "selector": "section[aria-label='In progress']", "text": "1,200 of 4,000" } },
     { "screenshot": "status" }
   ]
 }

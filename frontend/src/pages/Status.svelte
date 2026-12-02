@@ -3,9 +3,9 @@
   import { apiCall } from "$lib/contract";
   import { describeEvent } from "$lib/events";
   import { ago, buildName, count, nowSeconds, onDay, when } from "$lib/format";
+  import { workCard } from "$lib/inProgress";
   import { Loader } from "$lib/loader.svelte";
   import { followLink } from "$lib/nav.svelte";
-  import { exportProgress } from "$lib/progress";
   import { alertChip, NOT_CHECKED, needsAttention, needsSentence, pixelSyncthing, sessionChip, syncthingCard } from "$lib/view";
   import Chip from "../components/Chip.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
@@ -71,15 +71,16 @@
       </section>
     {/if}
 
-    {#if data.status.importing.length > 0}
-      <section class="flex flex-col gap-2.5" aria-label="Imports in progress">
-        <h2 class="label">Importing now</h2>
-        {#each data.status.importing as item (item.id)}
-          {@const progress = exportProgress(item)}
-          <article class="card" aria-label="Export of {onDay(item.created_at ?? 0)}">
-            <h3 class="text-md font-semibold">Export of {onDay(item.created_at ?? 0)}</h3>
-            {#if progress}<ProgressBar {progress} name="Import progress of the export of {onDay(item.created_at ?? 0)}" />{/if}
-            <a class="font-semibold underline" href="/exports" onclick={(e) => followLink(e, "/exports")}>Open Exports</a>
+    {#if data.status.in_progress.length > 0}
+      <section class="flex flex-col gap-2.5" aria-label="In progress">
+        <h2 class="label">In progress</h2>
+        {#each data.status.in_progress.map(workCard) as card (card.key)}
+          <article class="card" aria-label={card.heading}>
+            <h3 class="text-md font-semibold">{card.heading}</h3>
+            {#if card.progress}<ProgressBar progress={card.progress} name="Progress of {card.heading}" />{/if}
+            {#if card.line !== null}<p class="text-ink-muted">{card.line}</p>{/if}
+            {#if card.reason !== null}<p class="text-sm text-warn">{card.reason}</p>{/if}
+            <a class="font-semibold underline" href={card.link.path} onclick={(e) => followLink(e, card.link.path)}>{card.link.label}</a>
           </article>
         {/each}
       </section>
