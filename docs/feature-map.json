@@ -869,6 +869,7 @@
       ],
       "tests": [
         "tests/test_every_route.py",
+        "tests/test_transfer_camera_move.py",
         "tests/test_transfer_start.py"
       ]
     },
@@ -879,6 +880,7 @@
       "frontend": [],
       "tests": [
         "tests/test_every_route.py",
+        "tests/test_transfer_camera_move.py",
         "tests/test_transfer_start.py"
       ]
     },
