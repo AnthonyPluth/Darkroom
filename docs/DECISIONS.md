@@ -747,3 +747,15 @@ This section adds to, and does not rewrite, the rows of "Move photos: a fast cam
 | Measured | 24 photos against the fake Immich with 50 ms added to every Immich call: 46 seconds with one worker, 13 with four, 7 with eight, the same on SQLite and PostgreSQL 16. A photo costs about 35 Immich calls, which is now the larger cost and is not changed here |
 | Not changed | The backfill, which already drains full batches; the number of Immich calls per photo; the finding stage |
 | Held by | `tests/test_transfer_engine.py`'s `ParallelTests`: photos really carried at the same time, never more workers than given, each photo and a Live Photo copied once and trashed once with one event each, an outage costing at most one try per worker, a spent budget, a crash in one worker at four points followed by a clean finish, and one worker staying in the calling thread. The older engine tests run with one worker |
+
+## Released photos: an unreadable copy is read again after a growing wait (#716, 2026-12-02)
+
+A photo whose offset Darkroom derived was read again from its kept copy on every ingest tick until it was uploaded. When the copy could not be read, nothing about the receipt changed, so the same read failed and logged about once a minute for ever.
+
+| Question | Decision |
+| --- | --- |
+| The wait | After a copy cannot be read (`UnreadableSource` or a file error), `offset_release.apply` leaves the receipt alone for two minutes, doubling with each failed read up to a day. Both loops follow it: a held photo being released and a released photo waiting to be sent |
+| Where it is kept | Each failed read is one event (`managed_release_unreadable`, subject `receipt N`); the count and the latest time give the wait (`offset_release.resting`). No column and no migration |
+| Not changed | An Immich failure or a busy account is tried again on every tick. `held_due` and `unsent_due` list the same receipts. The copy is kept, and the alert a day after the release opens on time, because a receipt that is resting is still checked for it |
+| A repaired copy | It is sent at the next read, so up to a day after the repair for a copy that failed for a long time |
+| Held by | `tests/test_offset_release.py`'s `ReleaseTests`: reads at the first failure and after waits of two and four minutes only, the held loop the same, the alert opening while the receipt rests, and an Immich failure tried on each tick |
