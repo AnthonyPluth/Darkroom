@@ -8,8 +8,9 @@
   import Chip from "./Chip.svelte";
   import FormError from "../forms/FormError.svelte";
 
-  let { row, person, refresh }: {
+  let { row, person, refresh, hide, show, away }: {
     row: HoldView; person: string; refresh: (message?: string, saved?: { id: number; name: string }) => Promise<void>;
+    hide: (id: number) => Promise<void>; show: (id: number) => Promise<void>; away: boolean;
   } = $props();
 
   const offsetError = "Enter a UTC offset in whole hours, from −12 to +14.";
@@ -54,6 +55,8 @@
     busy = true;
     try {
       let conflict = "";
+      const leaving = body !== undefined && isFormAction(body.action);
+      if (leaving) await hide(row.id);
       const ok = await act(() => body
         ? apiCall<"POST /api/holds/{id}/resolve">(`/api/holds/${row.id}/resolve`, { method: "POST", body })
         : apiCall<"POST /api/holds/{id}/undo">(`/api/holds/${row.id}/undo`, { method: "POST" }), {
@@ -64,8 +67,9 @@
       });
       if (ok || conflict) {
         editing = null;
-        await refresh(conflict, ok && body !== undefined && isFormAction(body.action) ? { id: row.id, name } : undefined);
+        await refresh(conflict, ok && leaving ? { id: row.id, name } : undefined);
       }
+      if (!ok) await show(row.id);
     } finally {
       busy = false;
     }
@@ -94,7 +98,7 @@
   }
 </script>
 
-<article aria-labelledby="held-name-{row.id}" class="grid min-w-0 gap-3 border-t border-line py-4 first-of-type:border-t-0 first-of-type:pt-0 md:grid-cols-[minmax(0,14rem)_minmax(0,1fr)] md:gap-4">
+<article aria-labelledby="held-name-{row.id}" hidden={away} class:grid={!away} class="min-w-0 gap-3 border-t border-line py-4 first-of-type:border-t-0 first-of-type:pt-0 md:grid-cols-[minmax(0,14rem)_minmax(0,1fr)] md:gap-4">
   <div class="min-w-0">
     <h3 id="held-name-{row.id}" class="font-mono font-semibold break-all">{name}</h3>
     <p class="text-sm text-ink-muted">{person} · {holdSource(row)}</p>

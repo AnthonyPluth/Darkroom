@@ -719,3 +719,15 @@ This section adds to, and does not rewrite, the rows of "Move photos: a fast cam
 | Counts | `transfer_view.counts_for` is one grouped query for any number of moves; the recent list and the detail run the same number of statements whatever the size |
 | What is lost | Which photo failed is no longer shown on the page; it is in the `transfer_items` table, and starting the camera's move again plans the refused photos again |
 | Held by | `tests/test_transfer_start.py` (`CountsTests`, `ReadTests`), `frontend/src/pages/Transfer.svelte.test.ts` ("shows counts and one line per reason, and no photo at all") and the `transfer-progress` flow |
+
+## Held photos: a saved card leaves at once, and Load more stays open (#536, 2026-12-02)
+
+**Owner request, in the owner's own words in the session of 2026-12-02** (it follows the held-photo decisions recorded on #536; no comment on that issue carries it yet): "can we hide the photos immediately once an offset is saved? Also, if I click the more button at the bottom and supply an offset, the page refreshes and the 'more' section closes. Can we fix this?"
+
+| Item | As built |
+| --- | --- |
+| Hidden at once | Pressing Save offset or Save capture time hides the card before the server answers and moves focus to the next card (or the section heading). The save takes the database's write lock, which on PostgreSQL can wait behind a running import or backfill, so the card used to stay for as long as that took |
+| A failed save | The card comes back with its error and the values typed, and takes focus again. The "Saved for <name>. Undo" line appears only once the server has saved |
+| Load more | A refresh after a save, an undo or a conflict reads as many pages as were already on the page, instead of only the first, so photos brought in by "Load more held photos" stay |
+| Unchanged | Skip and Use Google's time keep their cards; `GET /api/holds` and its paging; the look of the page |
+| Held by | `frontend/src/components/HeldPhotos.svelte.test.ts`: "hides the card as soon as Save offset is pressed, before the server has answered, and moves focus to the next card", "brings a hidden card back with its error and the values typed when the save fails" and "keeps the photos brought in by Load more on the page after an offset is saved" |

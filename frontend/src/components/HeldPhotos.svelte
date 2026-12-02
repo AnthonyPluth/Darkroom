@@ -15,15 +15,27 @@
   let more = $state(false);
   let conflict = $state("");
   let saved = $state<{ id: number; name: string }[]>([]);
+  let away = $state<number[]>([]);
   let heading = $state<HTMLElement>();
   let list = $state<HTMLElement>();
   const loader: Loader<Holds & { hasMore: boolean }> = new Loader(async () => {
     const cursor = after;
-    const prior = cursor !== null && loader.current.kind === "ready" ? loader.current.data.holds : [];
-    const page = await apiCall<"GET /api/holds">(cursor === null ? "/api/holds" : `/api/holds?after=${cursor}`);
-    const seen = new Set(prior.map((row) => row.id));
-    return { ...page, holds: [...prior, ...page.holds.filter((row) => !seen.has(row.id))], hasMore: page.holds.length > 0 };
+    const shown = loader.current.kind === "ready" ? loader.current.data.holds : [];
+    let page = await apiCall<"GET /api/holds">(cursor === null ? "/api/holds" : `/api/holds?after=${cursor}`);
+    let holds = merged(cursor === null ? [] : shown, page.holds);
+    while (cursor === null && holds.length < shown.length && page.holds.length > 0) {
+      const before = holds.length;
+      page = await apiCall<"GET /api/holds">(`/api/holds?after=${holds[holds.length - 1].id}`);
+      holds = merged(holds, page.holds);
+      if (holds.length === before) break;
+    }
+    return { ...page, holds, hasMore: page.holds.length > 0 };
   });
+
+  function merged(prior: Holds["holds"], next: Holds["holds"]): Holds["holds"] {
+    const seen = new Set(prior.map((row) => row.id));
+    return [...prior, ...next.filter((row) => !seen.has(row.id))];
+  }
 
   $effect(() => onCount(loader.current.kind === "ready" ? loader.current.data.total : null));
   onMount(() => void refresh());
@@ -38,16 +50,40 @@
     await loader.load(loader.current.kind === "ready");
   }
 
+  function control(id: number): HTMLElement | null {
+    const card = `article[aria-labelledby="held-name-${id}"]`;
+    return list?.querySelector<HTMLElement>(`${card} button:not(.hidden), ${card} input, ${card} select`) ?? null;
+  }
+
+  async function focusBeside(id: number): Promise<void> {
+    const rows = loader.current.kind === "ready" ? loader.current.data.holds.filter((row) => row.id === id || !away.includes(row.id)) : [];
+    const at = rows.findIndex((row) => row.id === id);
+    const next = at === -1 ? undefined : (rows[at + 1] ?? rows[at - 1]);
+    await tick();
+    ((next ? control(next.id) : null) ?? heading)?.focus();
+  }
+
+  async function hide(id: number): Promise<void> {
+    if (away.includes(id)) return;
+    away = [...away, id];
+    await focusBeside(id);
+  }
+
+  async function show(id: number): Promise<void> {
+    if (!away.includes(id)) return;
+    away = away.filter((hidden) => hidden !== id);
+    await tick();
+    control(id)?.focus();
+  }
+
   async function remove(id: number): Promise<void> {
     if (loader.current.kind !== "ready") return;
     const rows = loader.current.data.holds;
-    const at = rows.findIndex((row) => row.id === id);
-    if (at === -1) return;
-    const next = rows[at + 1] ?? rows[at - 1];
+    if (!rows.some((row) => row.id === id)) return;
+    const moved = away.includes(id);
+    if (!moved) await focusBeside(id);
     loader.current = { kind: "ready", data: { ...loader.current.data, holds: rows.filter((row) => row.id !== id), total: Math.max(0, loader.current.data.total - 1) } };
-    await tick();
-    const target = next ? list?.querySelector<HTMLElement>(`article[aria-labelledby="held-name-${next.id}"] button, article[aria-labelledby="held-name-${next.id}"] input, article[aria-labelledby="held-name-${next.id}"] select`) : null;
-    (target ?? heading)?.focus();
+    away = away.filter((hidden) => hidden !== id);
   }
 
   async function undoSaved(entry: { id: number; name: string }): Promise<void> {
@@ -89,12 +125,13 @@
     <LoadFailed message="Couldn’t load held photos." retry={() => refresh()} />
   {:else}
     {@const data = loader.current.data}
-    {#if data.holds.length === 0}
+    {#if data.holds.every((row) => away.includes(row.id))}
       <p class="text-ink-muted">No held photos.</p>
-    {:else}
+    {/if}
+    {#if data.holds.length > 0}
       <div class="flex flex-col" bind:this={list}>
         {#each data.holds as row (row.id)}
-          <HeldPhoto {row} person={personName(people, row.person_id)} {refresh} />
+          <HeldPhoto {row} person={personName(people, row.person_id)} {refresh} {hide} {show} away={away.includes(row.id)} />
         {/each}
       </div>
       {#if data.hasMore && data.holds.length < data.total}
