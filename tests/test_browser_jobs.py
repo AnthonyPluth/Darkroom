@@ -513,7 +513,7 @@ class BrowserJobTests(unittest.TestCase):
     def test_after_a_worker_is_killed_its_account_resumes_inside_the_one_container_checks_wait_and_others_at_once(self):
         budget = one_container.resume_seconds()
         poll = jobs.SCHEDULER_POLL_SECONDS
-        for started in (0.0, 1.0, poll / 2, poll - 1):
+        for started in dict.fromkeys((0.0, 1.0, poll / 2, poll - 1)):
             with self.subTest(scheduler_started=started):
                 account = self.another_account(f"held{int(started)}")
                 scheduler = jobs.Scheduler()
