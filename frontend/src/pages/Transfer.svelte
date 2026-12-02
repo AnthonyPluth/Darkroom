@@ -24,7 +24,7 @@
   let hiddenOpen = $state(false);
   let undo = $state<{ id: string; label: string } | null>(null);
   let hideFailed = $state<string | null>(null);
-  let chosenHidden = $state<Record<string, boolean>>({});
+  let pending = $state.raw<{ id: string; hide: boolean; row: TransferCamera | undefined }[]>([]);
   const rows = new SvelteMap<string, TransferCamera>();
   const sending = new SvelteMap<string, Promise<boolean>>();
   let grid = $state.raw<Loaded<TransferPhotos>>({ kind: "loading" });
@@ -33,7 +33,7 @@
   let confirming = $state(false);
   let blocked = $state<string | null>(null);
 
-  const loader = new Loader(() => apiCall<"GET /api/transfer/cameras">("/api/transfer/cameras", { failed: "Couldn't load the cameras" }));
+  const loader = new Loader(() => apiCall<"GET /api/transfer/cameras">("/api/transfer/cameras", { failed: "Couldn't load the cameras" }), () => rows.clear());
   const recent = new Loader<TransferList>(() => apiCall<"GET /api/transfer/transfers">("/api/transfer/transfers", { failed: "Couldn't load the recent moves" }));
 
   const unfinished = new Loader<TransferCameraMoves>(() => apiCall<"GET /api/transfer/moves">("/api/transfer/moves", { failed: "Couldn't load the moves still being prepared" }));
@@ -69,26 +69,31 @@
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   }
 
-  function arranged(data: TransferCameras): TransferCameras {
-    const ids = Object.keys(chosenHidden);
-    if (ids.length === 0) return data;
-    const cameras = data.cameras.filter((camera) => chosenHidden[camera.id] !== true);
-    const hidden = data.hidden.filter((tucked) => chosenHidden[tucked.id] !== false);
-    for (const id of ids) {
-      const row = data.cameras.find((camera) => camera.id === id) ?? rows.get(id);
-      if (chosenHidden[id] && row !== undefined && !hidden.some((tucked) => tucked.id === id)) hidden.push({ id, label: row.label, count: row.count });
-      if (!chosenHidden[id] && row !== undefined && !cameras.some((camera) => camera.id === id)) cameras.push(row);
-    }
+  function turned(data: TransferCameras, id: string, hide: boolean, row: TransferCamera | undefined): TransferCameras {
+    if (hide ? data.hidden.some((tucked) => tucked.id === id) : data.cameras.some((camera) => camera.id === id)) return data;
+    const card = row ?? data.cameras.find((camera) => camera.id === id);
+    const tucked = data.hidden.find((found) => found.id === id) ?? (card === undefined ? undefined : { id, label: card.label, count: card.count });
+    const cameras = data.cameras.filter((camera) => camera.id !== id);
+    const hidden = data.hidden.filter((found) => found.id !== id);
+    if (hide && tucked !== undefined) hidden.push(tucked);
+    if (!hide && card !== undefined) cameras.push(card);
     return { ...data, cameras: cameras.sort(listed), hidden: hidden.sort(listed) };
+  }
+
+  function arranged(data: TransferCameras): TransferCameras {
+    return pending.reduce((shown, choice) => turned(shown, choice.id, choice.hide, choice.row), data);
+  }
+
+  function hiddenNow(id: string): boolean {
+    return loader.current.kind === "ready" && arranged(loader.current.data).hidden.some((tucked) => tucked.id === id);
   }
 
   async function setHidden(id: string, label: string, hide: boolean): Promise<void> {
     hideFailed = null;
-    const before = id in chosenHidden ? chosenHidden[id] : null;
     const undoBefore = undo;
-    const row = loader.current.kind === "ready" ? loader.current.data.cameras.find((camera) => camera.id === id) : undefined;
-    if (row !== undefined) rows.set(id, row);
-    chosenHidden[id] = hide;
+    const shownNow = loader.current.kind === "ready" ? arranged(loader.current.data).cameras.find((camera) => camera.id === id) : undefined;
+    const choice = { id, hide, row: shownNow ?? rows.get(id) ?? pending.findLast((earlier) => earlier.id === id && earlier.row !== undefined)?.row };
+    pending = [...pending, choice];
     undo = hide ? { id, label } : null;
     const shown = undo;
     const previous = sending.get(id) ?? Promise.resolve(true);
@@ -104,15 +109,15 @@
     sending.set(id, request);
     const done = await request;
     if (sending.get(id) === request) sending.delete(id);
+    pending = pending.filter((earlier) => earlier !== choice);
     if (!done) {
-      if (chosenHidden[id] === hide) {
-        if (before === null) delete chosenHidden[id];
-        else chosenHidden[id] = before;
-      }
       if (undo === shown) undo = undoBefore;
+      if (undo?.id === id && !hiddenNow(id)) undo = null;
       return;
     }
-    if (!hide && !rows.has(id)) void loader.load(true);
+    if (loader.current.kind === "ready") loader.current = { kind: "ready", data: turned(loader.current.data, id, hide, choice.row) };
+    if (hide && choice.row !== undefined) rows.set(id, choice.row);
+    if (!hide && choice.row === undefined) void loader.load(true);
   }
 
   function leave(): void {
