@@ -9,14 +9,14 @@ from sqlalchemy import CursorResult, and_, exists, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from darkroom.domain import events, holds, managed_metadata, media, xmp
+from darkroom.domain import events, hold_states, holds, managed_metadata, media, xmp
 from darkroom.storage import db
 from darkroom.storage.models import HOLD_RESOLUTION_OFFSET_ACTIONS, ManagedHoldResolution, ManagedImportReceipt
 
 RESOLVED_EVENT: Final = "managed_hold_resolved"
 UNDONE_EVENT: Final = "managed_hold_undone"
 APPLIED_EVENT: Final = "managed_hold_applied"
-OPEN: Final = holds.OPEN_RESOLUTION_STATES
+OPEN: Final = hold_states.OPEN_RESOLUTION_STATES
 PRE_UPLOAD: Final = ("offset", "use_google", "capture_time", "drop_description")
 POST_UPLOAD: Final = ("accept", "record_offset", "recheck")
 POST_UPLOAD_STATES: Final = ("returned", "bytes_verified", "metadata_verified")

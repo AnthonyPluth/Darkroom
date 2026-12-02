@@ -786,10 +786,12 @@ def run_transfer(opened: Session, settings: config.Settings, transfer_id: int, n
             summary.waiting += 1
             summary.reasons.append(type(error).__name__)
             return summary
-        work(engine, Turns(deque(waiting), pace, summary))
-    if summary.trashed:
-        transfer_library.invalidate_library(source.id)
-        transfer_library.invalidate_library(target.id)
+        try:
+            work(engine, Turns(deque(waiting), pace, summary))
+        finally:
+            if summary.trashed:
+                transfer_library.invalidate_library(source.id)
+                transfer_library.invalidate_library(target.id)
     left = opened.execute(select(TransferItem.id).where(TransferItem.transfer_id == transfer_id, TransferItem.state.not_in(TERMINAL)).limit(1)).first()
     if left is None:
         opened.connection().execute(update(Transfer).where(Transfer.id == transfer_id, Transfer.state == "active").values(state="finished", updated_at=now))

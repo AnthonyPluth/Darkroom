@@ -35,6 +35,7 @@ NOW = 1_800_000_000.0
 GRANTS = ("asset.download", "asset.read", "asset.upload", "server.about", "user.read")
 DELETE = ("DELETE", "/api/assets")
 NO_PAUSE = transfer_engine.Tools(pause=lambda seconds: None)
+UNHURRIED = 86400.0
 
 
 class Crash(BaseException):
@@ -101,7 +102,7 @@ class TransferWorld(unittest.TestCase):
     def tick(self, times=1, at=NOW):
         found = None
         for step in range(times):
-            found = transfer_engine.run_all(self.opened, self.settings, at + step, self.client, NO_PAUSE, steps=1, workers=1)
+            found = transfer_engine.run_all(self.opened, self.settings, at + step, self.client, NO_PAUSE, budget=UNHURRIED, steps=1, workers=1)
         return found
 
     def finish(self, limit=12, at=NOW):
@@ -1235,7 +1236,7 @@ class HoldTests(TransferWorld):
         source = self.photo()
         self.plan(source)
         broken = transfer_engine.Tools(read=lambda paths: {path: {"Error": "x"} for path in paths}, pause=lambda seconds: None)
-        transfer_engine.run_all(self.opened, self.settings, NOW, self.client, broken)
+        transfer_engine.run_all(self.opened, self.settings, NOW, self.client, broken, budget=UNHURRIED)
         self.assertEqual(self.states(), ["planned"])
         self.assertIsNotNone(self.items()[0].reason)
         self.finish(at=NOW + 100000)
@@ -1311,7 +1312,7 @@ class Ticking:
 
 class OnePassTests(TransferWorld):
     def run_once(self, at=NOW, **options):
-        return transfer_engine.run_all(self.opened, self.settings, at, self.client, NO_PAUSE, **{"workers": 1} | options)
+        return transfer_engine.run_all(self.opened, self.settings, at, self.client, NO_PAUSE, **{"workers": 1, "budget": UNHURRIED} | options)
 
     def slow_photos(self, clock, seconds):
         real = transfer_engine.Engine.carry
@@ -1396,6 +1397,21 @@ class OnePassTests(TransferWorld):
             self.run_once()
         self.assertEqual(sorted(call.args for call in dropped.call_args_list), [(1,), (2,)])
 
+    def test_the_camera_list_cache_is_dropped_when_a_run_raises_after_trashing_a_photo(self):
+        self.plan(*[self.photo() for _ in range(3)])
+        real = transfer_engine.Engine.carry
+        seen = [0]
+
+        def crashing(engine, item_id, steps):
+            seen[0] += 1
+            if seen[0] == 2:
+                raise Crash
+            return real(engine, item_id, steps)
+        with mock.patch.object(transfer_library, "invalidate_library") as dropped, mock.patch.object(transfer_engine.Engine, "carry", crashing), self.assertRaises(Crash):
+            self.run_once()
+        self.assertEqual(len(self.items(("trashed",))), 1)
+        self.assertEqual(sorted(call.args for call in dropped.call_args_list), [(1,), (2,)])
+
     def test_a_run_that_moved_nothing_keeps_the_camera_list_cache(self):
         _, hidden = self.live()
         self.plan(hidden)
@@ -1467,7 +1483,7 @@ class OnePassTests(TransferWorld):
 
 class ParallelTests(TransferWorld):
     def run_once(self, at=NOW, **options):
-        return transfer_engine.run_all(self.opened, self.settings, at, self.client, NO_PAUSE, **options)
+        return transfer_engine.run_all(self.opened, self.settings, at, self.client, NO_PAUSE, **{"budget": UNHURRIED} | options)
 
     def fresh_session(self):
         self.opened.rollback()
@@ -1582,6 +1598,26 @@ class ParallelTests(TransferWorld):
                 self.assertEqual([item.state for item in live], ["trashed"] * 5)
                 self.assertEqual(len(self.owned(RECEIVER)), 5)
                 self.assertEqual(sorted(body["ids"][0] for body in self.fake.state.trashes), sorted(source.id for source in sources))
+
+    def test_the_camera_list_cache_is_dropped_when_a_worker_crashes_after_a_photo_was_trashed(self):
+        self.plan(*[self.photo() for _ in range(3)])
+        real = transfer_engine.Engine.carry
+        guard, seen, first_done = threading.Lock(), [0], threading.Event()
+
+        def crashing(engine, item_id, steps):
+            with guard:
+                seen[0] += 1
+                hit = seen[0] == 2
+            if hit:
+                first_done.wait(20)
+                raise Crash
+            found = real(engine, item_id, steps)
+            first_done.set()
+            return found
+        with mock.patch.object(transfer_library, "invalidate_library") as dropped, mock.patch.object(transfer_engine.Engine, "carry", crashing), self.assertRaises(Crash):
+            self.run_once(workers=2)
+        self.assertGreaterEqual(len(self.items(("trashed",))), 1)
+        self.assertEqual(sorted(call.args for call in dropped.call_args_list), [(1,), (2,)])
 
     def carried_in(self, **options):
         threads = set()

@@ -3,7 +3,7 @@ import unittest
 from sqlalchemy import event
 
 from darkroom.domain import transfer_engine
-from tests.test_transfer_engine import NO_PAUSE, NOW, TransferWorld
+from tests.test_transfer_engine import NO_PAUSE, NOW, UNHURRIED, TransferWorld
 
 MOST_FOR_A_PHOTO = (26, 14)
 MOST_FOR_A_LIVE_PHOTO = (42, 19)
@@ -36,7 +36,7 @@ class CostTests(TransferWorld):
     def moved(self, source):
         self.plan(source)
         with Commits(self.engine) as counted:
-            transfer_engine.run_all(self.opened, self.settings, NOW, self.client, NO_PAUSE)
+            transfer_engine.run_all(self.opened, self.settings, NOW, self.client, NO_PAUSE, budget=UNHURRIED)
         self.assertEqual(self.states(), ["trashed"])
         return counted.count, counted.writing
 
