@@ -453,3 +453,74 @@ it("shows the server’s refusal of Use Google’s time and keeps the card", asy
   expect(await screen.findByRole("alert")).toHaveTextContent("this hold can’t be resolved that way");
   expect(screen.getByRole("button", { name: "Use Google’s time" })).toBeEnabled();
 });
+
+function holdResolve(server: { mock: (url: string, init?: RequestInit) => Promise<Response> }): () => void {
+  let release = (): void => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  vi.stubGlobal("fetch", (url: string, init: RequestInit = {}) => (init.method === "POST" && url.endsWith("/resolve") ? gate.then(() => server.mock(url, init)) : server.mock(url, init)));
+  return release;
+}
+
+it("hides the card as soon as Save offset is pressed, before the server has answered, and moves focus to the next card", async () => {
+  const second: HoldView = { ...base, id: 3, name: "IMG_2000.HEIC" };
+  let rows = [base, second];
+  const server = show({
+    ...listing(() => rows),
+    "POST /api/holds/7/resolve": () => {
+      rows = [second];
+      return { resolution: resolution() };
+    },
+  });
+  const release = holdResolve(server);
+  const first = await screen.findByRole("article", { name: base.name! });
+  await userEvent.click(within(first).getByRole("button", { name: "Supply the offset" }));
+  await userEvent.click(within(first).getByRole("button", { name: "Save offset" }));
+  expect(screen.queryByRole("article", { name: base.name! })).not.toBeInTheDocument();
+  expect(within(screen.getByRole("article", { name: second.name! })).getByRole("button", { name: "Supply the offset" })).toHaveFocus();
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  expect(server.sent("GET /api/holds")).toHaveLength(1);
+  release();
+  expect(await screen.findByRole("status")).toHaveTextContent("Saved for IMG_1082.HEIC.");
+  expect(screen.queryByRole("article", { name: base.name! })).not.toBeInTheDocument();
+});
+
+it("brings a hidden card back with its error and the values typed when the save fails", async () => {
+  const server = show({ "POST /api/holds/7/resolve": reply(500, { error: "Couldn’t save." }) });
+  const release = holdResolve(server);
+  await openOffset();
+  await userEvent.click(screen.getByRole("button", { name: "Save offset" }));
+  expect(screen.queryByRole("article", { name: base.name! })).not.toBeInTheDocument();
+  release();
+  expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t save.");
+  expect(screen.getByRole("article", { name: base.name! })).toBeInTheDocument();
+  expect(screen.getByLabelText("Hours")).toHaveValue(5);
+  expect(screen.getByLabelText("Sign")).toHaveValue("+");
+  expect(screen.getByLabelText("Sign")).toBeEnabled();
+  expect(screen.getByLabelText("Sign")).toHaveFocus();
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
+});
+
+it("keeps the photos brought in by Load more on the page after an offset is saved", async () => {
+  const second: HoldView = { ...base, id: 5, name: "IMG_2000.HEIC" };
+  const third: HoldView = { ...base, id: 4, name: "IMG_3000.HEIC" };
+  let later = [second, third];
+  const server = show({
+    "GET /api/holds": () => ({ holds: [base], total: 1 + later.length }),
+    "GET /api/holds?after=7": () => ({ holds: later, total: 1 + later.length }),
+    "GET /api/holds?after=4": () => ({ holds: [], total: 1 + later.length }),
+    "POST /api/holds/5/resolve": () => {
+      later = [third];
+      return { resolution: resolution({ receipt_id: 5 }) };
+    },
+  });
+  await userEvent.click(await screen.findByRole("button", { name: "Load more held photos" }));
+  const card = await screen.findByRole("article", { name: second.name! });
+  await userEvent.click(within(card).getByRole("button", { name: "Supply the offset" }));
+  await userEvent.click(within(card).getByRole("button", { name: "Save offset" }));
+  expect(await screen.findByRole("status")).toHaveTextContent("Saved for IMG_2000.HEIC.");
+  await waitFor(() => expect(server.sent("GET /api/holds?after=7").length).toBeGreaterThan(1));
+  expect(screen.getByRole("article", { name: base.name! })).toBeInTheDocument();
+  expect(screen.getByRole("article", { name: third.name! })).toBeInTheDocument();
+  expect(screen.queryByRole("article", { name: second.name! })).not.toBeInTheDocument();
+  expect(server.onCount).toHaveBeenLastCalledWith(2);
+});
