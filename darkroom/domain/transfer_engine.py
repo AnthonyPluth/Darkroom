@@ -577,7 +577,7 @@ class Engine:
     def copies_intact(self, halves: list[tuple[str, str, str, int]]) -> None:
         copies: list[dict[str, Any]] = []
         for _, sha1, target_id, size in halves:
-            copies.append(self.readers.target.stored_copy(target_id, sha1, size))
+            copies.append(self.readers.target.verify_stored(target_id, sha1, size))
             try:
                 self.readers.source.get_asset(target_id)
             except (immich.NotCustody, immich.NotVisible):

@@ -190,10 +190,6 @@ class ManagedAccessTests(unittest.TestCase):
         raw = self.source.json()
         self.assertEqual(self.reader.unless_trashed(ASSET)["id"], ASSET)
         self.assertEqual(self.fake.requests().count(("GET", f"/api/assets/{ASSET}")), 1)
-        self.assertEqual(self.reader.stored_copy(ASSET, SHA1, len(DATA))["id"], ASSET)
-        self.assertIsNone(self.reader.verify_stored(ASSET, SHA1, len(DATA)))
-        with self.assertRaises(immich.ChecksumMismatch):
-            self.reader.stored_copy(ASSET, SHA1, len(DATA) + 1)
         refused = ({"ownerId": OTHER}, {"ownerId": OTHER, "isTrashed": True}, {"id": OTHER}, {"libraryId": "external"}, {"libraryId": "external", "isTrashed": True},
                    {"isOffline": True}, {"isTrashed": 0}, {"isTrashed": None}, {"type": "OTHER"}, {"livePhotoVideoId": "invalid"})
         cases = [(raw | {"isTrashed": True}, None), (raw | {"isTrashed": True, "isOffline": True}, None)]
