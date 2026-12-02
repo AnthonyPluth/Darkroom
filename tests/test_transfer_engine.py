@@ -1630,7 +1630,7 @@ class ParallelTests(TransferWorld):
                 stopping = threading.Event()
                 real = transfer_engine.Engine.carry
 
-                def carrying(engine, item_id, steps, stopping=stopping):
+                def carrying(engine, item_id, steps, stopping=stopping, real=real):
                     found = real(engine, item_id, steps)
                     stopping.set()
                     return found
