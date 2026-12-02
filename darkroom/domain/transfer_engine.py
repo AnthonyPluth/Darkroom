@@ -606,6 +606,8 @@ class Engine:
         except Drifted:
             self.drifted(item, halves)
             return
+        except immich.Unavailable:
+            raise
         except (NotConfirmed, Refused, immich.ImmichFailed) as error:
             self.note(item.id, str(error))
             return

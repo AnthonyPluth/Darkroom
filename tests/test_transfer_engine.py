@@ -1366,6 +1366,19 @@ class OnePassTests(TransferWorld):
         self.assertEqual(sorted(item.attempts for item in self.items()), [0, 0, 1])
         self.assertEqual((self.states(), summary.waiting), (["planned"] * 3, 1))
 
+    def test_immich_unreachable_at_the_recheck_stops_the_run_at_once(self):
+        self.plan(*[self.photo() for _ in range(4)])
+        self.tick()
+        self.assertEqual(self.states(), ["verified"] * 4)
+
+        def down(reader, asset_id, sha1, size):
+            raise immich.Unavailable("Immich could not be reached")
+        with mock.patch.object(immich.ManagedReader, "verify_stored", down):
+            summary = self.run_once(at=NOW + 1)
+        self.assertEqual(sorted(item.attempts for item in self.items()), [0, 0, 0, 1])
+        self.assertEqual((self.states(), summary.waiting), (["verified"] * 4, 1))
+        self.untouched()
+
     def test_the_camera_list_cache_is_dropped_once_per_run_for_each_person(self):
         self.plan(*[self.photo() for _ in range(5)])
         with mock.patch.object(transfer_library, "invalidate_library") as dropped:
