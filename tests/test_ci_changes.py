@@ -206,9 +206,19 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIn("python3 -I base/tools/ci_changes.py outputs", changes)
                 self.assertNotRegex(changes, r"python3 -I tools/ci_changes\.py")
                 check = changes.index("grep -E '^(\\.github/|tools/ci_changes\\.py$)' \"$changed\" > /dev/null")
-                self.assertIn("if [ ! -f base/tools/ci_changes.py ] ||", changes[changes.rindex("\n", 0, check):check])
+                self.assertIn("|| [ ! -f base/tools/ci_changes.py ] ||", changes[changes.rindex("\n", 0, check):check])
                 self.assertLess(check, changes.index("printf 'image=true\\ncode=true\\ndocs_only=false\\n'"))
                 self.assertLess(changes.index("printf 'image=true"), changes.index("python3 -I base/tools/ci_changes.py"))
+
+    def test_any_event_but_a_pull_request_runs_everything_before_the_script_is_called(self):
+        for workflow in (DOCKER, CI):
+            changes = job(workflow, "changes")
+            with self.subTest(changes[:40]):
+                line = next(line for line in changes.splitlines() if "printf 'image=true" in line or line.strip().startswith("if [ \"$EVENT\" != pull_request ]"))
+                self.assertTrue(line.strip().startswith('if [ "$EVENT" != pull_request ] || '), line)
+                self.assertLess(changes.index('if [ "$EVENT" != pull_request ] || '), changes.index("printf 'image=true\\ncode=true\\ndocs_only=false\\n'"))
+                self.assertLess(changes.index("printf 'image=true"), changes.index("python3 -I base/tools/ci_changes.py"))
+                self.assertEqual(changes.count("python3 -I base/tools/ci_changes.py"), 1)
 
     def test_the_script_and_its_test_get_the_second_review(self):
         paths = AGENT_REVIEW[AGENT_REVIEW.index("      second-review-paths: |\n"):].split("\n    secrets:")[0]

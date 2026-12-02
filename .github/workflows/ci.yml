@@ -57,7 +57,7 @@ jobs:
           if [ "$EVENT" = pull_request ]; then
             gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)' > "$changed"
           fi
-          if [ ! -f base/tools/ci_changes.py ] || grep -E '^(\.github/|tools/ci_changes\.py$)' "$changed" > /dev/null; then
+          if [ "$EVENT" != pull_request ] || [ ! -f base/tools/ci_changes.py ] || grep -E '^(\.github/|tools/ci_changes\.py$)' "$changed" > /dev/null; then
             printf 'image=true\ncode=true\ndocs_only=false\n' | tee -a "$GITHUB_OUTPUT"
           else
             python3 -I base/tools/ci_changes.py outputs "$changed" | tee -a "$GITHUB_OUTPUT"
