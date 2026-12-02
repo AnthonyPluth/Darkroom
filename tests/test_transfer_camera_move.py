@@ -31,10 +31,10 @@ class MoveCase(StartCase):
         wanted = self.sam["id"] if recipient is None else recipient
         return self.call("POST", f"/api/transfer/cameras/{camera}/move", {"recipient": wanted, "since": since, "until": until})
 
-    def job(self, times=1):
+    def job(self, times=1, budget=0.0, clock=None):
         for step in range(times):
             with db.session(self.engine) as opened:
-                transfer_camera_move.run_all(opened, self.settings, utc_now().timestamp() + step, immich.Client.at(self.settings))
+                transfer_camera_move.run_all(opened, self.settings, utc_now().timestamp() + step, immich.Client.at(self.settings), budget, *([clock] if clock else []))
 
     def move(self, move_id):
         return self.call("GET", f"/api/transfer/moves/{move_id}")
@@ -76,7 +76,7 @@ class WholeCameraTests(MoveCase):
             self.add(number)
         status, started = self.begin(self.camera())
         self.assertEqual(status, 201)
-        self.job(times=12)
+        self.job(times=3, budget=600.0)
         done = self.move(started["id"])[1]
         self.assertEqual((done["state"], done["found"], done["transfer"]["counts"]["total"]), ("done", 1201, 1201))
         self.assertGreater(done["found"], transfer_view.MOST_PER_START)
@@ -251,6 +251,78 @@ class LinkIsAtomicTests(MoveCase):
         self.assertEqual(set(self.states()), {"planned"})
         self.job(times=10)
         self.assertEqual((len(self.states()), self.move(started["id"])[1]["state"]), (5, "done"))
+
+
+class TickBudgetTests(MoveCase):
+    def clocked(self, per_start=1.0):
+        now = [0.0]
+        real = transfer_view.start
+
+        def costly(*args, **kwargs):
+            now[0] += per_start
+            return real(*args, **kwargs)
+
+        patch = mock.patch.object(transfer_view, "start", costly)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return lambda: now[0]
+
+    def planned(self):
+        with db.session(self.engine) as opened:
+            return sorted(row.source_asset_id for row in opened.execute(select(TransferItem)).scalars())
+
+    def test_a_page_is_planned_in_chunks_without_skipping_or_doubling_a_photo(self):
+        patch = mock.patch.object(transfer_camera_move, "CHUNK", 2)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for name in ("CAMERA_PAGE", "PAGE"):
+            page = mock.patch.object(transfer_cameras, name, 6)
+            page.start()
+            self.addCleanup(page.stop)
+        for number in range(1, 14):
+            self.add(number)
+        _status, started = self.begin(self.camera())
+        seen = []
+        for _ in range(60):
+            self.job()
+            seen.append(len(self.planned()))
+            if self.move(started["id"])[1]["state"] == "done":
+                break
+        self.assertEqual(self.planned(), [cameras.asset_id(number) for number in range(1, 14)])
+        self.assertEqual(seen[:3], [2, 4, 6])
+        self.assertEqual(self.move(started["id"])[1]["found"], 13)
+
+    def test_a_tick_stops_starting_work_once_its_budget_is_used(self):
+        patch = mock.patch.object(transfer_camera_move, "CHUNK", 1)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for number in range(1, 11):
+            self.add(number)
+        self.begin(self.camera())
+        clock = self.clocked(1.0)
+        self.job(budget=2.5, clock=clock)
+        self.assertEqual(len(self.planned()), 3)
+        self.job(budget=0.0, clock=clock)
+        self.assertEqual(len(self.planned()), 4)
+
+    def test_two_moves_share_one_ticks_budget(self):
+        patch = mock.patch.object(transfer_camera_move, "CHUNK", 1)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for number in range(1, 7):
+            self.add(number)
+            self.add(number + 20, model="Compact C3")
+        transfer_library.invalidate_library()
+        first = self.begin(self.camera("Example DemoPhone 1"))[1]
+        second = self.begin(self.camera("Example Compact C3"))[1]
+        clock = self.clocked(1.0)
+        self.job(budget=4.0, clock=clock)
+        self.assertEqual((self.move(first["id"])[1]["found"], self.move(second["id"])[1]["found"]), (2, 2))
+
+    def test_a_move_of_a_whole_camera_of_six_thousand_photos_is_twelve_listing_pages(self):
+        self.assertEqual(-(-6000 // immich.CAMERA_PAGE), 12)
+        self.assertGreaterEqual(transfer_cameras.MOST_WALKED_PAGES * immich.CAMERA_PAGE, 6000)
+        self.assertLessEqual(transfer_camera_move.TICK_BUDGET_SECONDS, 3.0)
 
 
 class StableListingTests(MoveCase):
