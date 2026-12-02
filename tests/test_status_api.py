@@ -24,7 +24,7 @@ def made_up_device(index: int) -> str:
 
 class StatusApiTests(ApiCase):
     def test_with_no_data_it_is_empty_and_the_worker_has_not_been_seen(self):
-        self.assertEqual(self.call("GET", "/api/status"), (200, {"worker_last_seen": None, "people": [], "importing": [], "alerts": [], "syncthing": {"state": "starting", "reason": None, "since": None, "pixels": []}}))
+        self.assertEqual(self.call("GET", "/api/status"), (200, {"worker_last_seen": None, "people": [], "in_progress": [], "alerts": [], "syncthing": {"state": "starting", "reason": None, "since": None, "pixels": []}}))
         self.assertEqual(self.call("GET", "/api/events"), (200, {"events": []}))
 
     def test_a_person_with_nothing_yet_has_zeros_and_nulls(self):
@@ -106,11 +106,12 @@ class StatusApiTests(ApiCase):
                 made[key] = export.id
             opened.add(ImportRun(export_id=made["finishing"], started=1.0, phase="send_to_immich", phase_done=2, phase_total=8))
             opened.add(ImportRun(export_id=made["done"], started=1.0, status="done", phase=None))
-        listed = self.call("GET", "/api/status")[1]["importing"]
-        self.assertEqual([item["id"] for item in listed], [made["ingesting"], made["finishing"]])
+        listed = self.call("GET", "/api/status")[1]["in_progress"]
+        self.assertEqual([(item["kind"], item["id"]) for item in listed], [("import", made["ingesting"]), ("import", made["finishing"])])
         self.assertIsNone(listed[0]["finishing"])
-        self.assertEqual((listed[0]["parts"][0]["entries_done"], listed[0]["parts"][0]["entries"]), (4, 10))
+        self.assertEqual((listed[0]["part"], listed[0]["parts"]), (1, 1))
         self.assertEqual(listed[1]["finishing"], {"phase": "send_to_immich", "done": 2, "total": 8})
+        self.assertNotIn(b"part-1.zip", self.replies[-1])
 
     def test_the_worker_last_seen_is_reported(self):
         with db.session(self.engine) as opened:
@@ -151,6 +152,7 @@ class SeededDemoStatusTests(unittest.TestCase):
             reply = json.loads(body)
         people = {p["slug"]: p for p in reply["people"]}
         self.assertEqual(sorted(people), ["avery", "blair", "casey"])
+        self.assertEqual(list(dict.fromkeys(card["kind"] for card in reply["in_progress"])), ["transfer", "finding", "import", "backfill", "held", "download"])
         self.assertTrue(all(p["indexed"] > 0 for p in people.values()))
         self.assertEqual([a["email"] for a in people["blair"]["accounts"]], ["avery.photos@example.com", "blair.photos@example.com"])
         self.assertEqual(people["blair"]["accounts"][0]["session_state"], "needs_sign_in")

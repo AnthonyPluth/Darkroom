@@ -3,7 +3,7 @@ import { render, screen, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { router } from "$lib/nav.svelte";
-import { perPartExport, devVersion, emptyStatus, reply, runningCard, seededStatus, serve, someEvents, syncthingStatus, transport } from "../test/server";
+import { devVersion, emptyStatus, reply, runningCard, seededStatus, serve, someEvents, syncthingStatus, transport } from "../test/server";
 import Status from "./Status.svelte";
 
 beforeEach(() => {
@@ -42,7 +42,7 @@ describe("the Status page with no data", () => {
     expect(screen.getByText(/Nothing needs you right now\. The browser worker has not reported yet\./)).toBeInTheDocument();
     expect(screen.getByText("Nothing has happened yet.")).toBeInTheDocument();
     expect(screen.queryByLabelText("Open alerts")).not.toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "Imports in progress" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "In progress" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("link", { name: "Add the first person" }));
     expect(router.path).toBe("/people");
   });
@@ -283,21 +283,59 @@ describe("the Status page with Darkroom's Syncthing", () => {
   });
 });
 
-describe("the Status page's imports in progress", () => {
-  it("lists each import with its current step and a link to Exports, and nothing when none is running", async () => {
-    show({ "GET /api/status": { ...seededStatus, importing: [{ ...perPartExport, finishing: { phase: "send_to_immich", done: 1200, total: 4000 } }] }, "GET /api/events": { events: [] } });
-    const section = await screen.findByRole("region", { name: "Imports in progress" });
-    expect(within(section).getByRole("heading", { name: "Importing now" })).toBeInTheDocument();
+describe("the Status page's In progress section", () => {
+  const working = [
+    { kind: "transfer", id: 1, recipient: "Blair Example", moved: 4200, failed: 12, total: 10000 },
+    { kind: "finding", id: 2, recipient: "Casey Example", found: 3500, reason: "Waiting, will try again: Immich could not be reached" },
+    { kind: "import", id: 3, created_at: 86_400 * 3 + 43_200, part: 2, parts: 5, photos_done: 1840, photos: 6200, finishing: null },
+    { kind: "backfill", id: 4, name: "Avery Example", done: 8700, left: 1300, exceptions: 4 },
+    { kind: "held", released: 37 },
+    { kind: "download", id: 5, created_at: 86_400 * 7 + 43_200, part: 3, parts: 7, bytes_done: 11_200_000_000, bytes: 26_000_000_000 },
+  ] as const;
+
+  it("is absent when nothing is in progress", async () => {
+    show({ "GET /api/status": seededStatus, "GET /api/events": { events: [] } });
+    expect(await screen.findByRole("region", { name: "People" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "In progress" })).toBeNull();
+    expect(screen.queryByText("In progress")).toBeNull();
+  });
+
+  it("lists one card per piece of work in the signed-off order, wording and links, before People", async () => {
+    show({ "GET /api/status": { ...seededStatus, in_progress: [...working] }, "GET /api/events": { events: [] } });
+    const section = await screen.findByRole("region", { name: "In progress" });
+    expect(within(section).getByRole("heading", { name: "In progress" })).toBeInTheDocument();
+    const cards = within(section).getAllByRole("article");
+    expect(cards.map((card) => card.getAttribute("aria-label"))).toEqual([
+      "Moving photos to Blair Example", "Finding photos for a move to Casey Example", "Import of the export of 4 Jan 1970", "Backfill to Immich for Avery Example",
+      "Held photos waiting to upload", "Downloading the export of 8 Jan 1970",
+    ]);
+    expect(cards.map((card) => within(card).getByRole("link").textContent)).toEqual(["Open Move photos", "Open Move photos", "Open Exports", "Open People", "Open Review", "Open Exports"]);
+    expect(within(cards[0]).getByText("4,200 of 10,000 moved")).toBeInTheDocument();
+    expect(within(cards[0]).getByText("12 failed")).toBeInTheDocument();
+    expect(within(cards[0]).getByRole("progressbar")).toHaveAttribute("aria-valuenow", "42");
+    expect(within(cards[1]).getByText("3,500 found so far")).toHaveClass("text-ink-muted");
+    expect(within(cards[1]).getByText("Waiting, will try again: Immich could not be reached")).toHaveClass("text-warn");
+    expect(within(cards[1]).queryByRole("progressbar")).toBeNull();
+    expect(within(cards[2]).getByText("Part 2 of 5")).toBeInTheDocument();
+    expect(within(cards[2]).getByText("1,840 of 6,200 photos")).toBeInTheDocument();
+    expect(within(cards[3]).getByText("8,700 of 10,004 done")).toBeInTheDocument();
+    expect(within(cards[3]).getByText("1,300 left, 4 need a look")).toBeInTheDocument();
+    expect(within(cards[4]).getByText("37 released, not yet in Immich")).toBeInTheDocument();
+    expect(within(cards[5]).getByText("Part 3 of 7")).toBeInTheDocument();
+    expect(within(cards[5]).getByText("11.2 of 26.0 GB")).toBeInTheDocument();
+    const order = [...document.querySelectorAll("section")].map((each) => each.getAttribute("aria-label"));
+    expect(order.indexOf("In progress")).toBeLessThan(order.indexOf("People"));
+    await userEvent.click(within(cards[3]).getByRole("link", { name: "Open People" }));
+    expect(router.path).toBe("/people");
+  });
+
+  it("keeps the finishing phase of an import whose parts are all in", async () => {
+    const finishing = { kind: "import", id: 3, created_at: 0, part: null, parts: 2, photos_done: null, photos: null, finishing: { phase: "send_to_immich", done: 1200, total: 4000 } } as const;
+    show({ "GET /api/status": { ...seededStatus, in_progress: [finishing] }, "GET /api/events": { events: [] } });
+    const section = await screen.findByRole("region", { name: "In progress" });
     expect(within(section).getByText("Finishing: Sending to Immich")).toBeInTheDocument();
     expect(within(section).getByText("1,200 of 4,000")).toBeInTheDocument();
     expect(within(section).getByRole("progressbar")).toHaveAttribute("aria-valuenow", "30");
-    await userEvent.click(within(section).getByRole("link", { name: "Open Exports" }));
-    expect(router.path).toBe("/exports");
-  });
-
-  it("shows the part being imported while the parts are still going in", async () => {
-    show({ "GET /api/status": { ...seededStatus, importing: [perPartExport] }, "GET /api/events": { events: [] } });
-    expect(await screen.findByText("Importing part 3")).toBeInTheDocument();
   });
 });
 

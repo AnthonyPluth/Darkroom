@@ -110,6 +110,7 @@
         "tests/test_pixels_api.py",
         "tests/test_secretbox.py",
         "tests/test_status_api.py",
+        "tests/test_status_in_progress.py",
         "tests/test_stored_settings.py",
         "tests/test_tools.py",
         "tests/test_verify_env.py"
