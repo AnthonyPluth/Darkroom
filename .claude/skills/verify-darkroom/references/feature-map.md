@@ -235,7 +235,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Starts at:** `transfer`.
 - **Widths:** phone, desktop.
 - **Touches:** `button:has-text('Example ProCam 7')`, `button:has-text('All cameras')`, `button:has-text('Unknown camera')`.
-- **Expects to see:** `Move photos`, `Unknown camera`, `Showing 50 of 120 photos`, `This is only a preview.`, `All 120 photos from Example ProCam 7 would move to Blair Example, leave your library and be kept in your Immich trash.`, `Move all 120 photos`, `All 6 photos`.
+- **Expects to see:** `Move photos`, `Unknown camera`, `Showing 24 of 120 photos`, `This is only a preview.`, `All 120 photos from Example ProCam 7 would move to Blair Example, leave your library and be kept in your Immich trash.`, `Move all 120 photos`, `All 6 photos`.
 - **Drive it:** `tools/control flow transfer-camera-grid`; or `poetry run python tools/verify.py run --flow transfer-camera-grid`.
 
 #### `transfer-hide`
