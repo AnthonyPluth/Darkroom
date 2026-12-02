@@ -4,6 +4,7 @@ import hashlib
 import random
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import NamedTuple
 from datetime import UTC, date, timedelta
 
 from darkroom.domain import managed_metadata
@@ -33,7 +34,7 @@ class Variant:
     terms: tuple[Term, ...]
 
     def matches(self, shot: Nearby) -> bool:
-        return shot.make == self.make and shot.model == self.model
+        return (clean(shot.make) or None) == self.make and (clean(shot.model) or None) == self.model
 
     @property
     def search(self) -> CameraSearch:
@@ -54,6 +55,7 @@ class Camera:
     last: str
     approximate: bool
     variants: tuple[Variant, ...]
+    estimate: bool = False
 
 
 @dataclass(frozen=True)
@@ -67,6 +69,7 @@ class Photo:
 class Preview:
     photos: tuple[Photo, ...]
     total: int
+    estimate: bool = False
 
 
 @dataclass(frozen=True)
@@ -180,25 +183,30 @@ def walk_all(reader: ManagedReader, variant: Variant, since: date | None, until:
         page = shots.following
 
 
-def counted_variant(reader: ManagedReader, counter: Counter, variant: Variant) -> int:
+class Counted(NamedTuple):
+    total: int
+    exact: bool
+
+
+def counted_variant(reader: ManagedReader, counter: Counter, variant: Variant) -> Counted:
     counted = counter.variant(variant)
     if counted == 0:
-        return counted
+        return Counted(0, True)
     if reader.camera_shared(CameraSearch(variant.make, variant.model), PROBE):
         try:
-            return len(walk_all(reader, variant, None, None, MOST_WALKED_PAGES))
+            return Counted(len(walk_all(reader, variant, None, None, MOST_WALKED_PAGES)), True)
         except RangeTooWide:
-            return counted
-    return counted
+            return Counted(counted, False)
+    return Counted(counted, True)
 
 
 def survey(reader: ManagedReader) -> list[Camera]:
     counter = Counter(reader)
     counted = [(variant, counted_variant(reader, counter, variant)) for variant in variants_of(reader)]
-    grouped: dict[str, list[tuple[Variant, int]]] = {}
-    for variant, count in counted:
-        if count > 0:
-            grouped.setdefault(camera_id(variant.make, variant.model), []).append((variant, count))
+    grouped: dict[str, list[tuple[Variant, Counted]]] = {}
+    for variant, found in counted:
+        if found.total > 0:
+            grouped.setdefault(camera_id(variant.make, variant.model), []).append((variant, found))
     cameras = []
     for key, members in grouped.items():
         newest: list[Nearby] = []
@@ -212,9 +220,9 @@ def survey(reader: ManagedReader) -> list[Camera]:
         edges = newest + firsts
         days = sorted(local_day(shot)[0] for shot in edges)
         head = members[0][0]
-        cameras.append(Camera(key, camera_label(head.make, head.model), sum(count for _, count in members), tuple(shot.asset.id for shot in newest[:SAMPLES]),
+        cameras.append(Camera(key, camera_label(head.make, head.model), sum(found.total for _, found in members), tuple(shot.asset.id for shot in newest[:SAMPLES]),
                               days[0].isoformat() if days else "", days[-1].isoformat() if days else "", any(not local_day(shot)[1] for shot in edges),
-                              tuple(variant for variant, _ in members)))
+                              tuple(variant for variant, _ in members), any(not found.exact for _, found in members)))
     return sorted(cameras, key=lambda camera: (-camera.count, camera.label.casefold(), camera.id))
 
 
@@ -222,9 +230,10 @@ def photo_of(shot: Nearby) -> Photo:
     return Photo(shot.asset.id, shot.asset.file_name, shot.taken.isoformat().replace("+00:00", "Z"))
 
 
-def total_of(reader: ManagedReader, camera: Camera) -> int:
+def total_of(reader: ManagedReader, camera: Camera) -> Counted:
     counter = Counter(reader)
-    return sum(counted_variant(reader, counter, variant) for variant in camera.variants)
+    found = [counted_variant(reader, counter, variant) for variant in camera.variants]
+    return Counted(sum(each.total for each in found), all(each.exact for each in found))
 
 
 def preview(reader: ManagedReader, camera: Camera, since: date | None, until: date | None, size: int = PREVIEW) -> Preview:
@@ -233,17 +242,17 @@ def preview(reader: ManagedReader, camera: Camera, since: date | None, until: da
         for variant in camera.variants:
             for shot in walk_all(reader, variant, since, until, MOST_WALKED_PAGES):
                 chosen.setdefault(shot.asset.id, shot)
-        total = len(chosen)
+        total, exact = len(chosen), True
     else:
         for variant in camera.variants:
             asked = UNKNOWN_SAMPLE if not variant.exact else size
             for shot in reader.camera_random(CameraSearch(variant.make, variant.model), min(asked, 1000)):
                 if variant.matches(shot):
                     chosen.setdefault(shot.asset.id, shot)
-        total = total_of(reader, camera)
+        total, exact = total_of(reader, camera)
     shown = random.sample(list(chosen.values()), min(size, len(chosen)))
     shown.sort(key=lambda shot: (shot.taken, shot.asset.id), reverse=True)
-    return Preview(tuple(photo_of(shot) for shot in shown), total)
+    return Preview(tuple(photo_of(shot) for shot in shown), total, not exact)
 
 
 def id_page(reader: ManagedReader, variants: Sequence[Variant], since: date | None, until: date | None, cursor: str | None) -> IdPage:

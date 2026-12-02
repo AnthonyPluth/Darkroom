@@ -217,5 +217,6 @@ def listing(opened: Session, person: Person, now: float) -> list[dict[str, objec
     found = []
     for move in rows:
         target = opened.get(Person, move.target_person_id)
-        found.append({"id": move.id, "state": move.state, "found": move.found, "reason": move.reason, "recipient": "" if target is None else target.name})
+        found.append({"id": move.id, "state": move.state, "found": move.found, "reason": move.reason, "recipient": "" if target is None else target.name,
+                      "transfer": move.transfer_id})
     return found

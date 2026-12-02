@@ -7,6 +7,7 @@ export const NEED_PERSON = "Choose who receives them to continue.";
 export const NEED_PHOTOS = "There are no photos from this camera in those dates.";
 export const PREVIEW_NOTE = "This is only a preview. Moving takes every photo from this camera in the dates you chose, not just the ones shown here.";
 export const FINDING = "Finding this camera's photos. Copying starts once they are all found.";
+export const ESTIMATE_NOTE = "This count may include photos that are shared with you, so it can be higher than what moves.";
 export const HIDE_HELP = "Hiding a camera only removes it from this list. Its photos stay in your library and you can show it again.";
 export const HOW_IT_GOES = "Darkroom copies each photo into their library and checks the copy first. Only then does your photo go to your Immich trash, and if anything goes wrong it stays where it is.";
 export const TRASH_NOTE = "Immich empties its trash on its own schedule, which you can see in Immich's settings. Darkroom never empties it.";
@@ -37,9 +38,13 @@ export function thumbUrl(id: string): string {
   return `/api/transfer/photos/${encodeURIComponent(id)}/thumb`;
 }
 
-export function previewSentence(shown: number, total: number): string {
-  if (shown === 0) return `${photoCount(total)}, with no preview to show`;
-  return shown >= total ? `All ${photoCount(total)}` : `Showing ${shown} of ${photoCount(total)}`;
+export function countLabel(n: number, estimate: boolean): string {
+  return estimate ? `about ${photoCount(n)}` : photoCount(n);
+}
+
+export function previewSentence(shown: number, total: number, estimate = false): string {
+  if (shown === 0) return `${countLabel(total, estimate)}, with no preview to show`;
+  return shown >= total && !estimate ? `All ${photoCount(total)}` : `Showing ${shown} of ${countLabel(total, estimate)}`;
 }
 
 export function rangeText(since: string, until: string): string {

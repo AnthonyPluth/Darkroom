@@ -4,7 +4,7 @@ from datetime import date
 from typing import Annotated
 
 from darkroom import config, validate
-from darkroom.domain import review, thumbs, transfer_camera_move, transfer_cameras, transfer_library, transfer_view
+from darkroom.domain import demo, review, thumbs, transfer_camera_move, transfer_cameras, transfer_library, transfer_view
 from darkroom.providers import immich
 from darkroom.server import contract
 from darkroom.server.api.review import who
@@ -77,7 +77,7 @@ def day(request: Request, name: str) -> date | None:
 
 def camera_row(camera: transfer_cameras.Camera) -> contract.TransferCamera:
     return {"id": camera.id, "label": camera.label, "count": camera.count, "samples": list(camera.samples), "first": camera.first, "last": camera.last,
-            "approximate": camera.approximate}
+            "approximate": camera.approximate, "estimate": camera.estimate}
 
 
 def body_day(body: dict[str, object], name: str) -> date | None:
@@ -134,7 +134,7 @@ def camera_photos(request: Request) -> Annotated[Response, contract.TransferPhot
         return error_response(str(wide), 409)
     except immich.ImmichFailed as failure:
         return failed(failure)
-    return json_response({"camera": {"id": known.id, "label": known.label, "count": shown.total, "first": known.first, "last": known.last, "approximate": known.approximate},
+    return json_response({"camera": {"id": known.id, "label": known.label, "count": shown.total, "first": known.first, "last": known.last, "approximate": known.approximate, "estimate": shown.estimate},
                           "photos": [{"id": photo.id, "name": photo.name, "taken": photo.taken} for photo in shown.photos], "total": shown.total,
                           "recipients": [{"id": other.id, "name": other.name} for other in others]})
 
@@ -196,6 +196,8 @@ def start_camera_move(request: Annotated[Request, contract.TransferCameraMoveBod
 
 
 def camera_moves(request: Request) -> Annotated[Response, contract.TransferCameraMoves]:
+    if config.demo_allowed(request.settings) and demo.MOVES_UNREADABLE:
+        return error_response("Darkroom could not read the moves still being prepared", 409)
     with db.session(engine_of(request)) as opened:
         mine = signed_in(opened, request)
         if mine is None:

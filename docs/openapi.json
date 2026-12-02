@@ -656,7 +656,10 @@
         "additionalProperties": false,
         "properties": {
           "state": {
-            "const": "seeded"
+            "enum": [
+              "seeded",
+              "moves_unreadable"
+            ]
           }
         },
         "required": [
@@ -4549,6 +4552,9 @@
           "count": {
             "type": "integer"
           },
+          "estimate": {
+            "type": "boolean"
+          },
           "first": {
             "type": "string"
           },
@@ -4571,6 +4577,7 @@
         "required": [
           "approximate",
           "count",
+          "estimate",
           "first",
           "id",
           "label",
@@ -4626,6 +4633,16 @@
               "resolving",
               "failed"
             ]
+          },
+          "transfer": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -4633,7 +4650,8 @@
           "id",
           "reason",
           "recipient",
-          "state"
+          "state",
+          "transfer"
         ],
         "type": "object"
       },
@@ -4718,6 +4736,9 @@
           "count": {
             "type": "integer"
           },
+          "estimate": {
+            "type": "boolean"
+          },
           "first": {
             "type": "string"
           },
@@ -4734,6 +4755,7 @@
         "required": [
           "approximate",
           "count",
+          "estimate",
           "first",
           "id",
           "label",

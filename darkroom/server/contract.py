@@ -105,7 +105,7 @@ class DemoSameShotBody(TypedDict):
 
 
 class DemoTransfersBody(TypedDict):
-    state: Literal["seeded"]
+    state: Literal["seeded", "moves_unreadable"]
 
 
 class DemoImmichBody(TypedDict):
@@ -713,6 +713,7 @@ class TransferCamera(TypedDict):
     first: str
     last: str
     approximate: bool
+    estimate: bool
 
 
 class TransferHiddenCamera(TypedDict):
@@ -741,6 +742,7 @@ class TransferCameraSummary(TypedDict):
     first: str
     last: str
     approximate: bool
+    estimate: bool
 
 
 class TransferPhoto(TypedDict):
@@ -865,6 +867,7 @@ class TransferCameraMoveItem(TypedDict):
     found: int
     reason: str | None
     recipient: str
+    transfer: int | None
 
 
 class TransferCameraMoves(TypedDict):

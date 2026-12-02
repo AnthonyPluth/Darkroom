@@ -747,6 +747,10 @@ def seed_transfers(opened: Session, people: dict[str, Person], now: float) -> No
     for offset in range(4):
         opened.add(demo_item(done.id, avery.id, SEEDED_FIRST + len(SEEDED_STATES) + offset, "trashed", None, now - 2 * DAY + HOUR))
     events.record(opened, now - 2 * HOUR, "transfer_planned", avery.slug, f"{len(SEEDED_STATES)} photos to {blair.slug}, 0 refused, 0 left as they were")
+    for name, state, found, reason in (("listing", "resolving", 500, None), ("waiting", "resolving", 0, "Waiting, will try again: Immich could not be reached"),
+                                       ("failed", "failed", 500, "Immich answered 502")):
+        opened.add(TransferCameraMove(source_person_id=avery.id, target_person_id=blair.id, camera_id=f"{SEEDED_MOVE_PREFIX}{name}", state=state, found=found, reason=reason,
+                                      created_at=now - HOUR, updated_at=now - HOUR // 2))
 
 
 def plan_transfer(opened: Session, source: Person, target: Person, asset_ids: list[str], now: float, into: int | None = None) -> DemoPlan:
@@ -776,10 +780,15 @@ def seeded_asset_ids() -> frozenset[str]:
     return frozenset(f"00000000-0000-4000-9000-{SEEDED_FIRST + offset:012d}" for offset in range(len(SEEDED_STATES) + 4))
 
 
+SEEDED_MOVE_PREFIX = "seed-"
+MOVES_UNREADABLE: set[str] = set()
+
+
 def reset_transfers(opened: Session) -> None:
     kept = seeded_asset_ids()
-    opened.execute(delete(TransferCameraMove))
+    opened.execute(delete(TransferCameraMove).where(TransferCameraMove.camera_id.not_like(f"{SEEDED_MOVE_PREFIX}%")))
     opened.execute(delete(TransferHiddenCamera))
+    MOVES_UNREADABLE.clear()
     opened.execute(delete(TransferItem).where(TransferItem.source_asset_id.not_in(kept)))
     opened.execute(delete(Transfer).where(~exists(select(TransferItem.id).where(TransferItem.transfer_id == Transfer.id))))
 

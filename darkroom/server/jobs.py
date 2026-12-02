@@ -481,6 +481,8 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
 
     def tick_camera_moves(at: float) -> None:
         current = live()
+        if current.demo:
+            return
         try:
             client: immich.Client | None = immich.Client.at(current)
         except immich.NotConfigured:

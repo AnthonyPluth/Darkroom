@@ -377,6 +377,25 @@ class BigCameraRangeTests(MoveCase):
         self.assertEqual((self.move(started["id"])[1]["state"], self.move(started["id"])[1]["found"]), ("done", 1))
 
 
+class BlankFieldTests(MoveCase):
+    def test_a_photo_with_a_make_and_a_whitespace_only_model_is_counted_previewed_and_moved(self):
+        self.add(1, model="DemoPhone 1")
+        self.add(2, model="   ")
+        self.add(3, make="  ", model="Lone Model")
+        self.add(4, make="   ", model="  ")
+        transfer_library.invalidate_library()
+        listed = {found["label"]: found for found in self.cameras()[1]["cameras"]}
+        self.assertEqual({label: found["count"] for label, found in listed.items()}, {"Example DemoPhone 1": 1, "Example": 1, "Lone Model": 1, "Unknown camera": 1})
+        for label in ("Example", "Lone Model", "Unknown camera"):
+            with self.subTest(label=label):
+                body = self.call("GET", f"/api/transfer/cameras/{listed[label]['id']}/photos")[1]
+                self.assertEqual((body["total"], len(body["photos"])), (1, 1))
+                started = self.begin(listed[label]["id"])[1]
+                self.job(times=6)
+                done = self.move(started["id"])[1]
+                self.assertEqual((done["state"], done["found"]), ("done", 1))
+
+
 class UnknownCameraTests(MoveCase):
     def test_a_partners_photos_without_a_camera_do_not_inflate_the_unknown_camera(self):
         for number in (1, 2):
@@ -387,6 +406,24 @@ class UnknownCameraTests(MoveCase):
         self.fake.state.search_shared = True
         listed = self.cameras()[1]["cameras"]
         self.assertEqual([(found["label"], found["count"]) for found in listed], [("Unknown camera", 2)])
+
+
+class EstimateTests(MoveCase):
+    def test_a_partner_shared_camera_too_big_to_walk_is_marked_as_an_estimate(self):
+        self.small_pages()
+        for number in (1, 2, 3, 4, 5):
+            self.add(number)
+        self.add(6, owner=cameras.OTHER)
+        self.fake.state.shared.add(cameras.asset_id(6))
+        self.fake.state.search_shared = True
+        with mock.patch.object(transfer_cameras, "MOST_WALKED_PAGES", 1):
+            transfer_library.invalidate_library()
+            listed = self.cameras()[1]["cameras"]
+            body = self.call("GET", f"/api/transfer/cameras/{listed[0]['id']}/photos")[1]
+        self.assertEqual((listed[0]["count"], listed[0]["estimate"], body["camera"]["estimate"]), (6, True, True))
+        transfer_library.invalidate_library()
+        listed = self.cameras()[1]["cameras"]
+        self.assertEqual((listed[0]["count"], listed[0]["estimate"]), (5, False))
 
 
 class TransientErrorTests(MoveCase):

@@ -53,10 +53,12 @@ def transfers_state(request: Annotated[Request, contract.DemoTransfersBody]) -> 
         state = validate.text(body, "state", limit=40)
     except validate.Invalid as error:
         return error_response(str(error), 400)
-    if state != "seeded":
-        return error_response("state must be seeded", 400)
+    if state not in ("seeded", "moves_unreadable"):
+        return error_response("state must be seeded or moves_unreadable", 400)
     with db.session(engine_of(request), writing=True) as opened:
         demo.reset_transfers(opened)
+    if state == "moves_unreadable":
+        demo.MOVES_UNREADABLE.add(state)
     return json_response({"ok": True})
 
 

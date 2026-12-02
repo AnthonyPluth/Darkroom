@@ -2,7 +2,7 @@
 import { render, screen, waitFor, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { TransferCameraMoveView, TransferCameras, TransferDetail, TransferList, TransferPhotos, TransferSummary } from "$lib/api-types";
+import type { TransferCameraMoveView, TransferCameraMoves, TransferCameras, TransferDetail, TransferList, TransferPhotos, TransferSummary } from "$lib/api-types";
 import { reply, serve } from "../test/server";
 import Transfer from "./Transfer.svelte";
 
@@ -12,13 +12,13 @@ const ID = (n: number) => `aaaaaaaa-aaaa-4aaa-8aaa-${String(n).padStart(12, "0")
 const ready: TransferCameras = {
   ready: true, code: null, reason: null, hidden: [],
   cameras: [
-    { id: "c1", label: "Example DemoPhone 1", count: 3, samples: [ID(3), ID(2), ID(1)], first: "2016-03-05", last: "2016-05-05", approximate: false },
-    { id: "unknown", label: "Unknown camera", count: 2, samples: [ID(6), ID(5)], first: "2016-11-20", last: "2016-11-21", approximate: true },
+    { id: "c1", label: "Example DemoPhone 1", count: 3, samples: [ID(3), ID(2), ID(1)], first: "2016-03-05", last: "2016-05-05", approximate: false, estimate: false },
+    { id: "unknown", label: "Unknown camera", count: 2, samples: [ID(6), ID(5)], first: "2016-11-20", last: "2016-11-21", approximate: true, estimate: false },
   ],
   recipients: [{ id: 2, name: "Sam Example" }],
 };
 const grid: TransferPhotos = {
-  camera: { id: "c1", label: "Example DemoPhone 1", count: 3, first: "2016-03-05", last: "2016-05-05", approximate: false },
+  camera: { id: "c1", label: "Example DemoPhone 1", count: 3, first: "2016-03-05", last: "2016-05-05", approximate: false, estimate: false },
   photos: [3, 2, 1].map((n) => ({ id: ID(n), name: `IMG_410${n}.JPG`, taken: `2016-0${n + 2}-05T10:30:00Z` })),
   total: 3,
   recipients: ready.recipients,
@@ -160,6 +160,16 @@ describe("the preview of a camera", () => {
     expect(await screen.findByText("12 photos, with no preview to show")).toBeInTheDocument();
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Receiving person" }), "Sam Example");
     expect(screen.getByRole("button", { name: "Move all 12 photos" })).toBeEnabled();
+  });
+
+  it("says a count is an estimate when photos shared with the person may be in it", async () => {
+    const shared = { ...ready, cameras: [{ ...ready.cameras[0], count: 90000, estimate: true }] };
+    show({ "GET /api/transfer/cameras": shared, "GET /api/transfer/cameras/c1/photos": { ...grid, camera: { ...grid.camera, count: 90000, estimate: true }, total: 90000, photos: grid.photos } });
+    const card = await screen.findByRole("button", { name: /^Example DemoPhone 1/ });
+    expect(card).toHaveTextContent("about 90000 photos");
+    await userEvent.click(card);
+    expect(await screen.findByText("Showing 3 of about 90000 photos")).toBeInTheDocument();
+    expect(screen.getByText(/may include photos that are shared with you/)).toBeInTheDocument();
   });
 
   it("says on the grid when its days are UTC", async () => {
@@ -346,7 +356,7 @@ describe("moving a whole camera", () => {
 });
 
 describe("moves that were not finished", () => {
-  const listing = (over: Partial<TransferCameraMoveView> = {}) => ({ id: 4, state: "resolving" as const, found: 500, reason: null, recipient: "Sam Example", ...over });
+  const listing = (over: Partial<TransferCameraMoves["moves"][number]> = {}) => ({ id: 4, state: "resolving" as const, found: 500, reason: null, recipient: "Sam Example", transfer: null, ...over });
 
   it("finds a move that is still listing after a reload and reopens its page", async () => {
     show({ "GET /api/transfer/moves": { moves: [listing()] }, "GET /api/transfer/moves/4": moved({ state: "resolving", found: 500, transfer: summary() }),
@@ -357,6 +367,14 @@ describe("moves that were not finished", () => {
     await userEvent.click(card);
     expect(await screen.findByRole("region", { name: "Finding photos" })).toHaveTextContent("500 photos found so far.");
     expect(await screen.findByRole("region", { name: "Progress" })).toBeInTheDocument();
+  });
+
+  it("shows exactly one card for a move that has planned a page: the camera move, not also its transfer", async () => {
+    show({ "GET /api/transfer/moves": { moves: [listing({ transfer: 7 })] }, "GET /api/transfer/transfers": { transfers: [summary({ id: 7 }), summary({ id: 6, recipient: "Kit Example", state: "finished", counts: counts({ trashed: 3 }) })] } });
+    const recentList = await screen.findByRole("region", { name: "Recent moves" });
+    expect(within(recentList).getAllByRole("button")).toHaveLength(2);
+    expect(within(recentList).getByRole("button", { name: /500 photos to Sam Example/ })).toBeInTheDocument();
+    expect(within(recentList).getByRole("button", { name: /3 photos to Kit Example/ })).toBeInTheDocument();
   });
 
   it("shows a move waiting before its first page, with why", async () => {

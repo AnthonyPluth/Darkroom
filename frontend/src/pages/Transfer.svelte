@@ -7,8 +7,8 @@
   import { ago, nowSeconds } from "$lib/format";
   import { Loader, type Loaded } from "$lib/loader.svelte";
   import {
-    HIDE_HELP, HOW_IT_GOES, INTRO, KEY_NOTHING_MOVED, KEY_TITLE, NOT_CARRIED, PHOTOS_ONLY, PREVIEW_NOTE, RECENT, TRASH_NOTE, UTC_DAYS, blockedReason, confirmSentence, confirmTitle,
-    hidNotice, hiddenLink, moveLabel, moveStatus, photoCount, previewSentence, rangeText, recentLine, spanLabel, summarySentence, thumbUrl, unfinishedLine,
+    ESTIMATE_NOTE, HIDE_HELP, HOW_IT_GOES, INTRO, KEY_NOTHING_MOVED, KEY_TITLE, NOT_CARRIED, PHOTOS_ONLY, PREVIEW_NOTE, RECENT, TRASH_NOTE, UTC_DAYS, blockedReason, confirmSentence, confirmTitle,
+    countLabel, hidNotice, hiddenLink, moveLabel, moveStatus, photoCount, previewSentence, rangeText, recentLine, spanLabel, summarySentence, thumbUrl, unfinishedLine,
   } from "$lib/transfer";
   import CameraMove from "../components/CameraMove.svelte";
   import Confirm from "../components/Confirm.svelte";
@@ -150,7 +150,8 @@
           {/each}
         {/if}
         {#if recent.current.kind === "ready"}
-          {#each recent.current.data.transfers as move (move.id)}
+          {@const listed = new Set(unfinished.current.kind === "ready" ? unfinished.current.data.moves.map((pending) => pending.transfer) : [])}
+          {#each recent.current.data.transfers.filter((move) => !listed.has(move.id)) as move (move.id)}
             <li>
               <button type="button" class="card h-full w-full cursor-pointer text-left hover:bg-raised md:p-5" onclick={() => (watching = move.id)}>
                 <span class="text-md font-semibold">{recentLine(move)}</span>
@@ -198,7 +199,7 @@
                 <button type="button" class="card h-full w-full cursor-pointer text-left hover:bg-raised md:p-5" onclick={() => open(camera.id)}>
                   <span class="flex items-baseline justify-between gap-3">
                     <span class="text-md font-semibold">{camera.label}</span>
-                    <span class="text-ink-muted tabular-nums">{photoCount(camera.count)}</span>
+                    <span class="text-ink-muted tabular-nums">{countLabel(camera.count, camera.estimate)}</span>
                   </span>
                   {#if camera.first !== ""}<span class="text-sm text-ink-muted">{spanLabel(camera.first, camera.last)}</span>{/if}
                   {#if camera.approximate}<span class="text-sm text-ink-muted">{UTC_DAYS}</span>{/if}
@@ -261,7 +262,7 @@
         <section class="card md:p-5" aria-label="Review photos">
           <div class="flex flex-col gap-1">
             <h2 class="text-md font-semibold">{found.camera.label}</h2>
-            <p class="text-sm text-ink-muted">{photoCount(found.camera.count)}{found.camera.first === "" ? "" : `, ${spanLabel(found.camera.first, found.camera.last)}`}</p>
+            <p class="text-sm text-ink-muted">{countLabel(found.camera.count, found.camera.estimate)}{found.camera.first === "" ? "" : `, ${spanLabel(found.camera.first, found.camera.last)}`}</p>
             {#if found.camera.approximate}<p class="text-sm text-ink-muted">{UTC_DAYS}</p>{/if}
           </div>
           {@render dateInputs()}
@@ -271,8 +272,9 @@
             <p role="status" class="text-sm text-ink-muted">{previewSentence(0, found.total)}</p>
             <p class="text-sm text-ink-muted">{PREVIEW_NOTE}</p>
           {:else}
-            <p role="status" class="text-sm text-ink-muted">{previewSentence(found.photos.length, found.total)}</p>
+            <p role="status" class="text-sm text-ink-muted">{previewSentence(found.photos.length, found.total, found.camera.estimate)}</p>
             <p class="text-sm text-ink-muted">{PREVIEW_NOTE}</p>
+            {#if found.camera.estimate}<p class="text-sm text-ink-muted">{ESTIMATE_NOTE}</p>{/if}
             <ul class="grid grid-cols-2 gap-2.5 min-[480px]:grid-cols-3 md:grid-cols-5 xl:grid-cols-6" aria-label="Photos">
               {#each found.photos as photo (photo.id)}
                 <li class="flex flex-col gap-1">

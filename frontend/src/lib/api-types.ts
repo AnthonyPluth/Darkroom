@@ -132,7 +132,7 @@ export interface DemoSyncthingBody {
 }
 
 export interface DemoTransfersBody {
-  state: "seeded";
+  state: "seeded" | "moves_unreadable";
 }
 
 export interface DoneBody {
@@ -895,6 +895,7 @@ export interface TransferCamera {
   first: string;
   last: string;
   approximate: boolean;
+  estimate: boolean;
 }
 
 export interface TransferCameraMoveBody {
@@ -909,6 +910,7 @@ export interface TransferCameraMoveItem {
   found: number;
   reason: string | null;
   recipient: string;
+  transfer: number | null;
 }
 
 export interface TransferCameraMoveView {
@@ -931,6 +933,7 @@ export interface TransferCameraSummary {
   first: string;
   last: string;
   approximate: boolean;
+  estimate: boolean;
 }
 
 export interface TransferCameras {

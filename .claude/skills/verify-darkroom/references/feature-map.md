@@ -278,6 +278,15 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Expects to see:** `8 photos to Blair Example`, `Moving to Blair Example`, `Failed`, `Moving out of your library`, `Moved to Casey Example`.
 - **Drive it:** `tools/control flow transfer-progress`; or `poetry run python tools/verify.py run --flow transfer-progress`.
 
+#### `transfer-unfinished`
+
+- **Starts at:** `transfer`.
+- **Widths:** phone, desktop.
+- **Touches:** `button:has-text('The move stopped: Immich answered 502')`, `button:has-text('All cameras')`, `button:has-text('500 photos to Blair Example'):has-text('Finding photos')`.
+- **Expects to see:** `500 photos to Blair Example`, `Finding photos`, `Waiting, will try again: Immich could not be reached`, `The move stopped: Immich answered 502`, `Immich answered 502`, `Finding this camera's photos`, `could not read the moves still being prepared`.
+- **Console errors it expects:** `503`.
+- **Drive it:** `tools/control flow transfer-unfinished`; or `poetry run python tools/verify.py run --flow transfer-unfinished`.
+
 ## immich-check (`immich-check`)
 
 - **Reach it:** `/immich-check`; control `tools/control goto immich-check`.
