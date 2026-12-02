@@ -446,7 +446,7 @@ class SequenceTests(unittest.TestCase):
 
         def trash_after_video(*args, **kwargs):
             report = real(*args, **kwargs)
-            if not calls:
+            if not calls and report.outcome == "verified":
                 calls.append(True)
                 world.asset_named("IMG_3001.MOV").trashed = True
             return report
@@ -465,7 +465,7 @@ class SequenceTests(unittest.TestCase):
 
         def swap_after_video(*args, **kwargs):
             report = real(*args, **kwargs)
-            if not calls:
+            if not calls and report.outcome == "verified":
                 calls.append(True)
                 world.asset_named("IMG_3001.MOV").kind = "IMAGE"
             return report

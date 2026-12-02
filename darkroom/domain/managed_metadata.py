@@ -7,7 +7,7 @@ import math
 import re
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, Literal
@@ -55,6 +55,10 @@ REASONS = {
     "not_extracted": managed_upload.NOT_EXTRACTED,
 }
 VERIFIED = Report("verified", "Immich shows the intended metadata")
+WAITING = frozenset(REASONS[hold] for hold in ("not_extracted", "mismatch", "not_linked", "not_enriched"))
+NOT_ONE_LIVE_PHOTO = Report("pending", "the receipts are not one Live Photo's video and still")
+CHECKED = ("returned", "bytes_verified", "metadata_verified", "committed")
+Steps = Generator[None, None, Report]
 
 
 @dataclass(frozen=True)
@@ -533,26 +537,110 @@ def commit_compound(opened: Session, reader: immich.ManagedReader, intent_id: in
     return Report("verified", "every resource of the item is committed")
 
 
-def complete_live_photo(opened: Session, reader: immich.ManagedReader, video: Resource, still: Resource, now: float,
-                        pause: Callable[[float], None] = time.sleep) -> Report:
+def one_live_photo(opened: Session, video: Resource, still: Resource) -> tuple[int, str] | None:
     rows = [managed_upload.fresh(opened, part.receipt_id) for part in (video, still)]
     intents = [intended_of(row.expected_metadata) for row in rows]
     if [None if intent is None else intent.role for intent in intents] != ["live_video", "live_still"] or len({(row.intent_id, row.compound_key) for row in rows}) != 1:
-        return Report("pending", "the receipts are not one Live Photo's video and still")
-    first = complete_receipt(opened, reader, video, now, pause)
-    if first.outcome != "verified":
-        return first
+        return None
+    return rows[0].intent_id, rows[0].compound_key
+
+
+def video_read_again(opened: Session, reader: immich.ManagedReader, video: Resource, now: float) -> tuple[Report | None, str | None]:
     sent = managed_upload.fresh(opened, video.receipt_id)
     try:
         seen = reader.get_asset(str(sent.asset_id))
     except (immich.NotCustody, immich.NotVisible) as error:
         return managed_upload.hold_unusable(opened, sent, ("metadata_verified",), now, managed_upload.kind_of(error),
-                                            "the Live Photo's video is no longer an available managed original of this person")
+                                            "the Live Photo's video is no longer an available managed original of this person"), None
     except immich.ImmichFailed:
-        return Report("pending", "the Live Photo's video could not be read again before its still was sent")
+        return Report("pending", "the Live Photo's video could not be read again before its still was sent"), None
     if seen.kind != "VIDEO" or seen.sha1 != sent.source_sha1:
-        return managed_upload.hold_unusable(opened, sent, ("metadata_verified",), now, "other_bytes", "the Live Photo's video is no longer the video that was sent")
-    second = complete_receipt(opened, reader, still, now, pause, sent.asset_id)
+        return managed_upload.hold_unusable(opened, sent, ("metadata_verified",), now, "other_bytes", "the Live Photo's video is no longer the video that was sent"), None
+    return None, sent.asset_id
+
+
+def complete_live_photo(opened: Session, reader: immich.ManagedReader, video: Resource, still: Resource, now: float,
+                        pause: Callable[[float], None] = time.sleep) -> Report:
+    compound = one_live_photo(opened, video, still)
+    if compound is None:
+        return NOT_ONE_LIVE_PHOTO
+    first = complete_receipt(opened, reader, video, now, pause)
+    if first.outcome != "verified":
+        return first
+    refusal, video_id = video_read_again(opened, reader, video, now)
+    if refusal is not None:
+        return refusal
+    second = complete_receipt(opened, reader, still, now, pause, video_id)
     if second.outcome != "verified":
         return second
-    return commit_compound(opened, reader, rows[0].intent_id, rows[0].compound_key, now)
+    return commit_compound(opened, reader, *compound, now)
+
+
+def waits(report: Report) -> bool:
+    return report.outcome == "pending" and report.reason in WAITING
+
+
+def receipt_steps(opened: Session, reader: immich.ManagedReader, resource: Resource, now: float, live_video_id: str | None = None) -> Steps:
+    report = complete_receipt(opened, reader, resource, now, live_video_id=live_video_id, polls=0)
+    tries = {"returned": 0, "bytes_verified": 0}
+    while waits(report):
+        yield
+        state = managed_upload.fresh(opened, resource.receipt_id).state
+        if state not in CHECKED:
+            return Report("pending", "the receipt moved")
+        phase = "returned" if state == "returned" else "bytes_verified"
+        last = phase == "bytes_verified" and tries[phase] == POLLS - 1
+        report = complete_receipt(opened, reader, resource, now, live_video_id=live_video_id, polls=1, last=last)
+        tries[phase] += 1
+        if phase == "returned" and managed_upload.fresh(opened, resource.receipt_id).state != "returned":
+            tries["bytes_verified"] += 1
+        if POLLS in tries.values():
+            return report
+    return report
+
+
+def live_photo_steps(opened: Session, reader: immich.ManagedReader, video: Resource, still: Resource, now: float) -> Steps:
+    compound = one_live_photo(opened, video, still)
+    if compound is None:
+        return NOT_ONE_LIVE_PHOTO
+    first = yield from receipt_steps(opened, reader, video, now)
+    if first.outcome != "verified":
+        return first
+    refusal, video_id = video_read_again(opened, reader, video, now)
+    if refusal is not None:
+        return refusal
+    second = yield from receipt_steps(opened, reader, still, now, video_id)
+    if second.outcome != "verified":
+        return second
+    return commit_compound(opened, reader, *compound, now)
+
+
+def together[T](jobs: Sequence[Generator[None, None, T]], pause: Callable[[float], None]) -> None:
+    running = list(jobs)
+    try:
+        turn = 0
+        while running:
+            if turn > 1:
+                pause(POLL_SECONDS)
+            running = [job for job in running if advanced(job)]
+            turn += 1
+    finally:
+        for job in running:
+            job.close()
+
+
+def advanced[T](job: Generator[None, None, T]) -> bool:
+    try:
+        next(job)
+    except StopIteration:
+        return False
+    return True
+
+
+def drive[T](steps: Generator[None, None, T], pause: Callable[[float], None]) -> T:
+    found: list[T] = []
+
+    def kept() -> Generator[None]:
+        found.append((yield from steps))
+    together([kept()], pause)
+    return found[0]

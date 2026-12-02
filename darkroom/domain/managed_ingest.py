@@ -3,7 +3,7 @@ from __future__ import annotations
 import contextlib
 import tempfile
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO, Final
@@ -79,6 +79,12 @@ def receipts_of(opened: Session, intent: ManagedImportIntent) -> dict[str, Manag
     return {row.resource_key: row for row in rows}
 
 
+def receipt_of(opened: Session, intent: ManagedImportIntent, key: str) -> ManagedImportReceipt | None:
+    query = (select(ManagedImportReceipt).where(ManagedImportReceipt.intent_id == intent.id, ManagedImportReceipt.resource_key == key)
+             .order_by(ManagedImportReceipt.id.desc()).limit(1))
+    return opened.execute(query.execution_options(populate_existing=True)).scalar_one_or_none()
+
+
 def nameable(name: str) -> bool:
     try:
         immich.upload_filename(Path(name).name)
@@ -149,7 +155,7 @@ class Uploads:
 
     def receipt(self, item: Item, tags: dict[str, object] | None) -> int | None:
         key = resource_key(item.root)
-        found = receipts_of(self.opened, self.intent).get(key)
+        found = receipt_of(self.opened, self.intent, key)
         if found is not None:
             return found.id
         if tags is None or "Error" in tags or item.root.sha1 is None:
@@ -158,7 +164,7 @@ class Uploads:
         google = xmp.GoogleMetadata.of(item.sidecar)
         intended = managed_metadata.intend(tags, google, kind, corrects=not item.borrowed)
         db.write_lock(self.opened)
-        found = receipts_of(self.opened, self.intent).get(key)
+        found = receipt_of(self.opened, self.intent, key)
         if found is None:
             found = ManagedImportReceipt(intent_id=self.intent.id, resource_key=key, compound_key=key, source_sha1=item.root.sha1, expected_bytes=item.root.bytes,
                                          expected_metadata=managed_metadata.snapshot(intended), hold_facts=managed_metadata.held_facts(tags, google, intended),
@@ -170,7 +176,10 @@ class Uploads:
         self.opened.commit()
         return receipt_id
 
-    def send(self, item: Item, source: Path, tags: dict[str, object] | None) -> None:
+    def together(self, jobs: Sequence[Generator[None]]) -> None:
+        managed_metadata.together(jobs, self.pause)
+
+    def sending(self, item: Item, source: Path, tags: dict[str, object] | None) -> Generator[None]:
         receipt_id = self.receipt(item, tags)
         if receipt_id is None:
             self.held += 1
@@ -179,13 +188,13 @@ class Uploads:
         with contextlib.ExitStack() as handles:
             def original() -> immich.UploadSource:
                 return immich.UploadSource(handles.enter_context(paths.open_inbox_file(self.photos, source)), size, sha1)
-            report = managed_metadata.complete_receipt(self.opened, self.reader, managed_metadata.Resource(receipt_id, original, Path(item.name).name),
-                                                       self.now, self.pause)
+            report = yield from managed_metadata.receipt_steps(self.opened, self.reader, managed_metadata.Resource(receipt_id, original, Path(item.name).name),
+                                                               self.now)
         if report.outcome == "verified":
             report = managed_metadata.commit_compound(self.opened, self.reader, self.intent.id, resource_key(item.root), self.now)
         self.count(receipt_id, report)
 
-    def send_pair(self, still: Item, video: Item, sources: dict[int, Path], tags: dict[int, dict[str, object] | None]) -> None:
+    def sending_pair(self, still: Item, video: Item, sources: dict[int, Path], tags: dict[int, dict[str, object] | None]) -> Generator[None]:
         pair = still.pair
         still_tags, video_tags = tags[still.root.id], tags[video.root.id]
         if pair is None or still_tags is None or video_tags is None or managed_compound.embedded_motion(still_tags):
@@ -212,13 +221,16 @@ class Uploads:
                 def original() -> immich.UploadSource:
                     return immich.UploadSource(handles.enter_context(paths.open_inbox_file(self.photos, sources[item.root.id])), item.root.bytes, str(item.root.sha1))
                 return managed_metadata.Resource(receipt_id, original, Path(item.name).name)
-            self.send_frozen(pair.key, still.root, resource(still_id, still), resource(video_id, video))
+            yield from self.frozen_steps(pair.key, resource(still_id, still), resource(video_id, video))
 
     def send_frozen(self, key: str, still: TakeoutEntry, still_resource: managed_metadata.Resource, video_resource: managed_metadata.Resource) -> str:
+        return managed_metadata.drive(self.frozen_steps(key, still_resource, video_resource), self.pause)
+
+    def frozen_steps(self, key: str, still_resource: managed_metadata.Resource, video_resource: managed_metadata.Resource) -> Generator[None, None, str]:
         still_id, video_id = still_resource.receipt_id, video_resource.receipt_id
         if not self.cleared(key, still_id, video_id):
             return "the Live Photo could not pass its upload checks"
-        report = managed_metadata.complete_live_photo(self.opened, self.reader, video_resource, still_resource, self.now, self.pause)
+        report = yield from managed_metadata.live_photo_steps(self.opened, self.reader, video_resource, still_resource, self.now)
         if report.outcome == "unusable":
             managed_compound.set_hold(self.opened, self.intent.id, key, managed_compound.UNUSABLE)
         self.count_pair((still_id, video_id), report)
