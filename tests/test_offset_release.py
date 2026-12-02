@@ -162,10 +162,10 @@ class ReleaseTests(unittest.TestCase):
         receipt = self.receipt(world, receipt_id)
         self.assertEqual((receipt.state, receipt.metadata_hold, self.released(world), world.fake.state.assets), ("prepared", "unknown_offset", [], []))
         with mock.patch.object(managed_ingest, "reader_of", side_effect=immich.ImmichFailed("down")):
-            self.tick(world, NOW + 200)
+            self.tick(world, NOW + 300)
         receipt = self.receipt(world, receipt_id)
         self.assertEqual((receipt.state, receipt.metadata_hold, self.released(world), offset_release.unsent_due(world.opened)), ("prepared", None, [f"receipt {receipt_id}"], [receipt_id]))
-        self.tick(world, NOW + 300)
+        self.tick(world, NOW + 400)
         self.assertEqual(self.receipt(world, receipt_id).state, "committed")
 
     def test_a_person_whose_key_is_not_the_intents_owner_is_not_released(self):
@@ -273,7 +273,7 @@ class ReleaseTests(unittest.TestCase):
                 world.opened.commit()
                 if repair is not None:
                     repair(world)
-                self.tick(world, NOW + 100 + offset_release.WAITING_DAY + 30)
+                self.tick(world, NOW + 100 + offset_release.WAITING_DAY + 260)
                 self.assertEqual((self.receipt(world, receipt_id).state, len(world.fake.state.assets)), ("committed", 1))
 
     def test_a_released_import_whose_export_is_no_longer_imported_is_left_to_the_exports_own_retry(self):
@@ -304,6 +304,52 @@ class ReleaseTests(unittest.TestCase):
         with mock.patch.object(hold_apply, "tags_of", side_effect=hold_apply.UnreadableSource()):
             self.tick(world, NOW + 200)
         self.assertEqual((self.receipt(world, receipt_id).state, offset_release.unsent_due(world.opened)), ("prepared", [receipt_id]))
+
+    def test_a_copy_that_cannot_be_read_while_a_release_waits_is_read_again_only_after_a_wait_that_doubles(self):
+        world, _, receipt_id = self.held()
+        with mock.patch.object(managed_upload, "send", return_value=managed_upload.Report("pending", "retry")):
+            self.tick(world)
+        with mock.patch.object(hold_apply, "tags_of", side_effect=hold_apply.UnreadableSource()) as read:
+            for at in (200, 260, 319, 320, 400, 559, 560):
+                self.tick(world, NOW + at)
+        self.assertEqual(read.call_count, 3)
+        self.assertEqual(len(world.opened.scalars(select(Event.id).where(Event.type == offset_release.UNREADABLE_EVENT, Event.subject == f"receipt {receipt_id}")).all()), 3)
+        self.tick(world, NOW + 600)
+        self.assertEqual((self.receipt(world, receipt_id).state, offset_release.unsent_due(world.opened)), ("prepared", [receipt_id]))
+        self.tick(world, NOW + 560 + 480)
+        self.assertEqual(self.receipt(world, receipt_id).state, "committed")
+
+    def test_a_held_copy_that_cannot_be_read_is_read_again_only_after_a_wait(self):
+        world, _, receipt_id = self.held()
+        with mock.patch.object(hold_apply, "tags_of", side_effect=hold_apply.UnreadableSource()) as read:
+            for at in (100, 160, 219, 220):
+                self.tick(world, NOW + at)
+        self.assertEqual(read.call_count, 2)
+        self.assertEqual(self.receipt(world, receipt_id).metadata_hold, "unknown_offset")
+        self.tick(world, NOW + 220 + 240)
+        self.assertEqual(self.receipt(world, receipt_id).state, "committed")
+
+    def test_the_alert_still_opens_a_day_after_the_release_while_an_unreadable_copy_waits_to_be_read_again(self):
+        world, _, receipt_id = self.held()
+        with mock.patch.object(managed_upload, "send", return_value=managed_upload.Report("pending", "retry")):
+            self.tick(world)
+        key = f"managed:release-pending:{receipt_id}"
+        with mock.patch.object(hold_apply, "tags_of", side_effect=hold_apply.UnreadableSource()) as read:
+            self.tick(world, NOW + 200)
+            self.tick(world, NOW + 100 + offset_release.WAITING_DAY - 5)
+            self.assertEqual(world.opened.scalars(select(Alert.id).where(Alert.key == key)).all(), [])
+            self.tick(world, NOW + 100 + offset_release.WAITING_DAY + 10)
+        self.assertEqual(read.call_count, 2)
+        self.assertEqual(len(world.opened.scalars(select(Alert.id).where(Alert.key == key)).all()), 1)
+
+    def test_an_immich_that_fails_is_still_tried_on_every_tick(self):
+        world, _, _ = self.held()
+        with mock.patch.object(managed_upload, "send", return_value=managed_upload.Report("pending", "retry")):
+            self.tick(world)
+        with mock.patch.object(managed_ingest, "reader_of", side_effect=immich.ImmichFailed("down")) as reader:
+            self.tick(world, NOW + 200)
+            self.tick(world, NOW + 210)
+        self.assertEqual(reader.call_count, 2)
 
     def test_a_photo_a_normal_import_derived_without_a_hold_is_uploaded_by_the_same_rule(self):
         world = ManagedWorld(self)

@@ -19,6 +19,10 @@ RELEASED_EVENT: Final = "managed_hold_released"
 RELEASED_TEXT: Final = "unknown_offset derived from Google's time"
 IMPORTED: Final = "imported"
 WAITING_DAY: Final = 24 * 3600.0
+UNREADABLE_EVENT: Final = "managed_release_unreadable"
+UNREADABLE_TEXT: Final = "the kept copy could not be read; Darkroom waits longer before each new try, up to a day"
+FIRST_WAIT: Final = 60.0
+MOST_DOUBLINGS: Final = 11
 
 
 def derivable(raw: str | None) -> bool:
@@ -239,22 +243,51 @@ def alert_stuck(opened: Session, settings: config.Settings, receipt_id: int, now
     waiting(opened, settings, receipt, intent, now, tools)
 
 
+def resting(opened: Session, now: float) -> set[int]:
+    rows = opened.execute(select(Event.subject, func.count(Event.id), func.max(Event.time)).where(Event.type == UNREADABLE_EVENT).group_by(Event.subject)).all()
+    found = set()
+    for subject, tries, last in rows:
+        number = subject.removeprefix("receipt ")
+        if number.isdigit() and now - last < min(FIRST_WAIT * 2 ** min(tries, MOST_DOUBLINGS), WAITING_DAY):
+            found.add(int(number))
+    return found
+
+
+def unreadable(opened: Session, receipt_id: int, now: float) -> None:
+    db.write_lock(opened)
+    events.record(opened, now, UNREADABLE_EVENT, f"receipt {receipt_id}", UNREADABLE_TEXT)
+    opened.commit()
+
+
 def apply(opened: Session, settings: config.Settings, photos: Photos, now: float, tools: run.Tools, import_source: hold_apply.ImportSource) -> None:
+    rested = resting(opened, now)
+    opened.rollback()
     for receipt_id in held_due(opened, now):
+        if receipt_id in rested:
+            continue
         try:
             release_one(opened, settings, photos, receipt_id, now, tools, import_source, send=False)
         except (hold_apply.UnreadableSource, *hold_apply.SOURCE_ERRORS):
             opened.rollback()
             monitoring.log("photo copy for a derived offset could not be read", receipt=receipt_id)
+            unreadable(opened, receipt_id, now)
             alert_stuck(opened, settings, receipt_id, now, tools)
         except (immich.ImmichFailed, run.Busy) as error:
             opened.rollback()
             monitoring.log("derived offset not sent to Immich", receipt=receipt_id, error=type(error).__name__)
             alert_stuck(opened, settings, receipt_id, now, tools)
     for receipt_id in unsent_due(opened):
+        if receipt_id in rested:
+            alert_stuck(opened, settings, receipt_id, now, tools)
+            continue
         try:
             resume_one(opened, settings, photos, receipt_id, now, tools, import_source)
-        except (hold_apply.UnreadableSource, *hold_apply.SOURCE_ERRORS, immich.ImmichFailed, run.Busy) as error:
+        except (hold_apply.UnreadableSource, *hold_apply.SOURCE_ERRORS) as error:
+            opened.rollback()
+            monitoring.log("derived offset not sent to Immich", receipt=receipt_id, error=type(error).__name__)
+            unreadable(opened, receipt_id, now)
+            alert_stuck(opened, settings, receipt_id, now, tools)
+        except (immich.ImmichFailed, run.Busy) as error:
             opened.rollback()
             monitoring.log("derived offset not sent to Immich", receipt=receipt_id, error=type(error).__name__)
             alert_stuck(opened, settings, receipt_id, now, tools)
