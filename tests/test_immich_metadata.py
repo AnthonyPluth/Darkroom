@@ -144,7 +144,10 @@ class ManagedMetadataTests(unittest.TestCase):
         self.assertEqual(self.commit("part/exif-wins").outcome, "pending")
         self.assertEqual(self.row(item)[:3], ("bytes_verified", "mismatch", "created"))
         agreeing, tags = photo("agrees", "2020:01:01 11:00:00", "+01:00", ROME)
-        intended = intend(tags, xmp.GoogleMetadata(*ROME, utc("2020-01-01T11:00:00"), None), "IMAGE")
+        hour_apart = intend(tags, xmp.GoogleMetadata(*ROME, utc("2020-01-01T11:00:00"), None), "IMAGE")
+        self.assertEqual((hour_apart.sidecar, hour_apart.taken_from, hour_apart.taken_utc, hour_apart.offset),
+                         (((xmp.CREATED, "2020:01:01 12:00:00+01:00"),), "google", utc("2020-01-01T11:00:00"), 60))
+        intended = intend(tags, xmp.GoogleMetadata(*ROME, utc("2020-01-01T10:00:04"), None), "IMAGE")
         self.assertEqual((intended.sidecar, intended.taken_from, intended.taken_utc), ((), "media", utc("2020-01-01T10:00:00")))
         self.fake.state.extraction_delay = 0
         self.assertEqual(self.complete(self.resource("part/agrees", agreeing, intended)).outcome, "verified")
@@ -173,13 +176,15 @@ class ManagedMetadataTests(unittest.TestCase):
     def test_an_unknown_offset_or_no_capture_time_is_held_for_review_before_anything_is_sent(self):
         clock, clock_tags = photo("clock", "2021:03:04 05:06:07")
         bare, bare_tags = photo("bare")
-        cases = [("wall clock only", clock, clock_tags, xmp.GoogleMetadata(None, None, utc("2021-03-04T09:13:07"), None), "unknown_offset"),
+        disagreeing = intend(clock_tags, xmp.GoogleMetadata(None, None, utc("2021-03-04T09:13:07"), None), "IMAGE")
+        self.assertEqual((disagreeing.hold, disagreeing.taken_from, disagreeing.taken_utc, disagreeing.offset), (None, "google", utc("2021-03-04T09:13:07"), 0))
+        cases = [("wall clock only, a transfer", clock, clock_tags, xmp.GoogleMetadata(None, None, utc("2021-03-04T09:13:07"), None), "unknown_offset"),
                  ("wall clock and no Google time", clock + b"\x01", clock_tags, xmp.GoogleMetadata(None, None, None, None), "unknown_offset"),
                  ("google date out of range", bare, bare_tags, xmp.GoogleMetadata(None, None, utc("2999-03-04T05:06:07"), None), "unknown_offset"),
                  ("no date at all", bare + b"\x00", bare_tags, xmp.GoogleMetadata(*ROME, None, DESCRIBED), "no_instant")]
         for name, data, tags, google, hold in cases:
             with self.subTest(name):
-                intended = intend(tags, google, "IMAGE")
+                intended = intend(tags, google, "IMAGE", google_clock="transfer" not in name)
                 self.assertEqual((intended.hold, intended.offset, json.loads(snapshot(intended))["offset"]), (hold, None, None))
                 item = self.resource(name, data, intended)
                 report = self.complete(item)
@@ -189,19 +194,24 @@ class ManagedMetadataTests(unittest.TestCase):
         quicktime = {"QuickTime:CreateDate": "2019:07:04 12:30:15"}
         placed = intend(quicktime, xmp.GoogleMetadata(*ROME, SUMMER, None), "VIDEO")
         self.assertEqual((placed.taken_utc, placed.offset, placed.taken_from, placed.place_from, placed.hold), (SUMMER, 120, "media", "sidecar", None))
-        self.assertEqual(intend(quicktime, xmp.GoogleMetadata(None, None, SUMMER + 5, None), "VIDEO").hold, "unknown_offset")
+        apart = intend(quicktime, xmp.GoogleMetadata(None, None, SUMMER + 5, None), "VIDEO")
+        self.assertEqual((apart.taken_utc, apart.offset, apart.taken_from, apart.hold), (SUMMER + 5, 0, "google", None))
+        self.assertEqual(intend(quicktime, xmp.GoogleMetadata(None, None, None, None), "VIDEO").hold, "unknown_offset")
         agreeing = intend(quicktime, xmp.GoogleMetadata(None, None, SUMMER + 4, None), "VIDEO")
         self.assertEqual((agreeing.taken_utc, agreeing.offset, agreeing.taken_from, agreeing.hold), (SUMMER + 4, 0, "google", None))
 
-    def test_a_wall_clock_that_agrees_with_googles_instant_takes_their_difference_and_one_that_disagrees_stays_held(self):
+    def test_a_wall_clock_that_agrees_with_googles_instant_takes_their_difference_and_one_that_disagrees_takes_googles_instant(self):
         data, tags = photo("agreed-clock", "2019:07:04 14:30:15")
         intended = intend(tags, xmp.GoogleMetadata(*ROME, SUMMER, None), "IMAGE")
         self.assertEqual((intended.taken_utc, intended.offset, intended.taken_from, intended.place_from, intended.hold), (SUMMER, 120, "sidecar_offset", "sidecar", None))
         self.assertEqual((managed_metadata.intended_of(snapshot(intended)), set(dict(intended.sidecar))), (intended, {xmp.LATITUDE, xmp.LONGITUDE}))
-        for google, corrects in ((xmp.GoogleMetadata(*ROME, SUMMER + 420, None), True), (xmp.GoogleMetadata(*ROME, SUMMER, None), False),
-                                 (xmp.GoogleMetadata(None, None, SUMMER, None), False), (xmp.GoogleMetadata(*ACCRA, SUMMER, None), True)):
-            with self.subTest(apart=google.taken_utc - SUMMER, corrects=corrects):
-                self.assertEqual(intend(tags, google, "IMAGE", corrects=corrects).hold, "unknown_offset")
+        for google, corrects, offset in ((xmp.GoogleMetadata(*ROME, SUMMER + 420, None), True, 120), (xmp.GoogleMetadata(*ROME, SUMMER, None), False, 120),
+                                         (xmp.GoogleMetadata(None, None, SUMMER, None), False, 120), (xmp.GoogleMetadata(*ACCRA, SUMMER, None), True, 0)):
+            with self.subTest(apart=google.taken_utc - SUMMER, corrects=corrects, place=google.lat):
+                found = intend(tags, google, "IMAGE", corrects=corrects)
+                self.assertEqual((found.hold, found.taken_from, found.taken_utc, found.offset), (None, "google", google.taken_utc, offset))
+                self.assertEqual(managed_metadata.instant_of(managed_metadata.taken_text(found)), google.taken_utc)
+        self.assertEqual(intend(tags, xmp.GoogleMetadata(*ROME, None, None), "IMAGE").hold, "unknown_offset")
         item = self.resource("part/agreed-clock", data, intended)
         self.fake.state.extraction_delay = 600
         self.assertEqual(self.complete(item).outcome, "pending")
@@ -228,7 +238,7 @@ class ManagedMetadataTests(unittest.TestCase):
         self.assertEqual(self.row(item)[:2], ("metadata_verified", None))
         self.assertIn(b'exif:DateTimeOriginal="2016-04-24T12:01:08-05:00"', self.asset(data).sidecar)
 
-    def test_with_no_place_an_offset_that_is_not_a_real_zone_or_has_no_google_instant_or_does_not_correct_stays_held(self):
+    def test_with_no_place_a_clock_that_is_no_real_zone_from_google_takes_googles_instant_as_utc_and_is_held_only_without_one(self):
         _, tags = photo("placeless-held", "2016:04:24 12:01:08")
         cases = [("not a quarter hour", xmp.GoogleMetadata(None, None, utc("2016-04-24T17:08:08"), None), True),
                  ("east of +14:00", xmp.GoogleMetadata(None, None, utc("2016-04-23T21:01:08"), None), True),
@@ -239,16 +249,21 @@ class ManagedMetadataTests(unittest.TestCase):
         for name, google, corrects in cases:
             with self.subTest(name):
                 intended = intend(tags, google, "IMAGE", corrects=corrects)
-                self.assertEqual((intended.hold, intended.offset, intended.taken_utc, xmp.CREATED in dict(intended.sidecar)), ("unknown_offset", None, None, False))
+                if google.taken_utc is None:
+                    self.assertEqual((intended.hold, intended.offset, intended.taken_utc, xmp.CREATED in dict(intended.sidecar)), ("unknown_offset", None, None, False))
+                    continue
+                offset = -300 if "borrowed" in name else 0
+                self.assertEqual((intended.hold, intended.taken_from, intended.offset, intended.taken_utc), (None, "google", offset, google.taken_utc))
+                self.assertEqual(dict(intended.sidecar)[xmp.CREATED], xmp.created_text(google.taken_utc, None, None, offset))
 
-    def test_with_a_place_the_places_zone_still_has_to_confirm_googles_offset(self):
+    def test_with_a_place_the_places_zone_confirms_the_clocks_offset_or_gives_the_offset_of_googles_instant(self):
         _, tags = photo("placed-held", "2016:04:24 12:01:08")
         agreeing = intend(tags, xmp.GoogleMetadata(*ROME, utc("2016-04-24T10:01:08"), None), "IMAGE")
         self.assertEqual((agreeing.offset, agreeing.taken_from, agreeing.hold, xmp.CREATED in dict(agreeing.sidecar)), (120, "sidecar_offset", None, False))
-        for place in (ACCRA, (40.7128, -74.0060)):
+        for place, offset in ((ACCRA, 0), ((40.7128, -74.0060), -240)):
             with self.subTest(place=place):
                 found = intend(tags, xmp.GoogleMetadata(*place, utc("2016-04-24T10:01:08"), None), "IMAGE")
-                self.assertEqual((found.hold, found.offset, found.taken_utc), ("unknown_offset", None, None))
+                self.assertEqual((found.hold, found.offset, found.taken_utc, found.taken_from), (None, offset, utc("2016-04-24T10:01:08"), "google"))
 
     def test_a_description_xml_cannot_carry_is_stored_escaped_and_held_unwritable_before_anything_is_sent(self):
         data, tags = photo("unwritable", "2019:07:04 14:30:15", "+02:00", ROME)
@@ -281,12 +296,15 @@ class ManagedMetadataTests(unittest.TestCase):
                 found = intend(own, xmp.GoogleMetadata(None, None, SUMMER, None), "IMAGE")
                 self.assertEqual((found.hold, found.offset, found.taken_utc, found.taken_from), (None, 0, SUMMER, "google"))
 
-    def test_a_time_resolved_at_a_position_is_held_when_the_place_immich_sees_is_in_another_zone(self):
+    def test_a_time_resolved_at_a_position_takes_googles_instant_at_the_place_immich_sees_and_is_held_only_without_one(self):
         near = (45.4400, 12.3300)
         data, clock = photo("moved", "2019:07:04 14:30:15", None, ROME)
         found = [intend(clock, xmp.GoogleMetadata(*place, SUMMER, None), "IMAGE") for place in (ROME, near, ACCRA)]
-        self.assertEqual([(intended.hold, intended.taken_utc, intended.offset, intended.place_from) for intended in found],
-                         [(None, SUMMER, 120, "media"), (None, SUMMER, 120, "sidecar"), ("unknown_offset", None, None, "sidecar")])
+        self.assertEqual([(intended.hold, intended.taken_utc, intended.offset, intended.place_from, intended.taken_from) for intended in found],
+                         [(None, SUMMER, 120, "media", "media"), (None, SUMMER, 120, "sidecar", "media"), (None, SUMMER, 0, "sidecar", "google")])
+        self.assertEqual(dict(found[2].sidecar)[xmp.CREATED], "2019:07:04 12:30:15+00:00")
+        found[2] = intend(clock, xmp.GoogleMetadata(*ACCRA, None, None), "IMAGE")
+        self.assertEqual((found[2].hold, found[2].taken_utc, found[2].offset), ("unknown_offset", None, None))
         moved = self.resource("part/moved", data, found[2])
         self.assertEqual((self.complete(moved).outcome, self.fake.requests()), ("held", []))
 
@@ -591,14 +609,14 @@ class ManagedMetadataTests(unittest.TestCase):
         _, clock_tags = photo("facts-clock", "2021:03:04 05:06:07")
         _, bare_tags = photo("facts-bare")
         google = xmp.GoogleMetadata(None, None, utc("2021-03-04T09:13:07"), None)
-        held = managed_metadata.held_facts(clock_tags, google, intend(clock_tags, google, "IMAGE"))
+        held = managed_metadata.held_facts(clock_tags, google, intend(clock_tags, google, "IMAGE", google_clock=False))
         self.assertEqual(json.loads(held), {"wall_clock": "2021-03-04T05:06:07", "file_utc": None, "google_utc": utc("2021-03-04T09:13:07"), "place_known": False,
                                             "description_length": None, "description_unwritable": False})
         nothing = managed_metadata.held_facts(bare_tags, xmp.GoogleMetadata(*ROME, None, None), intend(bare_tags, xmp.GoogleMetadata(*ROME, None, None), "IMAGE"))
         self.assertEqual(json.loads(nothing), {"wall_clock": None, "file_utc": None, "google_utc": None, "place_known": True,
                                                "description_length": None, "description_unwritable": False})
         video_tags = {"QuickTime:CreateDate": "2019:07:04 12:30:15"}
-        video = intend(video_tags, xmp.GoogleMetadata(None, None, SUMMER + 3600, None), "VIDEO")
+        video = intend(video_tags, xmp.GoogleMetadata(None, None, SUMMER + 3600, None), "VIDEO", google_clock=False)
         self.assertEqual(json.loads(managed_metadata.held_facts(video_tags, xmp.GoogleMetadata(None, None, SUMMER + 3600, None), video))["file_utc"], SUMMER)
         text = "made-up \ud800 caption"
         unwritable_google = xmp.GoogleMetadata(*ROME, SUMMER, text)

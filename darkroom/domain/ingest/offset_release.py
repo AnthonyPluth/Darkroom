@@ -7,7 +7,7 @@ from sqlalchemy import String, and_, cast, exists, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from darkroom import config, dates, monitoring
-from darkroom.domain import alerts, backfill, events, hold_resolutions, holds, managed_ingest, managed_metadata, media, xmp
+from darkroom.domain import alerts, backfill, events, hold_resolutions, holds, managed_ingest, managed_metadata, xmp
 from darkroom.domain.ingest import hold_apply, run
 from darkroom.providers import immich
 from darkroom.storage import db
@@ -36,15 +36,7 @@ def derivable(raw: str | None) -> bool:
 def google_derivable(raw: str | None, snapshot: str, now: float) -> bool:
     facts = holds.facts_of(raw) or {}
     intended = managed_metadata.intended_of(snapshot)
-    instant = managed_metadata.automatic_google_instant(facts.get("google_utc"), now)
-    if intended is None or intended.role != "single" or instant is None:
-        return False
-    file_utc = managed_metadata.number_of(facts.get("file_utc"))
-    if "wall_clock" not in facts or facts["wall_clock"] is not None:
-        return False
-    if facts.get("file_utc") is not None and (file_utc is None or not managed_metadata.same_moment(file_utc, instant)):
-        return False
-    return media.wall_clock_at(instant, intended.latitude, intended.longitude)[1] in (None, managed_metadata.GOOGLE_OFFSET)
+    return intended is not None and intended.role == "single" and managed_metadata.automatic_google_instant(facts.get("google_utc"), now) is not None
 
 
 def held_due(opened: Session, now: float | None = None) -> list[int]:
@@ -93,7 +85,7 @@ def derived_unsent(raw: str, released_google: bool = False) -> bool:
 
 def unsent_due(opened: Session) -> list[int]:
     receipt, intent = ManagedImportReceipt, ManagedImportIntent
-    released = exists().where(Event.type == managed_ingest.AUTO_GOOGLE_EVENT, Event.detail == managed_ingest.RELEASED_GOOGLE_TEXT,
+    released = exists().where(Event.type == managed_ingest.AUTO_GOOGLE_EVENT, Event.detail.in_(managed_ingest.RELEASED_GOOGLE_TEXTS),
                               Event.subject == "receipt " + cast(receipt.id, String))
     imported = and_(intent.kind == "import", Export.status == IMPORTED, receipt.resource_key.startswith("takeout-entry:"))
     backfilled = and_(intent.kind == backfill.KIND, receipt.resource_key.startswith(backfill.KEY))

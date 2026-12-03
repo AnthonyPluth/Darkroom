@@ -108,14 +108,27 @@ def automatic_google_instant(value: object, now: float) -> float | None:
     return None if found == 0 else found
 
 
-def google_time(own: dict[str, object], fields: dict[str, str], google: xmp.GoogleMetadata, place: tuple[float | None, float | None]
-                ) -> tuple[float | None, int | None, Source | None, Hold | None] | None:
+def google_offset(own: dict[str, object], google: xmp.GoogleMetadata, place: tuple[float | None, float | None], instant: float) -> int:
+    at_place = media.wall_clock_at(instant, *place)[1]
+    if at_place is not None:
+        return at_place
     own_lat, own_lon, _ = media.location(own)
-    utc, local, _, source = media.capture(own, own_lat, own_lon)
+    _, local, own_offset, _ = media.capture(own, own_lat, own_lon)
+    if own_offset is not None:
+        return own_offset
+    agreed = agreed_offset(local, google, True)
+    return GOOGLE_OFFSET if agreed is None else agreed
+
+
+def google_time(own: dict[str, object], fields: dict[str, str], google: xmp.GoogleMetadata, place: tuple[float | None, float | None], corrects: bool,
+                worked_out: tuple[float | None, int | None, Source | None, Hold | None]) -> tuple[float | None, int | None, Source | None, Hold | None] | None:
+    taken, _, _, hold = worked_out
     instant = automatic_google_instant(google.taken_utc, dates.utc_now().timestamp())
-    if local is not None or instant is None or not (utc is None or (source == "quicktime_utc" and same_moment(utc, instant))):
+    if instant is None or hold not in (None, "unknown_offset"):
         return None
-    found = owner_time(own, fields, google, place, OwnerValues(GOOGLE_OFFSET, None, instant))
+    if hold is None and (not corrects or taken is None or same_moment(taken, instant)):
+        return None
+    found = owner_time(own, fields, google, place, OwnerValues(google_offset(own, google, place, instant), None, instant))
     return None if found is None or found[3] is not None else (found[0], found[1], "google", None)
 
 
@@ -218,8 +231,8 @@ def intend(tags: dict[str, object], google: xmp.GoogleMetadata, kind: Kind, role
     if xmp.DESCRIPTION in fields:
         description, description_from = fields[xmp.DESCRIPTION], "sidecar"
     taken, offset, taken_from, hold = owner_time(own, fields, google, (lat, lon), owner) or taken_of(own, fields, (lat, lon), google, corrects)
-    if google_clock and role == "single" and owner.offset is None and hold == "unknown_offset":
-        taken, offset, taken_from, hold = google_time(own, fields, google, (lat, lon)) or (taken, offset, taken_from, hold)
+    if google_clock and role == "single" and owner.offset is None:
+        taken, offset, taken_from, hold = google_time(own, fields, google, (lat, lon), corrects, (taken, offset, taken_from, hold)) or (taken, offset, taken_from, hold)
     try:
         xmp.upload_sidecar(fields)
     except ValueError:

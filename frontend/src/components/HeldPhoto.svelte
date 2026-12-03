@@ -4,7 +4,7 @@
   import { ApiError } from "$lib/api";
   import { act } from "$lib/act";
   import { apiCall } from "$lib/contract";
-  import { actionLabels, formLabels, holdFacts, holdLabels, holdSource, isFormAction, isHoldAction, offsetMinutes, offsetDefaults, resolutionText, tomorrowDate, type FormAction, type HoldAction } from "$lib/holds";
+  import { actionLabels, formLabels, holdFacts, holdLabels, holdSource, isFormAction, isHoldAction, knownOffset, offsetMinutes, offsetDefaults, resolutionText, tomorrowDate, type FormAction, type HoldAction } from "$lib/holds";
   import Chip from "./Chip.svelte";
   import FormError from "../forms/FormError.svelte";
 
@@ -80,7 +80,9 @@
   }
 
   function choose(action: HoldAction, button: HTMLButtonElement): void {
-    if (isFormAction(action)) void open(action, button);
+    const known = action === "record_offset" ? knownOffset(row) : null;
+    if (known !== null) void record({ action, offset_minutes: known });
+    else if (isFormAction(action)) void open(action, button);
     else void record({ action });
   }
 

@@ -322,12 +322,14 @@ def disagreeing_clock(world):
 
 
 HELD_BEFORE_AUTOMATIC = mock.patch.object(managed_metadata, "automatic_google_instant", return_value=None)
+HELD_BEFORE_GOOGLE_WON = mock.patch.object(managed_metadata, "google_time", return_value=None)
 
 
 class UseGoogleTimeApplyTests(unittest.TestCase):
     def imports(self):
         world = ManagedWorld(self)
-        world.run_managed(disagreeing_clock(world), parts=1)
+        with HELD_BEFORE_GOOGLE_WON:
+            world.run_managed(disagreeing_clock(world), parts=1)
         row = world.opened.scalars(select(ManagedImportReceipt)).one()
         return world, row.id
 
@@ -340,7 +342,7 @@ class UseGoogleTimeApplyTests(unittest.TestCase):
         finish_export.finish_ready(world.opened, world.settings, now, world.tools)
         world.opened.expire_all()
 
-    def test_the_hand_set_clock_is_held_and_the_card_offers_googles_time(self):
+    def test_a_hand_set_clock_held_before_googles_time_won_still_has_a_card_that_offers_googles_time(self):
         world, receipt_id = self.imports()
         receipt = world.opened.get(ManagedImportReceipt, receipt_id)
         self.assertEqual(receipt.metadata_hold, "unknown_offset")
@@ -415,14 +417,20 @@ class UseGoogleTimeApplyTests(unittest.TestCase):
         with self.assertRaises(hold_resolutions.Conflict):
             self.use_google(world, receipt_id)
 
-    def test_a_resolution_that_was_undone_before_the_tick_sends_nothing(self):
+    def test_a_resolution_that_was_undone_before_the_tick_is_not_applied_and_the_photo_is_released_with_googles_time_instead(self):
         world, receipt_id = self.imports()
-        self.use_google(world, receipt_id)
+        resolution_id = self.use_google(world, receipt_id)
         hold_resolutions.undo(world.opened, receipt_id, None, NOW + 70)
         world.opened.commit()
-        self.tick(world)
+        with HELD_BEFORE_GOOGLE_WON:
+            self.tick(world)
         self.assertEqual(world.fake.state.assets, [])
         self.assertEqual(world.opened.get(ManagedImportReceipt, receipt_id).metadata_hold, "unknown_offset")
+        self.tick(world, NOW + 120)
+        receipt = world.opened.get(ManagedImportReceipt, receipt_id)
+        intended = managed_metadata.intended_of(receipt.expected_metadata)
+        self.assertEqual((receipt.state, intended.taken_from, intended.offset, managed_metadata.taken_text(intended)), ("committed", "google", 0, HANDSET_GOOGLE_TEXT))
+        self.assertEqual(world.opened.get(ManagedHoldResolution, resolution_id).state, "undone")
 
     def test_a_receipt_of_another_owner_is_not_sent(self):
         world, receipt_id = self.imports()
@@ -454,8 +462,9 @@ class UseGoogleTimeApplyTests(unittest.TestCase):
 
     def test_a_backfill_copy_is_sent_with_googles_instant_and_its_file_is_untouched(self):
         world = BackfillWorld(self)
-        world.run_managed(disagreeing_clock(world), parts=1)
-        world.backfill()
+        with HELD_BEFORE_GOOGLE_WON:
+            world.run_managed(disagreeing_clock(world), parts=1)
+            world.backfill()
         item = world.google_only_item(NAME)
         copy = (world.root / item.path).read_bytes()
         receipt = world.opened.scalars(select(ManagedImportReceipt)).one()
@@ -485,7 +494,8 @@ class UseGoogleTimeApplyTests(unittest.TestCase):
         kept.sidecar_json = json.dumps(sidecar | {"photoTakenTime": stamp}, sort_keys=True)
         google = xmp.GoogleMetadata.of(kept.sidecar_json)
         tags = world.tools.read([path])[path]
-        held = managed_metadata.intend(tags, google, "IMAGE")
+        with HELD_BEFORE_GOOGLE_WON:
+            held = managed_metadata.intend(tags, google, "IMAGE")
         self.assertEqual(held.hold, "unknown_offset")
         digest = hashlib.sha1(path.read_bytes()).hexdigest()
         receipt.source_sha1, receipt.expected_bytes, kept.hold_sha1 = digest, path.stat().st_size, digest
