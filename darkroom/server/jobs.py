@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from darkroom import config, monitoring, oidc
 from darkroom.config import Settings
 from darkroom.domain import alert_push, alerts, backfill, browser_jobs, downloads, events, exports, immich_reconcile, index, managed_switch, managed_switch_command, pixel_check, pixel_folder, renewal, retention_gate, share_check, syncthing_version, transfer_camera_move, transfer_engine, transfer_library, transport, transport_status
-from darkroom.domain.ingest import cleanup, finish_export, heartbeat, part_free, part_ingest, run
+from darkroom.domain.ingest import cleanup, finish_export, heartbeat, part_free, part_ingest, run, tick_steps
 from darkroom.providers import immich, resend, syncthing
 from darkroom.providers.push_note import Pusher
 from darkroom.storage import db, stored_settings
@@ -353,6 +353,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
 
     beat = scheduler.import_beat = heartbeat.Heartbeat()
     stalls = heartbeat.StallWatch()
+    finish_rest = tick_steps.Rest()
 
     def run_imports(at: float) -> None:
         current = live()
@@ -391,7 +392,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
 
                 part_ingest.run_queued(opened, current, at, beat=beat, between=finish_between_parts)
                 beat.step("finishing exports")
-                finish_export.finish_ready(opened, current, at)
+                finish_export.finish_ready(opened, current, at, beat=lambda name: beat.step(f"finishing exports: {name}"), rest=finish_rest)
         if freed.parts or freed.held or freed.holds or freed.failed:
             monitoring.log("zips freed", parts=freed.parts, held=freed.held, holds=freed.holds, kept=freed.kept, failed=freed.failed, bytes=freed.bytes)
 
@@ -454,17 +455,28 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
         if tended.blocked:
             monitoring.log("pixel copies held for their Immich source", held=tended.blocked)
 
+    reconciling = heartbeat.Doing()
+
     def reconcile_immich(at: float) -> None:
+        try:
+            reconcile_steps(at)
+        finally:
+            reconciling.step(None)
+
+    def reconcile_steps(at: float) -> None:
         current = live()
         try:
             client = immich.Client.at(current)
         except immich.NotConfigured:
             return
         with db.session(engine) as opened:
+            reconciling.step("reconcile")
             done = immich_reconcile.reconcile_all(opened, current, at, client, immich_reconcile.PixelFolderQueue())
             refused = share.problem(opened)
+            reconciling.step("backfill")
             backfilled = backfill.Summary() if refused is not None else backfill.run_all(opened, current, share_photos, at, client,
-                                                                                              drain=backfill.Drain(scheduler.stopping.is_set, lambda: share.problem(opened) is None))
+                                                                                              drain=backfill.Drain(scheduler.stopping.is_set, lambda: share.problem(opened) is None),
+                                                                                              doing=reconciling.step)
         if refused is not None:
             monitoring.log("Immich backfill not run: the share check failed", reason=refused)
         monitoring.log("immich reconcile finished", people=len(done), stored=sum(report.stored for report in done.values()), backfilled=backfilled.mapped)
@@ -503,7 +515,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
     scheduler.every("exports.expiry", EXPIRY_WATCH_SECONDS, watch_expiry, now=now)
     scheduler.daily_at("schedules.watch", SCHEDULE_WATCH_HOUR, watch_schedules, now=now)
     scheduler.daily_at("cleanup", CLEANUP_HOUR, clean_inbox, now=now)
-    scheduler.every("immich.reconcile", IMMICH_RECONCILE_SECONDS, reconcile_immich, now=now, own_thread=True)
+    scheduler.every("immich.reconcile", IMMICH_RECONCILE_SECONDS, reconcile_immich, now=now, own_thread=True, describe=reconciling.fields)
     scheduler.every("transfers.tick", TRANSFER_TICK_SECONDS, tick_transfers, now=now, own_thread=True)
     scheduler.every("transfers.camera_moves", CAMERA_MOVE_TICK_SECONDS, tick_camera_moves, now=now, own_thread=True)
     if not settings.demo:

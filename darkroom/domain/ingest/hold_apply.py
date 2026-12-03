@@ -1,18 +1,19 @@
 from __future__ import annotations
 
 import time
+from collections import Counter
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Final
 
 from sqlalchemy import ColumnElement, exists, or_, select
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
 from darkroom.domain import alerts, backfill, events, hold_automatic, hold_resolutions, holds, managed_ingest, managed_manifest, managed_metadata, managed_upload, media, xmp
-from darkroom.domain.ingest import hold_readback, run, unpack
+from darkroom.domain.ingest import hold_readback, run, tick_steps, unpack
 from darkroom.providers import exiftool, immich
 from darkroom.storage import db, paths
 from darkroom.storage.models import (DedupeDecision, Export, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt,
@@ -91,12 +92,13 @@ def tags_of(source: Source, receipt: ManagedImportReceipt, read: xmp.Reader) -> 
 
 
 def send(opened: Session, reader: immich.ManagedReader, source: Source, receipt: ManagedImportReceipt, intent: ManagedImportIntent, now: float,
-         on_commit: Callable[[], None]) -> bool:
+         on_commit: Callable[[], None], polls: tuple[int, bool] = (managed_metadata.POLLS, True)) -> bool:
     def original() -> immich.UploadSource:
         source.handle.seek(0)
         return immich.UploadSource(source.handle, receipt.expected_bytes, receipt.source_sha1)
 
-    report = managed_metadata.complete_receipt(opened, reader, managed_metadata.Resource(receipt.id, original, source.filename), now, time.sleep)
+    report = managed_metadata.complete_receipt(opened, reader, managed_metadata.Resource(receipt.id, original, source.filename), now, time.sleep,
+                                               polls=polls[0], last=polls[1])
     if report.outcome == "verified":
         report = managed_metadata.commit_compound(opened, reader, intent.id, receipt.compound_key, now, on_commit=on_commit)
     if report.outcome == "pending":
@@ -141,7 +143,7 @@ def owner_binding(receipt: ManagedImportReceipt, intent: ManagedImportIntent, pe
 
 
 def post_upload(opened: Session, settings: config.Settings, row: ManagedHoldResolution, receipt: ManagedImportReceipt, intent: ManagedImportIntent,
-                person: Person, now: float, tools: run.Tools) -> bool:
+                person: Person, now: float, tools: run.Tools, polls: tuple[int, bool] = (managed_metadata.POLLS, True)) -> bool:
     kind = holds.source_of(receipt.resource_key)
     manifest = managed_manifest.resource_of(intent.resource_manifest)
     if ((kind == "backfill" and (intent.kind != backfill.KIND or manifest != "media_item"))
@@ -159,7 +161,7 @@ def post_upload(opened: Session, settings: config.Settings, row: ManagedHoldReso
     opened.commit()
     reader = managed_ingest.reader_of(settings, person, intent, tools.immich)
     if row.state == "recorded":
-        result = hold_readback.inspect(reader, receipt, intended, row.action, time.sleep, automatic)
+        result = hold_readback.inspect(reader, receipt, intended, row.action, time.sleep, automatic, polls[0], polls[1])
         if result is None or not hold_readback.apply(opened, row, receipt, result, bound, now):
             return False
         if result.hold is not None:
@@ -183,15 +185,16 @@ def post_upload(opened: Session, settings: config.Settings, row: ManagedHoldReso
 
 
 def apply_one(opened: Session, settings: config.Settings, photos: Photos, row: ManagedHoldResolution, receipt: ManagedImportReceipt, now: float,
-              tools: run.Tools, import_source: ImportSource) -> None:
+              tools: run.Tools, import_source: ImportSource, polls: tuple[int, bool] = (managed_metadata.POLLS, True)) -> str:
     intent = opened.get(ManagedImportIntent, receipt.intent_id, populate_existing=True)
     person = None if intent is None else opened.get(Person, intent.person_id, populate_existing=True)
     if intent is None or person is None or person.immich_user_id != intent.owner_id:
-        return
+        return "not_bound"
     if row.action in hold_resolutions.POST_UPLOAD:
-        if not post_upload(opened, settings, row, receipt, intent, person, now, tools):
+        if not post_upload(opened, settings, row, receipt, intent, person, now, tools, polls):
             alert_waiting(opened, settings, row, receipt, now, tools, "pending", "Darkroom could not verify the Immich copy for a hold resolution. It tries again.")
-        return
+            return "unverified"
+        return "verified"
     with ExitStack() as stack:
         source = source_of(opened, photos, stack, receipt, intent, person, import_source)
         tags = tags_of(source, receipt, tools.read)
@@ -200,11 +203,13 @@ def apply_one(opened: Session, settings: config.Settings, photos: Photos, row: M
             if row.action == "use_google" and google.taken_utc is None:
                 alert_waiting(opened, settings, row, receipt, now, tools, "google",
                               "Darkroom could not find Google's capture time to apply the hold resolution. It keeps the copy and tries again.")
-            return
+            return "not_applied"
         reader = managed_ingest.reader_of(settings, person, intent, tools.immich)
-        if not send(opened, reader, source, receipt, intent, now, lambda: resolved(opened, receipt, intent, person, now)):
+        if not send(opened, reader, source, receipt, intent, now, lambda: resolved(opened, receipt, intent, person, now), polls):
             alert_waiting(opened, settings, row, receipt, now, tools, "pending",
                           "Darkroom could not complete the upload from a hold resolution. It keeps the copy and tries again.")
+            return "unsent"
+        return "sent"
 
 
 def alert_waiting(opened: Session, settings: config.Settings, row: ManagedHoldResolution, receipt: ManagedImportReceipt, now: float, tools: run.Tools,
@@ -220,22 +225,71 @@ def alert_waiting(opened: Session, settings: config.Settings, row: ManagedHoldRe
     opened.commit()
 
 
-def apply(opened: Session, settings: config.Settings, photos: Photos, now: float, tools: run.Tools, import_source: ImportSource) -> None:
-    for resolution_id in hold_resolutions.due(opened):
-        found = hold_resolutions.pending(opened, resolution_id)
-        if found is None:
+DONE: Final = ("verified", "sent")
+REST: Final = "resolution"
+
+
+def signatures(opened: Session, resolution_ids: list[int]) -> dict[int, tick_steps.Signature]:
+    model = ManagedHoldResolution
+    rows = opened.execute(select(model.id, model.state, model.result, model.receipt_id).where(model.id.in_(resolution_ids))).all() if resolution_ids else []
+    receipts = tick_steps.receipt_signatures(opened, [receipt_id for _, _, _, receipt_id in rows])
+    return {number: (state, result, *receipts.get(receipt_id, ())) for number, state, result, receipt_id in rows}
+
+
+def apply(opened: Session, settings: config.Settings, photos: Photos, now: float, tools: run.Tools, import_source: ImportSource,
+          step: tick_steps.Step | None = None, rest: tick_steps.Rest | None = None) -> Counter[str]:
+    resting = rest or tick_steps.Rest(remembers=False)
+    due = hold_resolutions.due(opened)
+    before = signatures(opened, due)
+    results: Counter[str] = Counter()
+    for resolution_id in resting.failing_last(REST, due):
+        signature = before.get(resolution_id, ())
+        if resting.resting(REST, resolution_id, signature, now, tick_steps.HOUR):
+            results["resting"] += 1
             continue
-        row, receipt = found
+        if step is not None and step.over():
+            results["not_reached"] += 1
+            continue
         try:
-            apply_one(opened, settings, photos, row, receipt, now, tools, import_source)
-        except (UnreadableSource, *SOURCE_ERRORS):
+            with step.item(resolution_id) if step is not None else nullcontext():
+                outcome, action = apply_resolution(opened, settings, photos, resolution_id, now, tools, import_source, resting.polls(REST, resolution_id, signature))
+        except Exception:
             opened.rollback()
-            monitoring.log("photo copy for a hold resolution could not be read", receipt=receipt.id)
-            alert_waiting(opened, settings, row, receipt, now, tools, "source",
-                          "Darkroom could not read the photo's copy to apply the hold resolution. It keeps the copy and tries again.")
-        except (immich.ImmichFailed, run.Busy) as error:
-            opened.rollback()
-            monitoring.log("hold resolution not sent to Immich", receipt=receipt.id, error=type(error).__name__)
-            message = ("Darkroom could not verify the Immich copy for a hold resolution. It tries again." if row.action in hold_resolutions.POST_UPLOAD else
-                       "Darkroom could not complete the upload from a hold resolution. It keeps the copy and tries again.")
-            alert_waiting(opened, settings, row, receipt, now, tools, "pending", message)
+            resting.unchanged(REST, resolution_id, signature, now)
+            raise
+        results[f"{action}_{outcome}"] += 1
+        if outcome in DONE:
+            resting.forget(REST, resolution_id)
+        elif outcome not in ("immich_failed", "gone"):
+            resting.unchanged(REST, resolution_id, signatures(opened, [resolution_id]).get(resolution_id, ()), now)
+        if step is not None:
+            step.count("done" if outcome in DONE else "failed" if outcome in ("unreadable", "immich_failed") else "unchanged")
+    if step is not None:
+        step.count("resting", results["resting"])
+    if any(results.values()):
+        monitoring.log("hold resolutions applied", **dict(sorted(results.items())))
+    return results
+
+
+def apply_resolution(opened: Session, settings: config.Settings, photos: Photos, resolution_id: int, now: float, tools: run.Tools,
+                     import_source: ImportSource, polls: tuple[int, bool]) -> tuple[str, str]:
+    found = hold_resolutions.pending(opened, resolution_id)
+    if found is None:
+        return "gone", "any"
+    row, receipt = found
+    action = row.action
+    try:
+        return apply_one(opened, settings, photos, row, receipt, now, tools, import_source, polls), action
+    except (UnreadableSource, *SOURCE_ERRORS):
+        opened.rollback()
+        monitoring.log("photo copy for a hold resolution could not be read", receipt=receipt.id)
+        alert_waiting(opened, settings, row, receipt, now, tools, "source",
+                      "Darkroom could not read the photo's copy to apply the hold resolution. It keeps the copy and tries again.")
+        return "unreadable", action
+    except (immich.ImmichFailed, run.Busy) as error:
+        opened.rollback()
+        monitoring.log("hold resolution not sent to Immich", receipt=receipt.id, error=type(error).__name__)
+        message = ("Darkroom could not verify the Immich copy for a hold resolution. It tries again." if row.action in hold_resolutions.POST_UPLOAD else
+                   "Darkroom could not complete the upload from a hold resolution. It keeps the copy and tries again.")
+        alert_waiting(opened, settings, row, receipt, now, tools, "pending", message)
+        return "immich_failed", action

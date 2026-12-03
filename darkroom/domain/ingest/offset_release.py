@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from contextlib import ExitStack
+from collections import Counter
+from contextlib import ExitStack, nullcontext
 from typing import Final
 
 from sqlalchemy import String, and_, cast, exists, func, or_, select, update
@@ -8,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from darkroom import config, dates, monitoring
 from darkroom.domain import alerts, backfill, events, hold_resolutions, holds, managed_ingest, managed_metadata, xmp
-from darkroom.domain.ingest import hold_apply, run
+from darkroom.domain.ingest import hold_apply, run, tick_steps
 from darkroom.providers import immich
 from darkroom.storage import db
 from darkroom.storage.models import Alert, Event, Export, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, ManagedSameShotHold, Person
@@ -163,15 +164,15 @@ def context_of(opened: Session, receipt_id: int) -> tuple[ManagedImportReceipt, 
 
 
 def release_one(opened: Session, settings: config.Settings, photos: Photos, receipt_id: int, now: float, tools: run.Tools, import_source: hold_apply.ImportSource,
-                send: bool = True) -> None:
+                send: bool = True) -> str:
     found = context_of(opened, receipt_id)
     if found is None:
-        return
+        return "not_bound"
     receipt, intent, person = found
     before = managed_metadata.intended_of(receipt.expected_metadata)
     if before is None or before.role != "single" or before.hold != HOLD or receipt.metadata_hold != HOLD:
         opened.rollback()
-        return
+        return "not_held"
     with ExitStack() as stack:
         source = hold_apply.source_of(opened, photos, stack, receipt, intent, person, import_source)
         tags = hold_apply.tags_of(source, receipt, tools.read)
@@ -179,17 +180,18 @@ def release_one(opened: Session, settings: config.Settings, photos: Photos, rece
         intended = managed_metadata.intend(tags, google, before.kind)
         if intended.hold == HOLD:
             refresh(opened, receipt, intent, person, managed_metadata.held_facts(tags, google, intended))
-            return
+            return "still_held"
         if intended.hold == "unwritable" and intended.taken_utc is not None:
             rehold(opened, receipt, intent, person, intended, managed_metadata.held_facts(tags, google, intended), now)
-            return
+            return "reheld"
         if intended.hold is not None or intended.taken_utc is None or not clear(opened, receipt, intent, person, intended, tags, google, now):
             opened.rollback()
-            return
+            return "not_released"
         if not send:
-            return
+            return "released"
         reader = managed_ingest.reader_of(settings, person, intent, tools.immich)
         hold_apply.send(opened, reader, source, receipt, intent, now, lambda: hold_apply.resolved(opened, receipt, intent, person, now))
+        return "released"
 
 
 def released_at(opened: Session, receipt_id: int) -> float | None:
@@ -207,11 +209,12 @@ def waiting(opened: Session, settings: config.Settings, receipt: ManagedImportRe
     opened.commit()
 
 
-def resume_one(opened: Session, settings: config.Settings, photos: Photos, receipt_id: int, now: float, tools: run.Tools, import_source: hold_apply.ImportSource) -> None:
+def resume_one(opened: Session, settings: config.Settings, photos: Photos, receipt_id: int, now: float, tools: run.Tools, import_source: hold_apply.ImportSource,
+               polls: tuple[int, bool] = (managed_metadata.POLLS, True)) -> str:
     found = context_of(opened, receipt_id)
     if found is None:
         alert_stuck(opened, settings, receipt_id, now, tools)
-        return
+        return "not_bound"
     receipt, intent, person = found
     with ExitStack() as stack:
         source = hold_apply.source_of(opened, photos, stack, receipt, intent, person, import_source)
@@ -222,8 +225,10 @@ def resume_one(opened: Session, settings: config.Settings, photos: Photos, recei
             hold_apply.resolved(opened, receipt, intent, person, now)
             alerts.close(opened, f"managed:release-pending:{receipt.id}", now)
 
-        if not hold_apply.send(opened, reader, source, receipt, intent, now, done):
+        if not hold_apply.send(opened, reader, source, receipt, intent, now, done, polls):
             waiting(opened, settings, receipt, intent, now, tools)
+            return "unsent"
+        return "sent"
 
 
 def alert_stuck(opened: Session, settings: config.Settings, receipt_id: int, now: float, tools: run.Tools) -> None:
@@ -251,35 +256,91 @@ def unreadable(opened: Session, receipt_id: int, now: float) -> None:
     opened.commit()
 
 
-def apply(opened: Session, settings: config.Settings, photos: Photos, now: float, tools: run.Tools, import_source: hold_apply.ImportSource) -> None:
+HELD_REST: Final = "release"
+UNSENT_REST: Final = "resume"
+UNCHANGED: Final = ("still_held", "not_released", "unsent")
+DONE: Final = ("released", "reheld", "sent")
+
+
+def summary_of(step: tick_steps.Step | None, counts: Counter[str], outcome: str) -> None:
+    counts[outcome] += 1
+    if step is not None:
+        step.count("done" if outcome in DONE else "failed" if outcome in ("unreadable", "immich_failed") else "unchanged")
+
+
+def apply(opened: Session, settings: config.Settings, photos: Photos, now: float, tools: run.Tools, import_source: hold_apply.ImportSource,
+          step: tick_steps.Step | None = None, rest: tick_steps.Rest | None = None) -> Counter[str]:
+    memory = rest or tick_steps.Rest(remembers=False)
+    counts: Counter[str] = Counter()
     rested = resting(opened, now)
     opened.rollback()
-    for receipt_id in held_due(opened, now):
-        if receipt_id in rested:
+    held = held_due(opened, now)
+    before = tick_steps.receipt_signatures(opened, held)
+    for receipt_id in held:
+        if receipt_id in rested or memory.resting(HELD_REST, receipt_id, before.get(receipt_id, ()), now):
+            counts["resting"] += 1
+            continue
+        if step is not None and step.over():
+            counts["not_reached"] += 1
             continue
         try:
-            release_one(opened, settings, photos, receipt_id, now, tools, import_source, send=False)
+            with step.item(receipt_id) if step is not None else nullcontext():
+                outcome = release_one(opened, settings, photos, receipt_id, now, tools, import_source, send=False)
         except (hold_apply.UnreadableSource, *hold_apply.SOURCE_ERRORS):
             opened.rollback()
             monitoring.log("photo copy for a derived offset could not be read", receipt=receipt_id)
             unreadable(opened, receipt_id, now)
             alert_stuck(opened, settings, receipt_id, now, tools)
+            outcome = "unreadable"
         except (immich.ImmichFailed, run.Busy) as error:
             opened.rollback()
             monitoring.log("derived offset not sent to Immich", receipt=receipt_id, error=type(error).__name__)
             alert_stuck(opened, settings, receipt_id, now, tools)
-    for receipt_id in unsent_due(opened):
-        if receipt_id in rested:
+            outcome = "immich_failed"
+        except Exception:
+            opened.rollback()
+            memory.unchanged(HELD_REST, receipt_id, before.get(receipt_id, ()), now)
+            raise
+        if outcome in UNCHANGED:
+            memory.unchanged(HELD_REST, receipt_id, tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ()), now)
+        summary_of(step, counts, outcome)
+    unsent = unsent_due(opened)
+    before = tick_steps.receipt_signatures(opened, unsent)
+    for receipt_id in unsent:
+        signature = before.get(receipt_id, ())
+        if receipt_id in rested or memory.resting(UNSENT_REST, receipt_id, signature, now, tick_steps.HOUR):
+            counts["resting"] += 1
             alert_stuck(opened, settings, receipt_id, now, tools)
             continue
+        if step is not None and step.over():
+            counts["not_reached"] += 1
+            continue
         try:
-            resume_one(opened, settings, photos, receipt_id, now, tools, import_source)
+            with step.item(receipt_id) if step is not None else nullcontext():
+                outcome = resume_one(opened, settings, photos, receipt_id, now, tools, import_source, memory.polls(UNSENT_REST, receipt_id, signature))
         except (hold_apply.UnreadableSource, *hold_apply.SOURCE_ERRORS) as error:
             opened.rollback()
             monitoring.log("derived offset not sent to Immich", receipt=receipt_id, error=type(error).__name__)
             unreadable(opened, receipt_id, now)
             alert_stuck(opened, settings, receipt_id, now, tools)
+            outcome = "unreadable"
         except (immich.ImmichFailed, run.Busy) as error:
             opened.rollback()
             monitoring.log("derived offset not sent to Immich", receipt=receipt_id, error=type(error).__name__)
             alert_stuck(opened, settings, receipt_id, now, tools)
+            outcome = "immich_failed"
+        except Exception:
+            opened.rollback()
+            memory.unchanged(UNSENT_REST, receipt_id, signature, now)
+            raise
+        if outcome in UNCHANGED:
+            memory.unchanged(UNSENT_REST, receipt_id, tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ()), now)
+        else:
+            memory.forget(UNSENT_REST, receipt_id)
+        summary_of(step, counts, outcome)
+    if step is not None:
+        step.count("resting", counts["resting"])
+    if any(counts.values()):
+        monitoring.log("offset releases", **{name: counts[name] for name in ("released", "still_held", "unreadable", "immich_failed", "resting", "sent", "unsent",
+                                                                             "not_reached")})
+    return counts

@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
 from darkroom.domain import alerts, events, immich_reconcile, managed_compound, managed_manifest, managed_metadata, managed_upload, media, same_shot, transfer_ledger, xmp
-from darkroom.domain.ingest import place, unpack
+from darkroom.domain.ingest import place, tick_steps, unpack
 from darkroom.domain.managed_upload import Report
 from darkroom.providers import exiftool, immich
 from darkroom.storage import db, paths
@@ -510,19 +510,27 @@ def send_kept_compound(opened: Session, settings: config.Settings, photos: Photo
     return 0
 
 
-def send_kept(opened: Session, settings: config.Settings, photos: Photos, now: float, client: immich.Client | None) -> int:
+def send_kept(opened: Session, settings: config.Settings, photos: Photos, now: float, client: immich.Client | None, step: tick_steps.Step | None = None) -> int:
     query = (select(ManagedImportReceipt.id).where(ManagedImportReceipt.resource_key.startswith(KEPT), ManagedImportReceipt.state != "committed",
                                                      or_(ManagedImportReceipt.metadata_hold.is_(None), ManagedImportReceipt.metadata_hold.not_in(TERMINAL))))
     sent = 0
     for receipt_id in opened.execute(query.order_by(ManagedImportReceipt.id)).scalars().all():
+        if step is not None and step.over():
+            return sent
         try:
-            sent += send_one(opened, settings, photos, receipt_id, now, client)
+            with step.item(receipt_id) if step is not None else contextlib.nullcontext():
+                sent += send_one(opened, settings, photos, receipt_id, now, client)
         except (immich.ImmichFailed, paths.OutsideRoot, OSError) as error:
             opened.rollback()
             monitoring.log("kept photo not sent to Immich", receipt=receipt_id, error=type(error).__name__)
             overdue(opened, settings, receipt_id, "its copy or the person's Immich key could not be used", now)
     for compound in kept_compounds(opened):
-        sent += send_kept_compound(opened, settings, photos, compound, now, client)
+        if step is not None and step.over():
+            break
+        with step.item(compound.id) if step is not None else contextlib.nullcontext():
+            sent += send_kept_compound(opened, settings, photos, compound, now, client)
+    if step is not None:
+        step.count("done", sent)
     if sent:
         monitoring.log("kept photos sent to Immich", committed=sent)
     return sent

@@ -1,13 +1,14 @@
 from __future__ import annotations
 
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
+from typing import Final
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
-from darkroom.domain import alerts, managed_ingest
-from darkroom.domain.ingest import hold_apply, run
+from darkroom.domain import alerts, managed_ingest, managed_metadata
+from darkroom.domain.ingest import hold_apply, run, tick_steps
 from darkroom.providers import immich
 from darkroom.storage import db
 from darkroom.storage.models import Export, ManagedCompound, ManagedCompoundMember, ManagedImportIntent, ManagedImportReceipt, ManagedSameShotHold, Person
@@ -47,7 +48,8 @@ def upload_key(hold: ManagedSameShotHold) -> str:
     return f"managed:same-shot-upload:{hold.id}"
 
 
-def send_one(opened: Session, settings: config.Settings, photos: Photos, receipt_id: int, now: float, tools: run.Tools, import_source: hold_apply.ImportSource) -> None:
+def send_one(opened: Session, settings: config.Settings, photos: Photos, receipt_id: int, now: float, tools: run.Tools, import_source: hold_apply.ImportSource,
+             polls: tuple[int, bool] = (managed_metadata.POLLS, True)) -> str:
     receipt = opened.get(ManagedImportReceipt, receipt_id, populate_existing=True)
     hold = None if receipt is None else opened.execute(select(ManagedSameShotHold).where(ManagedSameShotHold.receipt_id == receipt_id)
                                                        .execution_options(populate_existing=True)).scalar_one_or_none()
@@ -55,31 +57,62 @@ def send_one(opened: Session, settings: config.Settings, photos: Photos, receipt
     person = None if intent is None else opened.get(Person, intent.person_id, populate_existing=True)
     if receipt is None or hold is None or intent is None or person is None or hold.status != "upload" or hold.owner_id != intent.owner_id or person.immich_user_id != intent.owner_id:
         opened.rollback()
-        return
+        return "not_bound"
     try:
         with ExitStack() as stack:
             source = hold_apply.source_of(opened, photos, stack, receipt, intent, person, import_source)
             hold_apply.tags_of(source, receipt, tools.read)
             reader = managed_ingest.reader_of(settings, person, intent, tools.immich)
-            if not hold_apply.send(opened, reader, source, receipt, intent, now, lambda: finished(opened, hold, receipt, intent, person, now)):
+            if not hold_apply.send(opened, reader, source, receipt, intent, now, lambda: finished(opened, hold, receipt, intent, person, now), polls):
                 waiting(opened, settings, hold, receipt, now, tools)
+                return "unsent"
+            return "sent"
     except (hold_apply.UnreadableSource, *hold_apply.SOURCE_ERRORS):
         opened.rollback()
         monitoring.log("photo copy for a same-shot upload could not be read", receipt=receipt_id)
         waiting(opened, settings, hold, receipt, now, tools)
+        return "unreadable"
     except (immich.ImmichFailed, run.Busy) as error:
         opened.rollback()
         monitoring.log("same-shot upload not sent to Immich", receipt=receipt_id, error=type(error).__name__)
         waiting(opened, settings, hold, receipt, now, tools)
+        return "immich_failed"
 
 
-def send_released(opened: Session, settings: config.Settings, photos: Photos, now: float, tools: run.Tools, import_source: hold_apply.ImportSource) -> int:
+REST: Final = "same_shot"
+
+
+def send_released(opened: Session, settings: config.Settings, photos: Photos, now: float, tools: run.Tools, import_source: hold_apply.ImportSource,
+                  step: tick_steps.Step | None = None, rest: tick_steps.Rest | None = None) -> int:
+    memory = rest or tick_steps.Rest(remembers=False)
     sent = 0
-    for receipt_id in due(opened):
-        send_one(opened, settings, photos, receipt_id, now, tools, import_source)
+    due_now = due(opened)
+    before = tick_steps.receipt_signatures(opened, due_now)
+    for receipt_id in due_now:
+        signature = before.get(receipt_id, ())
+        if memory.resting(REST, receipt_id, signature, now, tick_steps.HOUR):
+            if step is not None:
+                step.count("resting")
+            continue
+        if step is not None and step.over():
+            break
+        try:
+            with step.item(receipt_id) if step is not None else nullcontext():
+                outcome = send_one(opened, settings, photos, receipt_id, now, tools, import_source, memory.polls(REST, receipt_id, signature))
+        except Exception:
+            opened.rollback()
+            memory.unchanged(REST, receipt_id, signature, now)
+            raise
+        if outcome in ("unsent", "unreadable"):
+            memory.unchanged(REST, receipt_id, tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ()), now)
+        if step is not None:
+            step.count("done" if outcome == "sent" else "failed" if outcome in ("unreadable", "immich_failed") else "unchanged")
         sent += 1
     for compound_id, hold_id in due_compounds(opened):
-        send_compound(opened, settings, photos, compound_id, hold_id, now, tools)
+        if step is not None and step.over():
+            break
+        with step.item(compound_id) if step is not None else nullcontext():
+            send_compound(opened, settings, photos, compound_id, hold_id, now, tools)
         sent += 1
     return sent
 

@@ -32,7 +32,8 @@ def other_than_time(intended: managed_metadata.Intended, seen: immich.Extracted)
 
 
 def inspect(reader: immich.ManagedReader, receipt: ManagedImportReceipt, intended: managed_metadata.Intended,
-            action: str, pause: Callable[[float], None] = time.sleep, time_only: bool = False) -> Result | None:
+            action: str, pause: Callable[[float], None] = time.sleep, time_only: bool = False, polls: int = managed_metadata.POLLS,
+            final: bool = True) -> Result | None:
     asset_id = receipt.asset_id
     if asset_id is None:
         return None
@@ -40,7 +41,7 @@ def inspect(reader: immich.ManagedReader, receipt: ManagedImportReceipt, intende
     seen: immich.Extracted | None = None
     stored = False
     try:
-        for attempt in range(managed_metadata.POLLS if check else 1):
+        for attempt in range(polls if check else 1):
             if attempt:
                 pause(managed_metadata.POLL_SECONDS)
             try:
@@ -61,7 +62,7 @@ def inspect(reader: immich.ManagedReader, receipt: ManagedImportReceipt, intende
         return unusable(managed_upload.kind_of(error))
     except immich.ChecksumMismatch:
         return unusable("other_bytes")
-    if not stored:
+    if not stored or (check and not final):
         return None
     hold = receipt.metadata_hold
     if seen is None:
