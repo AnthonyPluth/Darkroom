@@ -1112,8 +1112,50 @@ class MigrationTests(unittest.TestCase):
         self.assertNotIn("transfer_hidden_cameras", inspect(self.engine).get_table_names())
         db.migrate(self.engine)
 
-    def test_0076_immich_assets_gain_the_pixel_backlog_columns_and_keep_their_rows_both_ways(self):
+    def test_0074_a_motion_video_may_be_covered_by_its_still_and_settled_motion_photos_are_kept_on_undo(self):
         self.start_at("0073")
+        config = db.alembic_config(self.engine)
+        with self.engine.begin() as connection:
+            seed_pixel_source_parents(connection)
+            connection.exec_driver_sql("INSERT INTO media_items (id, person_id, source, path, sha1, bytes, indexed_at) VALUES (3, 1, 'takeout', 'jo/google-only/a.MP', 'ab', 7, 1.0)")
+            connection.exec_driver_sql("INSERT INTO managed_backfill_items (person_id, item_id, outcome, reason, version_id, checked_at, since) "
+                                       "VALUES (1, 1, 'mapped', NULL, 1, 1.0, 1.0)")
+            connection.exec_driver_sql("INSERT INTO managed_backfill_items (person_id, item_id, outcome, reason, checked_at, since) VALUES (1, 3, 'exception', 'embedded_motion', 1.0, 1.0)")
+            before = snapshot(connection, ("managed_backfill_items",), " ORDER BY id")
+        covered = "UPDATE managed_backfill_items SET outcome = 'covered', reason = {reason}, version_id = 1{extra} WHERE item_id = 3"
+        with self.assertRaises(IntegrityError), self.engine.begin() as connection:
+            connection.exec_driver_sql(covered.format(extra="", reason="NULL"))
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+            self.assertEqual(connection.exec_driver_sql("SELECT covered_by_item_id, motion FROM managed_backfill_items").all(), [(None, None), (None, None)])
+        both = ", covered_by_item_id = 1, motion = 'covered'"
+        for extra, reason in (("", "NULL"), (", covered_by_item_id = 1", "NULL"), (", motion = 'covered'", "NULL"), (", covered_by_item_id = 1, motion = 'differs'", "NULL"),
+                              (both, "'pending'")):
+            with self.subTest(extra=extra, reason=reason), self.assertRaises(IntegrityError), self.engine.begin() as connection:
+                connection.exec_driver_sql(covered.format(extra=extra, reason=reason))
+        with self.assertRaises(IntegrityError), self.engine.begin() as connection:
+            connection.exec_driver_sql("UPDATE managed_backfill_items SET motion = 'invented' WHERE item_id = 1")
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("UPDATE managed_backfill_items SET motion = 'covered' WHERE item_id = 1")
+            connection.exec_driver_sql(covered.format(extra=both, reason="NULL"))
+        with self.assertRaisesRegex(RuntimeError, "motion photos the backfill settled are kept"), self.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0073")
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("DELETE FROM media_items WHERE id = 3")
+            self.assertEqual(connection.exec_driver_sql("SELECT item_id FROM managed_backfill_items").scalars().all(), [1])
+            connection.exec_driver_sql("UPDATE managed_backfill_items SET motion = NULL")
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0073")
+            self.assertEqual(connection.exec_driver_sql("SELECT person_id, item_id, outcome, reason, version_id FROM managed_backfill_items").all(), [(1, 1, "mapped", None, 1)])
+        self.assertNotIn("motion", {column["name"] for column in inspect(self.engine).get_columns("managed_backfill_items")})
+        with self.assertRaises(IntegrityError), self.engine.begin() as connection:
+            connection.exec_driver_sql("UPDATE managed_backfill_items SET outcome = 'covered'")
+
+    def test_0076_immich_assets_gain_the_pixel_backlog_columns_and_keep_their_rows_both_ways(self):
+        self.start_at("0074")
         config = db.alembic_config(self.engine)
         with self.engine.begin() as connection:
             connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
@@ -1127,7 +1169,7 @@ class MigrationTests(unittest.TestCase):
                              ("a1", 2.0, None, None, None))
             connection.exec_driver_sql("UPDATE immich_assets SET pixel_refusal = 'not_custody', pixel_checked_at = 3.0, pixel_proved_at = 4.0")
             config.attributes["connection"] = connection
-            command.downgrade(config, "0073")
+            command.downgrade(config, "0074")
             self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
         self.assertNotIn("pixel_refusal", {column["name"] for column in inspect(self.engine).get_columns("immich_assets")})
         db.migrate(self.engine)

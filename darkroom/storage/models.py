@@ -461,13 +461,18 @@ class ManagedHoldResolution(Base):
     undone_at: Mapped[float | None] = mapped_column(Float)
 
 
+BACKFILL_OUTCOMES = ("mapped", "exception", "covered")
+
+
 class ManagedBackfillItem(Base):
     __tablename__ = "managed_backfill_items"
     __table_args__ = (
         UniqueConstraint("item_id", name="uq_managed_backfill_items_item"),
-        one_of("outcome", ("mapped", "exception"), "ck_managed_backfill_items_outcome"),
+        one_of("outcome", BACKFILL_OUTCOMES, "ck_managed_backfill_items_outcome"),
         CheckConstraint("outcome = 'exception' OR version_id IS NOT NULL", name="ck_managed_backfill_items_mapped"),
-        CheckConstraint("outcome = 'mapped' OR reason IS NOT NULL", name="ck_managed_backfill_items_reason"),
+        CheckConstraint("outcome IN ('mapped', 'covered') OR reason IS NOT NULL", name="ck_managed_backfill_items_reason"),
+        CheckConstraint("outcome != 'covered' OR (covered_by_item_id IS NOT NULL AND motion IS NOT NULL AND motion = 'covered' AND reason IS NULL)", name="ck_managed_backfill_items_covered"),
+        CheckConstraint("motion IS NULL OR motion IN ('covered', 'differs', 'not_extracted')", name="ck_managed_backfill_items_motion"),
         Index("ix_managed_backfill_items_person_outcome", "person_id", "outcome"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -479,6 +484,8 @@ class ManagedBackfillItem(Base):
     receipt_id: Mapped[int | None] = mapped_column(ForeignKey("managed_import_receipts.id", ondelete="RESTRICT"))
     checked_at: Mapped[float] = mapped_column(Float, nullable=False)
     since: Mapped[float] = mapped_column(Float, nullable=False)
+    covered_by_item_id: Mapped[int | None] = mapped_column(ForeignKey("media_items.id", ondelete="CASCADE"))
+    motion: Mapped[str | None] = mapped_column(String)
 
 
 PART_INGEST_STATES = ("not_queued", "queued", "ingesting", "ingested", "refused", "failed")

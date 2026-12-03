@@ -300,7 +300,7 @@ Everything the design says about Syncthing's REST API, Chromium in the merged im
 
 ## Re-uploading large Google Photos videos (#591, 2026-11-27)
 
-**Owner answers.** Recorded on #591 ([comment 7224483238](https://github.com/AnthonyPluth/Darkroom/issues/591#issuecomment-7224483238)), posted under the owner's account and saying it was "recorded by the agent": the owner's own words are not in the issue. The whole text: "Owner answers (recorded by the agent, 2026-11-27): Q1 start at 1 GiB per person, one video per approval. Q2 skip every video with album or sharing references. Q4 wait for Trash expiry only, no early permanent removal. Q5 review list and status as a section of the Review page (boards still need sign-off). Q3 is the live experiment V2-V5 on #266." Q-n is question n of `docs/design/google-photos-video-reupload.md`, "Open questions". Nothing is built; the design is a draft and no code follows until the owner approves it.
+**Owner answers.** Recorded on #591 ([comment 7224483238](https://github.com/AnthonyPluth/Darkroom/issues/591#issuecomment-7224483238)), posted under the owner's account and saying it was "recorded by the agent": the owner's own words are not in the issue. The whole text: "Owner answers (recorded by the agent, 2026-11-27): Q1 start at 1 GiB per person, one video per approval. Q2 skip every video with album or sharing references. Q4 wait for Trash expiry only, no early permanent removal. Q5 review list and status as a section of the Review page (boards still need sign-off). Q3 is the live experiment V2-V5 on #266." Q-n is question n of `docs/design/google-photos-video-reupload.md`, "Open questions". Nothing is built. The owner approved the design on 2026-12-03 (the Design approval row below), so code may follow its slices in order.
 
 | Item | Decision | Source |
 | --- | --- | --- |
@@ -310,6 +310,7 @@ Everything the design says about Syncthing's REST API, Chromium in the merged im
 | Q4, after a verified replacement | Wait for Trash expiry only, with no early permanent removal. The comment does not answer the restore-reminder lead time or what happens to retained staging when replacement proof stays inconclusive | #591, 7224483238 |
 | Q5, where the owner sees it | The review list and status are a section of the Review page. The boards still need the owner's sign-off (promise 6), and the comment does not answer the wording or the access check on an installation that permits sessions without sign-in | #591, 7224483238 |
 | Trash length | Google documents 30 days in Trash, and the design uses 30 days. #591's body says 60 days, which is wrong; the issue text is not edited here | #591 |
+| Design approval | Approved on 2026-12-03: asked "do you want to review and approve the #591 design now, or leave it until Pixels are working?", the owner answered "appove video re-upload". Code may now follow the design's slices in order. Q3 stays open until V2 to V5 are recorded on #266, each slice keeps its gates, and the boards keep their own sign-off | the agent session of 2026-12-03 |
 
 ## What the backfill does with a same-shot hold (#554, 2026-11-29)
 
@@ -806,6 +807,24 @@ The owner reported that Hide on the Move photos page was slow or seemed not to w
 | Measured | `tests/test_transfer_start.py`'s `SurveyCountTests`, against the fake Immich: nine camera lists while three ticks each move a photo read the library 3 times before and 0 times after (once more when the move finishes); Hide, Show and Hide with a tick before each, starting with no cached listing, 3 before and 0 after |
 | Held by | `tests/test_transfer_start.py`'s `SurveyCountTests`, `tests/test_transfer_caches.py`'s `ListingCacheTests`, `tests/test_transfer_engine.py`'s `OnePassTests`, `tests/test_transfer_camera_move.py`'s `HiddenCameraTests` and `frontend/src/pages/Transfer.svelte.test.ts` |
 
+## Backfill: a Pixel motion photo's still goes to Immich alone, and its separate video is covered when it is the same (#547, #553, 2026-12-03)
+
+This amends rule 4 of #547's design and #553's backfill of Live Photos. The decision was given in the coordinating session; the pull request that carries this change records it on GitHub.
+
+One person's backfill listed 22,332 exceptions "The still already contains motion video" (`embedded_motion`): about 11,166 Pixel motion photos, a `PXL_….MP.jpg` with its video inside paired by name with Takeout's separate `PXL_….MP`. Neither half was uploaded while rule 4 of `docs/design/live-photo-compounds.md` waited on a spike row nobody ran.
+
+**The owner's decisions, in the owner's own words (2026-12-03):** on the exception, "Ok, so why are you even trying to upload it if it already exists? Either upload and replace what's there or delete the motion video locally." On keeping the local `.MP`: "once Immich and Google Photos are in-sync, nothing should be left in the Darkroom directories. We want Immich to have one copy and Google Photos to have one copy. There's no reason to keep an additional copy."
+
+| Item | Decision |
+| --- | --- |
+| The still | Uploaded alone through the backfill's single-photo path, with every check a single photo has. Immich extracts and links the video inside it (spike row L5). It is never sent with a `livePhotoVideoId` and no compound is frozen |
+| The separate video | `covered` (a new outcome of `managed_backfill_items`, migration 0074), linked to the still's item and verified version, only when the video exiftool reads out of the still has the same SHA-1 and size as the separate file, the file hashes again to its record, and the still is mapped to a verified version, read again under the write lock. Covered is not an exception and is not counted in "Items left" |
+| Not proven the same | When the videos differ or none can be read out of the still, both are uploaded alone and both end mapped, marked `motion` `differs` or `not_extracted`. When exiftool fails, both stay pending. No media bytes are rewritten (promise 5) |
+| Earlier `embedded_motion` rows | Revisited like `no_gps`: the next runs read them in their batches |
+| The local `.MP` | Kept for now. The backfill deletes nothing, and the only remover allowed in `google-only/` is the losing copy of a matched pair (promise 2), which needs a tier 1 or 2 match with a phone original. A covered video has none, so freeing it needs the owner to amend promise 2 for "a `google-only/` file whose bytes are proven inside a verified managed Immich asset" and a remover of its own with its Semgrep rules and negative tests. Not built here |
+| Managed imports | Unchanged: such a pair stays held as `embedded_motion` with its inbox copies. Covering the video there needs the zip and held-copy release proofs to accept "inside the still's verified asset" as a Takeout entry's outcome, a change to a deletion proof left for its own issue |
+| Held by | `tests/test_backfill.py`'s `MotionPhotoTests` (the same video covered with no exception and nothing changed under the person's folders, a different video and an unreadable one uploaded alone, a failed read, a still not yet verified, a mirrored hold brought back, earlier rows in batches, `no_leaks`), `tests/test_exiftool.py`'s `EmbeddedVideoTests`, `tests/test_migrations.py`'s 0074 test and `tests/test_dedupe_invariants.py`'s `BackfillDeletesNothing` |
+
 ## Pixel copies from Immich always on (#534, 2026-12-03)
 
 **Owner decision, in the owner's own words, 2026-12-03, given in session (no issue records it yet; #534 is the step that added the setting):** "Get rid of DARKROOM_PIXEL_IMMICH_SOURCE as a param - this should always be true". The product flow is phone to Immich to Google Photos, and Syncthing to the Pixels is the Immich to Google Photos leg. With the setting off, its default, nothing of a person on Immich-managed imports reached their Pixels: the import tick kept every person with a key `not_ready` (`pixel_source`), and a person already `on` had new photos catalogued but never queued.
@@ -832,5 +851,5 @@ The owner reported that nothing had ever reached the Pixels although many photos
 | Refusal names | `transferred`, `not_an_original`, `other_bytes`, `not_custody`, `changed`, `immich_unavailable`, `version_unusable`, `removal_pending`, `not_managed`, `pixel_skipped`, stored on `immich_assets.pixel_refusal` (migration 0076) and cleared once every Pixel has a copy | 2026-12-03 |
 | Logs and data | One `pixel backlog swept` log line per person per catalogue reconcile with the person's id and counts only: `queued`, `held_back`, `already`, `waiting` and `not_queueable` with one `not_queueable_<reason>` per name; the `immich_reconciled` event adds "N not queueable". `GET /api/pixels` (and the Pixel replies) gain an additive `queue` object per Pixel: `queued`, `placed`, `held` (a managed copy whose last event is `pixel_copy_source_held`) and `not_queueable` by reason. No screen changes (promise 6) | 2026-12-03 |
 | Deletion | Nothing new is deleted: the sweep writes rows and reads Immich only, and pruning keeps its rules | 2026-12-03 |
-| Migration number | 0076 follows 0073 directly: 0074 and 0075 are taken by other open work, and whichever lands later rebases its `down_revision` | 2026-12-03 |
+| Migration number | 0076 follows 0074 (#743); 0075 is left for other open work, and whichever lands later rebases its `down_revision` | 2026-12-03 |
 | Held by | `tests/test_pixel_backlog.py` (the silent drops, the pre-managed photo now queued and placed from Immich, each refusal counted and not queued, the cap and time budget with resume, the Pixel counts, `no_leaks` and a whole-tree check that nothing on disk changes), `tests/test_immich_catalogue.py` and `tests/test_migrations.py` (`test_0076_…`) | 2026-12-03 |
