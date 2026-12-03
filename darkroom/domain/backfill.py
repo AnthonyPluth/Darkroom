@@ -84,6 +84,8 @@ class Summary:
     cleared: int = 0
     unverified: int = 0
     exceptions: Counter[str] = field(default_factory=Counter)
+    left_before: int = 0
+    left_after: int = 0
 
     def add(self, other: Summary) -> None:
         self.mapped, self.queued = self.mapped + other.mapped, self.queued + other.queued
@@ -781,7 +783,7 @@ class Backfill:
         return int(self.opened.scalar(select(func.count()).select_from(MediaItem).where(*left_to_do(self.person))) or 0)
 
     def run(self, limit: int) -> Summary:
-        remaining = self.left()
+        remaining = self.report.left_before = self.left()
         self.convert_deferred()
         row = ManagedBackfillItem
         mine = and_(row.item_id == MediaItem.id, row.person_id == self.person.id)
@@ -819,7 +821,8 @@ class Backfill:
             else:
                 self.takeout(item)
         self.settle()
-        self.report.cleared = max(remaining - self.left(), 0)
+        self.report.left_after = self.left()
+        self.report.cleared = max(remaining - self.report.left_after, 0)
         self.report.handled, self.report.unverified = len(waiting), len(self.awaiting)
         return self.report
 
@@ -829,7 +832,10 @@ def left_to_do(person: Person) -> tuple[ColumnElement[bool], ...]:
     mine = and_(row.item_id == MediaItem.id, row.person_id == person.id)
     released = exists(select(ManagedSameShotHold.id).where(ManagedSameShotHold.receipt_id == row.receipt_id, ManagedSameShotHold.status.in_(DECIDED)))
     undecided = and_(row.receipt_id.is_not(None), ~released)
-    unsettled = ~exists(select(row.id).where(mine, or_(row.reason.is_(None), row.reason.not_in(REVISIT)), or_(row.reason.is_(None), row.reason != "same_shot", undecided)))
+    ended = exists(select(Export.id).where(Export.id == MediaItem.export_id, Export.status.in_(ENDED)).correlate(MediaItem))
+    still_ended = and_(row.reason == "export_unfinished", MediaItem.source == "takeout", ended)
+    unsettled = ~exists(select(row.id).where(mine, or_(row.reason.is_(None), row.reason.not_in(REVISIT), still_ended),
+                                             or_(row.reason.is_(None), row.reason != "same_shot", undecided)))
     finished = ~exists(select(Export.id).where(Export.id == MediaItem.export_id, Export.status.not_in((IMPORTED, *ENDED))))
     phones = and_(MediaItem.source == "phone", MediaItem.path.startswith(f"{person.slug}/originals/{IMMICH_FOLDER}/"))
     return MediaItem.person_id == person.id, known_contents(), or_(phones, google_only(person)), unsettled, finished, transfer_ledger.not_transferred(person.id, MediaItem.sha1)
@@ -845,8 +851,12 @@ def takeout_sources(opened: Session, person: Person) -> Sequence[MediaItem]:
 
 
 def takeout_held(opened: Session, person: Person, item: MediaItem) -> bool:
-    takeouts = takeout_sources(opened, person)
-    if not any(source.id == item.id for source in takeouts) or item.id in live_halves(opened, person, takeouts, [item]):
+    folder = str(PurePosixPath(item.path).parent)
+    own = (MediaItem.person_id == person.id, known_contents(), google_only(person), transfer_ledger.not_transferred(person.id, MediaItem.sha1))
+    if opened.scalar(select(MediaItem.id).where(MediaItem.id == item.id, *own)) is None:
+        return True
+    beside = opened.scalars(select(MediaItem).where(*own, MediaItem.path.startswith(f"{folder}/", autoescape=True)).order_by(MediaItem.id)).all()
+    if item.id in live_halves(opened, person, [source for source in beside if str(PurePosixPath(source.path).parent) == folder], [item]):
         return True
     frozen = backfill_live.frozen(opened, person.id, str(person.immich_user_id), [item.id])
     return item.id in frozen.holds
@@ -925,7 +935,8 @@ def live_halves(opened: Session, person: Person, items: Sequence[MediaItem], can
         found.add(("library", str(path.parent)), path, item.captured_utc)
     own = opened.execute(select(DedupeDecision.takeout_item_id, DedupeDecision.export_id, DedupeDecision.source_path)
                          .join(MediaItem, MediaItem.id == DedupeDecision.takeout_item_id)
-                         .where(MediaItem.person_id == person.id, MediaItem.source == "takeout", DedupeDecision.source_path.is_not(None))).all()
+                         .where(MediaItem.person_id == person.id, MediaItem.source == "takeout", DedupeDecision.source_path.is_not(None),
+                                DedupeDecision.takeout_item_id.in_(sorted(wanted)))).all()
     sources: dict[int, list[tuple[int, PurePosixPath]]] = defaultdict(list)
     for item_id, export_id, source in own:
         if item_id in wanted:
@@ -990,13 +1001,16 @@ def run_person(opened: Session, settings: config.Settings, photos: Photos, perso
     key = immich_reconcile.person_key(settings, person)
     reader = immich.ManagedReader(client or immich.Client.at(settings), key, str(person.immich_user_id), access="import")
     started = time.monotonic()
+    monitoring.log("backfill batch started", person=person.id, limit=limit)
     report = Backfill(opened, settings, photos, person, reader, now, tools or Tools()).run(limit)
     events.record(opened, now, "managed_backfill_run", person.slug, f"mapped {report.mapped}, exceptions {sum(report.exceptions.values())}")
     opened.commit()
     alert(opened, settings, person, report, now, notifier)
     monitoring.log("Immich backfill ran", person=person.id, mapped=report.mapped, queued=report.queued, exceptions=sum(report.exceptions.values()))
     monitoring.log("backfill batch", person=person.id, items=report.handled, mapped=report.mapped, sent=report.sent, failed=report.failed, unverified=report.unverified,
-                   seconds=round(time.monotonic() - started))
+                   seconds=round(time.monotonic() - started), left_before=report.left_before, left_after=report.left_after)
+    if report.exceptions:
+        monitoring.log("backfill exceptions", person=person.id, **{reason: count for reason, count in sorted(report.exceptions.items()) if reason in REASONS})
     return report
 
 
@@ -1005,7 +1019,7 @@ def progressed(report: Summary) -> bool:
 
 
 def run_all(opened: Session, settings: config.Settings, photos: Photos, now: float, client: immich.Client | None = None, tools: Tools | None = None,
-            drain: Drain | None = None, limit: int = BATCH) -> Summary:
+            drain: Drain | None = None, limit: int = BATCH, doing: Callable[[str, int], None] | None = None) -> Summary:
     total = Summary()
     active = due(opened)
     batches, started, first = 0, drain.clock() if drain is not None else 0.0, True
@@ -1021,6 +1035,8 @@ def run_all(opened: Session, settings: config.Settings, photos: Photos, now: flo
                     continue
                 person = reloaded
             at = now if not batches or drain is None else now + (drain.clock() - started)
+            if doing is not None:
+                doing("backfill", person.id)
             try:
                 report = run_person(opened, settings, photos, person, at, client, tools, limit)
             except (immich.ImmichFailed, immich_reconcile.NotReady, OSError) as error:

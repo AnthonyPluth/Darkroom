@@ -807,6 +807,47 @@ class BackfillTests(unittest.TestCase):
                 self.assertEqual(world.backfill(at=NOW + 200).mapped, 1)
                 self.assertEqual(world.report(), {})
 
+    def test_a_photo_whose_export_stays_failed_or_expired_is_not_left_or_read_again_until_the_export_changes(self):
+        for status in ("failed", "expired"):
+            with self.subTest(status=status):
+                world, export = BackfillWorld.ran(self, single_photo, 1)
+                left = lambda world=world: world.opened.scalars(select(MediaItem.id).where(*backfill.left_to_do(world.jo()))).all()
+                world.opened.execute(update(Export).where(Export.id == export.id).values(status=status))
+                world.opened.commit()
+                self.assertEqual(len(left()), 1)
+                world.backfill()
+                self.assertEqual((left(), world.report()), ([], {"export_unfinished": ["IMG_5001.JPG"]}))
+                self.assertEqual(world.backfill(at=NOW + 200).handled, 0)
+                self.assertEqual(world.report(), {"export_unfinished": ["IMG_5001.JPG"]})
+                world.opened.execute(update(Export).where(Export.id == export.id).values(status="importing"))
+                world.opened.commit()
+                self.assertEqual(left(), [])
+                world.opened.execute(update(Export).where(Export.id == export.id).values(status="imported"))
+                world.opened.commit()
+                self.assertEqual(len(left()), 1)
+                self.assertEqual(world.backfill(at=NOW + 300).mapped, 1)
+                self.assertEqual((left(), world.report()), ([], {}))
+
+    def test_the_batch_logs_its_exceptions_by_reason_and_what_was_left_before_and_after(self):
+        world, export = BackfillWorld.ran(self, single_photo, 1)
+        world.opened.execute(update(Export).where(Export.id == export.id).values(status="expired"))
+        world.opened.commit()
+        with no_leaks(self, "IMG_5001.JPG", KEY, SECRET), mock.patch.object(backfill.monitoring, "log", wraps=backfill.monitoring.log) as logged:
+            world.backfill()
+        lines = {call.args[0]: call.kwargs for call in logged.call_args_list}
+        self.assertEqual(lines["backfill batch started"], {"person": world.ids["jo"], "limit": backfill.BATCH})
+        self.assertEqual(lines["backfill exceptions"], {"person": world.ids["jo"], "export_unfinished": 1})
+        self.assertEqual((lines["backfill batch"]["left_before"], lines["backfill batch"]["left_after"]), (1, 0))
+
+    def test_the_heartbeat_is_told_which_persons_batch_runs(self):
+        world = BackfillWorld.ran(self, single_photo, 1)[0]
+        seen = []
+        jo = world.jo()
+        jo.managed_backfill = backfill.ON
+        world.opened.commit()
+        backfill.run_all(world.opened, world.settings, world.photos, NOW + 100, tools=NO_PAUSE, doing=lambda name, person: seen.append((name, person)))
+        self.assertEqual(seen, [("backfill", world.ids["jo"])])
+
     def test_an_export_retried_while_the_run_decides_is_not_uploaded_from(self):
         world, export = BackfillWorld.ran(self, single_photo, 1)
         world.opened.execute(update(Export).where(Export.id == export.id).values(status="failed"))
@@ -1032,3 +1073,37 @@ def single_photo(builder):
 
 def live_only(builder):
     builder.live_photo("IMG_3001", part=0, video_sidecar=False)
+
+
+def held_before(opened, person, item):
+    takeouts = backfill.takeout_sources(opened, person)
+    if not any(source.id == item.id for source in takeouts) or item.id in backfill.live_halves(opened, person, takeouts, [item]):
+        return True
+    return item.id in backfill.backfill_live.frozen(opened, person.id, str(person.immich_user_id), [item.id]).holds
+
+
+class TakeoutHeldTests(unittest.TestCase):
+    def test_takeout_held_answers_what_reading_every_takeout_photo_answered(self):
+        world = BackfillWorld.seeded_world(self)
+        jo = world.jo()
+        items = world.opened.scalars(select(MediaItem).where(MediaItem.person_id == jo.id, MediaItem.source == "takeout").order_by(MediaItem.id)).all()
+        answers = {item.id: backfill.takeout_held(world.opened, jo, item) for item in items}
+        self.assertEqual(answers, {item.id: held_before(world.opened, jo, item) for item in items})
+        self.assertIn(True, answers.values())
+        self.assertIn(False, answers.values())
+
+    def test_a_companion_in_another_folder_does_not_hold_a_photo_and_one_beside_it_does(self):
+        world = BackfillWorld.ran(self, live_only, 1)[0]
+        jo = world.jo()
+        halves = world.opened.scalars(select(MediaItem).where(MediaItem.person_id == jo.id, MediaItem.source == "takeout").order_by(MediaItem.id)).all()
+        self.assertEqual([backfill.takeout_held(world.opened, jo, item) for item in halves], [True, True])
+        for item in halves:
+            self.assertEqual(backfill.takeout_held(world.opened, jo, item), held_before(world.opened, jo, item))
+        moved = halves[0]
+        world.opened.execute(update(MediaItem).where(MediaItem.id == moved.id).values(path=f"jo/google-only/elsewhere_%/{PurePosixPath(moved.path).name}"))
+        world.opened.execute(delete(TakeoutEntry))
+        world.opened.execute(delete(DedupeDecision).where(DedupeDecision.takeout_item_id == moved.id))
+        world.opened.commit()
+        for item in halves:
+            world.opened.refresh(item)
+            self.assertEqual(backfill.takeout_held(world.opened, jo, item), held_before(world.opened, jo, item))

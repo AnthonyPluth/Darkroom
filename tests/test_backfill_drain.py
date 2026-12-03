@@ -366,7 +366,7 @@ class VerificationTests(unittest.TestCase):
         lines = [call for call in logged.call_args_list if call.args == ("backfill batch",)]
         self.assertEqual(len(lines), 1)
         fields = lines[0].kwargs
-        self.assertEqual(sorted(fields), ["failed", "items", "mapped", "person", "seconds", "sent", "unverified"])
+        self.assertEqual(sorted(fields), ["failed", "items", "left_after", "left_before", "mapped", "person", "seconds", "sent", "unverified"])
         self.assertEqual((fields["items"], fields["mapped"], fields["sent"], fields["unverified"]), (3, 0, 3, 3))
         self.assertTrue(all(isinstance(value, int) for value in fields.values()))
 
