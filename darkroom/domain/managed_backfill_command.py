@@ -62,13 +62,18 @@ def progress(opened: Session, person: Person) -> Progress:
                     last_run(opened, person), left)
 
 
+def covered(opened: Session, person: Person) -> int:
+    return opened.scalar(select(func.count(ManagedBackfillItem.id)).where(ManagedBackfillItem.person_id == person.id, ManagedBackfillItem.outcome == backfill.COVERED)) or 0
+
+
 def status_lines(opened: Session, person: Person, now: float) -> list[str]:
     found = progress(opened, person)
     lines = [f"{person.slug}: Immich backfill {'on' if found.on else 'off'}",
              f"Immich user and key: {'saved' if found.key_saved else 'missing'}",
              INDEPENDENT.format(state=found.imports_state),
              f"Mapped to Immich: {found.mapped}",
-             f"  of them already in Immich with the same bytes (not uploaded again): {found.duplicates}"]
+             f"  of them already in Immich with the same bytes (not uploaded again): {found.duplicates}",
+             f"Motion videos already inside their uploaded still (not uploaded again): {covered(opened, person)}"]
     if found.exceptions:
         lines.append("Exceptions:")
         lines.extend(f"  {reason}: {count} ({text})" for reason, count, text in found.exceptions)

@@ -9,10 +9,10 @@ import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import BinaryIO, Final
 
-from sqlalchemy import ColumnElement, Select, and_, exists, func, or_, select
+from sqlalchemy import ColumnElement, Select, and_, exists, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
@@ -33,11 +33,16 @@ KEY: Final = same_shot.BACKFILL_KEY
 SOURCE: Final = "media-item:"
 IMMICH_FOLDER: Final = "immich"
 RETRIED: Final = ("pending", "mismatch", "export_unfinished")
-EARLIER_SKIPS: Final = ("no_gps",)
+EARLIER_SKIPS: Final = ("no_gps", "embedded_motion")
 REVISIT: Final = (*RETRIED, "live_photo", *EARLIER_SKIPS)
 UNVERIFIED: Final = ("returned", "bytes_verified")
 UNSETTLED: Final = ("mismatch", "not_linked")
 DECIDED: Final = ("upload", "represented")
+COVERED: Final = "covered"
+DIFFERS: Final = "differs"
+NOT_EXTRACTED: Final = "not_extracted"
+MOTIONS: Final = (COVERED, DIFFERS, NOT_EXTRACTED)
+SETTLED: Final = ("mapped", COVERED)
 CHUNK: Final = 1024 * 1024
 LIVE_SECONDS: Final = 1.0
 MOVED: Final = "moved"
@@ -57,7 +62,8 @@ REASONS: Final[dict[str, str]] = {
     "live_photo": "a Live Photo whose companion cannot be established from its recorded Takeout paths",
     "live_partial": "one half of the Live Photo is missing or is already represented by another photo",
     "live_ambiguous": "the Live Photo's Takeout paths do not identify just one still and one video",
-    "embedded_motion": "the still already contains motion video",
+    "embedded_motion": ("an earlier version held this Live Photo because its still contains its own motion video. The next run uploads the still alone, "
+                        "and its separate video too unless it is the same file as the still's own"),
     "compound_conflict": "Immich already holds conflicting parts of the Live Photo",
     "no_gps": "an earlier version skipped this photo because it has no location; the next backfill run uploads it like any other",
     "same_shot": ("an earlier version held this photo because it looks like one Immich already holds with other bytes. Such photos now upload like any other, "
@@ -83,10 +89,11 @@ class Summary:
     failed: int = 0
     cleared: int = 0
     unverified: int = 0
+    covered: int = 0
     exceptions: Counter[str] = field(default_factory=Counter)
 
     def add(self, other: Summary) -> None:
-        self.mapped, self.queued = self.mapped + other.mapped, self.queued + other.queued
+        self.mapped, self.queued, self.covered = self.mapped + other.mapped, self.queued + other.queued, self.covered + other.covered
         self.handled, self.sent, self.unverified = self.handled + other.handled, self.sent + other.sent, self.unverified + other.unverified
         self.failed, self.cleared = self.failed + other.failed, self.cleared + other.cleared
         self.exceptions.update(other.exceptions)
@@ -95,6 +102,7 @@ class Summary:
 @dataclass(frozen=True)
 class Tools:
     read: xmp.Reader = exiftool.read
+    motion: Callable[[Path], tuple[str, int] | None] = exiftool.embedded_video
     pause: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.monotonic
 
@@ -121,7 +129,7 @@ def due(opened: Session) -> list[Person]:
 
 
 def copied(opened: Session, item_id: int) -> bool:
-    mapped = select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == item_id, ManagedBackfillItem.outcome == "mapped").limit(1)
+    mapped = select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == item_id, ManagedBackfillItem.outcome.in_(SETTLED)).limit(1)
     may_be_sent = or_(ManagedImportReceipt.state != "prepared", ManagedImportReceipt.metadata_hold.is_(None),
                       ManagedImportReceipt.metadata_hold.not_in(managed_metadata.HELD_BEFORE_UPLOAD))
     receipt = (select(ManagedImportReceipt.id).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
@@ -176,6 +184,9 @@ def revisit_resolution(opened: Session, person: Person, intent: ManagedImportInt
                            .execution_options(populate_existing=True)).one_or_none()
     if found is not None:
         record(opened, person, item.id, hold or "pending", now, None, None)
+        for waiting in opened.scalars(select(ManagedBackfillItem).where(ManagedBackfillItem.covered_by_item_id == item.id, ManagedBackfillItem.person_id == person.id,
+                                                                       ManagedBackfillItem.outcome == "exception")):
+            record(opened, person, waiting.item_id, "pending", now, None, None)
 
 
 def version_of(opened: Session, person: Person, asset_id: str, sha1: str, size: int, kind: str, video_id: str | None, snapshot: str, now: float) -> ManagedAssetVersion:
@@ -241,6 +252,7 @@ class Backfill:
         self.handled: set[int] = set()
         self.held_receipt: int | None = None
         self.awaiting: dict[int, int] = {}
+        self.motions: dict[int, tuple[int, str]] = {}
         self.base, self.began = now, tools.clock()
 
     def mapped(self, item: MediaItem, version: ManagedAssetVersion, reason: str | None, receipt_id: int | None, queue: bool) -> None:
@@ -502,7 +514,7 @@ class Backfill:
         if tags is None or "Error" in tags:
             return "unreadable"
         if role == "live_still" and managed_compound.embedded_motion(tags):
-            return "embedded_motion"
+            return "pending"
         kind: managed_metadata.Kind = "IMAGE" if role == "live_still" else "VIDEO"
         borrowed = item.sidecar_from_still or (item.sidecar_json is None and still_sidecar is not None)
         sidecar = item.sidecar_json if item.sidecar_json is not None else still_sidecar
@@ -601,6 +613,10 @@ class Backfill:
         if export is None or export.status != IMPORTED:
             self.pair_exception(items, "export_unfinished")
             return
+        motion = None if frozen else self.motion_of(items)
+        if motion is not None:
+            self.motion_pair(items, motion)
+            return
         if not frozen and any(copied(self.opened, item.id) for item in items):
             self.pair_exception(items, "compound_conflict")
             return
@@ -631,6 +647,95 @@ class Backfill:
             self.pair_exception(items, "pending")
             return
         self.finish_pair(items, (still.asset_id, video.asset_id), (still, video), "takeout", current)
+
+    def motion_of(self, items: tuple[MediaItem, MediaItem]) -> str | None:
+        still, video = items
+        with contextlib.ExitStack() as stack:
+            try:
+                handle = stack.enter_context(paths.open_library_file(self.photos, self.person.slug, still.path))
+                pinned = paths.OPEN_FILES / str(handle.fileno())
+                tags = self.tools.read([pinned]).get(pinned)
+            except (ValueError, OSError, exiftool.Missing, exiftool.Unreadable):
+                return None
+            if tags is None or "Error" in tags or not managed_compound.embedded_motion(tags):
+                return None
+            try:
+                clip = stack.enter_context(paths.open_library_file(self.photos, self.person.slug, video.path))
+                if any(item.bytes <= 0 or os.fstat(source.fileno()).st_size != item.bytes or sha1_of(source) != item.sha1
+                       for item, source in ((still, handle), (video, clip))):
+                    return "changed"
+                embedded = self.tools.motion(pinned)
+            except (ValueError, FileNotFoundError, NotADirectoryError, IsADirectoryError):
+                return "missing"
+            except (exiftool.Missing, exiftool.Unreadable, OSError):
+                return "pending"
+        if embedded is None:
+            return NOT_EXTRACTED
+        return COVERED if embedded == (video.sha1, video.bytes) else DIFFERS
+
+    def motion_pair(self, items: tuple[MediaItem, MediaItem], motion: str) -> None:
+        if motion not in MOTIONS:
+            self.pair_exception(items, motion)
+            return
+        still, video = items
+        self.motions[still.id] = (video.id, motion)
+        for item in (still,) if motion == COVERED else items:
+            row = self.row_of(item.id)
+            if row is None or row.outcome != "mapped":
+                self.takeout(item)
+
+    def row_of(self, item_id: int) -> ManagedBackfillItem | None:
+        return self.opened.execute(select(ManagedBackfillItem).where(ManagedBackfillItem.item_id == item_id, ManagedBackfillItem.person_id == self.person.id)
+                                   .execution_options(populate_existing=True)).scalar_one_or_none()
+
+    def motion_outcomes(self) -> None:
+        for still_id, (video_id, motion) in self.motions.items():
+            self.opened.commit()
+            db.write_lock(self.opened)
+            alone = (still_id,) if motion == COVERED else (still_id, video_id)
+            self.opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.item_id.in_(alone), ManagedBackfillItem.person_id == self.person.id)
+                                .values(motion=motion))
+            self.opened.commit()
+            if motion == COVERED:
+                self.cover(still_id, video_id)
+
+    def still_version(self, still_id: int) -> ManagedBackfillItem | None:
+        row = self.row_of(still_id)
+        still = self.opened.get(MediaItem, still_id, populate_existing=True)
+        if row is None or row.outcome != "mapped" or row.version_id is None or still is None or still.person_id != self.person.id:
+            return None
+        version = self.opened.get(ManagedAssetVersion, row.version_id, populate_existing=True)
+        if (version is None or version.state != pixel_source.VERIFIED or version.library_id is not None or version.owner_id != self.owner_id
+                or (version.sha1, version.bytes) != (still.sha1, still.bytes)):
+            return None
+        return row
+
+    def cover(self, still_id: int, video_id: int) -> None:
+        self.opened.commit()
+        db.write_lock(self.opened)
+        video = self.opened.get(MediaItem, video_id, populate_existing=True)
+        if video is None or video.person_id != self.person.id:
+            self.opened.commit()
+            return
+        kept = self.still_version(still_id)
+        held = self.row_of(still_id)
+        reason = None
+        if kept is None:
+            reason = held.reason if held is not None and held.outcome == "exception" and held.reason is not None else "pending"
+        row = self.row_of(video_id)
+        if row is None:
+            row = ManagedBackfillItem(person_id=self.person.id, item_id=video_id, outcome="exception", reason="pending", checked_at=self.now, since=self.now)
+            self.opened.add(row)
+        outcome = "exception" if kept is None else COVERED
+        if (row.outcome, row.reason) != (outcome, reason):
+            row.since = self.now
+        row.outcome, row.reason, row.version_id, row.receipt_id, row.checked_at = outcome, reason, None if kept is None else kept.version_id, None, self.now
+        row.covered_by_item_id, row.motion = still_id, COVERED
+        self.opened.commit()
+        if reason is None:
+            self.report.covered += 1
+        else:
+            self.report.exceptions[reason] += 1
 
     def sent(self, item: MediaItem, intent: ManagedImportIntent, name: str) -> tuple[str | int, Report | None]:
         known = self.opened.execute(receipt_query(intent, item)).scalar_one_or_none()
@@ -819,6 +924,7 @@ class Backfill:
             else:
                 self.takeout(item)
         self.settle()
+        self.motion_outcomes()
         self.report.cleared = max(remaining - self.left(), 0)
         self.report.handled, self.report.unverified = len(waiting), len(self.awaiting)
         return self.report
@@ -846,7 +952,13 @@ def takeout_sources(opened: Session, person: Person) -> Sequence[MediaItem]:
 
 def takeout_held(opened: Session, person: Person, item: MediaItem) -> bool:
     takeouts = takeout_sources(opened, person)
-    if not any(source.id == item.id for source in takeouts) or item.id in live_halves(opened, person, takeouts, [item]):
+    if not any(source.id == item.id for source in takeouts):
+        return True
+    alone = select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == item.id, ManagedBackfillItem.person_id == person.id,
+                                                 ManagedBackfillItem.motion.is_not(None), ManagedBackfillItem.outcome != COVERED)
+    if opened.execute(alone.limit(1)).first() is not None:
+        return False
+    if item.id in live_halves(opened, person, takeouts, [item]):
         return True
     frozen = backfill_live.frozen(opened, person.id, str(person.immich_user_id), [item.id])
     return item.id in frozen.holds
@@ -991,10 +1103,10 @@ def run_person(opened: Session, settings: config.Settings, photos: Photos, perso
     reader = immich.ManagedReader(client or immich.Client.at(settings), key, str(person.immich_user_id), access="import")
     started = time.monotonic()
     report = Backfill(opened, settings, photos, person, reader, now, tools or Tools()).run(limit)
-    events.record(opened, now, "managed_backfill_run", person.slug, f"mapped {report.mapped}, exceptions {sum(report.exceptions.values())}")
+    events.record(opened, now, "managed_backfill_run", person.slug, f"mapped {report.mapped}, covered {report.covered}, exceptions {sum(report.exceptions.values())}")
     opened.commit()
     alert(opened, settings, person, report, now, notifier)
-    monitoring.log("Immich backfill ran", person=person.id, mapped=report.mapped, queued=report.queued, exceptions=sum(report.exceptions.values()))
+    monitoring.log("Immich backfill ran", person=person.id, mapped=report.mapped, covered=report.covered, queued=report.queued, exceptions=sum(report.exceptions.values()))
     monitoring.log("backfill batch", person=person.id, items=report.handled, mapped=report.mapped, sent=report.sent, failed=report.failed, unverified=report.unverified,
                    seconds=round(time.monotonic() - started))
     return report
