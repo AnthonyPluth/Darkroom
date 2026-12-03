@@ -49,6 +49,8 @@ class Source(Protocol):
 
     def thumbnail(self, asset_id: str, known_tags: frozenset[str] = frozenset()) -> thumbs.Thumb: ...
 
+    def holds(self, camera_id: str) -> bool: ...
+
     def kept(self, asset_id: str, sha1: str, known_tags: frozenset[str] = frozenset()) -> thumbs.Thumb: ...
 
 
@@ -60,34 +62,74 @@ class ListingEntry:
 
 
 @dataclass
+class Flight:
+    done: threading.Event = field(default_factory=threading.Event)
+    cameras: list[transfer_cameras.Camera] = field(default_factory=list)
+    error: BaseException | None = None
+
+
+@dataclass
 class ListingCache:
     ttl: float = LISTING_TTL
     limit: int = LISTING_ENTRIES
     clock: Callable[[], float] = time.monotonic
     entries: OrderedDict[tuple[int, str], ListingEntry] = field(default_factory=OrderedDict)
     lock: threading.Lock = field(default_factory=threading.Lock)
-    invalidations: int = 0
+    everyone: int = 0
+    generations: dict[int, int] = field(default_factory=dict)
+    flights: dict[tuple[int, str, str], Flight] = field(default_factory=dict)
+
+    def generation(self, person_id: int) -> tuple[int, int]:
+        return self.everyone, self.generations.get(person_id, 0)
+
+    def held(self, person_id: int, owner_id: str, fingerprint: str) -> ListingEntry | None:
+        self.drop_stale(self.clock())
+        for other in [slot for slot in self.entries if slot[0] == person_id and slot[1] != owner_id]:
+            del self.entries[other]
+        found = self.entries.get((person_id, owner_id))
+        if found is None or found.fingerprint != fingerprint:
+            self.entries.pop((person_id, owner_id), None)
+            return None
+        self.entries.move_to_end((person_id, owner_id))
+        return found
+
+    def peek(self, person_id: int, owner_id: str, key: str) -> list[transfer_cameras.Camera] | None:
+        with self.lock:
+            found = self.held(person_id, owner_id, hashlib.sha256(key.encode("utf-8")).hexdigest())
+            return None if found is None else found.cameras
 
     def get(self, person_id: int, owner_id: str, key: str, load: Callable[[], list[transfer_cameras.Camera]]) -> list[transfer_cameras.Camera]:
         fingerprint = hashlib.sha256(key.encode("utf-8")).hexdigest()
-        now = self.clock()
+        flying = (person_id, owner_id, fingerprint)
         with self.lock:
-            self.drop_stale(now)
-            for other in [slot for slot in self.entries if slot[0] == person_id and slot[1] != owner_id]:
-                del self.entries[other]
-            held = self.entries.get((person_id, owner_id))
-            if held is not None and held.fingerprint == fingerprint:
-                self.entries.move_to_end((person_id, owner_id))
-                return held.cameras
-            self.entries.pop((person_id, owner_id), None)
-            seen = self.invalidations
-        cameras = load()
-        with self.lock:
-            if self.invalidations == seen:
-                self.entries[(person_id, owner_id)] = ListingEntry(self.clock(), fingerprint, cameras)
-                while len(self.entries) > self.limit:
-                    self.entries.popitem(last=False)
-        return cameras
+            found = self.held(person_id, owner_id, fingerprint)
+            if found is not None:
+                return found.cameras
+            flight = self.flights.get(flying)
+            leading = flight is None
+            if flight is None:
+                flight = self.flights[flying] = Flight()
+            seen = self.generation(person_id)
+        if not leading:
+            flight.done.wait()
+            if flight.error is not None:
+                raise flight.error
+            return flight.cameras
+        try:
+            flight.cameras = load()
+        except BaseException as error:
+            flight.error = error
+            raise
+        finally:
+            with self.lock:
+                if self.flights.get(flying) is flight:
+                    del self.flights[flying]
+                if flight.error is None and self.generation(person_id) == seen:
+                    self.entries[(person_id, owner_id)] = ListingEntry(self.clock(), fingerprint, flight.cameras)
+                    while len(self.entries) > self.limit:
+                        self.entries.popitem(last=False)
+            flight.done.set()
+        return flight.cameras
 
     def drop_stale(self, now: float) -> None:
         for slot in [slot for slot, entry in self.entries.items() if now - entry.stamp >= self.ttl]:
@@ -99,9 +141,14 @@ class ListingCache:
 
     def invalidate(self, person_id: int | None = None) -> None:
         with self.lock:
-            self.invalidations += 1
+            if person_id is None:
+                self.everyone += 1
+            else:
+                self.generations[person_id] = self.generations.get(person_id, 0) + 1
             for slot in [slot for slot in self.entries if person_id is None or slot[0] == person_id]:
                 del self.entries[slot]
+            for flying in [flying for flying in self.flights if person_id is None or flying[0] == person_id]:
+                del self.flights[flying]
 
 
 LISTINGS = ListingCache()
@@ -144,6 +191,13 @@ class ImmichSource:
     def cameras(self) -> list[transfer_cameras.Camera]:
         self.reader.check_access()
         return LISTINGS.get(self.person_id, self.reader.owner_id, self.reader.key, lambda: transfer_cameras.survey(self.reader))
+
+    def holds(self, camera_id: str) -> bool:
+        self.reader.check_access()
+        listed = LISTINGS.peek(self.person_id, self.reader.owner_id, self.reader.key)
+        if listed is None:
+            return transfer_cameras.well_formed(camera_id)
+        return any(camera.id == camera_id for camera in listed)
 
     def preview(self, camera: transfer_cameras.Camera, since: date | None, until: date | None) -> transfer_cameras.Preview:
         self.reader.check_access()

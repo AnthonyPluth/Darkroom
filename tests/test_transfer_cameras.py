@@ -457,11 +457,11 @@ class GroupingTests(unittest.TestCase):
         self.assertEqual(([photo.id for photo in found.photos], found.total), ([asset_id(1), asset_id(2)], 2))
         self.assertEqual([photo.taken for photo in found.photos], ["2016-03-06T07:30:00Z", "2016-03-06T01:00:00Z"])
 
-    def test_a_preview_of_more_than_fifty_shows_fifty_distinct_photos_and_the_full_total(self):
+    def test_a_preview_of_more_than_twenty_four_shows_twenty_four_distinct_photos_and_the_full_total(self):
         shots = [self.shot(number, "A", "B", "2016-03-05") for number in range(1, 131)]
         camera = transfer_cameras.cameras_from(shots)[0]
         found = transfer_cameras.preview_from(shots, camera, None, None)
-        self.assertEqual((len(found.photos), len({photo.id for photo in found.photos}), found.total), (50, 50, 130))
+        self.assertEqual((len(found.photos), len({photo.id for photo in found.photos}), found.total), (24, 24, 130))
 
     def test_a_cameras_span_is_in_local_days_and_is_approximate_only_when_a_photo_has_no_zone(self):
         zoned = [self.shot(1, "A", "B", "2016-03-06", "UTC-8", "07:30:00"), self.shot(2, "A", "B", "2016-03-05", "UTC+5:30", "20:30:00")]
@@ -530,12 +530,12 @@ class LibraryFilterTests(TransferCase):
         self.assertEqual([(camera["label"], camera["count"]) for camera in listed["cameras"]], [("Example DemoPhone 1", 1)])
         self.assertEqual(self.thumb(asset_id(5))[0], 404)
 
-    def test_the_grid_shows_at_most_fifty_random_photos_and_says_how_many_there_are(self):
+    def test_the_grid_shows_at_most_twenty_four_random_photos_and_says_how_many_there_are(self):
         for number in range(1, 121):
             self.add(number)
         camera = self.cameras()[1]["cameras"][0]["id"]
         body = self.call("GET", f"/api/transfer/cameras/{camera}/photos")[1]
-        self.assertEqual((len(body["photos"]), len({photo["id"] for photo in body["photos"]}), body["total"]), (50, 50, 120))
+        self.assertEqual((len(body["photos"]), len({photo["id"] for photo in body["photos"]}), body["total"]), (24, 24, 120))
         again = self.call("GET", f"/api/transfer/cameras/{camera}/photos")[1]
         self.assertEqual(again["total"], 120)
 

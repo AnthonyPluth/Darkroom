@@ -739,6 +739,9 @@ class TransferSource:
                 return thumbs.Thumb(None, transfer_picture(int(asset_id[-12:])))
         raise LookupError("no such photo")
 
+    def holds(self, camera_id: str) -> bool:
+        return any(camera.id == camera_id for camera in self.cameras())
+
     def kept(self, asset_id: str, sha1: str, known_tags: frozenset[str] = frozenset()) -> thumbs.Thumb:
         raise LookupError("no such photo")
 

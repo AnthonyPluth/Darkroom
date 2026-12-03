@@ -150,6 +150,99 @@ class ListingCacheTests(unittest.TestCase):
             self.cache.get(1, self.owner, "key", broken)
         self.assertEqual(len(self.cache.entries), 0)
 
+    def test_an_invalidation_of_another_person_during_a_load_still_caches_it(self):
+        listed = shots(1)
+        load = Loader(1)
+
+        def invalidating_someone_else():
+            self.cache.invalidate(2)
+            return listed
+
+        self.assertIs(self.cache.get(1, self.owner, "key", invalidating_someone_else), listed)
+        self.assertIs(self.cache.get(1, self.owner, "key", load), listed)
+        self.assertEqual(load.calls, 0)
+
+    def concurrently(self, load, people=(1, 1)):
+        started, release = threading.Event(), threading.Event()
+        calls = []
+
+        def slow():
+            calls.append(1)
+            started.set()
+            release.wait(5)
+            return load()
+
+        found = [None] * len(people)
+
+        def asking(position, person):
+            try:
+                found[position] = self.cache.get(person, self.owner, "key", slow)
+            except immich.ImmichFailed as error:
+                found[position] = error
+
+        first = threading.Thread(target=asking, args=(0, people[0]))
+        first.start()
+        started.wait(5)
+        others = [threading.Thread(target=asking, args=(position, person)) for position, person in enumerate(people) if position > 0]
+        for thread in others:
+            thread.start()
+        deadline = time.monotonic() + 5
+        while len(self.cache.flights) < len(set(people)) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.05)
+        release.set()
+        for thread in (first, *others):
+            thread.join(5)
+        return found, calls
+
+    def test_two_requests_for_one_persons_listing_at_once_share_one_load(self):
+        load = Loader(1)
+        found, calls = self.concurrently(load)
+        self.assertEqual((len(calls), load.calls), (1, 1))
+        self.assertIs(found[0], load.answer)
+        self.assertIs(found[1], load.answer)
+        self.assertEqual(self.cache.flights, {})
+
+    def test_two_people_at_once_each_get_their_own_load(self):
+        found, calls = self.concurrently(Loader(1), people=(1, 2))
+        self.assertEqual((len(calls), len(found)), (2, 2))
+        self.assertEqual(sorted(slot[0] for slot in self.cache.entries), [1, 2])
+
+    def test_a_shared_load_that_fails_fails_every_waiting_request_and_caches_nothing(self):
+        def broken():
+            raise immich.ImmichFailed("down")
+
+        found, calls = self.concurrently(broken)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(all(isinstance(each, immich.ImmichFailed) for each in found))
+        self.assertEqual((self.cache.entries, self.cache.flights), ({}, {}))
+
+    def test_a_request_after_an_invalidation_does_not_join_the_load_already_running(self):
+        stale, fresh = shots(1), Loader(2)
+        loaded = []
+
+        def invalidated_meanwhile():
+            self.cache.invalidate(1)
+            loaded.append(self.cache.get(1, self.owner, "key", fresh))
+            return stale
+
+        self.assertIs(self.cache.get(1, self.owner, "key", invalidated_meanwhile), stale)
+        self.assertEqual((loaded, fresh.calls), ([fresh.answer], 1))
+        self.assertIs(self.cache.get(1, self.owner, "key", Loader(3)), fresh.answer)
+
+    def test_peeking_never_loads_and_sees_only_a_fresh_listing_for_the_same_key(self):
+        self.assertIsNone(self.cache.peek(1, self.owner, "key"))
+        load = Loader(1)
+        self.cache.get(1, self.owner, "key", load)
+        self.assertIs(self.cache.peek(1, self.owner, "key"), load.answer)
+        self.assertIsNone(self.cache.peek(1, self.other_owner, "key"))
+        self.cache.get(1, self.owner, "key", load)
+        self.assertIsNone(self.cache.peek(1, self.owner, "another key"))
+        self.cache.get(1, self.owner, "key", load)
+        self.clock.now += 120
+        self.assertIsNone(self.cache.peek(1, self.owner, "key"))
+        self.assertEqual(load.calls, 3)
+
 
 def picture(colour=(10, 20, 30)):
     out = io.BytesIO()

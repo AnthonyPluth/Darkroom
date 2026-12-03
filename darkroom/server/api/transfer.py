@@ -140,8 +140,11 @@ def camera_photos(request: Request) -> Annotated[Response, contract.TransferPhot
 
 
 def set_hidden(request: Request, hiding: bool) -> Response:
+    wanted = request.params.get("camera", "")
     try:
-        _, _, known = camera_of(request)
+        source, _ = source_of(request)
+        if not source.holds(wanted):
+            raise LookupError(NO_CAMERA)
     except transfer_library.NotReady as waiting:
         return error_response(str(waiting), 409)
     except LookupError:
@@ -153,9 +156,9 @@ def set_hidden(request: Request, hiding: bool) -> Response:
         if mine is None:
             return error_response(transfer_library.NO_PERSON, 409)
         if hiding:
-            transfer_camera_move.hide(opened, mine, known.id, now())
+            transfer_camera_move.hide(opened, mine, wanted, now())
         else:
-            transfer_camera_move.show(opened, mine, known.id)
+            transfer_camera_move.show(opened, mine, wanted)
     return json_response({"hidden": hiding})
 
 

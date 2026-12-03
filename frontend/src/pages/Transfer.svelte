@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import type { TransferCameraMoves, TransferList, TransferPhotos } from "$lib/api-types";
+  import { SvelteMap } from "svelte/reactivity";
+  import type { TransferCamera, TransferCameraMoves, TransferCameras, TransferList, TransferPhotos } from "$lib/api-types";
   import { act, actGet } from "$lib/act";
   import { ApiError } from "$lib/api";
   import { apiCall } from "$lib/contract";
@@ -21,15 +22,23 @@
   let recipient = $state("");
   let preparing = $state<number | null>(null);
   let hiddenOpen = $state(false);
-  let undo = $state<{ id: string; label: string } | null>(null);
+  let lastHidden = $state<{ id: string; label: string } | null>(null);
   let hideFailed = $state<string | null>(null);
+  let pending = $state.raw<{ id: string; hide: boolean; row: TransferCamera | undefined }[]>([]);
+  const rows = new SvelteMap<string, TransferCamera>();
+  const sending = new SvelteMap<string, Promise<boolean>>();
   let grid = $state.raw<Loaded<TransferPhotos>>({ kind: "loading" });
   let generation = 0;
   let watching = $state<number | null>(null);
   let confirming = $state(false);
   let blocked = $state<string | null>(null);
 
-  const loader = new Loader(() => apiCall<"GET /api/transfer/cameras">("/api/transfer/cameras", { failed: "Couldn't load the cameras" }));
+  const confirmed: { id: string; hide: boolean; row: TransferCamera | undefined }[] = [];
+  const loader = new Loader(async () => {
+    const since = confirmed.length;
+    const data = await apiCall<"GET /api/transfer/cameras">("/api/transfer/cameras", { failed: "Couldn't load the cameras" });
+    return confirmed.slice(since).reduce(reapplied, data);
+  }, () => rows.clear());
   const recent = new Loader<TransferList>(() => apiCall<"GET /api/transfer/transfers">("/api/transfer/transfers", { failed: "Couldn't load the recent moves" }));
 
   const unfinished = new Loader<TransferCameraMoves>(() => apiCall<"GET /api/transfer/moves">("/api/transfer/moves", { failed: "Couldn't load the moves still being prepared" }));
@@ -57,18 +66,60 @@
     }
   }
 
+  function listed(a: { id: string; label: string; count: number }, b: { id: string; label: string; count: number }): number {
+    const first = a.label.toLowerCase();
+    const second = b.label.toLowerCase();
+    if (a.count !== b.count) return b.count - a.count;
+    if (first !== second) return first < second ? -1 : 1;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  }
+
+  function turned(data: TransferCameras, id: string, hide: boolean, row: TransferCamera | undefined): TransferCameras {
+    if (hide ? data.hidden.some((tucked) => tucked.id === id) : data.cameras.some((camera) => camera.id === id)) return data;
+    const card = row ?? data.cameras.find((camera) => camera.id === id);
+    const tucked = data.hidden.find((found) => found.id === id) ?? (card === undefined ? undefined : { id, label: card.label, count: card.count });
+    const cameras = data.cameras.filter((camera) => camera.id !== id);
+    const hidden = data.hidden.filter((found) => found.id !== id);
+    if (hide && tucked !== undefined) hidden.push(tucked);
+    if (!hide && card !== undefined) cameras.push(card);
+    return { ...data, cameras: cameras.sort(listed), hidden: hidden.sort(listed) };
+  }
+
+  function reapplied(data: TransferCameras, change: { id: string; hide: boolean; row: TransferCamera | undefined }): TransferCameras {
+    const listed = data.cameras.some((camera) => camera.id === change.id) || data.hidden.some((tucked) => tucked.id === change.id);
+    return listed ? turned(data, change.id, change.hide, change.hide ? undefined : change.row) : data;
+  }
+
+  function arranged(data: TransferCameras): TransferCameras {
+    return pending.reduce((shown, choice) => turned(shown, choice.id, choice.hide, choice.row), data);
+  }
+
   async function setHidden(id: string, label: string, hide: boolean): Promise<void> {
     hideFailed = null;
-    const done = await act(
-      async () => {
-        if (hide) await apiCall<"POST /api/transfer/cameras/{camera}/hide">(`/api/transfer/cameras/${id}/hide`, { method: "POST", failed: "Couldn't hide the camera" });
-        else await apiCall<"POST /api/transfer/cameras/{camera}/show">(`/api/transfer/cameras/${id}/show`, { method: "POST", failed: "Couldn't show the camera" });
-      },
-      { onError: (message) => (hideFailed = message) },
+    const shownNow = loader.current.kind === "ready" ? arranged(loader.current.data).cameras.find((camera) => camera.id === id) : undefined;
+    const choice = { id, hide, row: shownNow ?? rows.get(id) ?? pending.findLast((earlier) => earlier.id === id && earlier.row !== undefined)?.row };
+    pending = [...pending, choice];
+    if (hide) lastHidden = { id, label };
+    else if (lastHidden?.id !== id) lastHidden = null;
+    const previous = sending.get(id) ?? Promise.resolve(true);
+    const request = previous.then(() =>
+      act(
+        async () => {
+          if (hide) await apiCall<"POST /api/transfer/cameras/{camera}/hide">(`/api/transfer/cameras/${id}/hide`, { method: "POST", failed: "Couldn't hide the camera" });
+          else await apiCall<"POST /api/transfer/cameras/{camera}/show">(`/api/transfer/cameras/${id}/show`, { method: "POST", failed: "Couldn't show the camera" });
+        },
+        { onError: (message) => (hideFailed = message) },
+      ),
     );
+    sending.set(id, request);
+    const done = await request;
+    if (sending.get(id) === request) sending.delete(id);
+    pending = pending.filter((earlier) => earlier !== choice);
     if (!done) return;
-    undo = hide ? { id, label } : null;
-    await loader.load(true);
+    confirmed.push(choice);
+    if (loader.current.kind === "ready") loader.current = { kind: "ready", data: turned(loader.current.data, id, hide, choice.row) };
+    if (hide && choice.row !== undefined) rows.set(id, choice.row);
+    if (!hide && choice.row === undefined) void loader.load(true);
   }
 
   function leave(): void {
@@ -180,7 +231,7 @@
     <LoadFailed message={loader.current.message} retry={() => loader.load()} />
     {#if chosen === null}{@render recentMoves()}{/if}
   {:else}
-    {@const data = loader.current.data}
+    {@const data = arranged(loader.current.data)}
     {#if !data.ready}
       <section class="card md:p-5" aria-label="Not ready">
         <h2 class="text-md font-semibold">Not ready yet</h2>
@@ -216,8 +267,8 @@
           <p class="text-sm text-ink-muted">{PHOTOS_ONLY}</p>
         {/if}
         {#if hideFailed !== null}<p role="alert" class="text-sm text-warn">{hideFailed}</p>{/if}
-        {#if undo !== null}
-          {@const hid = undo}
+        {#if lastHidden !== null && data.hidden.some((tucked) => tucked.id === lastHidden?.id)}
+          {@const hid = lastHidden}
           <p role="status" class="flex flex-wrap items-center gap-3 text-sm">
             <span>{hidNotice(hid.label)}</span>
             <button type="button" class="btn" onclick={() => setHidden(hid.id, hid.label, false)}>Undo</button>

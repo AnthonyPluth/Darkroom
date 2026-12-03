@@ -806,15 +806,24 @@ def run_transfer(opened: Session, settings: config.Settings, transfer_id: int, n
             return summary
         try:
             work(engine, Turns(deque(waiting), pace, summary))
-        finally:
+        except BaseException:
             if summary.trashed:
                 transfer_library.invalidate_library(source.id)
                 transfer_library.invalidate_library(target.id)
+            raise
     db.write_lock(opened)
     left = exists().where(TransferItem.transfer_id == transfer_id, TransferItem.state.not_in(TERMINAL))
     opened.connection().execute(update(Transfer).where(Transfer.id == transfer_id, Transfer.state == "active", ~left).values(state="finished", updated_at=now))
     opened.commit()
+    if finished_with_a_move(opened, transfer_id):
+        transfer_library.invalidate_library(source.id)
+        transfer_library.invalidate_library(target.id)
     return summary
+
+
+def finished_with_a_move(opened: Session, transfer_id: int) -> bool:
+    moved = exists().where(TransferItem.transfer_id == transfer_id, TransferItem.state == "trashed")
+    return opened.execute(select(Transfer.id).where(Transfer.id == transfer_id, Transfer.state == "finished", moved)).first() is not None
 
 
 def run_all(opened: Session, settings: config.Settings, now: float, client: immich.Client | None = None, tools: Tools | None = None,

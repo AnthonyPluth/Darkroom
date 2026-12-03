@@ -842,6 +842,27 @@ class HiddenCameraTests(MoveCase):
         self.assertEqual(self.call("POST", "/api/transfer/cameras/nope/hide")[0], 404)
         self.assertEqual(self.call("POST", "/api/transfer/cameras/nope/show")[0], 404)
 
+    def test_hiding_checks_the_camera_against_the_listing_held_and_otherwise_its_shape_without_reading_the_library(self):
+        camera = self.camera()
+        absent = "0123456789abcdef"
+        self.assertEqual(self.call("POST", f"/api/transfer/cameras/{absent}/hide")[0], 404)
+        transfer_library.invalidate_library()
+        with mock.patch.object(transfer_library.transfer_cameras, "survey") as surveys:
+            for wanted, status in ((camera, 200), ("unknown", 200), (absent, 200), ("0123456789ABCDEF", 404), ("0123456789abcde", 404), ("nope", 404)):
+                with self.subTest(wanted=wanted):
+                    self.assertEqual(self.call("POST", f"/api/transfer/cameras/{wanted}/hide")[0], status)
+                    self.assertEqual(self.call("POST", f"/api/transfer/cameras/{wanted}/show")[0], status)
+        self.assertEqual(surveys.call_count, 0)
+        self.assertEqual(self.cameras()[1]["hidden"], [])
+
+    def test_hiding_still_checks_the_key_with_immich_when_the_listing_is_held(self):
+        camera = self.camera()
+        self.fake.mode("401")
+        status, body = self.call("POST", f"/api/transfer/cameras/{camera}/hide")
+        self.assertEqual((status, set(body)), (502, {"error"}))
+        self.fake.mode("down")
+        self.assertEqual(self.call("POST", f"/api/transfer/cameras/{camera}/show")[0], 503)
+
     def test_a_hidden_camera_that_has_left_the_library_is_not_listed(self):
         camera = self.camera()
         self.call("POST", f"/api/transfer/cameras/{camera}/hide")
