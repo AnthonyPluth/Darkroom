@@ -11,7 +11,7 @@ from sqlalchemy import ColumnElement, exists, or_, select
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
-from darkroom.domain import alerts, backfill, events, hold_resolutions, holds, managed_ingest, managed_manifest, managed_metadata, managed_upload, media, xmp
+from darkroom.domain import alerts, backfill, events, hold_automatic, hold_resolutions, holds, managed_ingest, managed_manifest, managed_metadata, managed_upload, media, xmp
 from darkroom.domain.ingest import hold_readback, run, unpack
 from darkroom.providers import exiftool, immich
 from darkroom.storage import db, paths
@@ -155,9 +155,11 @@ def post_upload(opened: Session, settings: config.Settings, row: ManagedHoldReso
     opened.commit()
     if not allowed:
         return False
+    automatic = hold_automatic.decided(opened, row)
+    opened.commit()
     reader = managed_ingest.reader_of(settings, person, intent, tools.immich)
     if row.state == "recorded":
-        result = hold_readback.inspect(reader, receipt, intended, row.action, time.sleep)
+        result = hold_readback.inspect(reader, receipt, intended, row.action, time.sleep, automatic)
         if result is None or not hold_readback.apply(opened, row, receipt, result, bound, now):
             return False
         if result.hold is not None:

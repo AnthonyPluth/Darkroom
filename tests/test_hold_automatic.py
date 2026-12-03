@@ -210,6 +210,18 @@ class AutomaticRecordTests(unittest.TestCase):
         self.tick(world, NOW + 360)
         self.assertEqual((self.receipt(world).state, [(row[1], row[3], row[4]) for row in self.rows(world)]), ("committed", [("record_offset", "applied", "cleared")]))
 
+    def test_a_copy_whose_description_changed_in_immich_after_it_was_held_stays_for_the_owner_with_what_differs_now(self):
+        world, _, asset, _receipt = self.held()
+        asset.exif = asset.exif | {"description": "written in Immich since"}
+        self.tick(world)
+        self.tick(world, NOW + 240)
+        receipt = self.receipt(world)
+        found = holds.listing(world.opened, None, None, None, NOW)[0]
+        self.assertEqual((receipt.state, receipt.metadata_hold, [(row[1], row[3], row[4]) for row in self.rows(world)], [row["hold"] for row in found]),
+                         ("bytes_verified", "not_enriched", [("record_offset", "superseded", "still_differs")], ["not_enriched"]))
+        self.assertIn("description", json.loads(receipt.hold_facts)["differs"])
+        self.assertEqual((len(self.events(world)), hold_automatic.due(world.opened)), (1, []))
+
     def test_an_immich_copy_that_went_to_the_trash_becomes_unusable_and_is_shown_instead_of_recorded_again(self):
         world, _, asset, _receipt = self.held()
         asset.trashed = True

@@ -7,10 +7,9 @@ from sqlalchemy.orm import Session
 
 from darkroom.domain import events, hold_resolutions, holds, managed_metadata
 from darkroom.storage import db
-from darkroom.storage.models import ManagedHoldResolution, ManagedImportReceipt
+from darkroom.storage.models import Event, ManagedHoldResolution, ManagedImportReceipt
 
 HOLD: Final = "not_enriched"
-TIME_ONLY: Final = frozenset({"capture_time", "offset"})
 DECISIONS: Final = ("accept", "record_offset")
 RECORDED_EVENT: Final = "managed_hold_auto_recorded"
 RECORDED_TEXT: Final = "only the capture time or its offset differs in Immich, so the intended values were recorded without the owner"
@@ -18,7 +17,7 @@ RECORDED_TEXT: Final = "only the capture time or its offset differs in Immich, s
 
 def decision_of(facts: dict[str, object] | None) -> tuple[str, int | None] | None:
     differs = None if facts is None else facts.get("differs")
-    if facts is None or not isinstance(differs, list) or not differs or not set(differs) <= TIME_ONLY:
+    if facts is None or not isinstance(differs, list) or not differs or not set(differs) <= hold_resolutions.TIME_ONLY:
         return None
     offset = facts.get("intended_offset")
     if ("offset" in differs and type(offset) is int and hold_resolutions.WESTMOST <= offset <= hold_resolutions.EASTMOST
@@ -68,3 +67,8 @@ def record_one(opened: Session, receipt_id: int, now: float) -> int:
     hold_resolutions.resolve(opened, receipt_id, decision[0], decision[1], None, None, now)
     events.record(opened, now, RECORDED_EVENT, f"receipt {receipt_id}", RECORDED_TEXT)
     return 1
+
+
+def decided(opened: Session, row: ManagedHoldResolution) -> bool:
+    recorded = exists().where(Event.type == RECORDED_EVENT, Event.subject == f"receipt {row.receipt_id}", Event.time == row.decided_at)
+    return row.decided_by_person_id is None and row.hold == HOLD and row.action in DECISIONS and bool(opened.scalar(select(recorded)))
