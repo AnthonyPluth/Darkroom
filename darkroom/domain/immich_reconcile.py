@@ -145,7 +145,7 @@ class Run:
             self.opened.add(row)
         row.kind, row.status, row.sha1, row.linked_asset_id, row.seen_at = kind, status, asset.sha1, linked, self.now
         if status != "stored":
-            row.original_item_id = row.queued_at = None
+            row.original_item_id = row.queued_at = row.pixel_refusal = row.pixel_checked_at = row.pixel_proved_at = None
         self.opened.flush()
         return row
 
