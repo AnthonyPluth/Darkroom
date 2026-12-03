@@ -806,3 +806,21 @@ The owner reported that Hide on the Move photos page was slow or seemed not to w
 | Preview | The camera view shows at most 24 photos (`transfer_cameras.PREVIEW`, was 50): "Showing 24 of N photos". The totals are unchanged. Owner request; the screens are otherwise as signed off in #686 |
 | Measured | `tests/test_transfer_start.py`'s `SurveyCountTests`, against the fake Immich: nine camera lists while three ticks each move a photo read the library 3 times before and 0 times after (once more when the move finishes); Hide, Show and Hide with a tick before each, starting with no cached listing, 3 before and 0 after |
 | Held by | `tests/test_transfer_start.py`'s `SurveyCountTests`, `tests/test_transfer_caches.py`'s `ListingCacheTests`, `tests/test_transfer_engine.py`'s `OnePassTests`, `tests/test_transfer_camera_move.py`'s `HiddenCameraTests` and `frontend/src/pages/Transfer.svelte.test.ts` |
+
+## Backfill: a Pixel motion photo's still goes to Immich alone, and its separate video is covered when it is the same (#547, #553, 2026-12-03)
+
+This amends rule 4 of #547's design and #553's backfill of Live Photos. The decision was given in the coordinating session; the pull request that carries this change records it on GitHub.
+
+One person's backfill listed 22,332 exceptions "The still already contains motion video" (`embedded_motion`): about 11,166 Pixel motion photos, a `PXL_….MP.jpg` with its video inside paired by name with Takeout's separate `PXL_….MP`. Neither half was uploaded while rule 4 of `docs/design/live-photo-compounds.md` waited on a spike row nobody ran.
+
+**The owner's decisions, in the owner's own words (2026-12-03):** on the exception, "Ok, so why are you even trying to upload it if it already exists? Either upload and replace what's there or delete the motion video locally." On keeping the local `.MP`: "once Immich and Google Photos are in-sync, nothing should be left in the Darkroom directories. We want Immich to have one copy and Google Photos to have one copy. There's no reason to keep an additional copy."
+
+| Item | Decision |
+| --- | --- |
+| The still | Uploaded alone through the backfill's single-photo path, with every check a single photo has. Immich extracts and links the video inside it (spike row L5). It is never sent with a `livePhotoVideoId` and no compound is frozen |
+| The separate video | `covered` (a new outcome of `managed_backfill_items`, migration 0074), linked to the still's item and verified version, only when the video exiftool reads out of the still has the same SHA-1 and size as the separate file, the file hashes again to its record, and the still is mapped to a verified version, read again under the write lock. Covered is not an exception and is not counted in "Items left" |
+| Not proven the same | When the videos differ or none can be read out of the still, both are uploaded alone and both end mapped, marked `motion` `differs` or `not_extracted`. When exiftool fails, both stay pending. No media bytes are rewritten (promise 5) |
+| Earlier `embedded_motion` rows | Revisited like `no_gps`: the next runs read them in their batches |
+| The local `.MP` | Kept for now. The backfill deletes nothing, and the only remover allowed in `google-only/` is the losing copy of a matched pair (promise 2), which needs a tier 1 or 2 match with a phone original. A covered video has none, so freeing it needs the owner to amend promise 2 for "a `google-only/` file whose bytes are proven inside a verified managed Immich asset" and a remover of its own with its Semgrep rules and negative tests. Not built here |
+| Managed imports | Unchanged: such a pair stays held as `embedded_motion` with its inbox copies. Covering the video there needs the zip and held-copy release proofs to accept "inside the still's verified asset" as a Takeout entry's outcome, a change to a deletion proof left for its own issue |
+| Held by | `tests/test_backfill.py`'s `MotionPhotoTests` (the same video covered with no exception and nothing changed under the person's folders, a different video and an unreadable one uploaded alone, a failed read, a still not yet verified, a mirrored hold brought back, earlier rows in batches, `no_leaks`), `tests/test_exiftool.py`'s `EmbeddedVideoTests`, `tests/test_migrations.py`'s 0074 test and `tests/test_dedupe_invariants.py`'s `BackfillDeletesNothing` |

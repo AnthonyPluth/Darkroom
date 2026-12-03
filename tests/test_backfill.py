@@ -8,16 +8,17 @@ from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from unittest import mock
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 
 from darkroom.domain import backfill, dedupe, managed_backfill_command, managed_metadata, managed_upload, pixel_folder, review, same_shot, xmp
 from darkroom.domain.ingest import place
 from darkroom.providers import exiftool, immich
 from darkroom.server import jobs
-from darkroom.storage.models import (Alert, DedupeDecision, DuplicateRemoval, Export, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem,
+from darkroom.storage.models import (Alert, DedupeDecision, DuplicateRemoval, Event, Export, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem,
                                      ManagedCompound, ManagedCompoundMember, ManagedImportIntent, ManagedImportReceipt, ManagedPixelSource, MediaItem,
                                      ManagedSameShotHold, Person, PixelCopy, TakeoutEntry)
 from tests.fakes.immich import FakeAsset, extract
+from tests.fixtures import media as fixtures
 from tests.fixtures.media import TINY_VIDEO
 from tests.import_world import NOW, tree
 from tests.privacy import no_leaks
@@ -374,15 +375,19 @@ class BackfillTests(unittest.TestCase):
         world.fake.state.intercept = None
         self.assertEqual((world.backfill(at=NOW + 200).mapped, len(world.uploads())), (2, 2))
 
-    def test_a_takeout_pair_whose_still_contains_embedded_motion_is_held(self):
+    def test_a_pair_whose_still_claims_motion_but_holds_no_video_that_can_be_read_out_sends_both_halves_alone(self):
         world = BackfillWorld.ran(self, live_only, 1)[0]
 
         def read(paths):
             return {path: original | {"XMP:MotionPhoto": 1} for path, original in exiftool.read(paths).items()}
 
-        self.assertEqual(world.backfill(tools=backfill.Tools(read=read, pause=lambda seconds: None)).mapped, 0)
-        self.assertEqual((world.report(), world.uploads(), world.count(ManagedImportReceipt)),
-                         ({"embedded_motion": ["IMG_3001.HEIC", "IMG_3001.MOV"]}, [], 0))
+        before = world.library()
+        self.assertEqual(world.backfill(tools=backfill.Tools(read=read, pause=lambda seconds: None)).mapped, 1)
+        self.assertEqual((world.report(), len(world.uploads()), world.count(ManagedCompound), world.library()), ({"no_instant": ["IMG_3001.MOV"]}, 1, 0, before))
+        self.assertEqual([(asset.name, asset.live_video_id) for asset in world.fake.state.assets], [("IMG_3001.HEIC", None)])
+        rows = world.opened.execute(select(ManagedBackfillItem.outcome, ManagedBackfillItem.motion, ManagedBackfillItem.covered_by_item_id)
+                                    .order_by(ManagedBackfillItem.outcome)).all()
+        self.assertEqual(rows, [("exception", backfill.NOT_EXTRACTED, None), ("mapped", backfill.NOT_EXTRACTED, None)])
 
     def test_a_pair_with_unreadable_tags_is_held_and_a_temporary_read_error_can_retry(self):
         world = BackfillWorld.ran(self, live_only, 1)[0]
@@ -914,12 +919,171 @@ class LivePairSameShotTests(unittest.TestCase):
         world, still, _ = self.pair()
         self.phone_twin(world, still)
 
-        def read(paths):
-            return {path: original | {"XMP:MotionPhoto": 1} for path, original in exiftool.read(paths).items()}
-
-        self.assertEqual(world.backfill(tools=backfill.Tools(read=read, pause=lambda seconds: None)).mapped, 0)
+        self.assertEqual(world.backfill(tools=backfill.Tools(read=lambda paths: {}, pause=lambda seconds: None)).mapped, 0)
         self.assertEqual((world.report(), world.uploads(), world.count(ManagedImportReceipt), world.count(ManagedSameShotHold)),
-                         ({"embedded_motion": ["IMG_3001.HEIC", "IMG_3001.MOV"], "not_in_immich": ["IMG_8001.HEIC"]}, [], 0, 0))
+                         ({"unreadable": ["IMG_3001.HEIC", "IMG_3001.MOV"], "not_in_immich": ["IMG_8001.HEIC"]}, [], 0, 0))
+
+
+class MotionPhotoTests(unittest.TestCase):
+    def world(self, build=None):
+        world = BackfillWorld.ran(self, build or motion_same, 1)[0]
+        names = (MOTION_STILL, MOTION_VIDEO) if build in (None, motion_same) else (MP4_STILL, MP4_VIDEO)
+        return world, world.google_only_item(names[0]), world.google_only_item(names[1])
+
+    def row(self, world, item):
+        world.opened.expire_all()
+        return world.opened.execute(select(ManagedBackfillItem).where(ManagedBackfillItem.item_id == item.id)).scalar_one_or_none()
+
+    def left(self, world):
+        return world.opened.scalar(select(func.count(MediaItem.id)).where(*backfill.left_to_do(world.jo())))
+
+    def test_a_still_carrying_the_same_video_goes_alone_and_its_separate_video_is_covered_without_an_exception(self):
+        world, still, video = self.world()
+        before = world.library()
+        with no_leaks(self, KEY, SECRET, "PXL_20190704", world.fake.url):
+            summary = world.backfill()
+        self.assertEqual((summary.mapped, summary.covered, dict(summary.exceptions)), (1, 1, {}))
+        asset, = world.fake.state.assets
+        self.assertEqual((asset.kind, asset.name, sha1(asset.data), asset.live_video_id), ("IMAGE", MOTION_STILL, still.sha1, None))
+        self.assertEqual((world.report(), len(world.uploads()), world.count(ManagedCompound), world.library()), ({}, 1, 0, before))
+        kept, covered = self.row(world, still), self.row(world, video)
+        self.assertEqual((kept.outcome, kept.reason, kept.motion), ("mapped", None, backfill.COVERED))
+        self.assertEqual((covered.outcome, covered.reason, covered.version_id, covered.receipt_id, covered.covered_by_item_id, covered.motion),
+                         ("covered", None, kept.version_id, None, still.id, backfill.COVERED))
+        self.assertEqual(world.opened.get(ManagedAssetVersion, kept.version_id).asset_id, asset.id)
+        self.assertEqual(self.left(world), 0)
+        self.assertEqual(managed_backfill_command.progress(world.opened, world.jo()).left, 0)
+        lines = managed_backfill_command.status_lines(world.opened, world.jo(), NOW + 200)
+        self.assertIn("Motion videos already inside their uploaded still (not uploaded again): 1", lines)
+        self.assertIn("Exceptions: none", lines)
+        self.assertFalse(backfill.takeout_held(world.opened, world.jo(), world.google_only_item(MOTION_STILL)))
+        self.assertTrue(backfill.copied(world.opened, video.id))
+        details = world.opened.execute(select(Event.detail)).scalars().all()
+        self.assertTrue(details and not any("PXL" in str(detail) for detail in details))
+        self.assertEqual((world.backfill(at=NOW + 300).mapped, len(world.uploads()), world.library()), (0, 1, before))
+
+    def test_a_still_whose_own_video_differs_goes_alone_and_the_separate_video_is_uploaded_alone_too(self):
+        world, still, video = self.world(motion_differs)
+        before = world.library()
+        summary = world.backfill()
+        self.assertEqual((summary.mapped, summary.covered, world.report(), len(world.uploads()), world.library()), (2, 0, {}, 2, before))
+        by_name = {asset.name: asset for asset in world.fake.state.assets}
+        self.assertEqual((by_name[MP4_STILL].kind, by_name[MP4_VIDEO].kind, by_name[MP4_VIDEO].visibility, by_name[MP4_STILL].live_video_id),
+                         ("IMAGE", "VIDEO", "timeline", None))
+        self.assertEqual((sha1(by_name[MP4_STILL].data), sha1(by_name[MP4_VIDEO].data)), (still.sha1, video.sha1))
+        for item in (still, video):
+            row = self.row(world, item)
+            self.assertEqual((row.outcome, row.reason, row.motion, row.covered_by_item_id), ("mapped", None, backfill.DIFFERS, None))
+        self.assertEqual(self.left(world), 0)
+
+    def test_a_video_that_cannot_be_read_out_of_the_still_leaves_both_halves_pending_and_sends_nothing_until_it_can(self):
+        world, _still, video = self.world()
+
+        def broken(path):
+            raise exiftool.Unreadable("exiftool could not read the embedded video")
+
+        before = world.library()
+        summary = world.backfill(tools=backfill.Tools(motion=broken, pause=lambda seconds: None))
+        self.assertEqual((summary.mapped, summary.covered, world.report(), world.uploads(), world.library()),
+                         (0, 0, {"pending": [MOTION_VIDEO, MOTION_STILL]}, [], before))
+        summary = world.backfill(at=NOW + 200)
+        self.assertEqual((summary.mapped, summary.covered, world.report(), len(world.uploads())), (1, 1, {}, 1))
+        self.assertEqual(self.row(world, video).outcome, "covered")
+
+    def test_no_video_read_out_of_the_still_uploads_both_halves_alone(self):
+        world, still, video = self.world(motion_same_mp4)
+        summary = world.backfill(tools=backfill.Tools(motion=lambda path: None, pause=lambda seconds: None))
+        self.assertEqual((summary.mapped, summary.covered, world.report(), len(world.uploads())), (2, 0, {}, 2))
+        self.assertEqual({self.row(world, item).motion for item in (still, video)}, {backfill.NOT_EXTRACTED})
+
+    def test_a_separate_video_recorded_again_with_other_bytes_after_it_was_compared_is_not_covered(self):
+        world, still, video = self.world()
+        compare = backfill.Backfill.motion_pair
+
+        def then_recorded_again(runner, items, motion):
+            compare(runner, items, motion)
+            with world.engine.begin() as connection:
+                connection.execute(update(MediaItem).where(MediaItem.id == video.id).values(sha1="d" * 40))
+
+        with mock.patch.object(backfill.Backfill, "motion_pair", then_recorded_again):
+            summary = world.backfill()
+        self.assertEqual((summary.mapped, summary.covered, self.row(world, still).outcome, self.row(world, video)), (1, 0, "mapped", None))
+
+    def test_a_changed_or_missing_separate_video_covers_nothing_and_sends_nothing(self):
+        for change in ("changed", "missing"):
+            with self.subTest(change=change):
+                world, _still, video = self.world()
+                if change == "changed":
+                    (world.root / video.path).write_bytes(b"made-up other video bytes")
+                else:
+                    (world.root / video.path).unlink()
+                before = world.library()
+                summary = world.backfill()
+                self.assertEqual((summary.mapped, summary.covered, world.report(), world.uploads(), world.library()),
+                                 (0, 0, {change: [MOTION_VIDEO, MOTION_STILL]}, [], before))
+
+    def test_a_separate_video_waits_while_its_still_is_not_verified_and_is_covered_once_it_is(self):
+        world, still, video = self.world()
+        world.fake.state.intercept = lambda method, path, slug: 503 if (method, path) == ("POST", "/api/assets") else None
+        summary = world.backfill()
+        self.assertEqual((summary.mapped, summary.covered), (0, 0))
+        self.assertEqual(world.report(), {"pending": [MOTION_VIDEO, MOTION_STILL]})
+        self.assertEqual((self.row(world, video).outcome, self.row(world, video).covered_by_item_id), ("exception", still.id))
+        self.assertEqual(self.left(world), 2)
+        world.fake.state.intercept = None
+        summary = world.backfill(at=NOW + 2 * managed_upload.LEASE_SECONDS)
+        self.assertEqual((summary.mapped, summary.covered, world.report(), self.row(world, video).outcome, self.left(world)), (1, 1, {}, "covered", 0))
+        self.assertEqual(len([asset for asset in world.fake.state.assets if sha1(asset.data) == still.sha1]), 1)
+
+    def test_a_separate_video_mirrors_its_stills_hold_and_both_come_back_when_the_hold_is_resolved(self):
+        world, still, video = self.world()
+        backfill.note(world.opened, world.jo(), still.id, "unknown_offset", NOW)
+        with mock.patch.object(backfill.Backfill, "takeout", lambda self, item, track=True: None):
+            world.backfill()
+        self.assertEqual(world.report(), {"unknown_offset": [MOTION_VIDEO, MOTION_STILL]})
+        self.assertEqual((world.uploads(), self.row(world, video).covered_by_item_id, self.left(world)), ([], still.id, 0))
+        intent = ManagedImportIntent(person_id=world.ids["jo"], export_id=still.export_id, owner_id=OWNER, kind=backfill.KIND, resource_manifest=backfill.MANIFEST,
+                                     created_at=NOW)
+        world.opened.add(intent)
+        world.opened.flush()
+        key = f"{backfill.KEY}{still.id}"
+        receipt = ManagedImportReceipt(intent_id=intent.id, resource_key=key, compound_key=key, source_sha1=still.sha1, expected_bytes=still.bytes,
+                                       expected_metadata="{}", updated_at=NOW)
+        world.opened.add(receipt)
+        world.opened.commit()
+        backfill.revisit_resolution(world.opened, world.jo(), intent, receipt, still.id, None, NOW + 50)
+        world.opened.commit()
+        self.assertEqual(world.report(), {"pending": [MOTION_VIDEO, MOTION_STILL]})
+        self.assertEqual(self.left(world), 2)
+
+    def test_photos_an_earlier_version_left_as_embedded_motion_are_picked_up_in_bounded_batches_and_settled(self):
+        world, still, video = self.world()
+        world.opened.add(MediaItem(person_id=still.person_id, source="takeout", path="jo/google-only/2019/IMG_0001.JPG", sha1="f" * 40, bytes=5, indexed_at=NOW))
+        world.opened.commit()
+        for item in (still, video):
+            backfill.note(world.opened, world.jo(), item.id, "embedded_motion", NOW)
+        self.assertIn("embedded_motion", backfill.REVISIT)
+        self.assertEqual((world.report(), self.left(world)), ({"embedded_motion": [MOTION_VIDEO, MOTION_STILL]}, 3))
+        self.assertIn("next run", backfill.REASONS["embedded_motion"])
+        jo = world.jo()
+        jo.managed_backfill = backfill.ON
+        world.opened.commit()
+        first = backfill.run_person(world.opened, world.settings, world.photos, world.jo(), NOW + 100, tools=NO_PAUSE, limit=1)
+        self.assertEqual((first.handled, first.mapped, first.covered), (1, 0, 0))
+        second = backfill.run_person(world.opened, world.settings, world.photos, world.jo(), NOW + 200, tools=NO_PAUSE, limit=1)
+        self.assertEqual((second.handled, second.mapped, second.covered), (1, 1, 1))
+        self.assertNotIn("embedded_motion", world.report())
+        self.assertEqual((self.row(world, still).outcome, self.row(world, video).outcome), ("mapped", "covered"))
+
+    def test_the_backfill_deletes_nothing_under_the_persons_folders_whatever_the_motion_photo_turns_out_to_be(self):
+        for build in (motion_same, motion_differs):
+            with self.subTest(build=build.__name__):
+                world = BackfillWorld.ran(self, build, 1)[0]
+                before = world.library()
+                self.assertTrue(any(path.endswith((f"/{MOTION_VIDEO}", f"/{MP4_VIDEO}")) for path in before))
+                world.backfill()
+                world.backfill(at=NOW + 200)
+                self.assertEqual(world.library(), before)
 
 
 class SameShotBackfillTests(unittest.TestCase):
@@ -1024,6 +1188,30 @@ class SameShotBackfillTests(unittest.TestCase):
         world.opened.commit()
         self.assertFalse(same_shot.pending_for_item(world.opened, item.id))
         self.assertEqual(review.reverse(world.opened, decision.id, NOW + 7).reversed_at, NOW + 7)
+
+
+MOTION_STILL, MOTION_VIDEO = "PXL_20190704_123015123.MP.jpg", "PXL_20190704_123015123.MP"
+MP4_STILL, MP4_VIDEO = "PXL_20190705_101500456.jpg", "PXL_20190705_101500456.MP4"
+
+
+def motion_photo(builder, same, names=(MOTION_STILL, MOTION_VIDEO)):
+    video = builder.video_bytes()
+    inside = video if same else builder.video_bytes()
+    still = builder.photo(names[0], data=fixtures.motion_jpeg(builder.image_bytes(".jpg"), inside), gps=(45.4, 12.3), part=0)
+    clip = builder.add(names[1], video, "Photos from 2019", 0, "json", None, (45.4, 12.3), "")
+    builder.manifest.live_pairs[clip.media_name] = still.media_name
+
+
+def motion_same(builder):
+    motion_photo(builder, True)
+
+
+def motion_same_mp4(builder):
+    motion_photo(builder, True, (MP4_STILL, MP4_VIDEO))
+
+
+def motion_differs(builder):
+    motion_photo(builder, False, (MP4_STILL, MP4_VIDEO))
 
 
 def single_photo(builder):
