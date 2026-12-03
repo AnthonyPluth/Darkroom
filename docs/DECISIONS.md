@@ -300,7 +300,7 @@ Everything the design says about Syncthing's REST API, Chromium in the merged im
 
 ## Re-uploading large Google Photos videos (#591, 2026-11-27)
 
-**Owner answers.** Recorded on #591 ([comment 7224483238](https://github.com/AnthonyPluth/Darkroom/issues/591#issuecomment-7224483238)), posted under the owner's account and saying it was "recorded by the agent": the owner's own words are not in the issue. The whole text: "Owner answers (recorded by the agent, 2026-11-27): Q1 start at 1 GiB per person, one video per approval. Q2 skip every video with album or sharing references. Q4 wait for Trash expiry only, no early permanent removal. Q5 review list and status as a section of the Review page (boards still need sign-off). Q3 is the live experiment V2-V5 on #266." Q-n is question n of `docs/design/google-photos-video-reupload.md`, "Open questions". Nothing is built; the design is a draft and no code follows until the owner approves it.
+**Owner answers.** Recorded on #591 ([comment 7224483238](https://github.com/AnthonyPluth/Darkroom/issues/591#issuecomment-7224483238)), posted under the owner's account and saying it was "recorded by the agent": the owner's own words are not in the issue. The whole text: "Owner answers (recorded by the agent, 2026-11-27): Q1 start at 1 GiB per person, one video per approval. Q2 skip every video with album or sharing references. Q4 wait for Trash expiry only, no early permanent removal. Q5 review list and status as a section of the Review page (boards still need sign-off). Q3 is the live experiment V2-V5 on #266." Q-n is question n of `docs/design/google-photos-video-reupload.md`, "Open questions". Nothing is built. The owner approved the design on 2026-12-03 (the Design approval row below), so code may follow its slices in order.
 
 | Item | Decision | Source |
 | --- | --- | --- |
@@ -310,6 +310,7 @@ Everything the design says about Syncthing's REST API, Chromium in the merged im
 | Q4, after a verified replacement | Wait for Trash expiry only, with no early permanent removal. The comment does not answer the restore-reminder lead time or what happens to retained staging when replacement proof stays inconclusive | #591, 7224483238 |
 | Q5, where the owner sees it | The review list and status are a section of the Review page. The boards still need the owner's sign-off (promise 6), and the comment does not answer the wording or the access check on an installation that permits sessions without sign-in | #591, 7224483238 |
 | Trash length | Google documents 30 days in Trash, and the design uses 30 days. #591's body says 60 days, which is wrong; the issue text is not edited here | #591 |
+| Design approval | Approved on 2026-12-03: asked "do you want to review and approve the #591 design now, or leave it until Pixels are working?", the owner answered "appove video re-upload". Code may now follow the design's slices in order. Q3 stays open until V2 to V5 are recorded on #266, each slice keeps its gates, and the boards keep their own sign-off | the agent session of 2026-12-03 |
 
 ## What the backfill does with a same-shot hold (#554, 2026-11-29)
 
