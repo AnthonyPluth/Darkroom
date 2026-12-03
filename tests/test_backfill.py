@@ -996,6 +996,19 @@ class MotionPhotoTests(unittest.TestCase):
         self.assertEqual((summary.mapped, summary.covered, world.report(), len(world.uploads())), (2, 0, {}, 2))
         self.assertEqual({self.row(world, item).motion for item in (still, video)}, {backfill.NOT_EXTRACTED})
 
+    def test_a_separate_video_recorded_again_with_other_bytes_after_it_was_compared_is_not_covered(self):
+        world, still, video = self.world()
+        compare = backfill.Backfill.motion_pair
+
+        def then_recorded_again(runner, items, motion):
+            compare(runner, items, motion)
+            with world.engine.begin() as connection:
+                connection.execute(update(MediaItem).where(MediaItem.id == video.id).values(sha1="d" * 40))
+
+        with mock.patch.object(backfill.Backfill, "motion_pair", then_recorded_again):
+            summary = world.backfill()
+        self.assertEqual((summary.mapped, summary.covered, self.row(world, still).outcome, self.row(world, video)), (1, 0, "mapped", None))
+
     def test_a_changed_or_missing_separate_video_covers_nothing_and_sends_nothing(self):
         for change in ("changed", "missing"):
             with self.subTest(change=change):

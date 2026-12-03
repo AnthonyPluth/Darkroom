@@ -252,7 +252,7 @@ class Backfill:
         self.handled: set[int] = set()
         self.held_receipt: int | None = None
         self.awaiting: dict[int, int] = {}
-        self.motions: dict[int, tuple[int, str]] = {}
+        self.motions: dict[int, tuple[int, str, tuple[tuple[str, int], tuple[str, int]]]] = {}
         self.base, self.began = now, tools.clock()
 
     def mapped(self, item: MediaItem, version: ManagedAssetVersion, reason: str | None, receipt_id: int | None, queue: bool) -> None:
@@ -678,7 +678,7 @@ class Backfill:
             self.pair_exception(items, motion)
             return
         still, video = items
-        self.motions[still.id] = (video.id, motion)
+        self.motions[still.id] = (video.id, motion, ((still.sha1, still.bytes), (video.sha1, video.bytes)))
         for item in (still,) if motion == COVERED else items:
             row = self.row_of(item.id)
             if row is None or row.outcome != "mapped":
@@ -689,7 +689,7 @@ class Backfill:
                                    .execution_options(populate_existing=True)).scalar_one_or_none()
 
     def motion_outcomes(self) -> None:
-        for still_id, (video_id, motion) in self.motions.items():
+        for still_id, (video_id, motion, probed) in self.motions.items():
             self.opened.commit()
             db.write_lock(self.opened)
             alone = (still_id,) if motion == COVERED else (still_id, video_id)
@@ -697,7 +697,7 @@ class Backfill:
                                 .values(motion=motion))
             self.opened.commit()
             if motion == COVERED:
-                self.cover(still_id, video_id)
+                self.cover(still_id, video_id, probed)
 
     def still_version(self, still_id: int) -> ManagedBackfillItem | None:
         row = self.row_of(still_id)
@@ -710,11 +710,12 @@ class Backfill:
             return None
         return row
 
-    def cover(self, still_id: int, video_id: int) -> None:
+    def cover(self, still_id: int, video_id: int, probed: tuple[tuple[str, int], tuple[str, int]]) -> None:
         self.opened.commit()
         db.write_lock(self.opened)
         video = self.opened.get(MediaItem, video_id, populate_existing=True)
-        if video is None or video.person_id != self.person.id:
+        still = self.opened.get(MediaItem, still_id, populate_existing=True)
+        if video is None or still is None or video.person_id != self.person.id or ((still.sha1, still.bytes), (video.sha1, video.bytes)) != probed:
             self.opened.commit()
             return
         kept = self.still_version(still_id)

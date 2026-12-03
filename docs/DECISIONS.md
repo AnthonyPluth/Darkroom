@@ -806,7 +806,9 @@ The owner reported that Hide on the Move photos page was slow or seemed not to w
 | Measured | `tests/test_transfer_start.py`'s `SurveyCountTests`, against the fake Immich: nine camera lists while three ticks each move a photo read the library 3 times before and 0 times after (once more when the move finishes); Hide, Show and Hide with a tick before each, starting with no cached listing, 3 before and 0 after |
 | Held by | `tests/test_transfer_start.py`'s `SurveyCountTests`, `tests/test_transfer_caches.py`'s `ListingCacheTests`, `tests/test_transfer_engine.py`'s `OnePassTests`, `tests/test_transfer_camera_move.py`'s `HiddenCameraTests` and `frontend/src/pages/Transfer.svelte.test.ts` |
 
-## Backfill: a Pixel motion photo's still goes to Immich alone, and its separate video is covered when it is the same (2026-12-03)
+## Backfill: a Pixel motion photo's still goes to Immich alone, and its separate video is covered when it is the same (#547, #553, 2026-12-03)
+
+This amends rule 4 of #547's design and #553's backfill of Live Photos. The decision was given in the coordinating session; the pull request that carries this change records it on GitHub.
 
 One person's backfill listed 22,332 exceptions "The still already contains motion video" (`embedded_motion`): about 11,166 Pixel motion photos, a `PXL_….MP.jpg` with its video inside paired by name with Takeout's separate `PXL_….MP`. Neither half was uploaded while rule 4 of `docs/design/live-photo-compounds.md` waited on a spike row nobody ran.
 
