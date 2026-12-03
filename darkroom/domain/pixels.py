@@ -78,20 +78,26 @@ def people_of(opened: Session, pixel_id: int) -> list[int]:
     return sorted(opened.execute(select(PixelPerson.person_id).where(PixelPerson.pixel_id == pixel_id)).scalars())
 
 
-def held_copies(opened: Session, pixel_id: int, sending: set[int]) -> int:
-    latest: dict[int, str] = {}
-    rows = opened.execute(select(Event.type, Event.detail).where(Event.subject == f"pixel {pixel_id}", Event.detail.startswith("copy ")).order_by(Event.id))
-    for kind, detail in rows:
+def held_copies(opened: Session, pixel_id: int, sending: dict[int, float | None]) -> int:
+    latest: dict[int, tuple[str, float]] = {}
+    rows = opened.execute(select(Event.type, Event.detail, Event.time).where(Event.subject == f"pixel {pixel_id}", Event.detail.startswith("copy ")).order_by(Event.id))
+    for kind, detail, at in rows:
         found = COPY_DETAIL.match(str(detail))
         if found is not None:
-            latest[int(found.group(1))] = str(kind)
-    return sum(1 for copy_id in sending if latest.get(copy_id) == "pixel_copy_source_held")
+            latest[int(found.group(1))] = (str(kind), float(at))
+    held = 0
+    for copy_id, placed_at in sending.items():
+        kind, at = latest.get(copy_id, ("", 0.0))
+        if kind == "pixel_copy_source_held" and (placed_at is None or at > placed_at):
+            held += 1
+    return held
 
 
 def queue_counts(opened: Session, pixel_id: int) -> dict[str, object]:
     states = dict(opened.execute(select(PixelCopy.state, func.count(PixelCopy.id)).where(PixelCopy.pixel_id == pixel_id).group_by(PixelCopy.state)).all())
-    sending = set(opened.execute(select(PixelCopy.id).join(ManagedPixelSource, ManagedPixelSource.copy_id == PixelCopy.id)
-                                 .where(PixelCopy.pixel_id == pixel_id, PixelCopy.state.in_(("queued", "placed")))).scalars())
+    sending = {copy_id: placed_at for copy_id, placed_at in opened.execute(
+        select(PixelCopy.id, PixelCopy.placed_at).join(ManagedPixelSource, ManagedPixelSource.copy_id == PixelCopy.id)
+        .where(PixelCopy.pixel_id == pixel_id, PixelCopy.state.in_(("queued", "placed")))).all()}
     served = select(PixelPerson.person_id).where(PixelPerson.pixel_id == pixel_id)
     without_copy = ~exists().where(PixelCopy.pixel_id == pixel_id, PixelCopy.item_id == ImmichAsset.original_item_id)
     refused = opened.execute(select(ImmichAsset.pixel_refusal, func.count(ImmichAsset.id)).where(

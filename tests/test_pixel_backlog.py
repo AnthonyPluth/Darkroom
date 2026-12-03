@@ -278,6 +278,20 @@ class PixelCountsTests(BacklogCase):
         self.tend(NOW + 3700)
         self.assertEqual(pixels.as_dict(self.world.opened, pixel)["queue"], {"queued": 1, "placed": 1, "held": 1, "not_queueable": {"not_custody": 1}})
 
+    def test_a_photo_held_before_its_first_placement_is_not_counted_as_held_once_placed(self):
+        asset = self.asset()
+        self.stored_before_managed_imports(asset)
+        self.swept()
+        (copy,) = self.copies()
+        pixel = self.world.opened.get(Pixel, self.world.pixel)
+        pixel_folder.held(self.world.opened, copy, NOW + 3650, "source_unavailable")
+        self.assertEqual(pixels.as_dict(self.world.opened, pixel)["queue"]["held"], 1)
+        copy.state, copy.placed_at = "placed", NOW + 3700
+        self.world.opened.flush()
+        self.assertEqual(pixels.as_dict(self.world.opened, pixel)["queue"], {"queued": 0, "placed": 1, "held": 0, "not_queueable": {}})
+        pixel_folder.held(self.world.opened, copy, NOW + 3800, "source_unavailable")
+        self.assertEqual(pixels.as_dict(self.world.opened, pixel)["queue"]["held"], 1)
+
     def test_a_pixel_with_nothing_lists_zero_counts(self):
         pixel = self.world.opened.get(Pixel, self.world.pixel)
         self.assertEqual(pixels.as_dict(self.world.opened, pixel)["queue"], {"queued": 0, "placed": 0, "held": 0, "not_queueable": {}})
