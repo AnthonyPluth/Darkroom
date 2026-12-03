@@ -30,15 +30,16 @@ def due(opened: Session, only: int | None = None) -> list[int]:
     receipt, resolution = ManagedImportReceipt, ManagedHoldResolution
     decided = exists().where(resolution.receipt_id == receipt.id, or_(resolution.state.in_(hold_resolutions.OPEN),
                                                                      (resolution.hold == HOLD) & resolution.action.in_(DECISIONS)))
-    query = (select(receipt.id, receipt.resource_key, receipt.hold_facts, receipt.expected_metadata)
+    query = (select(receipt.id, receipt.resource_key, receipt.compound_key, receipt.hold_facts, receipt.expected_metadata)
              .where(receipt.metadata_hold == HOLD, receipt.state.in_(hold_resolutions.POST_UPLOAD_STATES), receipt.asset_id.is_not(None),
-                    receipt.resource_key == receipt.compound_key, ~decided, *(() if only is None else (receipt.id == only,)))
+                    ~decided, *(() if only is None else (receipt.id == only,)))
              .order_by(receipt.id))
     found = []
-    for receipt_id, resource_key, facts, snapshot in opened.execute(query).all():
+    for receipt_id, resource_key, compound_key, facts, snapshot in opened.execute(query).all():
         intended = managed_metadata.intended_of(snapshot)
-        if (holds.source_of(resource_key) is not None and intended is not None and intended.role == "single"
-                and decision_of(holds.facts_of(facts)) is not None):
+        single = intended is not None and intended.role == "single" and resource_key == compound_key
+        half = intended is not None and intended.role in hold_resolutions.LIVE_ROLES and resource_key != compound_key
+        if holds.source_of(resource_key) is not None and (single or half) and decision_of(holds.facts_of(facts)) is not None:
             found.append(receipt_id)
     return found
 

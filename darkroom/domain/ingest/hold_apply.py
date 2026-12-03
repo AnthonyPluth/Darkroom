@@ -139,9 +139,18 @@ def close_held(opened: Session, receipt: ManagedImportReceipt, intent: ManagedIm
         alerts.close(opened, f"managed:held:{intent.export_id}", now)
 
 
-def owner_binding(receipt: ManagedImportReceipt, intent: ManagedImportIntent, person: Person) -> ColumnElement[bool]:
+def linked_video(opened: Session, receipt: ManagedImportReceipt) -> str | None:
+    found = opened.execute(select(ManagedImportReceipt.asset_id, ManagedImportReceipt.expected_metadata)
+                           .where(ManagedImportReceipt.intent_id == receipt.intent_id, ManagedImportReceipt.compound_key == receipt.compound_key,
+                                  ManagedImportReceipt.id != receipt.id)).all()
+    videos = [asset_id for asset_id, snapshot in found if getattr(managed_metadata.intended_of(snapshot), "role", None) == "live_video"]
+    return videos[0] if len(videos) == 1 and len(found) == 1 else None
+
+
+def owner_binding(receipt: ManagedImportReceipt, intent: ManagedImportIntent, person: Person, half: bool = False) -> ColumnElement[bool]:
     member = ManagedCompoundMember
-    single = ~exists().where(member.intent_id == intent.id, member.resource_key == receipt.resource_key)
+    membership = exists().where(member.intent_id == intent.id, member.resource_key == receipt.resource_key)
+    single = membership if half else ~membership
     bound = (select(ManagedImportIntent.id).join(Person, Person.id == ManagedImportIntent.person_id)
              .where(ManagedImportIntent.id == intent.id, ManagedImportIntent.person_id == person.id, ManagedImportIntent.owner_id == intent.owner_id,
                     ManagedImportIntent.resource_manifest == intent.resource_manifest, ManagedImportIntent.kind == intent.kind,
@@ -153,16 +162,17 @@ def owner_binding(receipt: ManagedImportReceipt, intent: ManagedImportIntent, pe
 
 
 def post_upload(opened: Session, settings: config.Settings, row: ManagedHoldResolution, receipt: ManagedImportReceipt, intent: ManagedImportIntent,
-                person: Person, now: float, tools: run.Tools, polls: tuple[int, bool] = (managed_metadata.POLLS, True)) -> bool:
+                person: Person, now: float, tools: run.Tools, polls: tuple[int, bool] = (managed_metadata.POLLS, True), photos: Photos | None = None) -> bool:
     kind = holds.source_of(receipt.resource_key)
     manifest = managed_manifest.resource_of(intent.resource_manifest)
     if ((kind == "backfill" and (intent.kind != backfill.KIND or manifest != "media_item"))
             or (kind in ("import", "kept") and (intent.kind != "import" or manifest != "takeout_entry" or intent.export_id is None)) or kind is None):
         return False
     intended = managed_metadata.intended_of(receipt.expected_metadata)
-    if intended is None or intended.role != "single" or receipt.resource_key != receipt.compound_key:
+    half = intended is not None and intended.role in hold_resolutions.LIVE_ROLES and receipt.resource_key != receipt.compound_key
+    if intended is None or not (half or (intended.role == "single" and receipt.resource_key == receipt.compound_key)):
         return False
-    bound = owner_binding(receipt, intent, person)
+    bound = owner_binding(receipt, intent, person, half)
     allowed = opened.scalar(select(bound))
     opened.commit()
     if not allowed:
@@ -171,7 +181,9 @@ def post_upload(opened: Session, settings: config.Settings, row: ManagedHoldReso
     opened.commit()
     reader = managed_ingest.reader_of(settings, person, intent, tools.immich)
     if row.state == "recorded":
-        result = hold_readback.inspect(reader, receipt, intended, row.action, time.sleep, automatic, polls[0], polls[1])
+        video_id = linked_video(opened, receipt) if intended.role == "live_still" else None
+        opened.commit()
+        result = hold_readback.inspect(reader, receipt, intended, row.action, time.sleep, automatic, polls[0], polls[1], video_id)
         if result is None or not hold_readback.apply(opened, row, receipt, result, bound, now):
             return False
         if result.hold is not None:
@@ -182,6 +194,10 @@ def post_upload(opened: Session, settings: config.Settings, row: ManagedHoldReso
     report = managed_metadata.commit_compound(opened, reader, intent.id, receipt.compound_key, now,
                                               current=lambda: bool(opened.scalar(select(bound))),
                                               on_commit=lambda: resolved(opened, receipt, intent, person, now))
+    if half and report.outcome == "pending" and photos is not None and send_rest(opened, settings, photos, receipt, intent, now, tools):
+        report = managed_metadata.commit_compound(opened, reader, intent.id, receipt.compound_key, now,
+                                                  current=lambda: bool(opened.scalar(select(bound))),
+                                                  on_commit=lambda: resolved(opened, receipt, intent, person, now))
     if report.outcome == "unusable":
         db.write_lock(opened)
         if opened.scalar(select(bound)):
@@ -195,6 +211,24 @@ def post_upload(opened: Session, settings: config.Settings, row: ManagedHoldReso
     return report.outcome in ("verified", "unusable")
 
 
+def send_rest(opened: Session, settings: config.Settings, photos: Photos, receipt: ManagedImportReceipt, intent: ManagedImportIntent, now: float,
+              tools: run.Tools) -> bool:
+    if intent.kind != "import" or intent.export_id is None:
+        return False
+    compound = opened.execute(select(ManagedCompound).where(ManagedCompound.intent_id == intent.id, ManagedCompound.compound_key == receipt.compound_key,
+                                                            ManagedCompound.committed_at.is_(None), ManagedCompound.hold.is_(None))
+                              .execution_options(populate_existing=True)).scalar_one_or_none()
+    model = ManagedImportReceipt
+    unsent = select(model.id).where(model.intent_id == intent.id, model.compound_key == receipt.compound_key, model.metadata_hold.is_(None),
+                                    model.state.in_(("prepared", "outcome_unknown", "returned"))).limit(1)
+    if compound is None or opened.execute(unsent).first() is None:
+        opened.commit()
+        return False
+    managed_ingest.send_kept_compound(opened, settings, photos, compound, now, tools.immich)
+    opened.expire_all()
+    return True
+
+
 def apply_one(opened: Session, settings: config.Settings, photos: Photos, row: ManagedHoldResolution, receipt: ManagedImportReceipt, now: float,
               tools: run.Tools, import_source: ImportSource, polls: tuple[int, bool] = (managed_metadata.POLLS, True)) -> str:
     intent = opened.get(ManagedImportIntent, receipt.intent_id, populate_existing=True)
@@ -202,7 +236,7 @@ def apply_one(opened: Session, settings: config.Settings, photos: Photos, row: M
     if intent is None or person is None or person.immich_user_id != intent.owner_id:
         return "not_bound"
     if row.action in hold_resolutions.POST_UPLOAD:
-        if not post_upload(opened, settings, row, receipt, intent, person, now, tools, polls):
+        if not post_upload(opened, settings, row, receipt, intent, person, now, tools, polls, photos):
             alert_waiting(opened, settings, row, receipt, now, tools, "pending", "Darkroom could not verify the Immich copy for a hold resolution. It tries again.")
             return "unverified"
         return "verified"

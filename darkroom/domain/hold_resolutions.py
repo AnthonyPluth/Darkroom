@@ -21,6 +21,7 @@ PRE_UPLOAD: Final = ("offset", "use_google", "capture_time", "drop_description")
 POST_UPLOAD: Final = ("accept", "record_offset", "recheck")
 POST_UPLOAD_STATES: Final = ("returned", "bytes_verified", "metadata_verified")
 ENRICHABLE: Final = frozenset({"capture_time", "offset", "place", "description"})
+LIVE_ROLES: Final = ("live_still", "live_video")
 POST_UPLOAD_FAILURES: Final = ("still_differs", "still_unusable")
 EASTMOST: Final = media.EASTMOST_OFFSET_MINUTES
 WESTMOST: Final = media.WESTMOST_OFFSET_MINUTES
@@ -204,6 +205,11 @@ def restorable(row: ManagedHoldResolution) -> dict[str, object] | None:
     return saved
 
 
+def live_half(receipt: ManagedImportReceipt) -> bool:
+    intended = managed_metadata.intended_of(receipt.expected_metadata)
+    return intended is not None and intended.role in LIVE_ROLES
+
+
 def unsent(receipt: ManagedImportReceipt) -> bool:
     return receipt.state == "prepared" and receipt.send_attempts == 0 and receipt.send_lease_until is None
 
@@ -226,7 +232,7 @@ def due(opened: Session) -> list[int]:
 
 
 def at_recording(receipt: ManagedImportReceipt, row: ManagedHoldResolution) -> bool:
-    if receipt.metadata_hold != row.hold or receipt.resource_key != receipt.compound_key:
+    if receipt.metadata_hold != row.hold or (receipt.resource_key != receipt.compound_key and not (row.action in POST_UPLOAD and live_half(receipt))):
         return False
     if row.action in PRE_UPLOAD and not unsent(receipt):
         return False

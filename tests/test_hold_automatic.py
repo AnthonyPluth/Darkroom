@@ -200,7 +200,7 @@ class AutomaticRecordTests(unittest.TestCase):
         world.opened.commit()
         self.assertEqual(hold_automatic.due(world.opened), [receipt.id])
 
-    def test_a_live_photo_half_is_left_alone(self):
+    def test_a_live_photo_role_on_a_receipt_that_is_not_a_half_of_its_compound_is_left_alone(self):
         world, _, _asset, _receipt = self.held()
         half = managed_metadata.snapshot(managed_metadata.intend({"ExifIFD:DateTimeOriginal": CLOCK, "ExifIFD:OffsetTimeOriginal": "-05:00"},
                                                                  managed_metadata.xmp.GoogleMetadata(None, None, GOOGLE, None), "IMAGE", "live_still"))

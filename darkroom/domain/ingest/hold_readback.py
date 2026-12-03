@@ -44,7 +44,7 @@ def gap_of(receipt: ManagedImportReceipt, intended: managed_metadata.Intended, s
 
 def inspect(reader: immich.ManagedReader, receipt: ManagedImportReceipt, intended: managed_metadata.Intended,
             action: str, pause: Callable[[float], None] = time.sleep, automatic: bool = False, polls: int = managed_metadata.POLLS,
-            final: bool = True) -> Result | None:
+            final: bool = True, video_id: str | None = None) -> Result | None:
     asset_id = receipt.asset_id
     if asset_id is None:
         return None
@@ -63,11 +63,11 @@ def inspect(reader: immich.ManagedReader, receipt: ManagedImportReceipt, intende
             asset, seen = reader.extracted(asset_id)
             if asset.sha1 != receipt.source_sha1:
                 return unusable("other_bytes")
-            if asset.kind != intended.kind or asset.live_video_id is not None:
+            if asset.kind != intended.kind or asset.live_video_id != video_id or (intended.role == "live_still" and video_id is None):
                 return unusable("unavailable")
             if seen is not None and automatic and not check and other_than_enrichment(intended, seen):
                 break
-            if seen is not None and (not check or managed_metadata.problem(intended, asset, seen, None) is None):
+            if seen is not None and (not check or managed_metadata.problem(intended, asset, seen, video_id) is None):
                 return Result("rechecked" if check else "cleared", None, evidence=managed_metadata.evidence(asset, seen),
                               gap=gap_of(receipt, intended, seen, check))
     except (immich.NotCustody, immich.NotVisible) as error:
