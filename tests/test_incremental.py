@@ -12,6 +12,7 @@ from darkroom.storage import paths
 from darkroom.storage.models import DedupeDecision, Event, Export, ExportPart, GoogleAccount, MediaItem, PixelCopy, PixelPerson
 from tests.fixtures import media as fixtures
 from tests.import_world import DAY, NOW, World, imported_world
+from tests.shared import no_managed_reads
 from tests.takeout_fixtures import TakeoutBuilder
 
 CANAL = "A made-up canal"
@@ -603,7 +604,7 @@ class PixelFolderThroughImportsTests(IncrementalCase):
         return list(self.world.opened.execute(select(PixelCopy).order_by(PixelCopy.id)).scalars())
 
     def tend(self, at):
-        tended = pixel_folder.tend(self.world.opened, self.world.photos, pixel_folder.DEFAULT_CAP_BYTES, at)
+        tended = pixel_folder.tend(self.world.opened, self.world.photos, pixel_folder.DEFAULT_CAP_BYTES, at, no_managed_reads)
         self.world.opened.commit()
         return tended
 

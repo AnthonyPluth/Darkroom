@@ -1,4 +1,3 @@
-import dataclasses
 import unittest
 
 from sqlalchemy import select
@@ -16,10 +15,6 @@ CANARY = "IMG_2001.JPG"
 
 
 class AlwaysOnWorld(ManagedWorld):
-    def __init__(self, test, **kept):
-        super().__init__(test, **kept)
-        self.settings = dataclasses.replace(self.settings, pixel_immich_source=True)
-
     def bind(self, user, key):
         jo = self.jo()
         jo.immich_user_id = OWNER if user else None

@@ -267,6 +267,10 @@ def add_person(opened: Session, slug: str, name: str = "") -> int:
 VIEWER_SECRET = "shared-viewer-secret-canary-0123456789abcdef"
 
 
+def no_managed_reads(person: object) -> object:
+    raise AssertionError("this test places no Pixel copy from Immich")
+
+
 def settings_from(browser_token: str = "", viewer_secret: str = "", **values: str) -> config.Settings:
     with mock.patch.dict(os.environ, values, clear=True):
         loaded = config.load()

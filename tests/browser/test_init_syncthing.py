@@ -401,6 +401,30 @@ class PlanAndMainTests(unittest.TestCase):
             with self.subTest(value=value), mock.patch.dict(os.environ, given, clear=True):
                 self.assertEqual(plan.managed_release_switch_set(given), app_config.managed_release_switch_set())
 
+    def test_main_logs_one_fixed_warning_when_the_removed_pixel_source_switch_is_set_and_starts_anyway(self):
+        canary = "a-pixel-source-value-canary-0123456789abcdef"
+        held, err = self.run_main(GIVEN | {"DARKROOM_PIXEL_IMMICH_SOURCE": canary})
+        warnings = [json.loads(line) for line in err.splitlines() if "DARKROOM_PIXEL_IMMICH_SOURCE" in line]
+        self.assertEqual(warnings, [{"event": plan.PIXEL_SOURCE_IGNORED, "level": "warning"}])
+        self.assertNotIn(canary, err)
+        self.assertIn("syncthing", held)
+        self.assertIn('"event": "init started"', err)
+        for given in (GIVEN, GIVEN | {"DARKROOM_PIXEL_IMMICH_SOURCE": ""}, GIVEN | {"DARKROOM_PIXEL_IMMICH_SOURCE": "  "}):
+            with self.subTest(switch=given.get("DARKROOM_PIXEL_IMMICH_SOURCE")):
+                _, err = self.run_main(given)
+                self.assertNotIn("DARKROOM_PIXEL_IMMICH_SOURCE", err)
+
+    def test_the_app_is_not_given_the_removed_pixel_source_switch_and_the_init_and_the_app_warn_in_the_same_words(self):
+        env = plan.app_env(GIVEN | {"DARKROOM_PIXEL_IMMICH_SOURCE": "1"})
+        self.assertNotIn("DARKROOM_PIXEL_IMMICH_SOURCE", plan.APP_SETTINGS)
+        self.assertNotIn("DARKROOM_PIXEL_IMMICH_SOURCE", env)
+        self.assertEqual(plan.PIXEL_SOURCE_IGNORED, app_config.PIXEL_SOURCE_IGNORED)
+        self.assertEqual(plan.PIXEL_SOURCE_SWITCH, app_config.PIXEL_SOURCE_SWITCH)
+        for value in ("0", "1", " 1 ", "", "  ", "x"):
+            given = {"DARKROOM_PIXEL_IMMICH_SOURCE": value}
+            with self.subTest(value=value), mock.patch.dict(os.environ, given, clear=True):
+                self.assertEqual(plan.pixel_source_switch_set(given), app_config.pixel_source_switch_set())
+
     def test_the_init_and_the_app_agree_on_the_socket_and_the_home_is_under_appdata(self):
         self.assertEqual(syncthing.SOCKET, app_config.SYNCTHING_SOCKET)
         self.assertEqual(plan.syncthing_home({}), "/data/syncthing")

@@ -110,8 +110,8 @@ class PixelImmichSourceTests(unittest.TestCase):
         self.opened.commit()
         return queued
 
-    def tend(self, readers=True, at: float = NOW) -> pixel_folder.Tended:
-        return pixel_folder.tend(self.opened, self.photos, pixel_folder.DEFAULT_CAP_BYTES, at, self.readers if readers else None)
+    def tend(self, at: float = NOW) -> pixel_folder.Tended:
+        return pixel_folder.tend(self.opened, self.photos, pixel_folder.DEFAULT_CAP_BYTES, at, self.readers)
 
     def copy(self, pixel_id: int, item: MediaItem) -> PixelCopy | None:
         return self.opened.execute(select(PixelCopy).where(PixelCopy.pixel_id == pixel_id, PixelCopy.item_id == item.id)
@@ -186,19 +186,6 @@ class PixelImmichSourceTests(unittest.TestCase):
                 self.assertFalse(self.copy_path(self.jo_pixel, item).exists())
                 self.assertEqual(self.staged(), [])
                 self.assertEqual(self.held_events(row), 1)
-
-    def test_with_the_source_off_a_managed_copy_is_neither_placed_nor_pruned(self):
-        item, version_id, _ = self.managed(on_disk=True)
-        self.queue(item, version_id)
-        self.assertEqual((self.tend(readers=False).blocked, self.fake.requests()), (1, []))
-        self.assertEqual(self.copy(self.jo_pixel, item).state, "queued")
-        self.assertFalse(self.copy_path(self.jo_pixel, item).exists())
-        self.assertEqual(self.tend().placed, 1)
-        self.match(item, self.jo_account, NOW + 10)
-        self.assertEqual((self.tend(readers=False, at=NOW + 20).pruned, self.copy(self.jo_pixel, item).state), (0, "placed"))
-        self.assertTrue(self.copy_path(self.jo_pixel, item).is_file())
-        self.assertEqual((self.tend(at=NOW + 30).pruned, self.copy(self.jo_pixel, item).state), (1, "pruned"))
-        self.assertFalse(self.copy_path(self.jo_pixel, item).exists())
 
     def test_a_placed_copy_whose_reference_no_longer_maps_is_never_pruned(self):
         breaks = {
@@ -321,14 +308,31 @@ class PixelImmichSourceTests(unittest.TestCase):
         self.assertNotIn(last, [call.args[1] for call in locked.call_args_list])
         self.assertEqual(pixel_folder.alert_held(self.opened, settings_from(), NOW + 2 * 86400, lambda settings, title, message, link: "sent"), 0)
 
-    def test_a_copy_held_because_the_source_is_turned_off_alerts_after_a_day(self):
-        item, version_id, _ = self.managed()
+    def test_a_managed_copy_of_a_person_without_a_usable_key_is_held_never_placed_from_originals_and_alerts_after_a_day(self):
+        item, version_id, _ = self.managed(on_disk=True)
         self.queue(item, version_id)
-        self.assertEqual(self.tend(readers=False).blocked, 1)
+        sealed = secretbox.seal(KEY, SECRET)
+        cases = (("no key", None, SECRET, self.fake.url), ("unreadable key", "not-a-sealed-key", SECRET, self.fake.url),
+                 ("no secret key", sealed, "", self.fake.url), ("no Immich address", sealed, SECRET, ""))
         sends = lambda settings, title, message, link: "sent"
+        for case, (label, stored, secret, url) in enumerate(cases):
+            with self.subTest(case=label):
+                self.opened.get(Person, self.jo).immich_api_key_sealed = stored
+                self.opened.commit()
+                settings = dataclasses.replace(settings_from(IMMICH_URL=url), secret_key=secret)
+                at = NOW + case * 10
+                with no_leaks(self, KEY, CANARY, SECRET):
+                    tended = pixel_folder.tend(self.opened, self.photos, pixel_folder.DEFAULT_CAP_BYTES, at, jobs.pixel_readers(settings))
+                self.assertEqual((tended.placed, tended.blocked, tended.failed), (0, 1, 0))
+                self.assertEqual(self.copy(self.jo_pixel, item).state, "queued")
+                self.assertFalse(self.copy_path(self.jo_pixel, item).exists())
+                self.assertEqual(self.fake.requests(), [])
+        reasons = self.opened.execute(select(Event.detail).where(Event.type == "pixel_copy_source_held")).scalars().all()
+        self.assertEqual({reason.rpartition(": ")[2] for reason in reasons}, {"source_unavailable"})
+        self.assertEqual(pixel_folder.alert_held(self.opened, settings_from(), NOW + 3600, sends), 0)
         self.assertEqual(pixel_folder.alert_held(self.opened, settings_from(), NOW + 2 * 86400, sends), 1)
         alert = self.opened.execute(select(Alert).where(Alert.key.startswith("pixel:source-held:"))).scalar_one()
-        self.assertIn("turned off", alert.message)
+        self.assertIn("could not be read", alert.message)
 
     def test_a_replacement_that_fails_locally_after_a_hold_opens_no_held_alert(self):
         item, version_id, asset_id = self.managed()
@@ -378,35 +382,26 @@ class PixelImmichSourceTests(unittest.TestCase):
 
     def test_a_hold_with_the_same_reason_before_and_after_the_first_placement_alerts_after_a_day(self):
         sends = lambda settings, title, message, link: "sent"
-        for reason in ("source_off", "source_unrecorded"):
-            with self.subTest(reason=reason):
-                self.setUp()
-                item, version_id, _ = self.managed()
-                self.queue(item, version_id)
-                verified = update(ManagedAssetVersion).where(ManagedAssetVersion.id == version_id)
-                if reason == "source_off":
-                    self.assertEqual(self.tend(readers=False, at=NOW).blocked, 1)
-                    self.assertEqual(self.tend(at=NOW + 10).placed, 1)
-                    self.match(item, self.jo_account, NOW + 15)
-                    self.assertEqual(self.tend(readers=False, at=NOW + 20).blocked, 1)
-                else:
-                    self.opened.execute(verified.values(state="trashed"))
-                    self.opened.commit()
-                    self.assertEqual(self.tend(at=NOW).blocked, 1)
-                    self.opened.execute(verified.values(state="bytes_verified"))
-                    self.opened.commit()
-                    self.assertEqual(self.tend(at=NOW + 10).placed, 1)
-                    self.match(item, self.jo_account, NOW + 15)
-                    self.opened.execute(verified.values(state="trashed"))
-                    self.opened.commit()
-                    self.assertEqual(self.tend(at=NOW + 20).blocked, 1)
-                self.assertEqual(self.tend(readers=reason != "source_off", at=NOW + 30).blocked, 1)
-                row = self.copy(self.jo_pixel, item)
-                holds = self.opened.execute(select(Event.detail).where(Event.type == "pixel_copy_source_held", Event.detail.startswith(f"copy {row.id}: "))).scalars().all()
-                self.assertEqual(holds, [f"copy {row.id}: {reason}"] * 2)
-                key = f"pixel:source-held:{self.jo}:{int(NOW + 20)}"
-                pixel_folder.alert_held(self.opened, settings_from(), NOW + 20 + 25 * 3600, sends)
-                self.assertIsNotNone(self.opened.execute(select(Alert.id).where(Alert.key == key)).first())
+        item, version_id, _ = self.managed()
+        self.queue(item, version_id)
+        verified = update(ManagedAssetVersion).where(ManagedAssetVersion.id == version_id)
+        self.opened.execute(verified.values(state="trashed"))
+        self.opened.commit()
+        self.assertEqual(self.tend(at=NOW).blocked, 1)
+        self.opened.execute(verified.values(state="bytes_verified"))
+        self.opened.commit()
+        self.assertEqual(self.tend(at=NOW + 10).placed, 1)
+        self.match(item, self.jo_account, NOW + 15)
+        self.opened.execute(verified.values(state="trashed"))
+        self.opened.commit()
+        self.assertEqual(self.tend(at=NOW + 20).blocked, 1)
+        self.assertEqual(self.tend(at=NOW + 30).blocked, 1)
+        row = self.copy(self.jo_pixel, item)
+        holds = self.opened.execute(select(Event.detail).where(Event.type == "pixel_copy_source_held", Event.detail.startswith(f"copy {row.id}: "))).scalars().all()
+        self.assertEqual(holds, [f"copy {row.id}: source_unrecorded"] * 2)
+        key = f"pixel:source-held:{self.jo}:{int(NOW + 20)}"
+        pixel_folder.alert_held(self.opened, settings_from(), NOW + 20 + 25 * 3600, sends)
+        self.assertIsNotNone(self.opened.execute(select(Alert.id).where(Alert.key == key)).first())
 
     def test_a_local_write_failure_counts_as_failed_not_as_a_held_source(self):
         item, version_id, _ = self.managed()
@@ -464,6 +459,19 @@ class PixelImmichSourceTests(unittest.TestCase):
         self.opened.add(account)
         self.opened.flush()
         return account.id
+
+    def test_a_placed_copy_google_confirms_is_pruned_without_reading_immich_even_when_the_key_is_gone(self):
+        item, version_id, _ = self.managed()
+        self.queue(item, version_id)
+        self.tend()
+        self.match(item, self.jo_account, NOW + 10)
+        self.opened.get(Person, self.jo).immich_api_key_sealed = None
+        self.opened.commit()
+        before = len(self.fake.requests())
+        tended = pixel_folder.tend(self.opened, self.photos, pixel_folder.DEFAULT_CAP_BYTES, NOW + 20, jobs.pixel_readers(settings_from(IMMICH_URL=self.fake.url)))
+        self.assertEqual((tended.pruned, tended.blocked), (1, 0))
+        self.assertEqual((self.copy(self.jo_pixel, item).state, self.copy_path(self.jo_pixel, item).exists()), ("pruned", False))
+        self.assertEqual(len(self.fake.requests()), before)
 
     def test_editing_the_accounts_email_keeps_its_copies_placeable_and_prunable(self):
         placed, placed_version, _ = self.managed()
@@ -673,10 +681,12 @@ class StagedCopyTests(unittest.TestCase):
 
 
 class PixelReadersTests(unittest.TestCase):
-    def test_the_source_is_off_by_default_and_reads_with_the_persons_own_key(self):
-        self.assertFalse(settings_from().pixel_immich_source)
-        self.assertIsNone(jobs.pixel_readers(settings_from()))
-        settings = dataclasses.replace(settings_from(DARKROOM_PIXEL_IMMICH_SOURCE="1", IMMICH_URL="http://127.0.0.1:9"), secret_key=SECRET)
+    def test_the_source_is_always_on_and_reads_with_the_persons_own_key(self):
+        self.assertFalse(hasattr(settings_from(), "pixel_immich_source"))
+        for given in ({}, {"DARKROOM_PIXEL_IMMICH_SOURCE": "0"}, {"DARKROOM_PIXEL_IMMICH_SOURCE": "1"}):
+            with self.subTest(given=given):
+                self.assertTrue(callable(jobs.pixel_readers(settings_from(**given))))
+        settings = dataclasses.replace(settings_from(IMMICH_URL="http://127.0.0.1:9"), secret_key=SECRET)
         readers = jobs.pixel_readers(settings)
         reader = readers(Person(slug="jo", immich_user_id=OWNER, immich_api_key_sealed=secretbox.seal(KEY, SECRET)))
         self.assertEqual((reader.owner_id, reader.key, reader.access), (OWNER, KEY, "read_or_import"))

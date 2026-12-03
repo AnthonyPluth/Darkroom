@@ -38,7 +38,6 @@ class CatalogueCase(ReconcileCase):
         self.world.fake.state.version, self.world.fake.state.permissions = "v3.4.1", GRANTS
         self.jo.immich_user_id = OWNER
         self.world.opened.commit()
-        self.settings = dataclasses.replace(self.settings, pixel_immich_source=True)
         self.set_state("on")
 
     def set_state(self, state):
@@ -392,15 +391,6 @@ class PixelQueueTests(CatalogueCase):
         self.world.opened.add(PixelPerson(pixel_id=other.id, person_id=self.jo.id))
         self.run_it(at=NOW + 3600)
         self.assertEqual(len(self.copies()), 2)
-
-    def test_with_pixel_copies_from_immich_off_the_photo_is_catalogued_and_waits_for_a_queue_until_they_are_on(self):
-        self.settings = dataclasses.replace(self.settings, pixel_immich_source=False)
-        asset = self.asset()
-        report = self.run_it()
-        self.assertEqual((report.cataloged, report.queued, self.copies(), self.rows()[asset.id].queued_at), (1, 0, [], None))
-        self.settings = dataclasses.replace(self.settings, pixel_immich_source=True)
-        later = self.run_it(at=NOW + 3600)
-        self.assertEqual((later.cataloged, later.queued, len(self.copies()), self.rows()[asset.id].queued_at), (0, 1, 1, NOW + 3600))
 
     def test_a_pixel_added_later_gets_the_earlier_uploads_and_the_first_is_untouched(self):
         self.asset()

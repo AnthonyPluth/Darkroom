@@ -19,7 +19,7 @@ from darkroom.providers import syncthing
 from darkroom.storage.models import Pixel, PixelCopy
 from darkroom.storage.paths import Photos
 from tests.browser import syncthing_host, syncthing_seed
-from tests.shared import own_database
+from tests.shared import no_managed_reads, own_database
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 NOW = 1_800_000_000.0
@@ -147,7 +147,7 @@ class SeedTests(unittest.TestCase):
         self.assertEqual([row["state"] for row in rows], ["queued"] * syncthing_seed.PHOTOS)
         self.assertTrue(all(row["path"] is None for row in rows))
         self.assertEqual(sorted(path.name for path in self.photos.originals("ci").rglob("*.jpg")), [f"IMG_{number:04d}.jpg" for number in range(1, 6)])
-        tended = pixel_folder.tend(self.opened, self.photos, pixel_folder.GIGABYTE, NOW + 1)
+        tended = pixel_folder.tend(self.opened, self.photos, pixel_folder.GIGABYTE, NOW + 1, no_managed_reads)
         self.assertEqual(tended.placed, syncthing_seed.PHOTOS)
         placed = syncthing_seed.copies(self.opened)
         self.assertEqual([row["path"] for row in placed], [f"_pixels/{pixel_id}/ci/2026/IMG_{number:04d}.jpg" for number in range(1, 6)])
