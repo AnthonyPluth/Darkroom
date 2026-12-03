@@ -4,6 +4,7 @@ import atexit
 import base64
 import binascii
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -25,6 +26,8 @@ TIMEOUT = 300
 FILE_TIMEOUT = 60
 PREVIEW_TIMEOUT = 30
 PREVIEW_TAGS = ("PreviewImage", "ThumbnailImage", "CoverArt")
+EMBEDDED_VIDEO_TAGS = ("EmbeddedVideo", "EmbeddedVideoFile", "MotionPhotoVideo")
+EMBEDDED_VIDEO_TIMEOUT = 120
 IMAGE_MAGIC = (b"\xff\xd8\xff", b"\x89PNG")
 XMP_TAG = re.compile(r"^XMP-[A-Za-z]+:[A-Za-z]+$")
 WORKERS = 4
@@ -350,6 +353,27 @@ def embedded_preview(path: Path) -> bytes | None:
         if data is not None and data.startswith(IMAGE_MAGIC):
             return data
     return None
+
+
+def embedded_video(path: Path) -> tuple[str, int] | None:
+    program = executable()
+    try:
+        done = run_binary([program, "-j", "-b", "-ee", *(f"-{name}" for name in EMBEDDED_VIDEO_TAGS), "-api", "largefilesupport=1", str(path)],
+                          EMBEDDED_VIDEO_TIMEOUT, pinned_fds([path]))
+    except subprocess.TimeoutExpired as error:
+        raise TimedOut("exiftool took too long to read the embedded video") from error
+    if done.returncode != 0:
+        raise Unreadable("exiftool could not read the embedded video")
+    try:
+        entries = json.loads(done.stdout)
+    except ValueError as error:
+        raise Unreadable("exiftool wrote output that is not JSON") from error
+    entry = entries[0] if isinstance(entries, list) and len(entries) == 1 and isinstance(entries[0], dict) else None
+    if entry is None:
+        raise Unreadable("exiftool wrote output that is not one file")
+    found = {(hashlib.sha1(data, usedforsecurity=False).hexdigest(), len(data))  # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
+             for name in EMBEDDED_VIDEO_TAGS if (data := binary_value(entry.get(name)))}
+    return found.pop() if len(found) == 1 else None
 
 
 def binary_value(value: object) -> bytes | None:
