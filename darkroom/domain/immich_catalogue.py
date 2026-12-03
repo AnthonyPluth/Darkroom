@@ -188,7 +188,9 @@ class CatalogueRun(immich_reconcile.Run):
             return "not_custody"
         except immich.ChecksumMismatch:
             return "changed"
-        except immich.ImmichFailed:
+        except immich.ImmichFailed as error:
+            if error.status == 404:
+                return "not_custody"
             raise Unreachable("Immich could not be read") from None
         db.write_lock(self.opened)
         current = self.opened.get(MediaItem, item_id, populate_existing=True)

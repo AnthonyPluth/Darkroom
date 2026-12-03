@@ -8,7 +8,7 @@ from darkroom.domain import immich_catalogue, pixel_folder, pixels
 from darkroom.domain import immich_reconcile as reconcile
 from darkroom.providers import immich
 from darkroom.server import jobs
-from darkroom.storage.models import DuplicateRemoval, ImmichAsset, ManagedAssetOrigin, ManagedPixelSource, MediaItem, Pixel, PixelPerson
+from darkroom.storage.models import DuplicateRemoval, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedPixelSource, MediaItem, Pixel, PixelPerson
 from darkroom.storage.paths import Photos
 from tests.fakes.immich import FakeAsset
 from tests.import_world import NOW, tree
@@ -166,6 +166,13 @@ class UnprovableTests(BacklogCase):
         self.assertEqual((line["not_queueable_immich_unavailable"], line["waiting"]), (1, 1))
         self.assertEqual(self.swept(at=NOW + 7200)[1]["queued"], 2)
 
+    def test_an_asset_immich_no_longer_has_is_not_queued_and_the_sweep_goes_on(self):
+        first, second = self.asset(), self.asset()
+        self.stored_before_managed_imports(first, second)
+        with mock.patch.object(immich.ManagedReader, "verify_original", side_effect=immich.ImmichFailed("Immich answered 404", 404)):
+            _, line = self.swept()
+        self.assertEqual((self.copies(), line["not_queueable_not_custody"], line["waiting"]), ([], 2, 0))
+
     def test_a_refused_key_stops_the_sweep_without_failing_the_reconcile(self):
         asset = self.asset()
         self.stored_before_managed_imports(asset)
@@ -182,6 +189,31 @@ class UnprovableTests(BacklogCase):
         self.world.opened.commit()
         _, line = self.swept()
         self.assertEqual((self.copies(), self.rows()[asset.id].pixel_refusal, line["not_queueable_removal_pending"]), ([], "removal_pending", 1))
+
+    def test_a_photo_moved_to_another_person_is_counted_and_not_queued(self):
+        asset = self.asset()
+        self.stored_before_managed_imports(asset)
+        with mock.patch.object(immich_catalogue.transfer_ledger, "transferred", return_value=True):
+            _, line = self.swept()
+        self.refused(asset, "transferred", line)
+
+    def test_a_recorded_version_that_is_no_longer_usable_is_not_proved_again_or_queued(self):
+        asset = self.asset()
+        (item,) = self.stored_before_managed_imports(asset)
+        self.world.opened.add(ManagedAssetVersion(person_id=self.jo.id, owner_id=OWNER, asset_id=asset.id, sha1=item.sha1, bytes=item.bytes, kind="IMAGE",
+                                                  state="trashed", metadata_snapshot="{}", seen_at=NOW))
+        self.world.opened.commit()
+        with mock.patch.object(immich.ManagedReader, "verify_original", side_effect=AssertionError("proved again")):
+            _, line = self.swept()
+        self.assertEqual((self.copies(), self.rows()[asset.id].pixel_refusal, line["not_queueable_version_unusable"]), ([], "version_unusable", 1))
+        self.assertEqual([version.state for version in self.versions()], ["trashed"])
+
+    def test_a_photo_a_pixel_still_lacks_after_queueing_is_counted(self):
+        asset = self.asset()
+        self.stored_before_managed_imports(asset)
+        with mock.patch.object(pixel_folder, "queue_managed", return_value=0):
+            _, line = self.swept()
+        self.assertEqual((self.copies(), self.rows()[asset.id].pixel_refusal, line["not_queueable_pixel_skipped"]), ([], "pixel_skipped", 1))
 
     def test_a_refusal_that_needs_another_immich_read_waits_a_day(self):
         asset = self.asset()
