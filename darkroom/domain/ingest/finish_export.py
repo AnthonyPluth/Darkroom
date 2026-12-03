@@ -483,12 +483,14 @@ class Finish(part_ingest.Ingest):
                 with paths.pinned_inbox_files(self.photos, list(sources.values())) as pinned:
                     read = self.tools.read(list(pinned.values())) if pinned else {}
                     tags = {entry_id: read.get(pinned[source]) if source in pinned else None for entry_id, source in sources.items()}
+                jobs = []
                 for group in chunk:
                     items = [by_root[entry.id] for entry in group]
                     if len(items) == 2:
-                        uploads.send_pair(items[0], items[1], sources, tags)
+                        jobs.append(uploads.sending_pair(items[0], items[1], sources, tags))
                     else:
-                        uploads.send(items[0], sources[items[0].root.id], tags[items[0].root.id])
+                        jobs.append(uploads.sending(items[0], sources[items[0].root.id], tags[items[0].root.id]))
+                uploads.together(jobs)
             finally:
                 self.close_archive()
                 self.release_scratch()

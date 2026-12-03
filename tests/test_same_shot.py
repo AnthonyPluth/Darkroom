@@ -158,7 +158,7 @@ class ReversalTests(unittest.TestCase, World):
 class LiveHeld:
     def held_still(self):
         world, export = LiveWorld.prepared(self, "ingested", live, 1)
-        with mock.patch.object(managed_ingest.Uploads, "send_frozen", return_value="waiting"), mock.patch.object(managed_ingest.time, "sleep"):
+        with mock.patch.object(managed_ingest.Uploads, "frozen_steps", lambda *args: iter(())), mock.patch.object(managed_ingest.time, "sleep"):
             world.finish(export)
         still_key = world.opened.execute(select(ManagedCompoundMember.resource_key).where(ManagedCompoundMember.role == "live_still")).scalar_one()
         still = world.opened.execute(select(ManagedImportReceipt).where(ManagedImportReceipt.resource_key == still_key)).scalar_one()
