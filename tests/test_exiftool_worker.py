@@ -43,9 +43,35 @@ if "-stay_open" in args:
             continue
         status = 1 if now == "fail" else 0
         out = {{"junk": "[{{", "fail": ""}}.get(now, json.dumps([{{"SourceFile": files[-1], "Via": "worker"}}]))
-        sys.stderr.write(("Error: made-up failure\\n" if now == "fail" else "") + echo.replace("${{status}}", str(status)) + "\\n")
+        if "-o" in files:
+            with open(files[files.index("-o") + 1], "w") as made:
+                made.write("<x:xmpmeta/>")
+            out = ""
+        trailer = ("Error: made-up failure\\n" if now == "fail" else "") + echo.replace("${{status}}", str(status)) + "\\n"
+        ready = out + "{{ready" + ident + "}}\\n"
+        how, _, point = now.partition(":")
+        if how in ("split", "late"):
+            cut = {{"brace": 5, "token": trailer.index(" ", 10) + 1, "status": trailer.index("}}"), "newline": len(trailer) - 1}}[point]
+            sys.stderr.write(trailer[:cut])
+            sys.stderr.flush()
+            if how == "late":
+                sys.stdout.write(ready)
+                sys.stdout.flush()
+            time.sleep(0.2)
+            sys.stderr.write(trailer[cut:])
+            sys.stderr.flush()
+            if how == "split":
+                sys.stdout.write(ready)
+                sys.stdout.flush()
+            continue
+        sys.stderr.write(trailer)
         sys.stderr.flush()
-        sys.stdout.write(out + "{{ready" + ident + "}}\\n")
+        if how == "readysplit":
+            sys.stdout.write(ready[:-4])
+            sys.stdout.flush()
+            time.sleep(0.2)
+            ready = ready[-4:]
+        sys.stdout.write(ready)
         sys.stdout.flush()
     sys.exit(0)
 if "-o" in args:
@@ -262,6 +288,25 @@ class WorkerFailureTests(FakeExiftool):
                 self.set_mode("good")
                 self.assertEqual(self.via(), "worker")
                 self.assertNotEqual(self.worker().process.pid, first.process.pid)
+
+    def test_a_trailer_or_ready_marker_split_across_reads_is_one_answer_from_the_same_worker(self):
+        self.assertEqual(self.via(), "worker")
+        first = self.worker()
+        modes = [f"{how}:{point}" for how in ("split", "late") for point in ("brace", "token", "status", "newline")] + ["readysplit"]
+        for mode in modes:
+            with self.subTest(mode=mode):
+                self.set_mode(mode)
+                self.assertEqual(self.via(), "worker")
+                self.assertIs(self.worker(), first)
+
+    def test_a_write_whose_trailer_arrives_in_pieces_is_not_replayed(self):
+        for mode in ("good", "split:token", "late:status", "readysplit"):
+            with self.subTest(mode=mode):
+                self.set_mode(mode)
+                target = self.folder / "a.xmp"
+                target.unlink(missing_ok=True)
+                self.assertTrue(exiftool.write_xmp(target, {"XMP-dc:Description": "x"}))
+                self.assertEqual(target.read_text(), "<x:xmpmeta/>")
 
     def test_a_garbled_or_failed_write_is_a_failed_write(self):
         for broken in ("garble", "crash", "fail"):

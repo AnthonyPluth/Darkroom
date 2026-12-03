@@ -111,6 +111,12 @@ def polled(process: subprocess.Popen[bytes], timeout: float) -> bool:
     return True
 
 
+def readable(fd: int) -> bool:
+    waiting = select.poll()
+    waiting.register(fd, select.POLLIN)
+    return bool(waiting.poll(0))
+
+
 def stays_open(command: list[str]) -> bool:
     return bool(command) and Path(command[0]).name == "exiftool" and all(map(argfile_safe, command[1:]))
 
@@ -127,8 +133,10 @@ def argfile_safe(argument: str) -> bool:
 
 class Worker:
     def __init__(self, program: str) -> None:
-        self.program, self.environment, self.folder = program, dict(os.environ), os.getcwd()
+        self.program = program
+        self.folder = os.getcwd()
         self.process = subprocess.Popen([program, "-stay_open", "True", "-@", "-"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.environment = dict(os.environ)
         self.streams = (self.process.stdin, self.process.stdout, self.process.stderr)
         for stream in self.streams:
             if stream is not None:
@@ -145,7 +153,8 @@ class Worker:
         stdin, stdout, stderr = (stream.fileno() for stream in self.streams if stream is not None)
         ident, token = secrets.randbelow(10 ** 9) + 1, secrets.token_hex(8)
         ready = b"{ready%d}\n" % ident
-        finished = re.compile(rb"\{darkroom " + token.encode() + rb" (-?\d+)\}\n\Z")
+        trailer = b"{darkroom " + token.encode() + b" "
+        finished = re.compile(re.escape(trailer) + rb"(-?\d+)\}\n\Z")
         pending = b"".join(os.fsencode(line) + b"\n" for line in [*command[1:], "-echo4", f"{{darkroom {token} ${{status}}}}", f"-execute{ident}"])
         out, err = bytearray(), bytearray()
         deadline = time.monotonic() + timeout
@@ -159,11 +168,14 @@ class Worker:
                 status = finished.search(err)
                 if status is not None:
                     return subprocess.CompletedProcess(command, int(status.group(1)), bytes(out[:-len(ready)]), bytes(err[:status.start()]))
+                begun = err.find(trailer)
+                if begun >= 0 and b"\n" in err[begun:]:
+                    return None
+                if begun < 0 and not any(err.endswith(trailer[:size]) for size in range(1, len(trailer))) and not readable(stderr):
+                    return None
             elif READY_TAIL.search(out[-len(ready) - 16:]) or out.find(ready, scanned) >= 0:
                 return None
             scanned = max(0, len(out) - len(ready))
-            if token.encode() in err and finished.search(err) is None:
-                return None
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(command, timeout)
