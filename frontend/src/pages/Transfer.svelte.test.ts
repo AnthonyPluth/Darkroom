@@ -84,6 +84,94 @@ describe("hiding a camera", () => {
     return { server, open: () => open() };
   }
 
+  function slowReload(hiddenAtStart: boolean) {
+    let hidden = hiddenAtStart;
+    let lists = 0;
+    let open: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const server = serve({
+      "GET /api/transfer/moves": { moves: [] },
+      "GET /api/transfer/cameras": () => (hidden ? withHidden : ready),
+      "POST /api/transfer/cameras/c1/hide": () => { hidden = true; return { hidden: true }; },
+      "POST /api/transfer/cameras/c1/show": () => { hidden = false; return { hidden: false }; },
+      "GET /api/transfer/transfers": { transfers: [summary()] },
+      "GET /api/transfer/transfers/7": detail("active", [], { planned: 3 }),
+    });
+    vi.stubGlobal("fetch", (url: string, init: RequestInit = {}) => {
+      const answer = server.mock(url, init);
+      return url === "/api/transfer/cameras" && ++lists > 1 ? answer.then((response) => gate.then(() => response)) : answer;
+    });
+    render(Transfer);
+    return { server, open: () => open() };
+  }
+
+  async function reloadByLeaving(): Promise<void> {
+    await userEvent.click(await screen.findByRole("button", { name: /3 photos to Sam Example/ }));
+    await screen.findByRole("region", { name: "Progress" });
+    await userEvent.click(screen.getByRole("button", { name: "All cameras" }));
+  }
+
+  it("keeps a camera hidden when a list read before the hide was confirmed comes back after it", async () => {
+    const { server, open } = slowReload(false);
+    await screen.findByRole("button", { name: /^Example DemoPhone 1/ });
+    await reloadByLeaving();
+    await userEvent.click(await screen.findByRole("button", { name: "Hide Example DemoPhone 1" }));
+    await waitFor(() => expect(server.sent("POST /api/transfer/cameras/c1/hide")).toHaveLength(1));
+    open();
+    await waitFor(() => expect(server.sent("GET /api/transfer/cameras")).toHaveLength(2));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByRole("button", { name: /^Example DemoPhone 1/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "1 hidden camera" })).toBeInTheDocument();
+  });
+
+  it("keeps a camera shown when a list read before its show was confirmed comes back after it", async () => {
+    const { server, open } = slowReload(false);
+    await userEvent.click(await screen.findByRole("button", { name: "Hide Example DemoPhone 1" }));
+    await waitFor(() => expect(server.sent("POST /api/transfer/cameras/c1/hide")).toHaveLength(1));
+    await reloadByLeaving();
+    await userEvent.click(await screen.findByRole("button", { name: "1 hidden camera" }));
+    await userEvent.click(screen.getByRole("button", { name: "Show Example DemoPhone 1" }));
+    await waitFor(() => expect(server.sent("POST /api/transfer/cameras/c1/show")).toHaveLength(1));
+    open();
+    await waitFor(() => expect(server.sent("GET /api/transfer/cameras")).toHaveLength(2));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByRole("button", { name: /^Example DemoPhone 1/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /hidden camera/ })).toBeNull();
+  });
+
+  it("keeps a camera hidden when a list read before the hide comes back while the hide is still on its way", async () => {
+    let hidden = false;
+    let lists = 0;
+    let openList: () => void = () => {};
+    let openHide: () => void = () => {};
+    const listGate = new Promise<void>((resolve) => (openList = resolve));
+    const hideGate = new Promise<void>((resolve) => (openHide = resolve));
+    const server = serve({
+      "GET /api/transfer/moves": { moves: [] },
+      "GET /api/transfer/cameras": () => (hidden ? withHidden : ready),
+      "POST /api/transfer/cameras/c1/hide": () => { hidden = true; return { hidden: true }; },
+      "GET /api/transfer/transfers": { transfers: [summary()] },
+      "GET /api/transfer/transfers/7": detail("active", [], { planned: 3 }),
+    });
+    vi.stubGlobal("fetch", (url: string, init: RequestInit = {}) => {
+      if (init.method === "POST") return hideGate.then(() => server.mock(url, init));
+      const answer = server.mock(url, init);
+      return url === "/api/transfer/cameras" && ++lists > 1 ? answer.then((response) => listGate.then(() => response)) : answer;
+    });
+    render(Transfer);
+    await screen.findByRole("button", { name: /^Example DemoPhone 1/ });
+    await reloadByLeaving();
+    await userEvent.click(await screen.findByRole("button", { name: "Hide Example DemoPhone 1" }));
+    openList();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByRole("button", { name: /^Example DemoPhone 1/ })).toBeNull();
+    openHide();
+    await waitFor(() => expect(server.sent("POST /api/transfer/cameras/c1/hide")).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByRole("button", { name: /^Example DemoPhone 1/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "1 hidden camera" })).toBeInTheDocument();
+  });
+
   it("hides a camera at once, says so with an undo, and does not read the list again", async () => {
     const { server, open } = gated({ "POST /api/transfer/cameras/c1/hide": { hidden: true } });
     await userEvent.click(await screen.findByRole("button", { name: "Hide Example DemoPhone 1" }));

@@ -33,7 +33,12 @@
   let confirming = $state(false);
   let blocked = $state<string | null>(null);
 
-  const loader = new Loader(() => apiCall<"GET /api/transfer/cameras">("/api/transfer/cameras", { failed: "Couldn't load the cameras" }), () => rows.clear());
+  const confirmed: { id: string; hide: boolean; row: TransferCamera | undefined }[] = [];
+  const loader = new Loader(async () => {
+    const since = confirmed.length;
+    const data = await apiCall<"GET /api/transfer/cameras">("/api/transfer/cameras", { failed: "Couldn't load the cameras" });
+    return confirmed.slice(since).reduce(reapplied, data);
+  }, () => rows.clear());
   const recent = new Loader<TransferList>(() => apiCall<"GET /api/transfer/transfers">("/api/transfer/transfers", { failed: "Couldn't load the recent moves" }));
 
   const unfinished = new Loader<TransferCameraMoves>(() => apiCall<"GET /api/transfer/moves">("/api/transfer/moves", { failed: "Couldn't load the moves still being prepared" }));
@@ -80,6 +85,11 @@
     return { ...data, cameras: cameras.sort(listed), hidden: hidden.sort(listed) };
   }
 
+  function reapplied(data: TransferCameras, change: { id: string; hide: boolean; row: TransferCamera | undefined }): TransferCameras {
+    const listed = data.cameras.some((camera) => camera.id === change.id) || data.hidden.some((tucked) => tucked.id === change.id);
+    return listed ? turned(data, change.id, change.hide, change.hide ? undefined : change.row) : data;
+  }
+
   function arranged(data: TransferCameras): TransferCameras {
     return pending.reduce((shown, choice) => turned(shown, choice.id, choice.hide, choice.row), data);
   }
@@ -115,6 +125,7 @@
       if (undo?.id === id && !hiddenNow(id)) undo = null;
       return;
     }
+    confirmed.push(choice);
     if (loader.current.kind === "ready") loader.current = { kind: "ready", data: turned(loader.current.data, id, hide, choice.row) };
     if (hide && choice.row !== undefined) rows.set(id, choice.row);
     if (!hide && choice.row === undefined) void loader.load(true);
