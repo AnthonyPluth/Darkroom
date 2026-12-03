@@ -5,7 +5,7 @@ from unittest import mock
 from sqlalchemy import select, update
 
 from darkroom import monitoring
-from darkroom.domain import hold_automatic, hold_resolutions, managed_metadata, managed_upload
+from darkroom.domain import hold_automatic, hold_resolutions, managed_ingest, managed_metadata, managed_upload
 from darkroom.domain.ingest import finish_export, heartbeat, hold_apply, hold_readback, offset_release, same_shot_apply, tick_steps
 from darkroom.storage.models import ManagedHoldResolution, ManagedImportReceipt
 from tests.import_world import NOW
@@ -285,6 +285,32 @@ class ResolutionRestTests(unittest.TestCase):
         self.assertEqual(tried.call_count, 1)
         resolution_id = world.world.opened.scalars(select(ManagedHoldResolution.id)).one()
         self.assertEqual(rest.failing_last("resolution", [resolution_id, resolution_id + 1]), [resolution_id + 1, resolution_id])
+
+
+class KeptQueueTests(unittest.TestCase):
+    def kept(self, rest, seconds, receipts=(1, 2, 3, 4), compounds=(7, 8)):
+        opened = mock.Mock()
+        opened.execute.return_value.scalars.return_value.all.return_value = list(receipts)
+        tried = []
+        step = tick_steps.Step("kept photos", seconds, Clock(4.0))
+        with mock.patch.object(managed_ingest, "send_one", side_effect=lambda *given: tried.append(given[3]) or 0), \
+                mock.patch.object(managed_ingest, "kept_compounds", return_value=[mock.Mock(id=number) for number in compounds]), \
+                mock.patch.object(managed_ingest, "send_kept_compound", side_effect=lambda *given: tried.append(given[3].id) or 0):
+            managed_ingest.send_kept(opened, mock.Mock(), mock.Mock(), NOW, None, step, rest)
+        return tried
+
+    def test_a_kept_queue_cut_off_by_its_budget_goes_on_from_there_and_reaches_the_compounds(self):
+        rest = tick_steps.Rest()
+        self.assertEqual(self.kept(rest, 20.0), [1, 2])
+        self.assertEqual(self.kept(rest, 20.0), [7, 8])
+        self.assertEqual(self.kept(rest, 20.0), [3, 4])
+        self.assertEqual(self.kept(rest, 20.0), [7, 8])
+        self.assertEqual(self.kept(rest, 1000.0), [1, 2, 3, 4, 7, 8])
+        self.assertEqual(rest.reached, {})
+
+    def test_without_a_remembered_rest_the_kept_queue_starts_from_its_first_receipt(self):
+        self.assertEqual(self.kept(None, 20.0), [1, 2])
+        self.assertEqual(self.kept(None, 20.0), [1, 2])
 
 
 class StepLogTests(unittest.TestCase):

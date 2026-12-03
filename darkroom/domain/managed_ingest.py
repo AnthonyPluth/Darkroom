@@ -510,25 +510,54 @@ def send_kept_compound(opened: Session, settings: config.Settings, photos: Photo
     return 0
 
 
-def send_kept(opened: Session, settings: config.Settings, photos: Photos, now: float, client: immich.Client | None, step: tick_steps.Step | None = None) -> int:
+KEPT_REST: Final = "kept"
+KEPT_COMPOUND_REST: Final = "kept_compound"
+KEPT_TURN: Final = "kept_turn"
+
+
+def send_kept(opened: Session, settings: config.Settings, photos: Photos, now: float, client: immich.Client | None, step: tick_steps.Step | None = None,
+              rest: tick_steps.Rest | None = None) -> int:
+    memory = rest or tick_steps.Rest(remembers=False)
     query = (select(ManagedImportReceipt.id).where(ManagedImportReceipt.resource_key.startswith(KEPT), ManagedImportReceipt.state != "committed",
                                                      or_(ManagedImportReceipt.metadata_hold.is_(None), ManagedImportReceipt.metadata_hold.not_in(TERMINAL))))
     sent = 0
-    for receipt_id in opened.execute(query.order_by(ManagedImportReceipt.id)).scalars().all():
-        if step is not None and step.over():
-            return sent
-        try:
-            with step.item(receipt_id) if step is not None else contextlib.nullcontext():
-                sent += send_one(opened, settings, photos, receipt_id, now, client)
-        except (immich.ImmichFailed, paths.OutsideRoot, OSError) as error:
-            opened.rollback()
-            monitoring.log("kept photo not sent to Immich", receipt=receipt_id, error=type(error).__name__)
-            overdue(opened, settings, receipt_id, "its copy or the person's Immich key could not be used", now)
-    for compound in kept_compounds(opened):
-        if step is not None and step.over():
-            break
-        with step.item(compound.id) if step is not None else contextlib.nullcontext():
-            sent += send_kept_compound(opened, settings, photos, compound, now, client)
+
+    def receipts() -> None:
+        nonlocal sent
+        last: int | None = None
+        for receipt_id in memory.from_last(KEPT_REST, opened.execute(query.order_by(ManagedImportReceipt.id)).scalars().all()):
+            if step is not None and step.over():
+                if last is not None:
+                    memory.stopped_at(KEPT_REST, last)
+                return
+            last = receipt_id
+            try:
+                with step.item(receipt_id) if step is not None else contextlib.nullcontext():
+                    sent += send_one(opened, settings, photos, receipt_id, now, client)
+            except (immich.ImmichFailed, paths.OutsideRoot, OSError) as error:
+                opened.rollback()
+                monitoring.log("kept photo not sent to Immich", receipt=receipt_id, error=type(error).__name__)
+                overdue(opened, settings, receipt_id, "its copy or the person's Immich key could not be used", now)
+        memory.stopped_at(KEPT_REST, None)
+
+    def compounds() -> None:
+        nonlocal sent
+        last: int | None = None
+        found = {compound.id: compound for compound in kept_compounds(opened)}
+        for compound_id in memory.from_last(KEPT_COMPOUND_REST, found):
+            if step is not None and step.over():
+                if last is not None:
+                    memory.stopped_at(KEPT_COMPOUND_REST, last)
+                return
+            last = compound_id
+            with step.item(compound_id) if step is not None else contextlib.nullcontext():
+                sent += send_kept_compound(opened, settings, photos, found[compound_id], now, client)
+        memory.stopped_at(KEPT_COMPOUND_REST, None)
+
+    first_compounds = KEPT_TURN in memory.reached
+    for work in ((compounds, receipts) if first_compounds else (receipts, compounds)):
+        work()
+    memory.stopped_at(KEPT_TURN, None if first_compounds or step is None or not step.stopped else 1)
     if step is not None:
         step.count("done", sent)
     if sent:

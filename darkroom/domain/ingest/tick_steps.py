@@ -76,6 +76,7 @@ class Rest:
     def __init__(self, remembers: bool = True) -> None:
         self.remembers = remembers
         self.seen: dict[tuple[str, int], Rested] = {}
+        self.reached: dict[str, int] = {}
 
     def tries(self, kind: str, number: int, signature: Signature) -> int:
         found = self.seen.get((kind, number))
@@ -100,6 +101,19 @@ class Rest:
         if not self.remembers:
             return polls, True
         return 1, self.tries(kind, number, signature) + 1 >= polls
+
+    def from_last(self, kind: str, numbers: Iterable[int]) -> list[int]:
+        listed = list(numbers)
+        last = self.reached.get(kind)
+        if last is None:
+            return listed
+        return [number for number in listed if number > last] + [number for number in listed if number <= last]
+
+    def stopped_at(self, kind: str, number: int | None) -> None:
+        if number is None or not self.remembers:
+            self.reached.pop(kind, None)
+        else:
+            self.reached[kind] = number
 
     def failing_last(self, kind: str, numbers: Iterable[int]) -> list[int]:
         listed = list(numbers)

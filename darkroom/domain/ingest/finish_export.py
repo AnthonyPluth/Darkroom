@@ -793,7 +793,7 @@ def finish_ready(opened: Session, settings: config.Settings, now: float, tools: 
     steps: tuple[tuple[str, Callable[[tick_steps.Step], object]], ...] = (
         ("finish exports", lambda step: done.extend(finish_exports(opened, settings, now, chosen, step))),
         ("unfinished exports", unfinished),
-        ("kept photos", lambda step: managed_ingest.send_kept(opened, settings, photos, now, chosen.immich, step)),
+        ("kept photos", lambda step: managed_ingest.send_kept(opened, settings, photos, now, chosen.immich, step, resting)),
         ("automatic hold resolutions", recorded),
         ("hold resolutions", lambda step: hold_apply.apply(opened, settings, photos, now, chosen, source, step, resting)),
         ("offset releases", lambda step: offset_release.apply(opened, settings, photos, now, chosen, source, step, resting)),
