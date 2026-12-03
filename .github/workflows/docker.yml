@@ -19,6 +19,47 @@ defaults:
     shell: bash
 
 jobs:
+  # Which jobs below a pull request's change can affect (tools/ci_changes.py, from the pull request's files): `single`
+  # runs for the paths its steps exercise, all of darkroom/ among them (the import closure of what they load); a push to main, a manual run, a change under .github/ or a list too long to
+  # read runs everything. `build` always runs: it builds the image from every path the Dockerfile copies and checks that
+  # its default command answers /healthz, with and without the deployment sandbox, on every pull request.
+  changes:
+    runs-on: ubuntu-latest   # hosted: small repository
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read      # the pull request's changed files
+    outputs:
+      image: ${{ steps.what.outputs.image }}
+    steps:
+      # The script comes from the pull request's base, never from the pull request: a change to it, or anywhere under
+      # .github/, runs everything, decided here before the script runs, and so does a base without it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          path: base
+          sparse-checkout: tools/ci_changes.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Which jobs the change can affect
+        id: what
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          changed="$RUNNER_TEMP/changed"
+          : > "$changed"
+          if [ "$EVENT" = pull_request ]; then
+            gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)' > "$changed"
+          fi
+          if [ "$EVENT" != pull_request ] || [ ! -f base/tools/ci_changes.py ] || grep -E '^(\.github/|tools/ci_changes\.py$)' "$changed" > /dev/null; then
+            printf 'image=true\ncode=true\ndocs_only=false\n' | tee -a "$GITHUB_OUTPUT"
+          else
+            python3 -I base/tools/ci_changes.py outputs "$changed" | tee -a "$GITHUB_OUTPUT"
+          fi
+
   build:
     runs-on: ubuntu-latest   # hosted: small repository
     timeout-minutes: 30
@@ -55,6 +96,14 @@ jobs:
             sleep 1
           done
           docker logs smoke; exit 1
+      - name: Check the image's default command (the init) answers /healthz with the deployment sandbox
+        run: |
+          docker run -d --name single --cap-drop=ALL --security-opt no-new-privileges:true --security-opt seccomp=deploy/browser/seccomp.json -p 8765:8000 darkroom:smoke
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8765/healthz; then docker rm -f single; exit 0; fi
+            sleep 1
+          done
+          docker logs single; exit 1
       - name: Check the image knows its own version and commit (dev on a pull request, where no version is worked out)
         env:
           VERSION: ${{ steps.next.outputs.version }}
@@ -67,6 +116,8 @@ jobs:
           docker compose config --quiet
 
   single:
+    needs: changes
+    if: needs.changes.outputs.image == 'true'
     runs-on: ubuntu-latest   # hosted: small repository
     timeout-minutes: 50
     steps:
@@ -81,14 +132,6 @@ jobs:
           load: true
           tags: darkroom:smoke
           cache-from: type=gha
-      - name: Check the image's default command (the init) answers /healthz with the deployment sandbox
-        run: |
-          docker run -d --name single --cap-drop=ALL --security-opt no-new-privileges:true --security-opt seccomp=deploy/browser/seccomp.json -p 8765:8000 darkroom:smoke
-          for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8765/healthz; then docker rm -f single; exit 0; fi
-            sleep 1
-          done
-          docker logs single; exit 1
       - name: Launch Chrome and Chromium in the image with the deployment sandbox
         run: |
           docker run --rm --cap-drop=ALL --security-opt no-new-privileges:true --security-opt seccomp=deploy/browser/seccomp.json --shm-size=1g -w /opt/worker/app -e PATH=/opt/worker/bin:/usr/local/bin:/usr/bin:/bin darkroom:smoke bash -c 'test -x /opt/google/chrome/chrome && bash /opt/worker/app/smoke.sh'
