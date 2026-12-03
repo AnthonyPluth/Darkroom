@@ -172,11 +172,15 @@ class SingleImageTests(unittest.TestCase):
     def test_ci_checks_healthz_and_both_browsers_in_it_under_the_deployment_policy(self):
         workflow = (ROOT / ".github/workflows/docker.yml").read_text()
         job = workflow[workflow.index("\n  single:\n"):workflow.index("\n  publish:\n")]
+        build = workflow[workflow.index("\n  build:\n"):workflow.index("\n  single:\n")]
         self.assertNotIn("file:", job)
         self.assertIn("tags: darkroom:smoke", job)
         run_lines = [line.strip() for line in job.splitlines() if line.strip().startswith("docker run")]
-        self.assertEqual(len(run_lines), 6)
-        healthz, smoke, links, windows, copy, init = run_lines
+        self.assertEqual(len(run_lines), 5)
+        smoke, links, windows, copy, init = run_lines
+        build_lines = [line.strip() for line in build.splitlines() if line.strip().startswith("docker run")]
+        self.assertEqual(len(build_lines), 3)
+        healthz = build_lines[1]
         self.assertIn(f"{SANDBOX} --shm-size=1g", windows)
         self.assertIn('-v "$PWD/tests:/opt/worker/app/tests:ro" -w /opt/worker/app darkroom:smoke', windows)
         self.assertIn("Xvfb :99 -screen 0 1280x900x24 -nolisten tcp -nolisten local &", windows)
@@ -194,7 +198,7 @@ class SingleImageTests(unittest.TestCase):
         self.assertIn('-v "$PWD/tests/browser/copy_under_profile.sh:/probe.sh:ro"', copy)
         self.assertIn(SANDBOX, healthz)
         self.assertIn("-p 8765:8000 darkroom:smoke", healthz)
-        self.assertIn("curl -fsS http://127.0.0.1:8765/healthz", job)
+        self.assertEqual(build.count("curl -fsS http://127.0.0.1:8765/healthz"), 2)
         self.assertIn(SANDBOX, smoke)
         self.assertIn("--shm-size=1g", smoke)
         self.assertIn("-e PATH=/opt/worker/bin:", smoke)
