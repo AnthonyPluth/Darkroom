@@ -524,13 +524,7 @@ def send_kept(opened: Session, settings: config.Settings, photos: Photos, now: f
 
     def receipts() -> None:
         nonlocal sent
-        last: int | None = None
-        for receipt_id in memory.from_last(KEPT_REST, opened.execute(query.order_by(ManagedImportReceipt.id)).scalars().all()):
-            if step is not None and step.over():
-                if last is not None:
-                    memory.stopped_at(KEPT_REST, last)
-                return
-            last = receipt_id
+        for receipt_id in memory.within(KEPT_REST, opened.execute(query.order_by(ManagedImportReceipt.id)).scalars().all(), step):
             try:
                 with step.item(receipt_id) if step is not None else contextlib.nullcontext():
                     sent += send_one(opened, settings, photos, receipt_id, now, client)
@@ -538,26 +532,17 @@ def send_kept(opened: Session, settings: config.Settings, photos: Photos, now: f
                 opened.rollback()
                 monitoring.log("kept photo not sent to Immich", receipt=receipt_id, error=type(error).__name__)
                 overdue(opened, settings, receipt_id, "its copy or the person's Immich key could not be used", now)
-        memory.stopped_at(KEPT_REST, None)
 
     def compounds() -> None:
         nonlocal sent
-        last: int | None = None
         found = {compound.id: compound for compound in kept_compounds(opened)}
-        for compound_id in memory.from_last(KEPT_COMPOUND_REST, found):
-            if step is not None and step.over():
-                if last is not None:
-                    memory.stopped_at(KEPT_COMPOUND_REST, last)
-                return
-            last = compound_id
+        for compound_id in memory.within(KEPT_COMPOUND_REST, found, step):
             with step.item(compound_id) if step is not None else contextlib.nullcontext():
                 sent += send_kept_compound(opened, settings, photos, found[compound_id], now, client)
-        memory.stopped_at(KEPT_COMPOUND_REST, None)
 
-    first_compounds = KEPT_TURN in memory.reached
-    for work in ((compounds, receipts) if first_compounds else (receipts, compounds)):
+    for work in ((compounds, receipts) if KEPT_TURN in memory.reached else (receipts, compounds)):
         work()
-    memory.stopped_at(KEPT_TURN, None if first_compounds or step is None or not step.stopped else 1)
+    memory.turn(KEPT_TURN, step)
     if step is not None:
         step.count("done", sent)
     if sent:

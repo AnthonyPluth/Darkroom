@@ -751,13 +751,7 @@ def finish_exports(opened: Session, settings: config.Settings, now: float, tools
     chosen = tools or run.Tools()
     memory = rest or tick_steps.Rest(remembers=False)
     done: list[int] = []
-    last: int | None = None
-    for export_id in memory.from_last(EXPORTS_REST, ready_exports(opened)):
-        if step is not None and step.over():
-            if last is not None:
-                memory.stopped_at(EXPORTS_REST, last)
-            return done
-        last = export_id
+    for export_id in memory.within(EXPORTS_REST, ready_exports(opened), step):
         export = opened.get(Export, export_id)
         if export is None:
             continue
@@ -772,7 +766,6 @@ def finish_exports(opened: Session, settings: config.Settings, now: float, tools
         if step is not None:
             step.count("done")
         done.append(export_id)
-    memory.stopped_at(EXPORTS_REST, None)
     return done
 
 

@@ -115,6 +115,22 @@ class Rest:
         else:
             self.reached[kind] = number
 
+    def within(self, kind: str, numbers: Iterable[int], step: Step | None) -> Iterator[int]:
+        last: int | None = None
+        for number in self.from_last(kind, numbers):
+            if step is not None and step.over():
+                if last is not None:
+                    self.stopped_at(kind, last)
+                return
+            last = number
+            yield number
+        self.stopped_at(kind, None)
+
+    def turn(self, kind: str, step: Step | None) -> bool:
+        second_first = kind in self.reached
+        self.stopped_at(kind, None if second_first or step is None or not step.stopped else 1)
+        return second_first
+
     def failing_last(self, kind: str, numbers: Iterable[int]) -> list[int]:
         listed = list(numbers)
         seen = {number for each, number in self.seen if each == kind}

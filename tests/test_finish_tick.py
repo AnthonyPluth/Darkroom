@@ -332,6 +332,37 @@ class ExportQueueTests(unittest.TestCase):
         self.assertEqual(rest.reached, {})
 
 
+class SameShotQueueTests(unittest.TestCase):
+    def sent(self, rest, seconds):
+        tried = []
+        step = tick_steps.Step("same-shot uploads", seconds, Clock(4.0))
+        with mock.patch.object(same_shot_apply, "due", return_value=[]), \
+                mock.patch.object(same_shot_apply, "due_compounds", return_value=[(1, 11), (2, 12), (3, 13), (4, 14)]), \
+                mock.patch.object(same_shot_apply, "send_compound", side_effect=lambda *given: tried.append(given[3])):
+            same_shot_apply.send_released(mock.MagicMock(), mock.Mock(), mock.Mock(), NOW, mock.Mock(), mock.Mock(), step, rest)
+        return tried
+
+    def test_same_shot_compounds_cut_off_by_the_budget_are_the_first_sent_on_the_next_tick(self):
+        rest = tick_steps.Rest()
+        first = self.sent(rest, 20.0)
+        second = self.sent(rest, 20.0)
+        self.assertEqual((first, sorted(first + second)), ([1, 2], [1, 2, 3, 4]))
+
+
+class RotationTests(unittest.TestCase):
+    def test_a_queue_goes_on_after_the_number_its_budget_stopped_it_at_and_forgets_it_once_through(self):
+        rest = tick_steps.Rest()
+        self.assertEqual(list(rest.within("any", [1, 2, 3], tick_steps.Step("any", 6.0, Clock(4.0)))), [1])
+        self.assertEqual(list(rest.within("any", [1, 2, 3], tick_steps.Step("any", 1000.0, Clock(4.0)))), [2, 3, 1])
+        self.assertEqual(rest.reached, {})
+
+    def test_a_queue_stopped_before_its_first_number_keeps_its_place(self):
+        rest = tick_steps.Rest()
+        rest.stopped_at("any", 2)
+        self.assertEqual(list(rest.within("any", [1, 2, 3], tick_steps.Step("any", 0.0, Clock(4.0)))), [])
+        self.assertEqual(rest.reached, {"any": 2})
+
+
 class StepLogTests(unittest.TestCase):
     def test_a_step_logs_its_counts_and_its_slowest_item(self):
         clock = Clock(1.0)

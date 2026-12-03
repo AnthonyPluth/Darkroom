@@ -276,13 +276,15 @@ def apply(opened: Session, settings: config.Settings, photos: Photos, now: float
     opened.rollback()
     held = held_due(opened, now)
     before = tick_steps.receipt_signatures(opened, held)
+    waiting = []
     for receipt_id in held:
         if receipt_id in rested or memory.resting(HELD_REST, receipt_id, before.get(receipt_id, ()), now):
             counts["resting"] += 1
-            continue
-        if step is not None and step.over():
-            counts["not_reached"] += 1
-            continue
+        else:
+            waiting.append(receipt_id)
+    tried = 0
+    for receipt_id in memory.within(HELD_REST, waiting, step):
+        tried += 1
         try:
             with step.item(receipt_id) if step is not None else nullcontext():
                 outcome = release_one(opened, settings, photos, receipt_id, now, tools, import_source, send=False)
@@ -304,17 +306,20 @@ def apply(opened: Session, settings: config.Settings, photos: Photos, now: float
         if outcome in UNCHANGED:
             memory.unchanged(HELD_REST, receipt_id, tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ()), now)
         summary_of(step, counts, outcome)
+    counts["not_reached"] += len(waiting) - tried
     unsent = unsent_due(opened)
     before = tick_steps.receipt_signatures(opened, unsent)
+    waiting = []
     for receipt_id in unsent:
-        signature = before.get(receipt_id, ())
-        if receipt_id in rested or memory.resting(UNSENT_REST, receipt_id, signature, now, tick_steps.HOUR):
+        if receipt_id in rested or memory.resting(UNSENT_REST, receipt_id, before.get(receipt_id, ()), now, tick_steps.HOUR):
             counts["resting"] += 1
             alert_stuck(opened, settings, receipt_id, now, tools)
-            continue
-        if step is not None and step.over():
-            counts["not_reached"] += 1
-            continue
+        else:
+            waiting.append(receipt_id)
+    tried = 0
+    for receipt_id in memory.within(UNSENT_REST, waiting, step):
+        tried += 1
+        signature = before.get(receipt_id, ())
         try:
             with step.item(receipt_id) if step is not None else nullcontext():
                 outcome = resume_one(opened, settings, photos, receipt_id, now, tools, import_source, memory.polls(UNSENT_REST, receipt_id, signature))
@@ -338,6 +343,7 @@ def apply(opened: Session, settings: config.Settings, photos: Photos, now: float
         else:
             memory.forget(UNSENT_REST, receipt_id)
         summary_of(step, counts, outcome)
+    counts["not_reached"] += len(waiting) - tried
     if step is not None:
         step.count("resting", counts["resting"])
     if any(counts.values()):

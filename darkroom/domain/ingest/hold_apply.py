@@ -242,14 +242,16 @@ def apply(opened: Session, settings: config.Settings, photos: Photos, now: float
     due = hold_resolutions.due(opened)
     before = signatures(opened, due)
     results: Counter[str] = Counter()
+    waiting = []
     for resolution_id in resting.failing_last(REST, due):
-        signature = before.get(resolution_id, ())
-        if resting.resting(REST, resolution_id, signature, now, tick_steps.HOUR):
+        if resting.resting(REST, resolution_id, before.get(resolution_id, ()), now, tick_steps.HOUR):
             results["resting"] += 1
-            continue
-        if step is not None and step.over():
-            results["not_reached"] += 1
-            continue
+        else:
+            waiting.append(resolution_id)
+    tried = 0
+    for resolution_id in resting.within(REST, waiting, step):
+        tried += 1
+        signature = before.get(resolution_id, ())
         try:
             with step.item(resolution_id) if step is not None else nullcontext():
                 outcome, action = apply_resolution(opened, settings, photos, resolution_id, now, tools, import_source, resting.polls(REST, resolution_id, signature))
@@ -264,6 +266,8 @@ def apply(opened: Session, settings: config.Settings, photos: Photos, now: float
             resting.unchanged(REST, resolution_id, signatures(opened, [resolution_id]).get(resolution_id, ()), now)
         if step is not None:
             step.count("done" if outcome in DONE else "failed" if outcome in ("unreadable", "immich_failed") else "unchanged")
+    if tried < len(waiting):
+        results["not_reached"] += len(waiting) - tried
     if step is not None:
         step.count("resting", results["resting"])
     if any(results.values()):
