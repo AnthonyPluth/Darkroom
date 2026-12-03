@@ -40,9 +40,9 @@ A compound is formed from the export's canonical pairing (`finish_export.canonic
 1. The video is a canonical root (`Unit.root`, not a copy) whose `live_pair_of` is a still that is also a canonical root of the same export.
 2. That still is the `live_pair_of` of exactly one root video. A still claimed by two videos (`IMG_0001.MOV` and `IMG_0001.MP4`) forms no compound.
 3. Neither half is in Trash (`special == "trash"`). Both halves are in the same folder by construction of `live_match`.
-4. The still is not a Pixel motion photo that embeds its own video (exiftool's `MotionPhoto`, `MicroVideo` or an embedded-video trailer tag), until the spike row in section 9 shows how Immich treats it. Such a pair is held as `embedded_motion`.
+4. The still is not a Pixel motion photo that embeds its own video (exiftool's `MotionPhoto`, `MicroVideo` or an embedded-video trailer tag). Such a pair is never a compound. In the backfill, the owner decided on 2026-12-03 (section 12) that the still goes to Immich alone, as a single photo through the single-photo path with all its checks, and Immich extracts and links the video inside it itself (spike row L5 in `docs/spikes/immich-disposable-evidence.md`). The separate video is dropped from the upload only when it is proven redundant: exiftool reads the video out of the still (`exiftool.embedded_video`: `EmbeddedVideo`, `EmbeddedVideoFile` or `MotionPhotoVideo`, read with `-ee` through the pinned descriptor, every value found the same), and its SHA-1 and size equal the separate file's, which hashes again to its record. The separate file then ends `covered` once the still is mapped, linked to the still's item and verified version; it is not an exception and is not left to do. When the two videos differ or nothing can be read out of the still, both go to Immich alone (`motion` `differs` or `not_extracted` on both rows), and a failed read (exiftool missing or failing) leaves both pending. No media bytes are rewritten. In a managed import such a pair is still held as `embedded_motion` (section 12 says why).
 
-A video with `live_pair_of` that fails rule 2, and any still or video whose match `live_match` refused as ambiguous, is not a Live Photo for this purpose. What happens to it is open question Q2; until the owner answers, both stay held exactly as today. A pair that fails rule 4 is also held. "Held" here means what PR #541 already does with a Live Photo half: pinned in the inbox, counted in the export's held alert, listed with its reason (section 7).
+A video with `live_pair_of` that fails rule 2, and any still or video whose match `live_match` refused as ambiguous, is not a Live Photo for this purpose. What happens to it is open question Q2; until the owner answers, both stay held exactly as today. In a managed import a pair that fails rule 4 is also held. "Held" here means what PR #541 already does with a Live Photo half: pinned in the inbox, counted in the export's held alert, listed with its reason (section 7).
 
 The still's `live_pair_of` is computed again on every finish tick from the ledger, so the grouping is **frozen** the first time a receipt of either half is about to be created (section 3.3). After that, the members are read from the database, never re-derived, so a later change in the canonical pairing (a sidecar renamed, a part read again) cannot turn half of a committed compound into a single, or attach a third member.
 
@@ -164,7 +164,7 @@ Every hold keeps both halves' inbox copies pinned (cleanup and part freeing alre
 | --- | --- | --- | --- |
 | `live_partial` | one half matched, the other wanted (section 5) | yes, until Q1 is answered | the export's `managed:held` count; Keep both on the wanted half refused with this reason |
 | `live_ambiguous` | rules 2 or `live_match`'s ambiguity (section 3.1) | yes, until Q2 is answered | `managed:held` count |
-| `embedded_motion` | rule 4 | yes, until its spike row passes | `managed:held` count |
+| `embedded_motion` | rule 4, managed import only | yes | `managed:held` count. In the backfill it is no longer recorded; rows an earlier version recorded are read again by the next runs, in their batches |
 | before-upload holds (`unknown_offset`, `no_instant`, `unwritable`) of either half | freezing | yes | `managed:held` count; on Keep both, refused with the existing reason |
 | `compound_conflict` | preflight (section 6, step 2) | yes | `managed:held` count |
 | `unusable` | the video changed, was trashed or went offline before the still was sent, or an asset of the compound failed its read-back | yes | `managed:held` count; nothing restored or removed |
@@ -199,10 +199,10 @@ Each member: the receipt's asset ID is the owner's (`ownerId` = the intent's own
 2. A duplicate still sent with `livePhotoVideoId`: is it linked, left as it was, or refused?
 3. A still sent with `livePhotoVideoId` naming the owner's pre-existing visible video: is the video hidden?
 4. The video's visibility between its upload and the still's, and the effect of sending `visibility: hidden` with it (Q3).
-5. A JPEG still embedding a motion video, sent with a separate video's `livePhotoVideoId`: which video stays linked, and is a second motion asset created?
+5. A JPEG still embedding a motion video, sent with a separate video's `livePhotoVideoId`: which video stays linked, and is a second motion asset created? Not run, and no longer needed: spike row L5 showed Immich links the video it extracts from the still, and since the owner's decision of 2026-12-03 the backfill never sends such a still with a `livePhotoVideoId`; it sends the still alone (rule 4).
 6. The answer for a `livePhotoVideoId` that does not exist and for another user's video, to pin the 400 bodies.
 
-Rows 2 and 3 decide whether section 6's preflight can ever accept those cases; until then it refuses them. Row 5 gates rule 4. No row needs a key beyond the five import grants.
+Rows 2 and 3 decide whether section 6's preflight can ever accept those cases; until then it refuses them. Row 5 no longer gates rule 4. No row needs a key beyond the five import grants.
 
 ### Negative tests (each on the fake Immich, SQLite and PostgreSQL where it touches locking)
 
@@ -214,7 +214,7 @@ Rows 2 and 3 decide whether section 6's preflight can ever accept those cases; u
 - A still returned unlinked: `not_linked`, pending, then `not_settled` exactly at a day and not before.
 - A third receipt or member appearing, or a member's SHA-1 changing, while `commit_compound` checks: nothing commits.
 - The canonical pairing changing after the freeze (a sidecar renamed, a part read again): the frozen members are used; no half becomes a single.
-- Two videos claiming one still, two stills of one stem, a trashed half, a Pixel still with embedded motion: no compound, each held with its reason.
+- Two videos claiming one still, two stills of one stem, a trashed half: no compound, each held with its reason. A Pixel still with embedded motion: no compound; in the backfill the still is mapped alone and the separate video is covered when it is the video inside the still, both mapped alone when it differs or none can be read out, both pending when the read fails, and nothing under the person's folders changes (`tests/test_backfill.py`'s `MotionPhotoTests`).
 - Mixed decisions in each direction: no compound, the wanted half held `live_partial`, nothing sent.
 - Keep both on a half whose partner is tier 5: the compound is frozen and sent by the import tick; on a half whose partner is still in review: the decision recorded, nothing sent; on a half whose partner matched: refused with the reason, no receipt.
 - Either half's snapshot held before upload: the compound held, nothing sent for either half.
@@ -250,3 +250,18 @@ The owner answered all five on 2026-11-27, and each answer is the question's int
 - **Q5 (LPC-5, answered). The hidden video's metadata.** The video of a Live Photo is hidden in Immich, but its capture time, offset and place are verified like any photo's. When only the video's offset is unknown (a QuickTime time with no place), should the whole Live Photo stay held, or should the video's offset be allowed to stay unknown while the still's metadata is complete? Answer: the interim behaviour stands, held, as for any resource with an unknown offset.
 
 Still open: nothing.
+
+## 12. Motion photos in the backfill (2026-12-03)
+
+One person's backfill listed 22,332 exceptions "The still already contains motion video": about 11,166 Pixel motion photos, each a `PXL_….MP.jpg` with its video inside and a separate `PXL_….MP` from Takeout, paired by name. Neither half went to Immich while rule 4 waited on spike row 5. The owner's decision, in the owner's own words: "Ok, so why are you even trying to upload it if it already exists? Either upload and replace what's there or delete the motion video locally." And on the local `.MP`: "once Immich and Google Photos are in-sync, nothing should be left in the Darkroom directories. We want Immich to have one copy and Google Photos to have one copy. There's no reason to keep an additional copy." (docs/DECISIONS.md.)
+
+| Question | As built |
+| --- | --- |
+| What goes to Immich | The still alone, through `Backfill.takeout`, as any single photo: receipt, exact-duplicate check, upload, read-back, metadata verification and commit. Nothing is linked by Darkroom |
+| When the separate video is dropped | Only when proven redundant (rule 4): the video read out of the still has the separate file's SHA-1 and size, the separate file hashes again to its record, and the still's row is `mapped` to a verified version of the person's own managed asset with the still's SHA-1 and size, all read again under the write lock. Its row is then `covered` (`managed_backfill_items.covered_by_item_id` the still, `version_id` the still's version, `motion` `covered`; migration 0074) |
+| Until the still is mapped | The separate video's row mirrors the still's: `pending` while the still is unverified, the still's own hold when it is held, re-read when a hold resolution sends the still back to pending (`revisit_resolution`) |
+| When it is not redundant | Both are uploaded alone and both end `mapped`, with `motion` `differs` or `not_extracted` on both rows. Neither is linked |
+| Earlier rows | `embedded_motion` is revisited like `no_gps`: those rows are left to do and the next runs read them in their batches, behind photos never tried |
+| The local `.MP` | Kept. The backfill deletes nothing (`BackfillDeletesNothing`), and no existing remover may delete it: the only deletion in `google-only/` is the losing copy of a matched pair (promise 2), which needs an automatic tier 1 or 2 match with a phone original in `originals/immich/`. A covered video has no such match; its bytes are inside another file. Freeing it needs the owner's amendment of promise 2 and its own remover with its checks |
+| Managed imports | Unchanged: such a pair is held as `embedded_motion` with its inbox copies. Dropping the video there would need a verified outcome for its Takeout entry that the zip and held-copy release proofs (`retention_gate`, `part_free`) accept; without one the entry pins its zip or held copy for ever. That change to a deletion proof is left for its own issue |
+| Seen as | Not an exception; the CLI status adds "Motion videos already inside their uploaded still (not uploaded again)"; the run's event and log carry a `covered` count, never a name |
