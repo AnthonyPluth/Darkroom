@@ -12,12 +12,12 @@ from darkroom.storage.models import Event, ManagedHoldResolution, ManagedImportR
 HOLD: Final = "not_enriched"
 DECISIONS: Final = ("accept", "record_offset")
 RECORDED_EVENT: Final = "managed_hold_auto_recorded"
-RECORDED_TEXT: Final = "only the capture time or its offset differs in Immich, so the intended values were recorded without the owner"
+RECORDED_TEXT: Final = "Immich already had this photo, so its copy was accepted as it is and what it lacks was kept for enrichment, without the owner"
 
 
 def decision_of(facts: dict[str, object] | None) -> tuple[str, int | None] | None:
     differs = None if facts is None else facts.get("differs")
-    if facts is None or not isinstance(differs, list) or not differs or not set(differs) <= hold_resolutions.TIME_ONLY:
+    if facts is None or not isinstance(differs, list) or not differs or not set(differs) <= hold_resolutions.ENRICHABLE:
         return None
     offset = facts.get("intended_offset")
     if ("offset" in differs and type(offset) is int and hold_resolutions.WESTMOST <= offset <= hold_resolutions.EASTMOST

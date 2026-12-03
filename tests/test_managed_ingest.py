@@ -261,8 +261,8 @@ class UploadTests(unittest.TestCase):
                 builder.photo(name, gps=(45.4, 12.3), description="A made-up quay", part=0)
         export = world.create(two, parts=1)
         data = world.bytes_of(export, "IMG_5031.JPG")
-        trashed = FakeAsset(str(uuid.uuid4()), OWNER, data, name="IMG_9031.JPG", exif=extract(data, None), trashed=True)
-        world.fake.add_asset(trashed)
+        offline = FakeAsset(str(uuid.uuid4()), OWNER, data, name="IMG_9031.JPG", exif=extract(data, None), offline=True)
+        world.fake.add_asset(offline)
         world.ingest_all(export, (1,))
         posts = []
         world.fake.state.intercept = lambda method, path, slug: 503 if (method, path) == ("POST", "/api/assets") and posts.append(1) is None and len(posts) > 1 else None
@@ -270,26 +270,26 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(world.status(export), ("downloading", "placed"))
         self.assertEqual(world.receipts()["IMG_5031.JPG"], ("returned", "duplicate", "unusable"))
         self.assertEqual(json.loads(str(world.opened.execute(select(ManagedImportReceipt.hold_facts).where(ManagedImportReceipt.metadata_hold == "unusable")).scalar_one())),
-                         {"kind": "trashed"})
-        world.fake.state.intercept, trashed.trashed = None, False
+                         {"kind": "offline"})
+        world.fake.state.intercept, offline.offline = None, False
         seen = len(world.fake.requests())
         world.finish(export, at=NOW + 10)
         self.assertEqual(world.status(export), ("imported", "done"))
         self.assertEqual(world.receipts(), {"IMG_5031.JPG": ("returned", "duplicate", "unusable"), "IMG_5032.JPG": ("committed", "created", None)})
-        self.assertFalse([path for _, path in world.fake.requests()[seen:] if trashed.id in path])
+        self.assertFalse([path for _, path in world.fake.requests()[seen:] if offline.id in path])
 
     def test_a_kept_photo_whose_immich_copy_is_unusable_alerts_once_and_is_not_read_again_until_the_owner_asks(self):
         world = ManagedWorld.ran(self)[0]
         held = world.opened.execute(select(ReviewItem.id)).scalar_one()
         data = (world.root / str(world.opened.get(ReviewItem, held).hold_path)).read_bytes()
-        trashed = FakeAsset(str(uuid.uuid4()), OWNER, data, name="IMG_9041.JPG", exif=extract(data, None), trashed=True)
-        world.fake.add_asset(trashed)
+        offline = FakeAsset(str(uuid.uuid4()), OWNER, data, name="IMG_9041.JPG", exif=extract(data, None), offline=True)
+        world.fake.add_asset(offline)
         review.resolve(world.opened, world.photos, held, "keep_both", NOW + 5, review.FileEffects())
         world.opened.commit()
         for at in (NOW + 10, NOW + 3 * DAY):
             finish_export.finish_ready(world.opened, world.settings, at, world.tools)
         self.assertEqual(world.receipts()[f"review:{held}"], ("returned", "duplicate", "unusable"))
-        trashed.trashed = False
+        offline.offline = False
         seen = len(world.fake.requests())
         finish_export.finish_ready(world.opened, world.settings, NOW + 4 * DAY, world.tools)
         self.assertEqual((len(world.fake.requests()), world.receipts()[f"review:{held}"]), (seen, ("returned", "duplicate", "unusable")))

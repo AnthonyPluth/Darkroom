@@ -33,7 +33,9 @@ KEY: Final = same_shot.BACKFILL_KEY
 SOURCE: Final = "media-item:"
 IMMICH_FOLDER: Final = "immich"
 RETRIED: Final = ("pending", "mismatch", "export_unfinished")
-EARLIER_SKIPS: Final = ("no_gps",)
+UNUSABLE_RECHECK: Final = "unusable_recheck"
+EARLIER_SKIPS: Final = ("no_gps", UNUSABLE_RECHECK)
+DECLINED: Final = managed_upload.DECLINED
 REVISIT: Final = (*RETRIED, "live_photo", *EARLIER_SKIPS)
 UNVERIFIED: Final = ("returned", "bytes_verified")
 UNSETTLED: Final = ("mismatch", "not_linked")
@@ -65,6 +67,7 @@ REASONS: Final[dict[str, str]] = {
     "export_unfinished": ("its Takeout export failed or expired before it was imported, so its companions may be unknown; retry a failed export's import "
                           "from the Exports page and it is backfilled once that import finishes; an expired export cannot finish, so its photos stay listed"),
     "unusable": "Immich's asset is trashed, offline, in an external library or another person's",
+    UNUSABLE_RECHECK: "an earlier version found Immich's asset unusable without noting whether it was only in Immich's trash; the next run checks it again",
     "pending": "Immich could not be reached or has not finished yet; Darkroom tries again",
     "not_in_immich": "the phone original is not recorded as stored in Immich",
     "no_source_account": "uploaded, but its Google account is not known, so it never goes to a Pixel",
@@ -83,6 +86,7 @@ class Summary:
     failed: int = 0
     cleared: int = 0
     unverified: int = 0
+    declined: int = 0
     exceptions: Counter[str] = field(default_factory=Counter)
     left_before: int = 0
     left_after: int = 0
@@ -90,7 +94,7 @@ class Summary:
     def add(self, other: Summary) -> None:
         self.mapped, self.queued = self.mapped + other.mapped, self.queued + other.queued
         self.handled, self.sent, self.unverified = self.handled + other.handled, self.sent + other.sent, self.unverified + other.unverified
-        self.failed, self.cleared = self.failed + other.failed, self.cleared + other.cleared
+        self.failed, self.cleared, self.declined = self.failed + other.failed, self.cleared + other.cleared, self.declined + other.declined
         self.exceptions.update(other.exceptions)
 
 
@@ -155,7 +159,9 @@ def note(opened: Session, person: Person, item_id: int, reason: str | None, now:
 
 def record(opened: Session, person: Person, item_id: int, reason: str | None, now: float, version_id: int | None, receipt_id: int | None) -> None:
     row = opened.execute(select(ManagedBackfillItem).where(ManagedBackfillItem.item_id == item_id)).scalar_one_or_none()
-    outcome = "mapped" if version_id is not None else "exception"
+    outcome = "mapped" if version_id is not None else DECLINED if reason == DECLINED else "exception"
+    if outcome == DECLINED:
+        reason, receipt_id = None, None
     if row is None:
         row = ManagedBackfillItem(person_id=person.id, item_id=item_id, outcome=outcome, checked_at=now, since=now)
         opened.add(row)
@@ -231,6 +237,10 @@ class Moved(RuntimeError):
     pass
 
 
+def unusable_reason(error: immich.ImmichFailed) -> str:
+    return DECLINED if managed_upload.kind_of(error) == managed_upload.TRASHED else "unusable"
+
+
 def contents(item: MediaItem) -> tuple[str, str, int, str, int | None]:
     return item.path, item.sha1, item.bytes, item.source, item.export_id
 
@@ -257,7 +267,13 @@ class Backfill:
 
     def exception(self, item: MediaItem, reason: str, receipt_id: int | None = None, count: bool = True) -> None:
         if note(self.opened, self.person, item.id, reason, self.now, None, receipt_id) and count:
-            self.report.exceptions[reason] += 1
+            self.tally(reason, 1)
+
+    def tally(self, reason: str, found: int) -> None:
+        if reason == DECLINED:
+            self.report.declined += found
+        else:
+            self.report.exceptions[reason] += found
 
     def current(self, ids: tuple[int, int], saved: list[tuple[str, str, int, str, int | None]]) -> bool:
         person = self.opened.get(Person, self.person.id, populate_existing=True)
@@ -320,7 +336,7 @@ class Backfill:
                 counted += 1
         self.opened.commit()
         if counted:
-            self.report.exceptions[reason] += counted
+            self.tally(reason, counted)
 
     def stored_phone(self, item_id: int) -> list[ImmichAsset]:
         return list(self.opened.scalars(select(ImmichAsset).where(ImmichAsset.person_id == self.person.id,
@@ -367,9 +383,9 @@ class Backfill:
             self.mapped_pair(items, found, kind, wanted)
         except Moved:
             return
-        except (immich.NotCustody, immich.NotVisible):
+        except (immich.NotCustody, immich.NotVisible) as error:
             self.opened.rollback()
-            self.pair_exception(items, "unusable")
+            self.pair_exception(items, unusable_reason(error))
         except immich.ChecksumMismatch:
             self.pair_exception(items, "changed")
         except immich.ImmichFailed:
@@ -396,9 +412,9 @@ class Backfill:
                 return "changed"
             self.reader.verify_original(asset.id, item.sha1, item.bytes)
             version = version_of(self.opened, self.person, asset.id, item.sha1, item.bytes, asset.kind, None, json.dumps({"origin": "phone"}), self.now)
-        except (immich.NotCustody, immich.NotVisible):
+        except (immich.NotCustody, immich.NotVisible) as error:
             self.opened.rollback()
-            return "unusable"
+            return unusable_reason(error)
         except immich.ChecksumMismatch:
             return "changed"
         except immich.ImmichFailed:
@@ -1008,6 +1024,7 @@ def run_person(opened: Session, settings: config.Settings, photos: Photos, perso
     alert(opened, settings, person, report, now, notifier)
     monitoring.log("Immich backfill ran", person=person.id, mapped=report.mapped, queued=report.queued, exceptions=sum(report.exceptions.values()))
     monitoring.log("backfill batch", person=person.id, items=report.handled, mapped=report.mapped, sent=report.sent, failed=report.failed, unverified=report.unverified,
+                   declined=report.declined,
                    seconds=round(time.monotonic() - started), left_before=report.left_before, left_after=report.left_after)
     if report.exceptions:
         monitoring.log("backfill exceptions", person=person.id, **{reason: count for reason, count in sorted(report.exceptions.items()) if reason in REASONS})

@@ -5,13 +5,16 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from sqlalchemy import ColumnElement, exists, update
+from sqlalchemy import ColumnElement, exists, select, update
 from sqlalchemy.orm import Session
 
 from darkroom.domain import events, hold_resolutions, managed_metadata, managed_upload
 from darkroom.providers import immich
 from darkroom.storage import db
-from darkroom.storage.models import ManagedHoldResolution, ManagedImportReceipt
+from darkroom.storage.models import ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt
+
+NOT_ENRICHED = "not_enriched"
+GAP_EVENT = "managed_enrichment_gap"
 
 
 @dataclass(frozen=True)
@@ -20,19 +23,27 @@ class Result:
     hold: str | None
     facts: str | None = None
     evidence: str | None = None
+    gap: str | None = None
 
 
 def unusable(kind: str) -> Result:
-    return Result("still_unusable", managed_upload.UNUSABLE, json.dumps({"kind": kind}, sort_keys=True))
+    return Result("still_unusable", managed_upload.unusable_hold(kind), json.dumps({"kind": kind}, sort_keys=True))
 
 
-def other_than_time(intended: managed_metadata.Intended, seen: immich.Extracted) -> bool:
+def other_than_enrichment(intended: managed_metadata.Intended, seen: immich.Extracted) -> bool:
     differs = json.loads(managed_metadata.differences(intended, seen))["differs"]
-    return not set(differs) <= hold_resolutions.TIME_ONLY
+    return not set(differs) <= hold_resolutions.ENRICHABLE
+
+
+def gap_of(receipt: ManagedImportReceipt, intended: managed_metadata.Intended, seen: immich.Extracted, check: bool) -> str | None:
+    if check or receipt.metadata_hold != NOT_ENRICHED:
+        return None
+    found = managed_metadata.differences(intended, seen)
+    return found if json.loads(found)["differs"] else None
 
 
 def inspect(reader: immich.ManagedReader, receipt: ManagedImportReceipt, intended: managed_metadata.Intended,
-            action: str, pause: Callable[[float], None] = time.sleep, time_only: bool = False, polls: int = managed_metadata.POLLS,
+            action: str, pause: Callable[[float], None] = time.sleep, automatic: bool = False, polls: int = managed_metadata.POLLS,
             final: bool = True) -> Result | None:
     asset_id = receipt.asset_id
     if asset_id is None:
@@ -54,10 +65,11 @@ def inspect(reader: immich.ManagedReader, receipt: ManagedImportReceipt, intende
                 return unusable("other_bytes")
             if asset.kind != intended.kind or asset.live_video_id is not None:
                 return unusable("unavailable")
-            if seen is not None and time_only and not check and other_than_time(intended, seen):
+            if seen is not None and automatic and not check and other_than_enrichment(intended, seen):
                 break
             if seen is not None and (not check or managed_metadata.problem(intended, asset, seen, None) is None):
-                return Result("rechecked" if check else "cleared", None, evidence=managed_metadata.evidence(asset, seen))
+                return Result("rechecked" if check else "cleared", None, evidence=managed_metadata.evidence(asset, seen),
+                              gap=gap_of(receipt, intended, seen, check))
     except (immich.NotCustody, immich.NotVisible) as error:
         return unusable(managed_upload.kind_of(error))
     except immich.ChecksumMismatch:
@@ -68,7 +80,7 @@ def inspect(reader: immich.ManagedReader, receipt: ManagedImportReceipt, intende
     if seen is None:
         return Result("still_differs", hold, receipt.hold_facts) if check and hold != managed_upload.UNUSABLE else None
     if hold == managed_upload.UNUSABLE:
-        hold = "not_enriched" if receipt.upload_outcome == "duplicate" and intended.sidecar else "not_settled"
+        hold = NOT_ENRICHED if receipt.upload_outcome == "duplicate" and intended.sidecar else "not_settled"
     return Result("still_differs", hold, managed_metadata.differences(intended, seen))
 
 
@@ -93,5 +105,17 @@ def apply(opened: Session, row: ManagedHoldResolution, receipt: ManagedImportRec
         return False
     row.state = "applied" if result.hold is None else "superseded"
     row.result, row.applied_at = result.code, now
+    if result.hold is None and result.gap is not None:
+        record_gap(opened, row, receipt, result.gap, now)
     events.record(opened, now, hold_resolutions.APPLIED_EVENT, f"receipt {receipt.id}", result.code)
     return True
+
+
+def record_gap(opened: Session, row: ManagedHoldResolution, receipt: ManagedImportReceipt, gap: str, now: float) -> None:
+    person_id = opened.scalar(select(ManagedImportIntent.person_id).where(ManagedImportIntent.id == receipt.intent_id))
+    if person_id is None or receipt.asset_id is None:
+        return
+    differs = sorted(json.loads(gap)["differs"])
+    opened.add(ManagedEnrichmentGap(receipt_id=receipt.id, resolution_id=row.id, person_id=person_id, asset_id=receipt.asset_id, differs=json.dumps(differs),
+                                    facts=gap, recorded_at=now))
+    events.record(opened, now, GAP_EVENT, f"receipt {receipt.id}", f"recorded for enrichment: {', '.join(differs)}")

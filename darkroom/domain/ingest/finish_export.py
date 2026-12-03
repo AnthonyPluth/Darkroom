@@ -497,7 +497,7 @@ class Finish(part_ingest.Ingest):
             self.phases.step(sum(len(group) for group in chunk))
         managed_ingest.alert(self.opened, self.settings, self.export, uploads.held, uploads.pending, self.now, self.tools.notifier)
         same_shot.close_alert(self.opened, self.export, self.person, self.now)
-        monitoring.log("managed uploads", export=self.export.id, committed=uploads.committed, held=uploads.held, pending=uploads.pending)
+        monitoring.log("managed uploads", export=self.export.id, committed=uploads.committed, held=uploads.held, pending=uploads.pending, declined=uploads.declined)
         if uploads.pending:
             raise UploadsPending(f"{uploads.pending} uploads to Immich are not complete yet")
 

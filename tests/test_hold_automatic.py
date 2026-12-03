@@ -7,7 +7,7 @@ from sqlalchemy import select, update
 
 from darkroom.domain import hold_automatic, hold_resolutions, holds, managed_ingest, managed_metadata
 from darkroom.domain.ingest import finish_export, hold_readback
-from darkroom.storage.models import Event, ManagedHoldResolution, ManagedImportReceipt
+from darkroom.storage.models import Event, ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportReceipt
 from tests.fakes.immich import FakeAsset, extract
 from tests.import_world import NOW
 from tests.privacy import no_leaks
@@ -19,7 +19,7 @@ TIME_ONLY = {"differs": ["capture_time", "offset"], "immich_taken": "2016-04-24T
 
 
 class DecisionTests(unittest.TestCase):
-    def test_only_a_difference_in_the_capture_time_or_its_offset_is_decided_and_the_known_offset_is_recorded(self):
+    def test_a_difference_only_in_what_enrichment_fills_is_decided_and_the_known_offset_is_recorded(self):
         for name, facts, expected in (
                 ("time and offset", TIME_ONLY, ("record_offset", -300)),
                 ("offset only", TIME_ONLY | {"differs": ["offset"]}, ("record_offset", -300)),
@@ -30,9 +30,12 @@ class DecisionTests(unittest.TestCase):
                 ("an offset that is not a whole number", TIME_ONLY | {"intended_offset": -300.0}, ("accept", None)),
                 ("an offset that is true", TIME_ONLY | {"intended_offset": True}, ("accept", None)),
                 ("no intended offset", TIME_ONLY | {"intended_offset": None}, ("accept", None)),
-                ("a place too", TIME_ONLY | {"differs": ["offset", "place"]}, None),
-                ("a description too", TIME_ONLY | {"differs": ["capture_time", "offset", "description"]}, None),
-                ("a description only", TIME_ONLY | {"differs": ["description"]}, None),
+                ("a place too", TIME_ONLY | {"differs": ["offset", "place"]}, ("record_offset", -300)),
+                ("a description too", TIME_ONLY | {"differs": ["capture_time", "offset", "description"]}, ("record_offset", -300)),
+                ("a description only", TIME_ONLY | {"differs": ["description"]}, ("accept", None)),
+                ("a place only", TIME_ONLY | {"differs": ["place"]}, ("accept", None)),
+                ("every field", TIME_ONLY | {"differs": ["capture_time", "description", "offset", "place"]}, ("record_offset", -300)),
+                ("something enrichment does not fill", TIME_ONLY | {"differs": ["place", "kind"]}, None),
                 ("nothing listed", TIME_ONLY | {"differs": []}, None),
                 ("differs that is no list", TIME_ONLY | {"differs": "offset"}, None),
                 ("no differs", {"intended_offset": -300}, None),
@@ -125,15 +128,35 @@ class AutomaticRecordTests(unittest.TestCase):
         self.tick(world)
         self.assertEqual((self.receipt(world).state, self.rows(world)), ("committed", [("not_enriched", "accept", None, "applied", "cleared", None)]))
 
-    def test_a_copy_that_also_lacks_a_place_or_a_description_stays_for_the_owner(self):
-        world, export, _asset = self.duplicate(single(NAME))
-        self.finish(world, export)
-        self.tick(world)
+    def gaps(self, world):
+        world.opened.expire_all()
+        return [(row.receipt_id, row.person_id, row.asset_id, json.loads(row.differs), json.loads(row.facts), row.filled_at)
+                for row in world.opened.scalars(select(ManagedEnrichmentGap).order_by(ManagedEnrichmentGap.id))]
+
+    def test_a_copy_that_also_lacks_a_place_or_a_description_is_accepted_and_what_it_lacks_is_kept_for_enrichment(self):
+        world, export, asset = self.duplicate(single(NAME))
+        before = world.files()
+        with no_leaks(self, NAME, KEY, SECRET, world.fake.url, "A made-up quay"):
+            self.finish(world, export, automatic=False)
+            held = self.receipt(world)
+            facts = json.loads(held.hold_facts)
+            differs = sorted(facts["differs"])
+            self.assertTrue({"place", "description"} <= set(differs), differs)
+            self.assertEqual(hold_automatic.due(world.opened), [held.id])
+            requests = self.tick(world)
         receipt = self.receipt(world)
-        differs = json.loads(receipt.hold_facts)["differs"]
-        self.assertTrue({"place", "description"} & set(differs), differs)
-        self.assertEqual((receipt.state, receipt.metadata_hold, self.rows(world), self.events(world), hold_automatic.due(world.opened)), ("bytes_verified", "not_enriched", [], [], []))
-        self.assertEqual(holds.listing(world.opened, None, None, None, NOW)[0][0]["actions"], [action for action in ("accept", "record_offset", "recheck") if action != "record_offset" or "offset" in differs])
+        action = "record_offset" if "offset" in differs else "accept"
+        self.assertEqual((receipt.state, receipt.metadata_hold, receipt.asset_id), ("committed", None, asset.id))
+        self.assertEqual([row[1:5] for row in self.rows(world)], [(action, facts["intended_offset"] if action == "record_offset" else None, "applied", "cleared")])
+        self.assertEqual(self.events(world), [(f"receipt {receipt.id}", hold_automatic.RECORDED_TEXT)])
+        gaps = self.gaps(world)
+        self.assertEqual([gap[:4] for gap in gaps], [(receipt.id, world.ids["jo"], asset.id, differs)])
+        self.assertEqual(sorted(gaps[0][4]["differs"]), differs)
+        self.assertIsNone(gaps[0][5])
+        self.assertEqual(self.events(world, hold_readback.GAP_EVENT), [(f"receipt {receipt.id}", f"recorded for enrichment: {', '.join(differs)}")])
+        self.assertEqual((holds.listing(world.opened, None, None, None, NOW), world.files()), (([], 0), before))
+        self.assertTrue(all(method == "GET" for method, _ in requests), requests)
+        self.assertEqual((asset.exif, asset.sidecar, asset.trashed), (extract(asset.data, None), None, False))
 
     def test_nothing_is_recorded_over_the_owners_decision_or_after_one_was_taken_back(self):
         for name, action, offset, undo in (("an open accept", "accept", None, False), ("an open offset of the owner's", "record_offset", 60, False),
@@ -210,23 +233,100 @@ class AutomaticRecordTests(unittest.TestCase):
         self.tick(world, NOW + 360)
         self.assertEqual((self.receipt(world).state, [(row[1], row[3], row[4]) for row in self.rows(world)]), ("committed", [("record_offset", "applied", "cleared")]))
 
-    def test_a_copy_whose_description_changed_in_immich_after_it_was_held_stays_for_the_owner_with_what_differs_now(self):
+    def test_a_copy_whose_description_changed_in_immich_after_it_was_held_is_accepted_with_what_differs_now_as_its_gap(self):
         world, _, asset, _receipt = self.held()
         asset.exif = asset.exif | {"description": "written in Immich since"}
         self.tick(world)
-        self.tick(world, NOW + 240)
         receipt = self.receipt(world)
-        found = holds.listing(world.opened, None, None, None, NOW)[0]
-        self.assertEqual((receipt.state, receipt.metadata_hold, [(row[1], row[3], row[4]) for row in self.rows(world)], [row["hold"] for row in found]),
-                         ("bytes_verified", "not_enriched", [("record_offset", "superseded", "still_differs")], ["not_enriched"]))
-        self.assertIn("description", json.loads(receipt.hold_facts)["differs"])
-        self.assertEqual((len(self.events(world)), hold_automatic.due(world.opened)), (1, []))
+        self.assertEqual((receipt.state, receipt.metadata_hold, [(row[1], row[3], row[4]) for row in self.rows(world)]),
+                         ("committed", None, [("record_offset", "applied", "cleared")]))
+        self.assertEqual(self.gaps(world)[0][3], ["capture_time", "description", "offset"])
+        self.assertEqual((len(self.events(world)), hold_automatic.due(world.opened), holds.listing(world.opened, None, None, None, NOW)[1]), (1, [], 0))
 
-    def test_an_immich_copy_that_went_to_the_trash_becomes_unusable_and_is_shown_instead_of_recorded_again(self):
-        world, _, asset, _receipt = self.held()
-        asset.trashed = True
+    def test_an_owners_accept_of_a_copy_keeps_what_it_lacks_for_enrichment_too(self):
+        world, _, asset, receipt = self.held()
+        hold_resolutions.resolve(world.opened, receipt.id, "accept", None, None, 1, NOW + 50)
+        world.opened.commit()
         self.tick(world)
-        self.tick(world, NOW + 240)
-        found = holds.listing(world.opened, None, None, None, NOW)[0]
-        self.assertEqual((self.receipt(world).metadata_hold, [(row[1], row[3], row[4]) for row in self.rows(world)], [row["hold"] for row in found]),
-                         ("unusable", [("record_offset", "superseded", "still_unusable")], ["unusable"]))
+        self.assertEqual((self.receipt(world).state, [row[1:6] for row in self.rows(world)]), ("committed", [("accept", None, "applied", "cleared", 1)]))
+        self.assertEqual([gap[:4] for gap in self.gaps(world)], [(receipt.id, world.ids["jo"], asset.id, ["capture_time", "offset"])])
+        self.assertEqual(self.events(world), [])
+
+    def test_a_recheck_that_shows_everything_records_no_gap(self):
+        world, _, asset, receipt = self.held()
+        asset.exif = extract(asset.data, managed_metadata.sidecar_source(managed_metadata.intended_of(receipt.expected_metadata)).reader.read())
+        hold_resolutions.resolve(world.opened, receipt.id, "recheck", None, None, 1, NOW + 50)
+        world.opened.commit()
+        self.tick(world)
+        self.assertEqual((self.receipt(world).state, [row[1:5] for row in self.rows(world)], self.gaps(world)), ("committed", [("recheck", None, "applied", "rechecked")], []))
+
+    def test_a_copy_that_is_no_longer_only_missing_enrichment_stays_for_the_owner_and_records_no_gap(self):
+        for name, change, kind in (("other bytes", lambda asset: setattr(asset, "data", asset.data + b"changed in Immich"), "other_bytes"),
+                                   ("another kind", lambda asset: setattr(asset, "kind", "VIDEO"), "unavailable"),
+                                   ("offline", lambda asset: setattr(asset, "offline", True), "offline"),
+                                   ("in an external library", lambda asset: setattr(asset, "library_id", str(uuid.uuid4())), "external"),
+                                   ("another person's", lambda asset: setattr(asset, "owner_id", str(uuid.uuid4())), "not_visible")):
+            with self.subTest(name):
+                world, _, asset, _receipt = self.held()
+                before = world.files()
+                change(asset)
+                self.tick(world)
+                self.tick(world, NOW + 240)
+                receipt = self.receipt(world)
+                found = holds.listing(world.opened, None, None, None, NOW)[0]
+                self.assertEqual((receipt.state, receipt.metadata_hold, json.loads(receipt.hold_facts), [row["hold"] for row in found]),
+                                 ("bytes_verified", "unusable", {"kind": kind}, ["unusable"]))
+                self.assertEqual(([(row[1], row[3], row[4]) for row in self.rows(world)], self.gaps(world), world.files()),
+                                 ([("record_offset", "superseded", "still_unusable")], [], before))
+                self.assertIn(asset, world.fake.state.assets)
+
+    def test_an_immich_copy_that_went_to_the_trash_is_declined_neither_shown_nor_recorded_again_and_nothing_is_deleted(self):
+        world, export, asset, _receipt = self.held()
+        before = world.files()
+        asset.trashed = True
+        requests = self.tick(world)
+        requests += self.tick(world, NOW + 240)
+        receipt = self.receipt(world)
+        self.assertEqual((receipt.state, receipt.metadata_hold, json.loads(receipt.hold_facts)), ("bytes_verified", "declined", {"kind": "trashed"}))
+        self.assertEqual([(row[1], row[3], row[4]) for row in self.rows(world)], [("record_offset", "superseded", "still_unusable")])
+        self.assertEqual((holds.listing(world.opened, None, None, None, NOW), hold_automatic.due(world.opened), self.gaps(world)), (([], 0), [], []))
+        self.assertIsNotNone(world.alert(f"managed:held:{export.id}").closed)
+        self.assertEqual(len(self.events(world)), 1)
+        with self.assertRaises(hold_resolutions.Conflict):
+            hold_resolutions.resolve(world.opened, receipt.id, "recheck", None, None, 1, NOW + 300)
+        world.opened.rollback()
+        self.assertTrue(all(method == "GET" for method, _ in requests), requests)
+        self.assertEqual((world.files(), asset.trashed, asset in world.fake.state.assets), (before, True, True))
+
+
+class DeclinedImportTests(unittest.TestCase):
+    def test_an_import_whose_copy_immich_already_had_in_its_trash_is_declined_without_a_held_alert_and_is_not_sent_again(self):
+        for name, change, hold in (("trashed", {"trashed": True}, "declined"), ("offline", {"offline": True}, "unusable")):
+            with self.subTest(name):
+                world = ManagedWorld(self)
+                export = world.create(clock_photo, parts=1)
+                data = world.bytes_of(export, NAME)
+                asset = FakeAsset(str(uuid.uuid4()), OWNER, data, name=NAME, exif=extract(data, None), **change)
+                world.fake.add_asset(asset)
+                world.ingest_all(export, (1,))
+                with mock.patch.object(managed_ingest.time, "sleep"), mock.patch.object(hold_readback.time, "sleep"):
+                    world.finish(export)
+                world.opened.expire_all()
+                self.assertEqual(world.status(export), ("imported", "done"))
+                receipt = world.opened.scalars(select(ManagedImportReceipt)).one()
+                self.assertEqual((receipt.state, receipt.metadata_hold, receipt.asset_id, json.loads(receipt.hold_facts)),
+                                 ("returned", hold, asset.id, {"kind": name}))
+                listed = holds.listing(world.opened, None, None, None, NOW)
+                held = world.alert(f"managed:held:{export.id}")
+                if name == "trashed":
+                    self.assertEqual((listed, held), (([], 0), None))
+                else:
+                    self.assertEqual([row["hold"] for row in listed[0]], ["unusable"])
+                    self.assertIsNotNone(held)
+                before, sent = world.files(), len(world.fake.requests())
+                with mock.patch.object(hold_readback.time, "sleep"):
+                    finish_export.finish_ready(world.opened, world.settings, NOW + 120, world.tools)
+                world.opened.expire_all()
+                self.assertEqual(world.opened.scalars(select(ManagedImportReceipt.metadata_hold)).one(), hold)
+                self.assertEqual([request for request in world.fake.requests()[sent:] if request[0] != "GET"], [])
+                self.assertEqual((world.files(), [entry for entry in world.fake.state.assets], asset.trashed), (before, [asset], name == "trashed"))

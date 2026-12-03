@@ -26,7 +26,9 @@ MANIFEST: Final = managed_manifest.TAKEOUT
 SETTLE_SECONDS: Final = 24 * 3600.0
 NOT_SETTLED: Final = "not_settled"
 UNUSABLE: Final = managed_upload.UNUSABLE
-TERMINAL: Final = (*managed_metadata.HELD_BEFORE_UPLOAD, "not_enriched", NOT_SETTLED, same_shot.HOLD, UNUSABLE)
+DECLINED: Final = managed_upload.DECLINED
+HELD: Final = (*managed_metadata.HELD_BEFORE_UPLOAD, "not_enriched", NOT_SETTLED, same_shot.HOLD, UNUSABLE)
+TERMINAL: Final = (*HELD, DECLINED)
 KEPT: Final = "review:"
 AUTO_GOOGLE_EVENT: Final = "managed_hold_auto_google"
 AUTO_GOOGLE_TEXT: Final = "Google's time used as the capture time"
@@ -105,7 +107,7 @@ class Uploads:
                  pause: Callable[[float], None] | None = None) -> None:
         self.opened, self.photos, self.export, self.intent, self.reader = opened, photos, export, intent, reader
         self.now, self.pause = now, pause or time.sleep
-        self.committed = self.held = self.pending = 0
+        self.committed = self.held = self.pending = self.declined = 0
 
     def due(self, items: Sequence[Item]) -> list[tuple[Item, ...]]:
         if not managed_manifest.known(self.intent.resource_manifest):
@@ -136,6 +138,8 @@ class Uploads:
             row = known.get(resource_key(item.root))
             if row is not None and row.state == "committed":
                 self.committed += 1
+            elif row is not None and row.metadata_hold == DECLINED:
+                self.declined += 1
             elif (row is not None and (row.metadata_hold == UNUSABLE or row.compound_key != row.resource_key)) or item.live or item.root.bytes <= 0 or not nameable(item.name):
                 self.held += 1
                 if item.hold is not None:
@@ -268,6 +272,8 @@ class Uploads:
         row = managed_upload.fresh(self.opened, receipt_id)
         if row.state == "committed":
             self.committed += 1
+        elif row.metadata_hold == DECLINED:
+            self.declined += 1
         elif report.outcome in ("held", "unusable") or row.metadata_hold in TERMINAL or gave_up(self.opened, row, self.now):
             self.held += 1
         else:
@@ -414,6 +420,8 @@ def send_one(opened: Session, settings: config.Settings, photos: Photos, receipt
     if report.outcome == "verified":
         report = managed_metadata.commit_compound(opened, reader, intent.id, row.compound_key, now)
     row = managed_upload.fresh(opened, row.id)
+    if row.metadata_hold == DECLINED:
+        return False
     if report.outcome in ("held", "unusable") or row.metadata_hold in TERMINAL or gave_up(opened, row, now):
         kept_alert(opened, settings, person, review.id, report.reason, now)
     elif row.state != "committed":

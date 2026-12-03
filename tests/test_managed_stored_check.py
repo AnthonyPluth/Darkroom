@@ -111,7 +111,7 @@ class ReceiptStatesTimesImmichAnswers(StoredCheckCase):
                 report = self.upload(receipt)
                 stored, hold, verified_sha1, verified_bytes, facts = self.row(receipt)
                 self.assertEqual((report.outcome, stored, hold, None if facts is None else json.loads(facts)),
-                                 (outcome, state, None if kind is None else "unusable", None if kind is None else {"kind": kind}))
+                                 (outcome, state, None if kind is None else "declined" if kind == "trashed" else "unusable", None if kind is None else {"kind": kind}))
                 self.assertEqual((verified_sha1, verified_bytes), (sha1(DATA), len(DATA)) if outcome == "verified" else (None, None))
                 self.assertEqual(len(self.fake.state.assets), 1)
                 self.assert_no_download()

@@ -461,13 +461,20 @@ class ManagedHoldResolution(Base):
     undone_at: Mapped[float | None] = mapped_column(Float)
 
 
+BACKFILL_OUTCOMES = ("mapped", "exception", "declined")
+BACKFILL_MAPPED = "outcome IN ('exception', 'declined') OR version_id IS NOT NULL"
+BACKFILL_REASON = "outcome IN ('mapped', 'declined') OR reason IS NOT NULL"
+BACKFILL_DECLINED = "outcome != 'declined' OR (reason IS NULL AND version_id IS NULL)"
+
+
 class ManagedBackfillItem(Base):
     __tablename__ = "managed_backfill_items"
     __table_args__ = (
         UniqueConstraint("item_id", name="uq_managed_backfill_items_item"),
-        one_of("outcome", ("mapped", "exception"), "ck_managed_backfill_items_outcome"),
-        CheckConstraint("outcome = 'exception' OR version_id IS NOT NULL", name="ck_managed_backfill_items_mapped"),
-        CheckConstraint("outcome = 'mapped' OR reason IS NOT NULL", name="ck_managed_backfill_items_reason"),
+        one_of("outcome", BACKFILL_OUTCOMES, "ck_managed_backfill_items_outcome"),
+        CheckConstraint(BACKFILL_MAPPED, name="ck_managed_backfill_items_mapped"),
+        CheckConstraint(BACKFILL_REASON, name="ck_managed_backfill_items_reason"),
+        CheckConstraint(BACKFILL_DECLINED, name="ck_managed_backfill_items_declined"),
         Index("ix_managed_backfill_items_person_outcome", "person_id", "outcome"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -479,6 +486,24 @@ class ManagedBackfillItem(Base):
     receipt_id: Mapped[int | None] = mapped_column(ForeignKey("managed_import_receipts.id", ondelete="RESTRICT"))
     checked_at: Mapped[float] = mapped_column(Float, nullable=False)
     since: Mapped[float] = mapped_column(Float, nullable=False)
+
+
+class ManagedEnrichmentGap(Base):
+    __tablename__ = "managed_enrichment_gaps"
+    __table_args__ = (
+        UniqueConstraint("receipt_id", name="uq_managed_enrichment_gaps_receipt"),
+        CheckConstraint("length(asset_id) > 0 AND length(differs) > 2 AND length(facts) > 2", name="ck_managed_enrichment_gaps_shape"),
+        Index("ix_managed_enrichment_gaps_person", "person_id", "filled_at"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    receipt_id: Mapped[int] = mapped_column(ForeignKey("managed_import_receipts.id", ondelete="RESTRICT"), nullable=False)
+    resolution_id: Mapped[int] = mapped_column(ForeignKey("managed_hold_resolutions.id", ondelete="RESTRICT"), nullable=False)
+    person_id: Mapped[int] = mapped_column(ForeignKey("people.id", ondelete="RESTRICT"), nullable=False)
+    asset_id: Mapped[str] = mapped_column(String, nullable=False)
+    differs: Mapped[str] = mapped_column(Text, nullable=False)
+    facts: Mapped[str] = mapped_column(Text, nullable=False)
+    recorded_at: Mapped[float] = mapped_column(Float, nullable=False)
+    filled_at: Mapped[float | None] = mapped_column(Float)
 
 
 PART_INGEST_STATES = ("not_queued", "queued", "ingesting", "ingested", "refused", "failed")

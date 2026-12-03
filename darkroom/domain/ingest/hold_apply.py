@@ -114,6 +114,16 @@ def revisit(opened: Session, receipt: ManagedImportReceipt, intent: ManagedImpor
 
 def resolved(opened: Session, receipt: ManagedImportReceipt, intent: ManagedImportIntent, person: Person, now: float) -> None:
     revisit(opened, receipt, intent, person, None, now)
+    close_held(opened, receipt, intent, now)
+
+
+def held_again(opened: Session, receipt: ManagedImportReceipt, intent: ManagedImportIntent, person: Person, hold: str, now: float) -> None:
+    revisit(opened, receipt, intent, person, hold, now)
+    if hold == managed_ingest.DECLINED:
+        close_held(opened, receipt, intent, now)
+
+
+def close_held(opened: Session, receipt: ManagedImportReceipt, intent: ManagedImportIntent, now: float) -> None:
     if intent.kind != "import" or intent.export_id is None:
         return
     review_id = holds.number_after(receipt.resource_key, managed_ingest.KEPT)
@@ -123,7 +133,7 @@ def resolved(opened: Session, receipt: ManagedImportReceipt, intent: ManagedImpo
     resolution = ManagedHoldResolution
     unfinished = exists().where(resolution.receipt_id == model.id, resolution.state == "applied", resolution.result.in_(("cleared", "rechecked")))
     terminal = select(model.id).where(model.intent_id == intent.id, model.state != "committed",
-                                      or_(model.metadata_hold.in_(managed_ingest.TERMINAL), unfinished)).limit(1)
+                                      or_(model.metadata_hold.in_(managed_ingest.HELD), unfinished)).limit(1)
     compound = select(ManagedCompound.id).where(ManagedCompound.intent_id == intent.id, ManagedCompound.hold.is_not(None)).limit(1)
     if not opened.execute(terminal).first() and not opened.execute(compound).first():
         alerts.close(opened, f"managed:held:{intent.export_id}", now)
@@ -165,7 +175,7 @@ def post_upload(opened: Session, settings: config.Settings, row: ManagedHoldReso
         if result is None or not hold_readback.apply(opened, row, receipt, result, bound, now):
             return False
         if result.hold is not None:
-            revisit(opened, receipt, intent, person, result.hold, now)
+            held_again(opened, receipt, intent, person, result.hold, now)
             opened.commit()
             return True
         opened.commit()
@@ -179,7 +189,8 @@ def post_upload(opened: Session, settings: config.Settings, row: ManagedHoldReso
             if current is not None and current.state == "superseded" and current.result in ("cleared", "rechecked"):
                 current.result = "still_unusable"
                 events.record(opened, now, hold_resolutions.APPLIED_EVENT, f"receipt {receipt.id}", current.result)
-            revisit(opened, receipt, intent, person, managed_ingest.UNUSABLE, now)
+            seen = opened.scalar(select(ManagedImportReceipt.metadata_hold).where(ManagedImportReceipt.id == receipt.id))
+            held_again(opened, receipt, intent, person, managed_ingest.DECLINED if seen == managed_ingest.DECLINED else managed_ingest.UNUSABLE, now)
         opened.commit()
     return report.outcome in ("verified", "unusable")
 
