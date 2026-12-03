@@ -1,6 +1,6 @@
 # Re-upload large Google Photos videos from a first-generation Pixel
 
-Draft for [#591](https://github.com/AnthonyPluth/Darkroom/issues/591). The owner wants to recover Google account storage by backing up selected videos from a first-generation Pixel at original quality. This proposal needs owner approval and disposable tests before it can be used with household media. Google documents the first-generation Pixel's Original quality benefit. Whether an imported video in this Pixel's Syncthing folder receives it needs a live check. [Darkroom spec](../SPEC.md) · [Pixel backup quality](https://support.google.com/pixelphone/answer/6220791?hl=en)
+Design for [#591](https://github.com/AnthonyPluth/Darkroom/issues/591), approved by the owner on 2026-12-03 ("appove video re-upload", in the agent session, in answer to whether to approve this design now). The owner wants to recover Google account storage by backing up selected videos from a first-generation Pixel at original quality. The approval lets the slices below be built in order; the disposable tests V2 to V5 on #266 and the gates below still come before it is used with household media, and the boards still need their own sign-off (promise 6). Google documents the first-generation Pixel's Original quality benefit. Whether an imported video in this Pixel's Syncthing folder receives it needs a live check. [Darkroom spec](../SPEC.md) · [Pixel backup quality](https://support.google.com/pixelphone/answer/6220791?hl=en)
 
 ## Find and approve one video
 
