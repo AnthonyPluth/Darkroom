@@ -363,6 +363,24 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(rest.reached, {"any": 2})
 
 
+class OffsetQueueTests(unittest.TestCase):
+    def applied(self, rest, seconds):
+        tried = []
+        step = tick_steps.Step("offset releases", seconds, Clock(4.0))
+        with mock.patch.object(offset_release, "resting", return_value=set()), mock.patch.object(offset_release, "held_due", return_value=[1, 2, 3]), \
+                mock.patch.object(offset_release, "unsent_due", return_value=[7, 8]), mock.patch.object(tick_steps, "receipt_signatures", return_value={}), \
+                mock.patch.object(offset_release, "release_one", side_effect=lambda *given, **named: tried.append(given[3]) or "released"), \
+                mock.patch.object(offset_release, "resume_one", side_effect=lambda *given: tried.append(given[3]) or "sent"):
+            offset_release.apply(mock.MagicMock(), mock.Mock(), mock.Mock(), NOW, mock.Mock(), mock.Mock(), step, rest)
+        return tried
+
+    def test_held_photos_that_use_the_budget_let_the_pending_uploads_go_first_on_the_next_tick(self):
+        rest = tick_steps.Rest()
+        self.assertEqual(self.applied(rest, 20.0), [1, 2])
+        self.assertEqual(self.applied(rest, 20.0), [7, 8])
+        self.assertEqual(self.applied(rest, 1000.0), [3, 1, 2, 7, 8])
+
+
 class StepLogTests(unittest.TestCase):
     def test_a_step_logs_its_counts_and_its_slowest_item(self):
         clock = Clock(1.0)
