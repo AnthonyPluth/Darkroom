@@ -127,7 +127,7 @@ def enable(opened: Session, settings: config.Settings, person: Person, now: floa
         if state != "not_ready":
             opened.rollback()
             return Result(True, ())
-        missing = managed_switch.prerequisite_missing(settings, person)
+        missing = managed_switch.prerequisite_missing(person)
         if missing is not None:
             if person.managed_switch_waiting != missing:
                 managed_switch.note_not_ready(opened, person.id, missing, now)

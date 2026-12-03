@@ -54,6 +54,8 @@ def check_config() -> int:
         print(f"config: warning: {config.SYNCTHING_SWITCH_IGNORED}", file=sys.stderr)
     if config.managed_release_switch_set():
         print(f"config: warning: {config.MANAGED_RELEASE_IGNORED}", file=sys.stderr)
+    if config.pixel_source_switch_set():
+        print(f"config: warning: {config.PIXEL_SOURCE_IGNORED}", file=sys.stderr)
     unbound = share_warning(loaded)
     if unbound:
         print(f"config: warning: {unbound}", file=sys.stderr)
@@ -673,6 +675,8 @@ def serve() -> int:
         monitoring.log(config.SYNCTHING_SWITCH_IGNORED, level="warning")
     if config.managed_release_switch_set():
         monitoring.log(config.MANAGED_RELEASE_IGNORED, level="warning")
+    if config.pixel_source_switch_set():
+        monitoring.log(config.PIXEL_SOURCE_IGNORED, level="warning")
     migrate(settings)
     try:
         Photos(settings.photos_root).share_inbox()

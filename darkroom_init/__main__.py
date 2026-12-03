@@ -24,6 +24,8 @@ def main(given: Mapping[str, str] | None = None) -> int:
         supervisor.log(plan.SYNCTHING_SWITCH_IGNORED, level="warning")
     if plan.managed_release_switch_set(given):
         supervisor.log(plan.MANAGED_RELEASE_IGNORED, level="warning")
+    if plan.pixel_source_switch_set(given):
+        supervisor.log(plan.PIXEL_SOURCE_IGNORED, level="warning")
     held: dict[plan.Secret, str] = {"token": secrets.token_urlsafe(TOKEN_BYTES), "viewer": secrets.token_urlsafe(TOKEN_BYTES), "syncthing": secrets.token_urlsafe(TOKEN_BYTES)}
     ready = syncthing.key_rotated(Path(plan.syncthing_home(given)), held)
     running = supervisor.Supervisor(plan.specs(given, app_ready, supervisor.display_ready(given), ready), held, adopt_orphans=adopt)

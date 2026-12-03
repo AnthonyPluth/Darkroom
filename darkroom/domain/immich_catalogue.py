@@ -135,8 +135,6 @@ class CatalogueRun(immich_reconcile.Run):
         self.opened.commit()
 
     def settle(self) -> None:
-        if not self.settings.pixel_immich_source:
-            return
         unserved = exists().where(PixelPerson.person_id == self.person.id,
                                   ~exists().where(PixelCopy.pixel_id == PixelPerson.pixel_id, PixelCopy.item_id == ImmichAsset.original_item_id))
         waiting = self.opened.execute(

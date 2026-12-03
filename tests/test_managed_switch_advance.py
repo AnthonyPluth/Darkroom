@@ -1,4 +1,3 @@
-import dataclasses
 import unittest
 import uuid
 from unittest import mock
@@ -23,7 +22,6 @@ SECOND_ACCOUNT = "second@x.test"
 class SwitchWorld(WayWorld):
     def __init__(self, test, **kwargs):
         super().__init__(test, **kwargs)
-        self.settings = dataclasses.replace(self.settings, pixel_immich_source=True)
         for slug in self.people:
             self.give_key(slug)
 
@@ -268,26 +266,10 @@ class AdvanceTests(unittest.TestCase):
         self.world.give_key("jo")
         self.flips()
 
-    def test_a_request_is_refused_while_pixel_copies_from_immich_are_off_and_nothing_changes(self):
-        self.world.settings = dataclasses.replace(self.world.settings, pixel_immich_source=False)
+    def test_a_person_with_a_key_is_never_held_back_for_pixel_copies_from_immich(self):
         self.world.set_state(None, since=None)
-        self.assertEqual(self.world.request(), managed_switch.PIXEL_SOURCE_OFF)
-        self.assertEqual(self.world.state(), (None, None, None))
-        self.assertEqual(self.world.events("managed_imports_set"), [])
-
-    def test_a_person_already_on_or_pausing_may_be_asked_again_while_the_pixel_source_is_off(self):
-        self.world.settings = dataclasses.replace(self.world.settings, pixel_immich_source=False)
-        for state in ("pausing", "on"):
-            self.world.set_state(state)
-            self.assertIsNone(self.world.request())
-            self.assertEqual(self.world.state()[0], state)
-
-    def test_the_flip_waits_while_the_pixel_source_is_off_and_goes_through_once_it_is_on(self):
-        self.world.set_state("pausing")
-        self.world.settings = dataclasses.replace(self.world.settings, pixel_immich_source=False)
-        self.waits("pixel_source")
+        self.assertIsNone(self.world.request())
         self.assertEqual(self.world.state()[0], "pausing")
-        self.world.settings = dataclasses.replace(self.world.settings, pixel_immich_source=True)
         self.flips()
 
     def test_a_person_put_back_to_not_ready_before_the_write_lock_is_never_flipped(self):
@@ -411,11 +393,11 @@ class TickTests(unittest.TestCase):
 
 class ReasonTests(unittest.TestCase):
     def test_every_reason_the_flip_can_give_has_a_fixed_sentence_without_a_name_or_a_path(self):
-        for reason in ("reconcile", "legacy", "account", "accounts_changed", "old_way_export", "recovery", "no_key", "key_refused", "immich_unavailable", "bad_user", "pixel_source"):
+        for reason in ("reconcile", "legacy", "account", "accounts_changed", "old_way_export", "recovery", "no_key", "key_refused", "immich_unavailable", "bad_user"):
             sentence = managed_switch.Waiting(reason).sentence
             self.assertTrue(sentence)
             self.assertNotIn("/", sentence)
-        self.assertEqual(set(managed_switch.WAITING_REASONS), {"reconcile", "legacy", "account", "accounts_changed", "old_way_export", "recovery", "no_key", "key_refused", "immich_unavailable", "bad_user", "pixel_source"})
+        self.assertEqual(set(managed_switch.WAITING_REASONS), {"reconcile", "legacy", "account", "accounts_changed", "old_way_export", "recovery", "no_key", "key_refused", "immich_unavailable", "bad_user"})
 
 
 if __name__ == "__main__":

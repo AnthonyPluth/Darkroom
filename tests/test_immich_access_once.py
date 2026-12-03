@@ -511,7 +511,7 @@ class PixelRunPassTests(unittest.TestCase):
         self.addCleanup(self.fake.stop)
         self.fake.state.permissions = tuple(sorted(READ))
         self.fake.add_asset(FakeAsset(ASSET, OWNER, DATA))
-        self.settings = dataclasses.replace(settings_from(DARKROOM_PIXEL_IMMICH_SOURCE="1", IMMICH_URL=self.fake.url, IMMICH_ADMIN_KEY=ADMIN_KEY), secret_key=SECRET)
+        self.settings = dataclasses.replace(settings_from(IMMICH_URL=self.fake.url, IMMICH_ADMIN_KEY=ADMIN_KEY), secret_key=SECRET)
 
     def person(self, slug, owner, key, number):
         return Person(id=number, slug=slug, immich_user_id=owner, immich_api_key_sealed=secretbox.seal(key, SECRET))

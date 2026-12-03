@@ -30,7 +30,7 @@ class CommandCase(unittest.TestCase):
         self.addCleanup(self.fake.stop)
         self.fake.state.version, self.fake.state.permissions = "v3.4.1", GRANTS
         values = {"DARKROOM_PHOTOS_ROOT": str(self.root / "photos"), "DARKROOM_DATA_DIR": str(self.root / "data"), "DARKROOM_SECRET_KEY": SECRET,
-                  "DARKROOM_PUBLIC_URL": "https://d.example", "IMMICH_URL": self.fake.url, "IMMICH_ADMIN_KEY": "admin-key", "DARKROOM_PIXEL_IMMICH_SOURCE": "1"}
+                  "DARKROOM_PUBLIC_URL": "https://d.example", "IMMICH_URL": self.fake.url, "IMMICH_ADMIN_KEY": "admin-key"}
         patcher = mock.patch.dict(os.environ, values, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -95,12 +95,18 @@ class CommandCase(unittest.TestCase):
 
 
 class EnableTests(CommandCase):
-    def test_a_person_is_not_enabled_while_pixel_copies_from_immich_are_off_and_the_reason_is_recorded(self):
-        self.keyed()
-        with mock.patch.dict(os.environ, {"DARKROOM_PIXEL_IMMICH_SOURCE": "0"}):
-            done = self.enable()
-        self.assertEqual((done.ok, self.now(), self.waiting(), self.events()), (False, None, "pixel_source", []))
-        self.assertIn(managed_switch.WAITING_REASONS["pixel_source"], done.lines[0])
+    def test_a_person_held_back_by_the_removed_pixel_source_setting_is_enabled_whatever_it_is_still_set_to(self):
+        for value in ("0", "1", ""):
+            with self.subTest(value=value):
+                self.keyed()
+                with db.session(self.engine, writing=True) as opened:
+                    person = opened.query(Person).one()
+                    person.managed_imports, person.managed_switch_waiting = None, "pixel_source"
+                    opened.query(Event).delete()
+                with mock.patch.dict(os.environ, {"DARKROOM_PIXEL_IMMICH_SOURCE": value}):
+                    done = self.enable()
+                self.assertTrue(done.ok, done.lines)
+                self.assertEqual((self.now(), self.waiting(), [kind for kind, _ in self.events()][:1]), ("pausing", None, ["managed_imports_set"]))
 
     def test_a_person_with_a_valid_binding_is_switched_at_once_when_nothing_is_running(self):
         self.keyed()

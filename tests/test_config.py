@@ -368,5 +368,65 @@ class RemovedManagedReleaseSwitchTests(unittest.TestCase):
         self.assertNotIn(MANAGED_CANARY, err.getvalue())
 
 
+PIXEL_CANARY = "a-pixel-source-value-canary-0123456789abcdef"
+
+
+class RemovedPixelSourceSwitchTests(unittest.TestCase):
+    def test_the_old_variable_changes_no_setting_and_is_only_a_commented_line_in_env_example(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            unset = config.load()
+        self.assertFalse(hasattr(unset, "pixel_immich_source"))
+        for value in ("", "0", "1", "unexpected"):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {"DARKROOM_PIXEL_IMMICH_SOURCE": value}, clear=True):
+                self.assertEqual(config.load(), unset)
+        example = (ROOT / ".env.example").read_text()
+        self.assertEqual(re.findall(r"^.*DARKROOM_PIXEL_IMMICH_SOURCE.*$", example, re.MULTILINE).count("# DARKROOM_PIXEL_IMMICH_SOURCE="), 1)
+        self.assertFalse(re.search(r"^DARKROOM_PIXEL_IMMICH_SOURCE=", example, re.MULTILINE))
+
+    def test_any_value_that_is_not_blank_counts_as_set(self):
+        for value in ("0", "1", "true", " 1 ", PIXEL_CANARY):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {"DARKROOM_PIXEL_IMMICH_SOURCE": value}, clear=True):
+                self.assertTrue(config.pixel_source_switch_set())
+        for given in ({}, {"DARKROOM_PIXEL_IMMICH_SOURCE": ""}, {"DARKROOM_PIXEL_IMMICH_SOURCE": "   "}):
+            with self.subTest(given=given), mock.patch.dict(os.environ, given, clear=True):
+                self.assertFalse(config.pixel_source_switch_set())
+
+    def test_the_warning_is_one_fixed_line_that_says_the_source_is_always_on(self):
+        self.assertEqual(config.PIXEL_SOURCE_IGNORED,
+                         "DARKROOM_PIXEL_IMMICH_SOURCE is no longer supported and is ignored: a Pixel copy of a photo in Immich is always placed from the person's "
+                         "verified Immich original, so remove it (docs/deploy/one-container.md)")
+        self.assertNotIn("\n", config.PIXEL_SOURCE_IGNORED)
+
+    def test_check_config_warns_once_without_the_value_and_still_passes(self):
+        code, out, err = check_config(self, {"DARKROOM_PIXEL_IMMICH_SOURCE": PIXEL_CANARY}, PIXEL_CANARY)
+        self.assertEqual(code, 0, err)
+        self.assertEqual([line for line in err.splitlines() if "DARKROOM_PIXEL_IMMICH_SOURCE" in line], [f"config: warning: {config.PIXEL_SOURCE_IGNORED}"])
+        self.assertNotIn(PIXEL_CANARY, err + out)
+        for given in ({}, {"DARKROOM_PIXEL_IMMICH_SOURCE": ""}):
+            with self.subTest(given=given):
+                code, out, err = check_config(self, given)
+                self.assertEqual(code, 0, err)
+                self.assertNotIn("DARKROOM_PIXEL_IMMICH_SOURCE", err + out)
+
+    def test_serve_logs_the_warning_once_at_start_up_without_the_value_and_carries_on(self):
+        import contextlib
+        import io
+
+        import run
+        from tests.privacy import no_leaks
+
+        with tempfile.TemporaryDirectory() as folder:
+            values = {"DARKROOM_PHOTOS_ROOT": folder, "DARKROOM_DATA_DIR": folder, "DARKROOM_PIXEL_IMMICH_SOURCE": PIXEL_CANARY}
+            with no_leaks(self, PIXEL_CANARY), contextlib.redirect_stderr(io.StringIO()) as err, mock.patch.dict(os.environ, values, clear=True), \
+                    mock.patch.object(run, "migrate", side_effect=SystemExit(7)) as migrate:
+                with self.assertRaises(SystemExit):
+                    run.main(["serve"])
+        migrate.assert_called_once()
+        lines = [line for line in err.getvalue().splitlines() if "DARKROOM_PIXEL_IMMICH_SOURCE" in line]
+        self.assertEqual(len(lines), 1, err.getvalue())
+        self.assertEqual(json.loads(lines[0]), {"event": config.PIXEL_SOURCE_IGNORED, "level": "warning"})
+        self.assertNotIn(PIXEL_CANARY, err.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

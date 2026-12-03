@@ -1,4 +1,3 @@
-import dataclasses
 import hashlib
 import inspect
 import json
@@ -38,7 +37,6 @@ class BackfillWorld(ManagedWorld):
 
     def __init__(self, test, state=None, **kept):
         super().__init__(test, state=None, **kept)
-        self.settings = dataclasses.replace(self.settings, pixel_immich_source=True)
         self.phone_data = b""
 
     @classmethod
@@ -497,9 +495,8 @@ class BackfillTests(unittest.TestCase):
         removal = DuplicateRemoval(person_id=world.ids["jo"], kept_item_id=world.google_only_item("IMG_5001.JPG").id, removed_item_id=phone.id,
                                    kept_path="jo/google-only/kept.jpg", kept_sha1="b" * 40, removed_path=phone.path, removed_sha1=phone.sha1,
                                    removed_source="phone", rule="takeout_better", tier=2, state="pending", created_at=NOW)
-        for setting, pending, references, reason in ((False, False, 0, None), (True, True, 0, "pixel_refused"), (True, False, 1, None)):
-            with self.subTest(setting=setting, pending=pending):
-                world.settings = dataclasses.replace(world.settings, pixel_immich_source=setting)
+        for pending, references, reason in ((True, 0, "pixel_refused"), (False, 1, None)):
+            with self.subTest(pending=pending):
                 if pending:
                     world.opened.add(removal)
                 elif removal.id is not None:
@@ -511,7 +508,7 @@ class BackfillTests(unittest.TestCase):
                 self.assertEqual(len(world.opened.execute(select(ManagedPixelSource.id)).all()), references)
                 self.assertEqual(world.opened.execute(select(ManagedBackfillItem.outcome, ManagedBackfillItem.reason)
                                                       .where(ManagedBackfillItem.item_id == phone.id)).one(), ("mapped", reason))
-                if setting:
+                if not pending:
                     self.assertEqual(len(world.uploads()), uploads)
 
     def test_a_live_photo_half_whose_companion_matched_a_phone_original_is_listed_and_not_uploaded(self):
@@ -562,7 +559,6 @@ class BackfillTests(unittest.TestCase):
         world.backfill()
         world.fake.state.requests.clear()
         readers = jobs.pixel_readers(world.settings)
-        self.assertIsNotNone(readers)
         tended = pixel_folder.tend(world.opened, world.photos, pixel_folder.DEFAULT_CAP_BYTES, NOW + 300, readers)
         self.assertEqual((tended.placed, tended.blocked), (1, 0))
         phone = world.item(f"jo/originals/{PHONE}")

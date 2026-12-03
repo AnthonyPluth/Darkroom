@@ -213,8 +213,8 @@ def origin(opened: Session, version: ManagedAssetVersion, kind: str, item: Media
     opened.flush()
 
 
-def pixels(opened: Session, settings: config.Settings, item: MediaItem, version_id: int, now: float, report: Summary) -> str | None:
-    if not settings.pixel_immich_source or opened.execute(select(PixelCopy.id).where(PixelCopy.item_id == item.id).limit(1)).first() is None:
+def pixels(opened: Session, item: MediaItem, version_id: int, now: float, report: Summary) -> str | None:
+    if opened.execute(select(PixelCopy.id).where(PixelCopy.item_id == item.id).limit(1)).first() is None:
         return None
     try:
         report.queued += pixel_folder.queue_managed(opened, item, version_id, now, existing_only=True)
@@ -246,7 +246,7 @@ class Backfill:
     def mapped(self, item: MediaItem, version: ManagedAssetVersion, reason: str | None, receipt_id: int | None, queue: bool) -> None:
         version_id = version.id
         self.opened.commit()
-        refused = pixels(self.opened, self.settings, item, version_id, self.now, self.report) if queue else None
+        refused = pixels(self.opened, item, version_id, self.now, self.report) if queue else None
         if not note(self.opened, self.person, item.id, reason or refused, self.now, version_id, receipt_id):
             return
         self.report.mapped += 1
@@ -301,7 +301,7 @@ class Backfill:
         self.opened.commit()
         self.report.mapped += 2
         for item, (version_id, receipt_id) in zip(items, mapped, strict=True):
-            refused = pixels(self.opened, self.settings, item, version_id, self.now, self.report)
+            refused = pixels(self.opened, item, version_id, self.now, self.report)
             if refused and note(self.opened, self.person, item.id, refused, self.now, version_id, receipt_id):
                 self.report.exceptions[refused] += 1
 
@@ -758,8 +758,6 @@ class Backfill:
             self.report.exceptions["pending"] += len(self.awaiting)
 
     def convert_deferred(self) -> None:
-        if not self.settings.pixel_immich_source:
-            return
         unconverted = exists(select(PixelCopy.id).where(PixelCopy.item_id == ManagedBackfillItem.item_id,
                                                         ~exists(select(ManagedPixelSource.id).where(ManagedPixelSource.copy_id == PixelCopy.id))))
         rows = self.opened.execute(select(ManagedBackfillItem).where(ManagedBackfillItem.person_id == self.person.id, ManagedBackfillItem.outcome == "mapped",
@@ -772,7 +770,7 @@ class Backfill:
             version = None if version_id is None else self.opened.get(ManagedAssetVersion, version_id)
             if item is None or version_id is None or version is None or version.sha1 != item.sha1:
                 continue
-            refused = pixels(self.opened, self.settings, item, version_id, self.now, self.report)
+            refused = pixels(self.opened, item, version_id, self.now, self.report)
             written = refused == before or note(self.opened, self.person, item_id, refused, self.now, version_id, receipt_id)
             if refused and written:
                 self.report.exceptions[refused] += 1

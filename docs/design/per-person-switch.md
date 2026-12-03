@@ -7,7 +7,7 @@ PR #541 had a switch (329424f to ff52466) that was taken out after repeated race
 > **Changed on 2026-11-29 (owner decision, docs/DECISIONS.md; [#536](https://github.com/AnthonyPluth/Darkroom/issues/536#issuecomment-7264401782)).** The owner removed the switch: managed imports are always on for a person who can have them. Sections 2 to 13 below describe the machine as designed; what still holds and what does not:
 >
 > - The states are now `not_ready` (the column is empty), `pausing` and `on`. `stopped` is gone, and so are `request(off)`, the confirmation and the "an intent exists, so off means stopped" rule. Migration 0070 turned every `stopped` into `on`.
-> - Nobody asks for `on`. The import tick calls `managed_switch_command.enable_waiting` for every `not_ready` person first: no Immich user or sealed key, or `DARKROOM_PIXEL_IMMICH_SOURCE` off, or a key Immich refuses (asked again after five minutes) leaves the person `not_ready` with that reason in `managed_switch_waiting`; otherwise `request` makes them `pausing`, and `advance` (section 2, unchanged) makes them `on`. A person who is `not_ready` keeps the old way, so every row of the section 6 table that says "off" is now "not ready".
+> - Nobody asks for `on`. The import tick calls `managed_switch_command.enable_waiting` for every `not_ready` person first: no Immich user or sealed key, or a key Immich refuses (`DARKROOM_PIXEL_IMMICH_SOURCE` was a third reason until the owner's decision of 2026-12-03 removed it, `docs/DECISIONS.md`) (asked again after five minutes) leaves the person `not_ready` with that reason in `managed_switch_waiting`; otherwise `request` makes them `pausing`, and `advance` (section 2, unchanged) makes them `on`. A person who is `not_ready` keeps the old way, so every row of the section 6 table that says "off" is now "not ready".
 > - A person already `on` or `pausing` who loses the binding is not sent back: old-folder writers stay refused and a fresh export waits with a `managed_no_user` alert (`pausing` waits with `no_key`).
 > - Section 7's command, the stopped alert, section 12's rollback and open question 4's page-with-a-button are gone; the People card is read only.
 
@@ -181,7 +181,7 @@ Going back to off (possible only with no import intent) keeps every Pixel copy a
 One new Alembic migration, numbered after main's newest when it is written (0052 today), with its `test_<revision>_…` in `tests/test_migrations.py`, on SQLite and PostgreSQL:
 
 - `people.managed_imports_since` `Float`, nullable: when the state was last set. It drives the day-old alert and the status line.
-- `people.managed_switch_waiting` `String`, nullable: the last `advance` reason code (`reconcile`, `legacy`, `account`, `accounts_changed`, `old_way_export`, `recovery`, `no_key`, `pixel_source`), cleared on the flip.
+- `people.managed_switch_waiting` `String`, nullable: the last `advance` reason code (`reconcile`, `legacy`, `account`, `accounts_changed`, `old_way_export`, `recovery`, `no_key`, and `pixel_source` until 2026-12-03, a code a later tick replaces), cleared on the flip.
 - A check constraint `ck_people_managed_imports` with `models.one_of("managed_imports", ("pausing", "on", "stopped"), "ck_people_managed_imports")` (a `NULL` passes it), through `batch_alter_table` so SQLite rebuilds the table. The migration first refuses (raises) if any row holds another value, rather than rewriting it.
 - `downgrade` drops the two columns and the constraint only when they are there, as 0049 does.
 
@@ -243,7 +243,7 @@ Old-way Keep both, Undo and Reassign answer 409 while the person whose folder wo
 
 Recorded on #542 on 2026-11-27:
 
-1. **The reconcile at `on`.** Yes: a catalogue-only reconcile runs at `on` (section 8, PR 6), and `request(on)` is refused while `DARKROOM_PIXEL_IMMICH_SOURCE` is off. The flip also waits (`pixel_source`) if the setting is turned off while the person is `pausing`.
+1. **The reconcile at `on`.** Yes: a catalogue-only reconcile runs at `on` (section 8, PR 6), and `request(on)` is refused while `DARKROOM_PIXEL_IMMICH_SOURCE` is off. The flip also waits (`pixel_source`) if the setting is turned off while the person is `pausing`. Superseded on 2026-12-03: the setting is gone and Pixel copies from Immich are always on, so neither refusal remains (`docs/DECISIONS.md`).
 2. **Failed and expired old-way exports.** The switch does not wait for them.
 3. **Cleanup and freeing for a managed person's old-way exports.** They stay kept until cutover.
 4. **A page for the switch.** The question was "Does the per-person switch get a web page?", with the options CLI-only and "Page on People - needs signed-off design". The owner answered "Page on people, no design signoff needed" ([#542 comment](https://github.com/AnthonyPluth/Darkroom/issues/542#issuecomment-7224479542)), which waives promise 6's sign-off for this page. It is a separate slice.
