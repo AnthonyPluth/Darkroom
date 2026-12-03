@@ -345,6 +345,32 @@ class TickBudgetTests(MoveCase):
         self.assertEqual((self.move(first["id"])[1]["found"], self.move(second["id"])[1]["found"]), (2, 2))
 
 
+class ListingWhileListedTests(MoveCase):
+    def test_camera_lists_between_the_ticks_of_a_move_being_listed_share_one_survey(self):
+        patch = mock.patch.object(transfer_camera_move, "CHUNK", 1)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for number in range(1, 7):
+            self.add(number)
+        _status, started = self.begin(self.camera())
+        self.job()
+        self.assertEqual(self.cameras()[0], 200)
+        with mock.patch.object(transfer_library.transfer_cameras, "survey", wraps=transfer_library.transfer_cameras.survey) as surveys:
+            for _ in range(4):
+                self.job()
+                for _ in range(2):
+                    self.assertEqual(self.cameras()[0], 200)
+        self.assertEqual((self.move(started["id"])[1]["found"], surveys.call_count), (5, 0))
+
+    def test_the_first_planned_page_of_a_move_still_drops_the_listing(self):
+        for number in range(1, 4):
+            self.add(number)
+        self.begin(self.camera())
+        self.assertTrue(transfer_library.LISTINGS.entries)
+        self.job()
+        self.assertEqual(transfer_library.LISTINGS.entries, {})
+
+
 class SchedulerCadenceTests(MoveCase):
     def listed(self, photos):
         data = cameras.jpeg(size=(40, 30))

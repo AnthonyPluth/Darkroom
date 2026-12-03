@@ -1,5 +1,6 @@
 import io
 import tempfile
+import threading
 import unittest
 from datetime import UTC, date, datetime
 from unittest import mock
@@ -158,6 +159,60 @@ class CameraListTests(TransferCase):
         sent = self.fake.requests()[marked:]
         self.assertLess(len(sent), 30)
         self.assertEqual(len([found for found in sent if found == ("POST", "/api/search/metadata")]), 2)
+
+    def test_the_survey_reads_its_counts_from_immich_several_at_once(self):
+        self.person_signed_in()
+        self.library()
+        meeting = threading.Barrier(2, timeout=5)
+        waited = []
+        lock = threading.Lock()
+        real = immich.ManagedReader.camera_count
+
+        def counting(reader, narrowed):
+            with lock:
+                first_two = len(waited) < 2
+                waited.append(narrowed)
+            if first_two:
+                meeting.wait()
+            return real(reader, narrowed)
+
+        with mock.patch.object(immich.ManagedReader, "camera_count", counting):
+            status, body = self.cameras()
+        self.assertEqual(status, 200, body)
+        self.assertGreater(len(waited), 2)
+
+    def test_reading_several_at_once_lists_the_same_cameras_as_one_at_a_time(self):
+        self.person_signed_in()
+        self.library()
+        self.add(10, make="Other", model="Other X1", taken="2014-01-02")
+        self.add(11, make="Other", model=None, taken="2013-01-02")
+        self.add(12, make=None, model="Loose L", taken="2012-01-02")
+        together = self.cameras()[1]
+        transfer_library.invalidate_library()
+        with mock.patch.object(transfer_cameras, "SURVEY_AT_ONCE", 1):
+            alone = self.cameras()[1]
+        self.assertEqual(together, alone)
+        self.assertEqual(len(together["cameras"]), 6)
+
+    def test_a_failed_read_among_several_at_once_fails_the_list_and_caches_nothing(self):
+        self.person_signed_in()
+        self.library()
+        real = immich.ManagedReader.camera_count
+        calls = []
+        lock = threading.Lock()
+
+        def failing(reader, narrowed):
+            with lock:
+                calls.append(narrowed)
+                third = len(calls) == 3
+            if third:
+                raise immich.Unavailable("Immich could not be reached")
+            return real(reader, narrowed)
+
+        with mock.patch.object(immich.ManagedReader, "camera_count", failing):
+            self.assertEqual(self.cameras()[0], 503)
+        self.assertEqual(transfer_library.LISTINGS.entries, {})
+        self.assertEqual(self.cameras()[0], 200)
 
     def test_nothing_is_written_to_immich_or_the_database(self):
         self.person_signed_in()

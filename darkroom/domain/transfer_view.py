@@ -138,6 +138,7 @@ def start(opened: Session, settings: config.Settings, person: Person, recipient_
         raise CannotStart(NOT_ADMIN if str(error) == transfer_engine.NOT_ADMIN else REFUSED, str(error)) from None
     except immich_reconcile.NotReady as error:
         raise CannotStart(NOT_READY, str(error)) from None
-    transfer_library.invalidate_library(person.id)
+    if into is None:
+        transfer_library.invalidate_library(person.id)
     return Started(None if planned.transfer is None else planned.transfer.id, planned.planned, planned.reopened, planned.refused, planned.skipped)
 

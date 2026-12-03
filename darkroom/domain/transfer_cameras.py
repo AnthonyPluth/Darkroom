@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import random
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import NamedTuple
 from datetime import UTC, date, timedelta
@@ -19,6 +20,7 @@ PARTIAL_PAGE = 100
 UNKNOWN_SAMPLE = 1000
 PROBE = 100
 MOST_WALKED_PAGES = 20
+SURVEY_AT_ONCE = 4
 CAMERA_ID_LENGTH = 16
 HEX = frozenset("0123456789abcdef")
 TOO_WIDE = "that camera has too many photos to count one date range here; narrow the dates or move without dates"
@@ -132,14 +134,23 @@ class Counter:
         return max(0, sum(sign * self.of(search) for sign, search in variant.terms))
 
 
+def at_once[T, R](work: Callable[[T], R], items: Sequence[T]) -> list[R]:
+    if len(items) < 2:
+        return [work(item) for item in items]
+    with ThreadPoolExecutor(max_workers=min(SURVEY_AT_ONCE, len(items)), thread_name_prefix="camera-survey") as pool:
+        return list(pool.map(work, items))
+
+
 def variants_of(reader: ManagedReader) -> list[Variant]:
     found: list[Variant] = []
     pairs: list[tuple[str, str]] = []
     models_of: dict[str, list[str]] = {}
     makes_of: dict[str, list[str]] = {}
-    for make in reader.camera_names(None, False):
-        models_of[make] = reader.camera_names(make, True)
-        for model in models_of[make]:
+    makes = reader.camera_names(None, False)
+    *listed, every_model = at_once(lambda make: reader.camera_names(make, True), [*makes, None])
+    for make, models in zip(makes, listed, strict=True):
+        models_of[make] = models
+        for model in models:
             pairs.append((make, model))
             makes_of.setdefault(model, []).append(make)
     for make, model in pairs:
@@ -147,7 +158,7 @@ def variants_of(reader: ManagedReader) -> list[Variant]:
     for make, models in models_of.items():
         found.append(Variant(make, None, ((1, CameraSearch(make)), *((-1, CameraSearch(make, model)) for model in models))))
     loose: list[Variant] = []
-    for model in sorted(set(reader.camera_names(None, True)) | set(makes_of)):
+    for model in sorted(set(every_model) | set(makes_of)):
         loose.append(Variant(None, model, ((1, CameraSearch(None, model)), *((-1, CameraSearch(make, model)) for make in makes_of.get(model, [])))))
     found.extend(loose)
     found.append(Variant(None, None, ((1, CameraSearch()), *((-1, CameraSearch(make)) for make in models_of),
@@ -206,19 +217,29 @@ def counted_variant(reader: ManagedReader, counter: Counter, variant: Variant) -
     return Counted(counted, True)
 
 
-def survey(reader: ManagedReader) -> list[Camera]:
+def counted_all(reader: ManagedReader, variants: Sequence[Variant]) -> Counter:
     counter = Counter(reader)
-    counted = [(variant, counted_variant(reader, counter, variant)) for variant in variants_of(reader)]
+    searches = list(dict.fromkeys(search for variant in variants for _, search in variant.terms))
+    counter.known.update(zip(searches, at_once(reader.camera_count, searches), strict=True))
+    return counter
+
+
+def survey(reader: ManagedReader) -> list[Camera]:
+    variants = variants_of(reader)
+    counter = counted_all(reader, variants)
+    counted = zip(variants, at_once(lambda variant: counted_variant(reader, counter, variant), variants), strict=True)
     grouped: dict[str, list[tuple[Variant, Counted]]] = {}
     for variant, found in counted:
         if found.total > 0:
             grouped.setdefault(camera_id(variant.make, variant.model), []).append((variant, found))
+    present = [variant for members in grouped.values() for variant, _ in members]
+    ends = dict(zip(present, at_once(lambda variant: newest_and_first(reader, variant), present), strict=True))
     cameras = []
     for key, members in grouped.items():
         newest: list[Nearby] = []
         firsts: list[Nearby] = []
         for variant, _ in members:
-            latest, earliest = newest_and_first(reader, variant)
+            latest, earliest = ends[variant]
             newest.extend(latest)
             if earliest is not None:
                 firsts.append(earliest)
