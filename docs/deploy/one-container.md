@@ -151,6 +151,15 @@ The release that made `darkroom` the one container's image (#400) breaks an exis
 - **Unraid:** change **Repository** to `ghcr.io/anthonypluth/darkroom:<release>` and Apply; nothing else in the template changes.
 - **The app alone:** the app-only image and compose service are gone, and `ghcr.io/anthonypluth/darkroom` now runs the one container. Pulling it changes what runs: besides the app, the init starts the browser worker and its display stack and Darkroom's Syncthing, on the host's network. Syncthing's 22000 (TCP and UDP) and 21027 (UDP) then listen on every address of the host: check that the router and firewall forward none of them and keep them off the internet ([Ports already in use](#ports-already-in-use) says what must be free). Do the one manual host step first (the seccomp profile, above): without it the container does not start. It runs on the same appdata folder and share. To go back, check out the last release that published the app alone, set `DARKROOM_TAG` in `.env` to it (on Unraid, give **Repository** that tag) and run it as before: this release adds no migration, so that release starts on the same database. Nothing is migrated either way.
 
+### Upgrading from a release with the Pixel source switch
+
+The release that removed the `DARKROOM_PIXEL_IMMICH_SOURCE` switch (the owner's decision of 2026-12-03, in [DECISIONS.md](../DECISIONS.md)) needs no migration. What changes and what to do:
+
+- **Both:** the variable is ignored, whatever its value. While it is still set, the init logs one warning at every start, `DARKROOM_PIXEL_IMMICH_SOURCE is no longer supported and is ignored: a Pixel copy of a photo in Immich is always placed from the person's verified Immich original, so remove it (docs/deploy/one-container.md)`, and `check-config` prints the same line as a warning; neither shows its value, and the container starts anyway. Remove it from `.env` (compose hands `.env` to the container whole) or, on Unraid, from the container if you added it yourself.
+- **People switch to Immich-managed imports.** On the first import tick, every person with an Immich user and key that Immich accepts becomes `pausing` and then `on`, as the People card shows; their new Takeout exports then go to Immich. A person without them keeps the old way.
+- **Pixel copies from Immich start.** Photos catalogued from Immich are queued for the person's Pixels, and copies of them are placed from the person's Immich original. A person whose key can't be read or isn't accepted has those copies held, not placed from `originals/`, and a "Darkroom needs a look" alert opens after a day.
+- **To go back:** pin the release before this one and leave the variable unset (its default, off). Copies already placed stay where they are.
+
 ### Upgrading from a release with the release switch
 
 The release that removed the `DARKROOM_MANAGED_RELEASE_VERIFIED` switch (#545, the owner's decision of 2026-12-01, in [DECISIONS.md](../DECISIONS.md)) breaks nothing and needs no migration, but it changes what happens on the first tick after the upgrade. What changes and what to do:

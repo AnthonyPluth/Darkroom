@@ -5,6 +5,7 @@ from sqlalchemy import select
 from darkroom.domain import legacy, pixel_folder
 from darkroom.storage.models import MediaItem, Pixel, PixelCopy, PixelPerson
 from tests.import_world import NOW, tree
+from tests.shared import no_managed_reads
 from tests.test_legacy import LegacyWorld
 
 GIGABYTE = 1024**3
@@ -44,7 +45,7 @@ class PixelFolderQueueTests(QueueCase):
         self.assertEqual(by_pixel, {self.world.pixel: [(self.home.jo.id, "queued")] * 2, second.id: [(self.home.jo.id, "queued")] * 2})
         before = tree(self.world.root / "jo" / "originals")
         for pixel in self.world.opened.execute(select(Pixel)).scalars():
-            done = pixel_folder.fill(self.world.opened, self.world.photos, pixel, GIGABYTE, NOW)
+            done = pixel_folder.fill(self.world.opened, self.world.photos, pixel, GIGABYTE, NOW, no_managed_reads)
             self.assertEqual((done.placed, done.failed, done.deferred), (2, 0, 0))
         self.world.opened.commit()
         self.assertEqual(sorted(p.name for p in (self.world.root / "_pixels" / str(second.id) / "jo").rglob("*") if p.is_file()), sorted(p.name for p in (self.world.root / "_pixels" / str(self.world.pixel) / "jo").rglob("*") if p.is_file()))

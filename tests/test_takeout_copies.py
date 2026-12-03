@@ -751,7 +751,7 @@ class BackfillTests(CopiesCase):
         before = self.files()
         reader = mock.Mock(spec=["get_asset"])
         reader.get_asset.side_effect = immich.ImmichFailed("Immich could not be reached")
-        summary = backfill.Backfill(self.opened, mock.Mock(pixel_immich_source=True), self.photos, self.jo, reader, 3.0,
+        summary = backfill.Backfill(self.opened, mock.Mock(), self.photos, self.jo, reader, 3.0,
                                     backfill.Tools(self.exif.read, lambda seconds: None)).run(100)
         self.assertEqual(dict(summary.exceptions), {"pending": 1, "no_instant": 1})
         self.assertEqual((self.files(), [row.state for row in self.removals()]), (before, ["pending"]))

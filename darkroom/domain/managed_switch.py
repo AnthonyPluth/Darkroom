@@ -34,7 +34,6 @@ RECONCILE_PAUSED: Final = "the Immich reconcile is paused while this person's im
 NO_USER_WAIT: Final = "this person's imports go to Immich but they have no Immich user saved, so this waits until one is"
 NO_USER_ALERT: Final = "Immich-managed imports of {slug} are on but they have no Immich user saved, so their new Takeout export {export} waits. Open Darkroom for details."
 NO_KEY: Final = "this person has no Immich user and key saved, so their imports can't go to Immich"
-PIXEL_SOURCE_OFF: Final = "Pixel copies from Immich are not turned on (DARKROOM_PIXEL_IMMICH_SOURCE), so this person's new iPhone photos could not reach their Pixels; nothing was changed"
 UNKNOWN_REQUEST: Final = "this person's managed-imports setting is not one Darkroom knows, so it is left as it is"
 WAITING_REASONS: Final[dict[str, str]] = {
     "reconcile": "waiting for this person's Immich reconcile to finish",
@@ -47,7 +46,6 @@ WAITING_REASONS: Final[dict[str, str]] = {
     "key_refused": "Immich did not accept this person's user and key, so their imports keep the old way until it does",
     "immich_unavailable": "Immich could not be reached or is not configured, so this person's imports keep the old way and it is tried again on the next import tick",
     "bad_user": "this person's saved Immich user is not a valid Immich user id, so their imports cannot go to Immich until it is corrected",
-    "pixel_source": "Pixel copies from Immich are not turned on (DARKROOM_PIXEL_IMMICH_SOURCE); turning them on lets the switch finish",
 }
 PAUSING_ALERT_AFTER: Final = alerts.DAY
 
@@ -224,13 +222,11 @@ def set_state(opened: Session, person: Person, target: State, now: float, event:
         alerts.close(opened, alert_key(person), now)
 
 
-def prerequisite_missing(settings: config.Settings, person: Person) -> str | None:
+def prerequisite_missing(person: Person) -> str | None:
     if not person.immich_user_id or not person.immich_api_key_sealed:
         return "no_key"
     if not immich.is_canonical_id(person.immich_user_id):
         return "bad_user"
-    if not settings.pixel_immich_source:
-        return "pixel_source"
     return None
 
 
@@ -243,10 +239,10 @@ def request(opened: Session, settings: config.Settings, person: Person, now: flo
     if state != "not_ready":
         opened.rollback()
         return None
-    missing = prerequisite_missing(settings, person)
+    missing = prerequisite_missing(person)
     if missing is not None:
         opened.rollback()
-        return PIXEL_SOURCE_OFF if missing == "pixel_source" else NO_KEY
+        return NO_KEY
     set_state(opened, person, "pausing", now, "managed_imports_set")
     opened.commit()
     return None
@@ -291,8 +287,6 @@ def flip(opened: Session, settings: config.Settings, person: Person, accounts: s
         waiting = Waiting("recovery")
     elif not has_key(person):
         waiting = Waiting("no_key")
-    elif not settings.pixel_immich_source:
-        waiting = Waiting("pixel_source")
     if waiting is not None:
         opened.rollback()
         return waiting

@@ -17,7 +17,7 @@ SHA = "a" * 40
 
 
 class ControlsCase(ApiCase):
-    pixel_source = "1"
+    stale_env: dict[str, str] = {}
 
     def setUp(self):
         self.fake = FakeImmich([FakePerson("jo-managed", OWNER, "lib-managed", KEY)]).start()
@@ -25,7 +25,7 @@ class ControlsCase(ApiCase):
         self.fake.state.version, self.fake.state.permissions = "v3.4.1", GRANTS
         data = tempfile.TemporaryDirectory()
         self.addCleanup(data.cleanup)
-        self.extra_env = {"DARKROOM_DATA_DIR": data.name, "IMMICH_URL": self.fake.url, "IMMICH_ADMIN_KEY": "admin-key", "DARKROOM_PIXEL_IMMICH_SOURCE": self.pixel_source}
+        self.extra_env = {"DARKROOM_DATA_DIR": data.name, "IMMICH_URL": self.fake.url, "IMMICH_ADMIN_KEY": "admin-key"} | self.stale_env
         super().setUp()
 
     def keyed(self):
@@ -132,14 +132,15 @@ class SwitchTests(ControlsCase):
             self.assertEqual(status, 404)
         self.assertEqual(self.shown(person)["switch"]["state"], "not_ready")
 
-class PixelSourceOffTests(ControlsCase):
-    pixel_source = "0"
+class RemovedPixelSourceSettingTests(ControlsCase):
+    stale_env = {"DARKROOM_PIXEL_IMMICH_SOURCE": "0"}
 
-    def test_a_person_stays_not_ready_while_pixel_copies_from_immich_are_off(self):
+    def test_a_keyed_person_is_switched_on_whatever_the_removed_pixel_source_setting_says(self):
         person = self.keyed()
         self.tick()
         found = self.shown(person)["switch"]
-        self.assertEqual((found["state"], found["waiting"]["code"], found["waiting"]["text"]), ("not_ready", "pixel_source", managed_switch.WAITING_REASONS["pixel_source"]))
+        self.assertNotEqual(found["state"], "not_ready")
+        self.assertNotEqual((found.get("waiting") or {}).get("code"), "pixel_source")
 
 
 class BackfillTests(ControlsCase):
