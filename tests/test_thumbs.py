@@ -1,4 +1,6 @@
+import base64
 import io
+import json
 import os
 import subprocess
 import tempfile
@@ -6,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from PIL import Image
+from PIL import ExifTags, Image, ImageOps
 
 from darkroom.domain import thumbs
 from darkroom.providers import exiftool
@@ -140,13 +142,39 @@ class ThumbnailTests(unittest.TestCase):
         self.assertFalse((self.root / "_inbox" / "jo" / ".thumbs").exists())
 
 
+def preview_answer(**tags):
+    entry = {"SourceFile": "/x/clip.mov", **{name: "base64:" + base64.b64encode(data).decode() for name, data in tags.items()}}
+    return subprocess.CompletedProcess([], 0, json.dumps([entry]).encode(), b"")
+
+
 class EmbeddedPreviewTests(unittest.TestCase):
     def test_the_first_tag_holding_an_image_is_returned(self):
         image = jpeg_bytes()
-        answers = [subprocess.CompletedProcess([], 0, b"", b""), subprocess.CompletedProcess([], 0, image, b"")]
+        answers = [preview_answer(PreviewImage=b"not an image", ThumbnailImage=image, CoverArt=jpeg_bytes(colour=(1, 2, 3)))]
         with mock.patch("shutil.which", return_value="/usr/bin/exiftool"), mock.patch.object(exiftool, "run_binary", side_effect=answers) as run:
             self.assertEqual(exiftool.embedded_preview(Path("/x/clip.mov")), image)
-        self.assertEqual([call.args[0][2] for call in run.call_args_list], ["-PreviewImage", "-ThumbnailImage"])
+        (call,) = run.call_args_list
+        self.assertEqual([each for each in call.args[0] if each.lstrip("-") in exiftool.PREVIEW_TAGS], ["-PreviewImage", "-ThumbnailImage", "-CoverArt"])
+
+    def test_the_tags_are_preferred_in_order(self):
+        first, second, third = jpeg_bytes(colour=(1, 1, 1)), jpeg_bytes(colour=(2, 2, 2)), jpeg_bytes(colour=(3, 3, 3))
+        cases = [({"PreviewImage": first, "ThumbnailImage": second, "CoverArt": third}, first), ({"CoverArt": third, "ThumbnailImage": second}, second),
+                 ({"CoverArt": third}, third)]
+        for tags, expected in cases:
+            with self.subTest(tags=sorted(tags)), mock.patch("shutil.which", return_value="/usr/bin/exiftool"), \
+                    mock.patch.object(exiftool, "run_binary", return_value=preview_answer(**tags)):
+                self.assertEqual(exiftool.embedded_preview(Path("/x/clip.mov")), expected)
+
+    def test_a_real_embedded_thumbnail_is_the_one_a_call_per_tag_returned(self):
+        with tempfile.TemporaryDirectory() as folder:
+            small, photo = Path(folder) / "small.jpg", Path(folder) / "photo.jpg"
+            small.write_bytes(jpeg_bytes((64, 48)))
+            photo.write_bytes(jpeg_bytes((400, 300)))
+            subprocess.run([exiftool.executable(), "-q", "-overwrite_original", f"-ThumbnailImage<={small}", str(photo)], check=True)
+            alone = subprocess.run([exiftool.executable(), "-b", "-ThumbnailImage", str(photo)], check=True, capture_output=True).stdout
+            self.assertTrue(alone.startswith(exiftool.IMAGE_MAGIC))
+            self.assertEqual(exiftool.embedded_preview(photo), alone)
+            self.assertIsNone(exiftool.embedded_preview(small))
 
     def test_a_preview_that_takes_too_long_gives_the_placeholder(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -157,9 +185,58 @@ class EmbeddedPreviewTests(unittest.TestCase):
             self.assertEqual(run.call_count, 1)
 
     def test_no_image_in_any_tag_is_none(self):
-        with mock.patch("shutil.which", return_value="/usr/bin/exiftool"), \
-                mock.patch.object(exiftool, "run_binary", return_value=subprocess.CompletedProcess([], 1, b"junk", b"")):
-            self.assertIsNone(exiftool.embedded_preview(Path("/x/clip.mov")))
+        answers = (subprocess.CompletedProcess([], 1, b"junk", b""), subprocess.CompletedProcess([], 0, b"junk", b""), subprocess.CompletedProcess([], 0, b"[]", b""),
+                   subprocess.CompletedProcess([], 0, b'[{"PreviewImage": "base64:!!", "CoverArt": "text"}]', b""), preview_answer(PreviewImage=b"plain bytes"))
+        for answer in answers:
+            with self.subTest(answer=answer.stdout), mock.patch("shutil.which", return_value="/usr/bin/exiftool"), \
+                    mock.patch.object(exiftool, "run_binary", return_value=answer):
+                self.assertIsNone(exiftool.embedded_preview(Path("/x/clip.mov")))
+
+
+def oriented_jpeg(size, orientation):
+    image = Image.new("RGB", size, (20, 40, 220))
+    image.paste((230, 20, 20), (0, 0, size[0] // 2, size[1] // 2))
+    exif = Image.Exif()
+    exif[ExifTags.Base.Orientation] = orientation
+    out = io.BytesIO()
+    image.save(out, "JPEG", exif=exif.tobytes(), quality=90)
+    return out.getvalue()
+
+
+def old_scaled(data):
+    with Image.open(io.BytesIO(data)) as image:
+        upright = ImageOps.exif_transpose(image)
+        upright.thumbnail((thumbs.SIZE, thumbs.SIZE))
+        return upright.convert("RGB")
+
+
+class ScaledTests(unittest.TestCase):
+    def test_the_size_and_orientation_are_those_of_a_thumbnail_of_the_upright_picture(self):
+        for size in ((2600, 1999), (2561, 2560), (1999, 2600), (3000, 7), (900, 700), (300, 200)):
+            for orientation in range(1, 9):
+                with self.subTest(size=size, orientation=orientation):
+                    data = oriented_jpeg(size, orientation)
+                    before = old_scaled(data)
+                    with Image.open(io.BytesIO(data)) as image:
+                        after = decoded(thumbs.scaled(image))
+                    self.assertEqual(after.size, before.size)
+                    width, height = after.size
+                    if min(width, height) > 8:
+                        for x, y in ((2, 2), (width - 3, 2), (2, height - 3), (width - 3, height - 3)):
+                            self.assertLess(max(abs(a - b) for a, b in zip(after.getpixel((x, y)), before.getpixel((x, y)), strict=True)), 60)
+
+    def test_a_large_jpeg_is_decoded_at_a_reduced_scale(self):
+        data = oriented_jpeg((2600, 2600), 6)
+        with Image.open(io.BytesIO(data)) as image, mock.patch.object(ImageOps, "exif_transpose", wraps=ImageOps.exif_transpose) as transpose:
+            thumbs.scaled(image)
+        self.assertEqual(transpose.call_args.args[0].size, (1300, 1300))
+
+    def test_fitted_is_the_size_pillow_makes_a_thumbnail(self):
+        for width in range(1, 3000, 97):
+            for height in range(1, 3000, 89):
+                image = Image.new("1", (width, height))
+                image.thumbnail((thumbs.SIZE, thumbs.SIZE))
+                self.assertEqual(thumbs.fitted(width, height), image.size, (width, height))
 
 
 class ThumbRouteTests(ReviewCase):

@@ -3,11 +3,12 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import ExifTags, Image, ImageOps, UnidentifiedImageError
 
 from darkroom.domain import media
 from darkroom.providers import exiftool
@@ -24,6 +25,8 @@ SIZE = 640
 QUALITY = 82
 PLACEHOLDER_SIZE = (480, 360)
 PLACEHOLDER_COLOUR = (47, 43, 36)
+REDUCING_GAP = 2.0
+TURNED = frozenset({5, 6, 7, 8})
 
 Preview = Callable[[Path], bytes | None]
 
@@ -42,9 +45,28 @@ def placeholder() -> bytes:
     return jpeg(Image.new("RGB", PLACEHOLDER_SIZE, PLACEHOLDER_COLOUR))
 
 
+def rounded(number: float, key: Callable[[int], float]) -> int:
+    return max(min(math.floor(number), math.ceil(number), key=key), 1)
+
+
+def fitted(width: int, height: int) -> tuple[int, int]:
+    if width <= SIZE and height <= SIZE:
+        return width, height
+    aspect = width / height
+    if aspect <= 1:
+        return rounded(SIZE * aspect, lambda n: abs(aspect - n / SIZE)), SIZE
+    return SIZE, rounded(SIZE / aspect, lambda n: 0 if n == 0 else abs(aspect - SIZE / n))
+
+
 def scaled(image: Image.Image) -> bytes:
+    width, height = image.size
+    if image.getexif().get(ExifTags.Base.Orientation, 1) in TURNED:
+        width, height = height, width
+    size = fitted(width, height)
+    image.draft(None, (int(SIZE * REDUCING_GAP), int(SIZE * REDUCING_GAP)))
     upright = ImageOps.exif_transpose(image)
-    upright.thumbnail((SIZE, SIZE))
+    if upright.size != size:
+        upright = upright.resize(size, Image.Resampling.BICUBIC, reducing_gap=REDUCING_GAP)
     return jpeg(upright)
 
 
