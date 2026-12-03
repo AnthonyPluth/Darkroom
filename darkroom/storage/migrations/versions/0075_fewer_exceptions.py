@@ -3,7 +3,7 @@ import sqlalchemy as sa
 
 
 revision = "0075"
-down_revision = "0073"
+down_revision = "0074"
 branch_labels = None
 depends_on = None
 
@@ -11,9 +11,9 @@ TABLE = "managed_backfill_items"
 GAPS = "managed_enrichment_gaps"
 TRASHED_FACTS = '{"kind": "trashed"}'
 RULES = {
-    "ck_managed_backfill_items_outcome": ("outcome IN ('mapped', 'exception')", "outcome IN ('mapped', 'exception', 'declined')"),
+    "ck_managed_backfill_items_outcome": ("outcome IN ('mapped', 'exception', 'covered')", "outcome IN ('mapped', 'exception', 'covered', 'declined')"),
     "ck_managed_backfill_items_mapped": ("outcome = 'exception' OR version_id IS NOT NULL", "outcome IN ('exception', 'declined') OR version_id IS NOT NULL"),
-    "ck_managed_backfill_items_reason": ("outcome = 'mapped' OR reason IS NOT NULL", "outcome IN ('mapped', 'declined') OR reason IS NOT NULL"),
+    "ck_managed_backfill_items_reason": ("outcome IN ('mapped', 'covered') OR reason IS NOT NULL", "outcome IN ('mapped', 'covered', 'declined') OR reason IS NOT NULL"),
 }
 DECLINED = "ck_managed_backfill_items_declined"
 DECLINED_RULE = "outcome != 'declined' OR (reason IS NULL AND version_id IS NULL)"

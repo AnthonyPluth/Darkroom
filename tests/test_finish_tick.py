@@ -5,7 +5,7 @@ from unittest import mock
 from sqlalchemy import select, update
 
 from darkroom import monitoring
-from darkroom.domain import hold_automatic, hold_resolutions, managed_metadata, managed_upload
+from darkroom.domain import hold_automatic, hold_resolutions, managed_ingest, managed_metadata, managed_upload
 from darkroom.domain.ingest import finish_export, heartbeat, hold_apply, hold_readback, offset_release, same_shot_apply, tick_steps
 from darkroom.storage.models import ManagedHoldResolution, ManagedImportReceipt
 from tests.import_world import NOW
@@ -285,6 +285,100 @@ class ResolutionRestTests(unittest.TestCase):
         self.assertEqual(tried.call_count, 1)
         resolution_id = world.world.opened.scalars(select(ManagedHoldResolution.id)).one()
         self.assertEqual(rest.failing_last("resolution", [resolution_id, resolution_id + 1]), [resolution_id + 1, resolution_id])
+
+
+class KeptQueueTests(unittest.TestCase):
+    def kept(self, rest, seconds, receipts=(1, 2, 3, 4), compounds=(7, 8)):
+        opened = mock.Mock()
+        opened.execute.return_value.scalars.return_value.all.return_value = list(receipts)
+        tried = []
+        step = tick_steps.Step("kept photos", seconds, Clock(4.0))
+        with mock.patch.object(managed_ingest, "send_one", side_effect=lambda *given: tried.append(given[3]) or 0), \
+                mock.patch.object(managed_ingest, "kept_compounds", return_value=[mock.Mock(id=number) for number in compounds]), \
+                mock.patch.object(managed_ingest, "send_kept_compound", side_effect=lambda *given: tried.append(given[3].id) or 0):
+            managed_ingest.send_kept(opened, mock.Mock(), mock.Mock(), NOW, None, step, rest)
+        return tried
+
+    def test_a_kept_queue_cut_off_by_its_budget_goes_on_from_there_and_reaches_the_compounds(self):
+        rest = tick_steps.Rest()
+        self.assertEqual(self.kept(rest, 20.0), [1, 2])
+        self.assertEqual(self.kept(rest, 20.0), [7, 8])
+        self.assertEqual(self.kept(rest, 20.0), [3, 4])
+        self.assertEqual(self.kept(rest, 20.0), [7, 8])
+        self.assertEqual(self.kept(rest, 1000.0), [1, 2, 3, 4, 7, 8])
+        self.assertEqual(rest.reached, {})
+
+    def test_without_a_remembered_rest_the_kept_queue_starts_from_its_first_receipt(self):
+        self.assertEqual(self.kept(None, 20.0), [1, 2])
+        self.assertEqual(self.kept(None, 20.0), [1, 2])
+
+
+class ExportQueueTests(unittest.TestCase):
+    def finished(self, rest, seconds):
+        tried = []
+        step = tick_steps.Step("finish exports", seconds, Clock(4.0))
+        opened = mock.Mock()
+        opened.get.side_effect = lambda model, number: mock.Mock(id=number)
+        with mock.patch.object(finish_export, "ready_exports", return_value=[1, 2, 3, 4]), \
+                mock.patch.object(finish_export, "finish", side_effect=lambda *given: tried.append(given[2].id)):
+            finish_export.finish_exports(opened, mock.Mock(), NOW, mock.Mock(), step, rest)
+        return tried
+
+    def test_exports_cut_off_by_the_budget_are_the_first_finished_on_the_next_tick(self):
+        rest = tick_steps.Rest()
+        self.assertEqual(self.finished(rest, 20.0), [1, 2])
+        self.assertEqual(self.finished(rest, 20.0), [3, 4])
+        self.assertEqual(self.finished(rest, 1000.0), [1, 2, 3, 4])
+        self.assertEqual(rest.reached, {})
+
+
+class SameShotQueueTests(unittest.TestCase):
+    def sent(self, rest, seconds):
+        tried = []
+        step = tick_steps.Step("same-shot uploads", seconds, Clock(4.0))
+        with mock.patch.object(same_shot_apply, "due", return_value=[]), \
+                mock.patch.object(same_shot_apply, "due_compounds", return_value=[(1, 11), (2, 12), (3, 13), (4, 14)]), \
+                mock.patch.object(same_shot_apply, "send_compound", side_effect=lambda *given: tried.append(given[3])):
+            same_shot_apply.send_released(mock.MagicMock(), mock.Mock(), mock.Mock(), NOW, mock.Mock(), mock.Mock(), step, rest)
+        return tried
+
+    def test_same_shot_compounds_cut_off_by_the_budget_are_the_first_sent_on_the_next_tick(self):
+        rest = tick_steps.Rest()
+        first = self.sent(rest, 20.0)
+        second = self.sent(rest, 20.0)
+        self.assertEqual((first, sorted(first + second)), ([1, 2], [1, 2, 3, 4]))
+
+
+class RotationTests(unittest.TestCase):
+    def test_a_queue_goes_on_after_the_number_its_budget_stopped_it_at_and_forgets_it_once_through(self):
+        rest = tick_steps.Rest()
+        self.assertEqual(list(rest.within("any", [1, 2, 3], tick_steps.Step("any", 6.0, Clock(4.0)))), [1])
+        self.assertEqual(list(rest.within("any", [1, 2, 3], tick_steps.Step("any", 1000.0, Clock(4.0)))), [2, 3, 1])
+        self.assertEqual(rest.reached, {})
+
+    def test_a_queue_stopped_before_its_first_number_keeps_its_place(self):
+        rest = tick_steps.Rest()
+        rest.stopped_at("any", 2)
+        self.assertEqual(list(rest.within("any", [1, 2, 3], tick_steps.Step("any", 0.0, Clock(4.0)))), [])
+        self.assertEqual(rest.reached, {"any": 2})
+
+
+class OffsetQueueTests(unittest.TestCase):
+    def applied(self, rest, seconds):
+        tried = []
+        step = tick_steps.Step("offset releases", seconds, Clock(4.0))
+        with mock.patch.object(offset_release, "resting", return_value=set()), mock.patch.object(offset_release, "held_due", return_value=[1, 2, 3]), \
+                mock.patch.object(offset_release, "unsent_due", return_value=[7, 8]), mock.patch.object(tick_steps, "receipt_signatures", return_value={}), \
+                mock.patch.object(offset_release, "release_one", side_effect=lambda *given, **named: tried.append(given[3]) or "released"), \
+                mock.patch.object(offset_release, "resume_one", side_effect=lambda *given: tried.append(given[3]) or "sent"):
+            offset_release.apply(mock.MagicMock(), mock.Mock(), mock.Mock(), NOW, mock.Mock(), mock.Mock(), step, rest)
+        return tried
+
+    def test_held_photos_that_use_the_budget_let_the_pending_uploads_go_first_on_the_next_tick(self):
+        rest = tick_steps.Rest()
+        self.assertEqual(self.applied(rest, 20.0), [1, 2])
+        self.assertEqual(self.applied(rest, 20.0), [7, 8])
+        self.assertEqual(self.applied(rest, 1000.0), [3, 1, 2, 7, 8])
 
 
 class StepLogTests(unittest.TestCase):

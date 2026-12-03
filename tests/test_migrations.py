@@ -1112,8 +1112,51 @@ class MigrationTests(unittest.TestCase):
         self.assertNotIn("transfer_hidden_cameras", inspect(self.engine).get_table_names())
         db.migrate(self.engine)
 
-    def test_0075_a_receipt_in_immichs_trash_is_declined_old_unusable_backfill_rows_are_checked_again_and_gaps_and_declines_are_kept_on_undo(self):
+    def test_0074_a_motion_video_may_be_covered_by_its_still_and_settled_motion_photos_are_kept_on_undo(self):
         self.start_at("0073")
+        config = db.alembic_config(self.engine)
+        with self.engine.begin() as connection:
+            seed_pixel_source_parents(connection)
+            connection.exec_driver_sql("INSERT INTO media_items (id, person_id, source, path, sha1, bytes, indexed_at) VALUES (3, 1, 'takeout', 'jo/google-only/a.MP', 'ab', 7, 1.0)")
+            connection.exec_driver_sql("INSERT INTO managed_backfill_items (person_id, item_id, outcome, reason, version_id, checked_at, since) "
+                                       "VALUES (1, 1, 'mapped', NULL, 1, 1.0, 1.0)")
+            connection.exec_driver_sql("INSERT INTO managed_backfill_items (person_id, item_id, outcome, reason, checked_at, since) VALUES (1, 3, 'exception', 'embedded_motion', 1.0, 1.0)")
+            before = snapshot(connection, ("managed_backfill_items",), " ORDER BY id")
+        covered = "UPDATE managed_backfill_items SET outcome = 'covered', reason = {reason}, version_id = 1{extra} WHERE item_id = 3"
+        with self.assertRaises(IntegrityError), self.engine.begin() as connection:
+            connection.exec_driver_sql(covered.format(extra="", reason="NULL"))
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+            self.assertEqual(connection.exec_driver_sql("SELECT covered_by_item_id, motion FROM managed_backfill_items").all(), [(None, None), (None, None)])
+        both = ", covered_by_item_id = 1, motion = 'covered'"
+        for extra, reason in (("", "NULL"), (", covered_by_item_id = 1", "NULL"), (", motion = 'covered'", "NULL"), (", covered_by_item_id = 1, motion = 'differs'", "NULL"),
+                              (both, "'pending'")):
+            with self.subTest(extra=extra, reason=reason), self.assertRaises(IntegrityError), self.engine.begin() as connection:
+                connection.exec_driver_sql(covered.format(extra=extra, reason=reason))
+        with self.assertRaises(IntegrityError), self.engine.begin() as connection:
+            connection.exec_driver_sql("UPDATE managed_backfill_items SET motion = 'invented' WHERE item_id = 1")
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("UPDATE managed_backfill_items SET motion = 'covered' WHERE item_id = 1")
+            connection.exec_driver_sql(covered.format(extra=both, reason="NULL"))
+        with self.assertRaisesRegex(RuntimeError, "motion photos the backfill settled are kept"), self.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0073")
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("DELETE FROM media_items WHERE id = 3")
+            self.assertEqual(connection.exec_driver_sql("SELECT item_id FROM managed_backfill_items").scalars().all(), [1])
+            connection.exec_driver_sql("UPDATE managed_backfill_items SET motion = NULL")
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0073")
+            self.assertEqual(connection.exec_driver_sql("SELECT person_id, item_id, outcome, reason, version_id FROM managed_backfill_items").all(), [(1, 1, "mapped", None, 1)])
+        self.assertNotIn("motion", {column["name"] for column in inspect(self.engine).get_columns("managed_backfill_items")})
+        with self.assertRaises(IntegrityError), self.engine.begin() as connection:
+            connection.exec_driver_sql("UPDATE managed_backfill_items SET outcome = 'covered'")
+        db.migrate(self.engine)
+
+    def test_0075_a_receipt_in_immichs_trash_is_declined_old_unusable_backfill_rows_are_checked_again_and_gaps_and_declines_are_kept_on_undo(self):
+        self.start_at("0074")
         config = db.alembic_config(self.engine)
         receipt = ("INSERT INTO managed_import_receipts (id, intent_id, resource_key, compound_key, source_sha1, expected_bytes, expected_metadata, state, updated_at, "
                    "metadata_hold, hold_facts, asset_id, upload_outcome, verified_sha1, verified_bytes, bytes_verified_at) "
@@ -1135,6 +1178,15 @@ class MigrationTests(unittest.TestCase):
             connection.exec_driver_sql("INSERT INTO managed_backfill_items (person_id, item_id, outcome, reason, checked_at, since) VALUES (1, 1, 'exception', 'unusable', 1.0, 1.0)")
             connection.exec_driver_sql("INSERT INTO managed_backfill_items (person_id, item_id, outcome, reason, checked_at, since) VALUES (1, 2, 'exception', 'no_gps', 1.0, 1.0)")
             before = snapshot(connection, ("managed_import_receipts", "managed_hold_resolutions", "managed_backfill_items"), " ORDER BY id")
+        rules = {"ck_managed_backfill_items_outcome", "ck_managed_backfill_items_mapped", "ck_managed_backfill_items_reason", "ck_managed_backfill_items_covered",
+                 "ck_managed_backfill_items_motion"}
+
+        def kept_rules(extra):
+            self.assertEqual({rule["name"] for rule in inspect(self.engine).get_check_constraints("managed_backfill_items")}, rules | extra)
+            with self.assertRaises(IntegrityError), self.engine.begin() as connection:
+                connection.exec_driver_sql("UPDATE managed_backfill_items SET motion = 'invented' WHERE item_id = 2")
+
+        kept_rules(set())
         declined = "INSERT INTO managed_backfill_items (person_id, item_id, outcome, reason, checked_at, since) VALUES (1, 3, 'declined', {reason}, 1.0, 1.0)"
         with self.assertRaises(IntegrityError), self.engine.begin() as connection:
             connection.exec_driver_sql(declined.format(reason="NULL"))
@@ -1145,6 +1197,7 @@ class MigrationTests(unittest.TestCase):
                              [(1, "declined"), (2, "unusable"), (3, "declined"), (4, "unusable"), (5, "not_enriched")])
             self.assertEqual(connection.exec_driver_sql("SELECT item_id, outcome, reason FROM managed_backfill_items ORDER BY id").all(),
                              [(1, "exception", "unusable_recheck"), (2, "exception", "no_gps")])
+        kept_rules({"ck_managed_backfill_items_declined"})
         with self.assertRaises(IntegrityError), self.engine.begin() as connection:
             connection.exec_driver_sql(declined.format(reason="'unusable'"))
         gap = ("INSERT INTO managed_enrichment_gaps (receipt_id, resolution_id, person_id, asset_id, differs, facts, recorded_at) "
@@ -1160,18 +1213,19 @@ class MigrationTests(unittest.TestCase):
             connection.exec_driver_sql(gap.format(asset="a", differs='["place"]', facts=facts))
         with self.assertRaisesRegex(RuntimeError, "declined in Immich are kept"), self.engine.begin() as connection:
             config.attributes["connection"] = connection
-            command.downgrade(config, "0073")
+            command.downgrade(config, "0074")
         with self.engine.begin() as connection:
             connection.exec_driver_sql("DELETE FROM managed_backfill_items WHERE outcome = 'declined'")
             config.attributes["connection"] = connection
             with self.assertRaisesRegex(RuntimeError, "enrichment gaps are kept"):
-                command.downgrade(config, "0073")
+                command.downgrade(config, "0074")
         with self.engine.begin() as connection:
             connection.exec_driver_sql("DELETE FROM managed_enrichment_gaps")
             config.attributes["connection"] = connection
-            command.downgrade(config, "0073")
+            command.downgrade(config, "0074")
             self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
         self.assertNotIn("managed_enrichment_gaps", inspect(self.engine).get_table_names())
+        kept_rules(set())
         with self.assertRaises(IntegrityError), self.engine.begin() as connection:
             connection.exec_driver_sql(declined.format(reason="NULL"))
         db.migrate(self.engine)

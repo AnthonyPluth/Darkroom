@@ -258,6 +258,7 @@ def unreadable(opened: Session, receipt_id: int, now: float) -> None:
 
 HELD_REST: Final = "release"
 UNSENT_REST: Final = "resume"
+TURN: Final = "release_turn"
 UNCHANGED: Final = ("still_held", "not_released", "unsent")
 DONE: Final = ("released", "reheld", "sent")
 
@@ -274,70 +275,83 @@ def apply(opened: Session, settings: config.Settings, photos: Photos, now: float
     counts: Counter[str] = Counter()
     rested = resting(opened, now)
     opened.rollback()
-    held = held_due(opened, now)
-    before = tick_steps.receipt_signatures(opened, held)
-    for receipt_id in held:
-        if receipt_id in rested or memory.resting(HELD_REST, receipt_id, before.get(receipt_id, ()), now):
-            counts["resting"] += 1
-            continue
-        if step is not None and step.over():
-            counts["not_reached"] += 1
-            continue
-        try:
-            with step.item(receipt_id) if step is not None else nullcontext():
-                outcome = release_one(opened, settings, photos, receipt_id, now, tools, import_source, send=False)
-        except (hold_apply.UnreadableSource, *hold_apply.SOURCE_ERRORS):
-            opened.rollback()
-            monitoring.log("photo copy for a derived offset could not be read", receipt=receipt_id)
-            unreadable(opened, receipt_id, now)
-            alert_stuck(opened, settings, receipt_id, now, tools)
-            outcome = "unreadable"
-        except (immich.ImmichFailed, run.Busy) as error:
-            opened.rollback()
-            monitoring.log("derived offset not sent to Immich", receipt=receipt_id, error=type(error).__name__)
-            alert_stuck(opened, settings, receipt_id, now, tools)
-            outcome = "immich_failed"
-        except Exception:
-            opened.rollback()
-            memory.unchanged(HELD_REST, receipt_id, before.get(receipt_id, ()), now)
-            raise
-        if outcome in UNCHANGED:
-            memory.unchanged(HELD_REST, receipt_id, tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ()), now)
-        summary_of(step, counts, outcome)
-    unsent = unsent_due(opened)
-    before = tick_steps.receipt_signatures(opened, unsent)
-    for receipt_id in unsent:
-        signature = before.get(receipt_id, ())
-        if receipt_id in rested or memory.resting(UNSENT_REST, receipt_id, signature, now, tick_steps.HOUR):
-            counts["resting"] += 1
-            alert_stuck(opened, settings, receipt_id, now, tools)
-            continue
-        if step is not None and step.over():
-            counts["not_reached"] += 1
-            continue
-        try:
-            with step.item(receipt_id) if step is not None else nullcontext():
-                outcome = resume_one(opened, settings, photos, receipt_id, now, tools, import_source, memory.polls(UNSENT_REST, receipt_id, signature))
-        except (hold_apply.UnreadableSource, *hold_apply.SOURCE_ERRORS) as error:
-            opened.rollback()
-            monitoring.log("derived offset not sent to Immich", receipt=receipt_id, error=type(error).__name__)
-            unreadable(opened, receipt_id, now)
-            alert_stuck(opened, settings, receipt_id, now, tools)
-            outcome = "unreadable"
-        except (immich.ImmichFailed, run.Busy) as error:
-            opened.rollback()
-            monitoring.log("derived offset not sent to Immich", receipt=receipt_id, error=type(error).__name__)
-            alert_stuck(opened, settings, receipt_id, now, tools)
-            outcome = "immich_failed"
-        except Exception:
-            opened.rollback()
-            memory.unchanged(UNSENT_REST, receipt_id, signature, now)
-            raise
-        if outcome in UNCHANGED:
-            memory.unchanged(UNSENT_REST, receipt_id, tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ()), now)
-        else:
-            memory.forget(UNSENT_REST, receipt_id)
-        summary_of(step, counts, outcome)
+    def releases() -> None:
+        held = held_due(opened, now)
+        before = tick_steps.receipt_signatures(opened, held)
+        waiting = []
+        for receipt_id in held:
+            if receipt_id in rested or memory.resting(HELD_REST, receipt_id, before.get(receipt_id, ()), now):
+                counts["resting"] += 1
+            else:
+                waiting.append(receipt_id)
+        tried = 0
+        for receipt_id in memory.within(HELD_REST, waiting, step):
+            tried += 1
+            try:
+                with step.item(receipt_id) if step is not None else nullcontext():
+                    outcome = release_one(opened, settings, photos, receipt_id, now, tools, import_source, send=False)
+            except (hold_apply.UnreadableSource, *hold_apply.SOURCE_ERRORS):
+                opened.rollback()
+                monitoring.log("photo copy for a derived offset could not be read", receipt=receipt_id)
+                unreadable(opened, receipt_id, now)
+                alert_stuck(opened, settings, receipt_id, now, tools)
+                outcome = "unreadable"
+            except (immich.ImmichFailed, run.Busy) as error:
+                opened.rollback()
+                monitoring.log("derived offset not sent to Immich", receipt=receipt_id, error=type(error).__name__)
+                alert_stuck(opened, settings, receipt_id, now, tools)
+                outcome = "immich_failed"
+            except Exception:
+                opened.rollback()
+                memory.unchanged(HELD_REST, receipt_id, before.get(receipt_id, ()), now)
+                raise
+            if outcome in UNCHANGED:
+                memory.unchanged(HELD_REST, receipt_id, tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ()), now)
+            summary_of(step, counts, outcome)
+        counts["not_reached"] += len(waiting) - tried
+
+    def sends() -> None:
+        unsent = unsent_due(opened)
+        before = tick_steps.receipt_signatures(opened, unsent)
+        waiting = []
+        for receipt_id in unsent:
+            if receipt_id in rested or memory.resting(UNSENT_REST, receipt_id, before.get(receipt_id, ()), now, tick_steps.HOUR):
+                counts["resting"] += 1
+                alert_stuck(opened, settings, receipt_id, now, tools)
+            else:
+                waiting.append(receipt_id)
+        tried = 0
+        for receipt_id in memory.within(UNSENT_REST, waiting, step):
+            tried += 1
+            signature = before.get(receipt_id, ())
+            try:
+                with step.item(receipt_id) if step is not None else nullcontext():
+                    outcome = resume_one(opened, settings, photos, receipt_id, now, tools, import_source, memory.polls(UNSENT_REST, receipt_id, signature))
+            except (hold_apply.UnreadableSource, *hold_apply.SOURCE_ERRORS) as error:
+                opened.rollback()
+                monitoring.log("derived offset not sent to Immich", receipt=receipt_id, error=type(error).__name__)
+                unreadable(opened, receipt_id, now)
+                alert_stuck(opened, settings, receipt_id, now, tools)
+                outcome = "unreadable"
+            except (immich.ImmichFailed, run.Busy) as error:
+                opened.rollback()
+                monitoring.log("derived offset not sent to Immich", receipt=receipt_id, error=type(error).__name__)
+                alert_stuck(opened, settings, receipt_id, now, tools)
+                outcome = "immich_failed"
+            except Exception:
+                opened.rollback()
+                memory.unchanged(UNSENT_REST, receipt_id, signature, now)
+                raise
+            if outcome in UNCHANGED:
+                memory.unchanged(UNSENT_REST, receipt_id, tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ()), now)
+            else:
+                memory.forget(UNSENT_REST, receipt_id)
+            summary_of(step, counts, outcome)
+        counts["not_reached"] += len(waiting) - tried
+
+    for work in ((sends, releases) if TURN in memory.reached else (releases, sends)):
+        work()
+    memory.turn(TURN, step)
     if step is not None:
         step.count("resting", counts["resting"])
     if any(counts.values()):

@@ -76,7 +76,7 @@ CODE_TEXT: Final[dict[str, str]] = {
     "live_photo": "A Live Photo whose video cannot be found from Google's records",
     "live_partial": "One half of a Live Photo is missing or already used by another photo",
     "live_ambiguous": "A Live Photo's records do not point to exactly one still and one video",
-    "embedded_motion": "The photo already contains its own motion video",
+    "embedded_motion": "Held by an earlier version because the photo contains its own motion video, and the next run sends it",
     "compound_conflict": "Immich already holds conflicting parts of a Live Photo",
     "no_gps": "Skipped earlier because it has no location, and the next run sends it",
     "unusable_recheck": "Found unusable by an earlier version, and the next run checks whether it is only in Immich's trash",

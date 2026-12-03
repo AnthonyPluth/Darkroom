@@ -520,7 +520,7 @@ class BuildTests(unittest.TestCase):
                 jobs.build(settings_from(DARKROOM_PHOTOS_ROOT=folder, DARKROOM_DATA_DIR=folder, IMMICH_URL="http://127.0.0.1:9"), engine).run_one("immich.reconcile", 5.0)
             called.assert_called_once()
 
-    def test_the_tend_job_checks_day_old_held_copies_with_the_immich_source_off(self):
+    def test_the_tend_job_always_hands_the_immich_reader_and_checks_day_old_held_copies(self):
         import tempfile
         from pathlib import Path
         from unittest import mock
@@ -529,13 +529,15 @@ class BuildTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             engine = own_database(self)
-            settings = settings_from(DARKROOM_PHOTOS_ROOT=folder, DARKROOM_DATA_DIR=folder)
-            self.assertFalse(settings.pixel_immich_source)
+            settings = settings_from(DARKROOM_PHOTOS_ROOT=folder, DARKROOM_DATA_DIR=folder, DARKROOM_PIXEL_IMMICH_SOURCE="0")
             bound_share(engine, root)
             scheduler = jobs.build(settings, engine)
-            with mock.patch.object(jobs.pixel_folder, "alert_held", return_value=0) as checked:
+            with mock.patch.object(jobs.pixel_folder, "alert_held", return_value=0) as checked, \
+                    mock.patch.object(jobs.pixel_folder, "tend", wraps=jobs.pixel_folder.tend) as tended:
                 scheduler.run_one("pixels.tend", 5.0)
             self.assertEqual([call.args[2] for call in checked.call_args_list], [5.0])
+            self.assertEqual(len(tended.call_args_list), 1)
+            self.assertTrue(callable(tended.call_args.args[4]))
 
     def test_the_reconcile_job_runs_the_backfill_only_while_the_share_check_passes(self):
         import tempfile

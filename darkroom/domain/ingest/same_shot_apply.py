@@ -80,40 +80,56 @@ def send_one(opened: Session, settings: config.Settings, photos: Photos, receipt
 
 
 REST: Final = "same_shot"
+COMPOUND_REST: Final = "same_shot_compound"
+TURN: Final = "same_shot_turn"
 
 
 def send_released(opened: Session, settings: config.Settings, photos: Photos, now: float, tools: run.Tools, import_source: hold_apply.ImportSource,
                   step: tick_steps.Step | None = None, rest: tick_steps.Rest | None = None) -> int:
     memory = rest or tick_steps.Rest(remembers=False)
     sent = 0
-    due_now = due(opened)
-    before = tick_steps.receipt_signatures(opened, due_now)
-    for receipt_id in due_now:
-        signature = before.get(receipt_id, ())
-        if memory.resting(REST, receipt_id, signature, now, tick_steps.HOUR):
+
+    def receipts() -> None:
+        nonlocal sent
+        due_now = due(opened)
+        before = tick_steps.receipt_signatures(opened, due_now)
+        waiting = []
+        for receipt_id in due_now:
+            if memory.resting(REST, receipt_id, before.get(receipt_id, ()), now, tick_steps.HOUR):
+                if step is not None:
+                    step.count("resting")
+            else:
+                waiting.append(receipt_id)
+        for receipt_id in memory.within(REST, waiting, step):
+            signature = before.get(receipt_id, ())
+            try:
+                with step.item(receipt_id) if step is not None else nullcontext():
+                    outcome = send_one(opened, settings, photos, receipt_id, now, tools, import_source, memory.polls(REST, receipt_id, signature))
+            except Exception:
+                opened.rollback()
+                memory.unchanged(REST, receipt_id, signature, now)
+                raise
+            if outcome in ("unsent", "unreadable"):
+                memory.unchanged(REST, receipt_id, tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ()), now)
             if step is not None:
-                step.count("resting")
-            continue
-        if step is not None and step.over():
-            break
-        try:
-            with step.item(receipt_id) if step is not None else nullcontext():
-                outcome = send_one(opened, settings, photos, receipt_id, now, tools, import_source, memory.polls(REST, receipt_id, signature))
-        except Exception:
-            opened.rollback()
-            memory.unchanged(REST, receipt_id, signature, now)
-            raise
-        if outcome in ("unsent", "unreadable"):
-            memory.unchanged(REST, receipt_id, tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ()), now)
-        if step is not None:
-            step.count("done" if outcome == "sent" else "failed" if outcome in ("unreadable", "immich_failed") else "unchanged")
-        sent += 1
-    for compound_id, hold_id in due_compounds(opened):
-        if step is not None and step.over():
-            break
-        with step.item(compound_id) if step is not None else nullcontext():
-            send_compound(opened, settings, photos, compound_id, hold_id, now, tools)
-        sent += 1
+                step.count("done" if outcome == "sent" else "failed" if outcome in ("unreadable", "immich_failed") else "unchanged")
+            sent += 1
+
+    def compounds() -> None:
+        nonlocal sent
+        found: dict[int, list[int]] = {}
+        for compound_id, hold_id in due_compounds(opened):
+            found.setdefault(compound_id, []).append(hold_id)
+        for compound_id in memory.within(COMPOUND_REST, found, step):
+            for hold_id in found[compound_id]:
+                with step.item(compound_id) if step is not None else nullcontext():
+                    send_compound(opened, settings, photos, compound_id, hold_id, now, tools)
+                sent += 1
+
+    order = (compounds, receipts) if TURN in memory.reached else (receipts, compounds)
+    for work in order:
+        work()
+    memory.turn(TURN, step)
     return sent
 
 

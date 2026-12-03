@@ -151,7 +151,6 @@ class Settings:
     browser_token: str
     timezone: str
     pixel_folder_cap_gb: int = 50
-    pixel_immich_source: bool = False
     import_stall_minutes: int = 30
     resend_api_key: str = ""
     alert_email_from: str = ""
@@ -216,7 +215,6 @@ def load() -> Settings:
         browser_token=browser_token(),
         timezone=env("TZ", "UTC"),
         pixel_folder_cap_gb=whole_number(env("PIXEL_FOLDER_CAP_GB", "50")),
-        pixel_immich_source=env_flag("DARKROOM_PIXEL_IMMICH_SOURCE"),
         import_stall_minutes=whole_number(env("DARKROOM_IMPORT_STALL_MINUTES", str(IMPORT_STALL_DEFAULT))),
         resend_api_key=env("RESEND_API_KEY"),
         alert_email_from=env("ALERT_EMAIL_FROM"),
@@ -500,6 +498,15 @@ MANAGED_RELEASE_IGNORED = ("DARKROOM_MANAGED_RELEASE_VERIFIED is no longer suppo
 
 def managed_release_switch_set() -> bool:
     return bool(env("DARKROOM_MANAGED_RELEASE_VERIFIED"))
+
+
+PIXEL_SOURCE_SWITCH = "DARKROOM_PIXEL_IMMICH_SOURCE"
+PIXEL_SOURCE_IGNORED = ("DARKROOM_PIXEL_IMMICH_SOURCE is no longer supported and is ignored: a Pixel copy of a photo in Immich is always placed from the person's "
+                        "verified Immich original, so remove it (docs/deploy/one-container.md)")
+
+
+def pixel_source_switch_set() -> bool:
+    return bool(env("DARKROOM_PIXEL_IMMICH_SOURCE"))
 
 
 def ignored_browser_note(names: tuple[str, ...]) -> str:

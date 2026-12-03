@@ -1,3 +1,4 @@
+import hashlib
 import os
 import subprocess
 import sys
@@ -11,6 +12,49 @@ from darkroom.providers import exiftool
 from darkroom.storage import paths
 from tests.fixtures import media as fixtures
 from tools import verify
+
+
+class EmbeddedVideoTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.video = fixtures.TINY_VIDEO.read_bytes()
+        self.still = fixtures.make_jpeg(self.folder / "still.jpg").read_bytes()
+
+    def test_the_video_inside_a_motion_photo_is_hashed_through_its_descriptor_for_either_kind_of_motion_photo(self):
+        for micro in (False, True):
+            with self.subTest(micro=micro):
+                photo = self.folder / "motion.jpg"
+                photo.write_bytes(fixtures.motion_jpeg(self.still, self.video, micro=micro))
+                with photo.open("rb") as handle:
+                    pinned = paths.OPEN_FILES / str(handle.fileno())
+                    photo.unlink()
+                    found = exiftool.embedded_video(pinned)
+                self.assertEqual(found, (hashlib.sha1(self.video, usedforsecurity=False).hexdigest(), len(self.video)))
+
+    def test_a_still_without_a_video_inside_gives_nothing_and_a_missing_file_is_unreadable(self):
+        plain = self.folder / "plain.jpg"
+        plain.write_bytes(self.still)
+        self.assertIsNone(exiftool.embedded_video(plain))
+        with self.assertRaises(exiftool.Unreadable):
+            exiftool.embedded_video(self.folder / "gone.jpg")
+
+    def test_two_different_videos_inside_one_file_give_nothing_and_output_that_is_not_one_file_is_unreadable(self):
+        photo = self.folder / "motion.jpg"
+        photo.write_bytes(self.still)
+        two = subprocess.CompletedProcess([], 0, b'[{"EmbeddedVideo": "base64:AAEC", "EmbeddedVideoFile": "base64:AwQF"}]', b"")
+        same = subprocess.CompletedProcess([], 0, b'[{"EmbeddedVideo": "base64:AAEC", "MotionPhotoVideo": "base64:AAEC"}]', b"")
+        with mock.patch.object(exiftool, "run_binary", return_value=two):
+            self.assertIsNone(exiftool.embedded_video(photo))
+        with mock.patch.object(exiftool, "run_binary", return_value=same):
+            self.assertEqual(exiftool.embedded_video(photo), (hashlib.sha1(bytes([0, 1, 2]), usedforsecurity=False).hexdigest(), 3))
+        for output in (b"[]", b"not json", b'{"EmbeddedVideo": "base64:AAEC"}'):
+            with self.subTest(output=output), mock.patch.object(exiftool, "run_binary", return_value=subprocess.CompletedProcess([], 0, output, b"")):
+                with self.assertRaises(exiftool.Unreadable):
+                    exiftool.embedded_video(photo)
+        with mock.patch.object(exiftool, "run_binary", side_effect=subprocess.TimeoutExpired([], 1)), self.assertRaises(exiftool.TimedOut):
+            exiftool.embedded_video(photo)
 
 
 class ReadTests(unittest.TestCase):

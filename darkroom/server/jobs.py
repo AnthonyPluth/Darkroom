@@ -153,10 +153,7 @@ SYNCTHING_RECHECK_SECONDS = 60.0
 SYNCTHING_RECONCILE_SECONDS = 60.0
 
 
-def pixel_readers(settings: Settings) -> pixel_folder.Readers | None:
-    if not settings.pixel_immich_source:
-        return None
-
+def pixel_readers(settings: Settings) -> pixel_folder.Readers:
     passes: dict[int, immich.AccessPass] = {}
 
     def reader(person: Person) -> immich.ManagedReader:
@@ -433,7 +430,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
         review_transport(settings, engine, at)
 
     def tend(at: float) -> None:
-        photos, readers = share_photos, pixel_readers(live()) if settings.pixel_immich_source else None
+        photos, readers = share_photos, pixel_readers(live())
         with db.session(engine) as opened:
             if share_stopped(opened, at):
                 return

@@ -158,3 +158,22 @@ def photo(seed: int, size: tuple[int, int] = (4032, 3024)) -> Image.Image:
 
 def photo_jpeg(seed: int, path: Path, size: tuple[int, int] = (4032, 3024)) -> Path:
     return save_jpeg(photo(seed, size), path, quality=70 + seed % 26)
+
+
+def xmp_segment(packet: str) -> bytes:
+    payload = b"http://ns.adobe.com/xap/1.0/\x00" + packet.encode()
+    return b"\xff\xe1" + struct.pack(">H", len(payload) + 2) + payload
+
+
+def motion_jpeg(still: bytes, video: bytes, micro: bool = False) -> bytes:
+    camera = (f'GCamera:MicroVideo="1" GCamera:MicroVideoVersion="1" GCamera:MicroVideoOffset="{len(video)}"' if micro else
+              'GCamera:MotionPhoto="1" GCamera:MotionPhotoVersion="1" GCamera:MotionPhotoPresentationTimestampUs="0"')
+    items = "" if micro else (
+        '<Container:Directory><rdf:Seq>'
+        '<rdf:li rdf:parseType="Resource"><Container:Item Item:Mime="image/jpeg" Item:Semantic="Primary" Item:Length="0" Item:Padding="0"/></rdf:li>'
+        f'<rdf:li rdf:parseType="Resource"><Container:Item Item:Mime="video/mp4" Item:Semantic="MotionPhoto" Item:Length="{len(video)}" Item:Padding="0"/></rdf:li>'
+        '</rdf:Seq></Container:Directory>')
+    packet = ('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+              '<rdf:Description rdf:about="" xmlns:GCamera="http://ns.google.com/photos/1.0/camera/" xmlns:Container="http://ns.google.com/photos/1.0/container/" '
+              f'xmlns:Item="http://ns.google.com/photos/1.0/container/item/" {camera}>{items}</rdf:Description></rdf:RDF></x:xmpmeta>')
+    return still[:2] + xmp_segment(packet) + still[2:] + video

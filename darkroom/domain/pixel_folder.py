@@ -21,9 +21,8 @@ GIGABYTE = 1024**3
 DEFAULT_CAP_BYTES = 50 * GIGABYTE
 Readers = Callable[[Person], immich.ManagedReader]
 Placed = Literal["placed", "held", "moved", "failed"]
-HoldReason = Literal["source_off", "source_unrecorded", "source_unavailable", "source_not_custody", "source_changed"]
+HoldReason = Literal["source_unrecorded", "source_unavailable", "source_not_custody", "source_changed"]
 HOLD_REASONS: dict[str, str] = {
-    "source_off": "Pixel copies from Immich are turned off",
     "source_unrecorded": "no verified Immich original is recorded for the copy",
     "source_unavailable": "the person's Immich original could not be read",
     "source_not_custody": "the Immich original is missing, trashed, offline or not the person's own",
@@ -332,7 +331,7 @@ def place_managed(opened: Session, photos: Photos, readers: Readers, row: PixelC
     return "placed"
 
 
-def fill(opened: Session, photos: Photos, pixel: Pixel, cap_bytes: int, now: float, readers: Readers | None = None) -> Tended:
+def fill(opened: Session, photos: Photos, pixel: Pixel, cap_bytes: int, now: float, readers: Readers) -> Tended:
     tended = Tended()
     pixel_id = pixel.id
     used = used_bytes(opened, pixel_id)
@@ -357,11 +356,6 @@ def fill(opened: Session, photos: Photos, pixel: Pixel, cap_bytes: int, now: flo
             opened.commit()
             continue
         managed = pixel_source.converted(opened, row.id)
-        if managed and readers is None:
-            tended.blocked += 1
-            held(opened, row, now, "source_off")
-            opened.commit()
-            continue
         again = row.placed_at is not None
         if not again and not row.always_send and withheld(opened, current, row):
             row.state, row.pruned_at = "pruned", now
@@ -381,7 +375,7 @@ def fill(opened: Session, photos: Photos, pixel: Pixel, cap_bytes: int, now: flo
             still_pending(opened, row, now)
             opened.commit()
             continue
-        if readers is not None and managed:
+        if managed:
             outcome = place_managed(opened, photos, readers, row, current, person, item.path, now)
             tended.placed += outcome == "placed"
             tended.blocked += outcome == "held"
@@ -418,7 +412,7 @@ def lock_copy(opened: Session, copy_id: int) -> None:
     opened.execute(sql_update(PixelCopy).where(PixelCopy.id == copy_id).values(id=PixelCopy.id))
 
 
-def prune(opened: Session, photos: Photos, pixel: Pixel, now: float, readers: Readers | None = None) -> Tended:
+def prune(opened: Session, photos: Photos, pixel: Pixel, now: float) -> Tended:
     tended = Tended()
     pixel_id = pixel.id
     placed = opened.execute(select(PixelCopy.id).where(PixelCopy.pixel_id == pixel_id, PixelCopy.state == "placed").order_by(PixelCopy.id)).scalars().all()
@@ -430,9 +424,9 @@ def prune(opened: Session, photos: Photos, pixel: Pixel, now: float, readers: Re
         if row is None or current is None or person is None or row.state != "placed" or not confirms_copy(opened, current, row):
             opened.commit()
             continue
-        if pixel_source.converted(opened, row.id) and (readers is None or pixel_source.current(opened, row, current) is None):
+        if pixel_source.converted(opened, row.id) and pixel_source.current(opened, row, current) is None:
             tended.blocked += 1
-            held(opened, row, now, "source_off" if readers is None else "source_unrecorded")
+            held(opened, row, now, "source_unrecorded")
             opened.commit()
             continue
         try:
@@ -448,10 +442,10 @@ def prune(opened: Session, photos: Photos, pixel: Pixel, now: float, readers: Re
     return tended
 
 
-def tend(opened: Session, photos: Photos, cap_bytes: int, now: float, readers: Readers | None = None) -> Tended:
+def tend(opened: Session, photos: Photos, cap_bytes: int, now: float, readers: Readers) -> Tended:
     tended = Tended()
     for pixel in opened.execute(select(Pixel).order_by(Pixel.id)).scalars().all():
-        tended.add(prune(opened, photos, pixel, now, readers))
+        tended.add(prune(opened, photos, pixel, now))
         tended.add(fill(opened, photos, pixel, cap_bytes, now, readers))
     return tended
 

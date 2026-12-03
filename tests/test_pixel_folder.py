@@ -15,7 +15,7 @@ from darkroom.domain import accounts, dedupe, pixel_folder, pixels
 from darkroom.storage import db
 from darkroom.storage.models import DedupeDecision, Event, Export, GoogleAccount, MediaItem, Pixel, PixelCopy, PixelPerson
 from darkroom.storage.paths import Photos
-from tests.shared import add_person, another_writer_holds_the_lock, impatient_engine, own_database
+from tests.shared import add_person, another_writer_holds_the_lock, impatient_engine, no_managed_reads, own_database
 
 NOW = 1_700_000_000.0
 
@@ -84,7 +84,7 @@ class PixelFolderTests(unittest.TestCase):
         return self.root / "_pixels" / str(pixel_id) / slug / "2024" / Path(item.path).name
 
     def tend(self, cap: int = pixel_folder.DEFAULT_CAP_BYTES, at: float = NOW) -> pixel_folder.Tended:
-        return pixel_folder.tend(self.opened, self.photos, cap, at)
+        return pixel_folder.tend(self.opened, self.photos, cap, at, no_managed_reads)
 
     def test_a_queued_photo_is_copied_from_originals_to_each_pixel_that_serves_the_person(self):
         item = self.item(self.jo)
