@@ -20,6 +20,7 @@ OPEN: Final = hold_states.OPEN_RESOLUTION_STATES
 PRE_UPLOAD: Final = ("offset", "use_google", "capture_time", "drop_description")
 POST_UPLOAD: Final = ("accept", "record_offset", "recheck")
 POST_UPLOAD_STATES: Final = ("returned", "bytes_verified", "metadata_verified")
+TIME_ONLY: Final = frozenset({"capture_time", "offset"})
 POST_UPLOAD_FAILURES: Final = ("still_differs", "still_unusable")
 EASTMOST: Final = media.EASTMOST_OFFSET_MINUTES
 WESTMOST: Final = media.WESTMOST_OFFSET_MINUTES

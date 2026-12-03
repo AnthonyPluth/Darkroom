@@ -29,8 +29,9 @@ UNUSABLE: Final = managed_upload.UNUSABLE
 TERMINAL: Final = (*managed_metadata.HELD_BEFORE_UPLOAD, "not_enriched", NOT_SETTLED, same_shot.HOLD, UNUSABLE)
 KEPT: Final = "review:"
 AUTO_GOOGLE_EVENT: Final = "managed_hold_auto_google"
-AUTO_GOOGLE_TEXT: Final = "no clock in the file, Google's time used as UTC"
-RELEASED_GOOGLE_TEXT: Final = "held with no clock before, Google's time used as UTC"
+AUTO_GOOGLE_TEXT: Final = "Google's time used as the capture time"
+RELEASED_GOOGLE_TEXT: Final = "held before, Google's time used as the capture time"
+RELEASED_GOOGLE_TEXTS: Final = (RELEASED_GOOGLE_TEXT, "held with no clock before, Google's time used as UTC")
 LIVE_PARTIAL: Final = "live_partial: the Live Photo's other half is not available to keep"
 LIVE_UNREADABLE: Final = "the Live Photo's copies no longer match the export or could not be read"
 
@@ -530,7 +531,7 @@ def send_kept(opened: Session, settings: config.Settings, photos: Photos, now: f
 def record_google_time(opened: Session, receipt_id: int, intended: managed_metadata.Intended, now: float, released: bool = False) -> None:
     if intended.taken_from == "google":
         events.record(opened, now, AUTO_GOOGLE_EVENT, f"receipt {receipt_id}", RELEASED_GOOGLE_TEXT if released else AUTO_GOOGLE_TEXT)
-        monitoring.log("a photo with no clock was given Google's time", receipt=receipt_id)
+        monitoring.log("a photo was given Google's time", receipt=receipt_id)
 
 
 def once(opened: Session, settings: config.Settings, key: str, subject: str, message: str, now: float, notifier: alerts.Notifier | None, about: alerts.About) -> None:

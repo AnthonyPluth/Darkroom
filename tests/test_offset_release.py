@@ -1,3 +1,4 @@
+import contextlib
 import json
 import unittest
 import uuid
@@ -24,7 +25,7 @@ from tests.test_managed_ingest import KEY, OWNER, SECRET, ManagedWorld
 NAME = "IMG_4101.JPG"
 CLOCK = "2016:04:24 12:01:08"
 GOOGLE = datetime(2016, 4, 24, 17, 1, 8, tzinfo=UTC).timestamp()
-OLD_RULE = mock.patch.object(managed_metadata, "agreed_offset", return_value=None)
+OLD_RULE = mock.patch.multiple(managed_metadata, agreed_offset=mock.Mock(return_value=None), google_time=mock.Mock(return_value=None))
 
 
 def clock_photo(builder, name=NAME, google=GOOGLE):
@@ -683,13 +684,14 @@ class EditedCopyTests(unittest.TestCase):
                 self.assertEqual(self.committed(world), [("committed", None), ("committed", None)])
                 self.assertIn(b'exif:DateTimeOriginal="2016-04-24T12:01:08-05:00"', sidecar_of(world, EDITED))
 
-    def test_an_edited_copy_whose_create_date_and_google_do_not_agree_stays_held_for_review(self):
+    def test_an_edited_copy_whose_create_date_and_google_do_not_agree_is_uploaded_with_googles_time(self):
         for own in (True, False):
             with self.subTest(own_sidecar=own):
                 world = ManagedWorld(self)
                 world.run_managed(edited_pair(own, DISAGREEING), parts=1)
-                held = world.opened.scalars(select(ManagedImportReceipt.metadata_hold).order_by(ManagedImportReceipt.id)).all()
-                self.assertEqual(held, ["unknown_offset", "unknown_offset"])
+                self.assertEqual(self.committed(world), [("committed", None), ("committed", None)])
+                found = [managed_metadata.intended_of(row.expected_metadata) for row in world.opened.scalars(select(ManagedImportReceipt))]
+                self.assertEqual([(intended.taken_from, intended.taken_utc, intended.offset) for intended in found], [("google", DISAGREEING, 0)] * 2)
                 self.assertEqual(offset_release.held_due(world.opened), [])
 
     def test_a_backfilled_edited_copy_is_uploaded_with_the_derived_offset_and_one_held_before_is_released(self):
@@ -713,9 +715,9 @@ class EditedCopyTests(unittest.TestCase):
                 self.assertEqual((world.report(), self.committed(world)), ({}, [("committed", None), ("committed", None)]))
                 self.assertEqual(world.opened.scalars(select(Alert.key).where(Alert.closed.is_(None))).all(), [])
 
-    def test_keeping_both_of_an_edited_copy_whose_only_clock_is_a_create_date_works_when_googles_time_gives_its_offset_and_not_when_it_does_not(self):
+    def test_keeping_both_of_an_edited_copy_whose_only_clock_is_a_create_date_takes_the_offset_googles_time_gives_or_googles_time_as_utc(self):
         google = datetime(2017, 7, 14, 7, 40, tzinfo=UTC)
-        for name, clock, allowed in (("agreeing", "2017:07:14 02:40:00", True), ("scan date", "2017:07:14 02:47:00", False)):
+        for name, clock, expected in (("agreeing", "2017:07:14 02:40:00", ("sidecar_offset", -300, None)), ("scan date", "2017:07:14 02:47:00", ("google", 0, None))):
             with self.subTest(name):
                 world = ManagedWorld(self)
                 world.run_managed()
@@ -723,14 +725,11 @@ class EditedCopyTests(unittest.TestCase):
                 self.assertEqual(xmp.GoogleMetadata.of(held.sidecar_json).taken_utc, google.timestamp())
                 def read(found, clock=clock):
                     return {path: {"ExifIFD:CreateDate": clock} for path in found}
-                if allowed:
-                    review.resolve(world.opened, world.photos, held.id, "keep_both", NOW + 5, review.FileEffects(), read)
-                    receipt = world.opened.scalars(select(ManagedImportReceipt).where(ManagedImportReceipt.resource_key == f"review:{held.id}")).one()
-                    intended = managed_metadata.intended_of(receipt.expected_metadata)
-                    self.assertEqual((intended.taken_from, intended.offset, intended.hold), ("sidecar_offset", -300, None))
-                else:
-                    with self.assertRaisesRegex(review.WrongState, "offset"):
-                        review.resolve(world.opened, world.photos, held.id, "keep_both", NOW + 5, review.FileEffects(), read)
+                review.resolve(world.opened, world.photos, held.id, "keep_both", NOW + 5, review.FileEffects(), read)
+                receipt = world.opened.scalars(select(ManagedImportReceipt).where(ManagedImportReceipt.resource_key == f"review:{held.id}")).one()
+                intended = managed_metadata.intended_of(receipt.expected_metadata)
+                self.assertEqual((intended.taken_from, intended.offset, intended.hold), expected)
+                self.assertEqual(intended.taken_utc, google.timestamp())
 
 
 UNDATED = "IMG_4102.JPG"
@@ -967,16 +966,21 @@ class AutomaticGoogleTimeTests(unittest.TestCase):
                 self.assertEqual(self.events(world), [(f"receipt {receipt.id}", AUTOMATIC_TEXT)])
                 self.assertEqual(offset_release.held_due(world.opened), [])
 
-    def test_a_video_whose_own_utc_time_is_five_seconds_or_more_from_googles_stays_held_and_is_not_released(self):
+    def test_a_video_whose_own_utc_time_is_five_seconds_or_more_from_googles_is_sent_with_googles_time_and_one_held_before_is_released(self):
         for apart in (5, -5, 3600):
-            with self.subTest(apart=apart):
-                world = ManagedWorld(self)
-                world.run_managed(clocked_video(GOOGLE_UNDATED + apart), parts=1)
-                receipt = self.receipt(world)
-                self.assertEqual((receipt.state, receipt.metadata_hold, world.fake.state.assets), ("prepared", "unknown_offset", []))
-                self.assertEqual(offset_release.held_due(world.opened, NOW), [])
-                self.tick(world)
-                self.assertEqual((self.receipt(world).metadata_hold, world.fake.state.assets, self.events(world)), ("unknown_offset", [], []))
+            for held_before in (False, True):
+                with self.subTest(apart=apart, held_before=held_before):
+                    world = ManagedWorld(self)
+                    with OLD_RULE if held_before else contextlib.nullcontext():
+                        world.run_managed(clocked_video(GOOGLE_UNDATED + apart), parts=1)
+                    if held_before:
+                        receipt = self.receipt(world)
+                        self.assertEqual((receipt.state, receipt.metadata_hold, world.fake.state.assets), ("prepared", "unknown_offset", []))
+                        self.assertEqual(offset_release.held_due(world.opened, NOW), [receipt.id])
+                        self.tick(world)
+                    receipt = self.receipt(world)
+                    self.assert_video_sent_with_googles_time(world, receipt, GOOGLE_UNDATED + apart)
+                    self.assertEqual(self.events(world), [(f"receipt {receipt.id}", managed_ingest.RELEASED_GOOGLE_TEXT if held_before else AUTOMATIC_TEXT)])
 
     def test_a_video_already_held_whose_own_utc_time_agrees_with_googles_is_released_by_the_next_tick(self):
         world = ManagedWorld(self)
@@ -1012,15 +1016,63 @@ class AutomaticGoogleTimeTests(unittest.TestCase):
         self.assert_sent_with_googles_time(world, self.receipt(world))
         self.assertEqual(self.events(world), [(f"receipt {receipt_id}", managed_ingest.RELEASED_GOOGLE_TEXT)])
 
-    def test_a_clock_without_an_offset_is_still_held_for_review_with_googles_button(self):
+    def assert_clock_gave_way(self, world, receipt, text):
+        intended = managed_metadata.intended_of(receipt.expected_metadata)
+        self.assertEqual((receipt.state, receipt.metadata_hold, receipt.hold_facts), ("committed", None, None))
+        self.assertEqual((intended.taken_from, intended.offset, intended.taken_utc, intended.hold), ("google", 0, DISAGREEING, None))
+        self.assertEqual(len(world.fake.state.assets), 1)
+        stamp = datetime.fromtimestamp(DISAGREEING, UTC).strftime("%Y-%m-%dT%H:%M:%S+00:00").encode()
+        self.assertIn(b'exif:DateTimeOriginal="' + stamp + b'"', world.fake.state.assets[0].sidecar)
+        self.assertEqual(self.events(world), [(f"receipt {receipt.id}", text)])
+        self.assertEqual((self.listed(world), world.opened.scalars(select(ManagedHoldResolution)).all()), ([], []))
+
+    def test_a_clock_that_disagrees_with_googles_time_is_sent_with_googles_time_at_once_and_never_held_for_review(self):
         world = ManagedWorld(self)
-        world.run_managed(lambda builder: clock_photo(builder, google=DISAGREEING), parts=1)
+        with no_leaks(self, NAME, KEY, SECRET, world.fake.url):
+            world.run_managed(lambda builder: clock_photo(builder, google=DISAGREEING), parts=1)
+        self.assert_clock_gave_way(world, self.receipt(world), AUTOMATIC_TEXT)
+        self.assertEqual(offset_release.held_due(world.opened), [])
+
+    def test_a_photo_held_before_for_a_clock_that_disagrees_is_released_with_googles_time_by_the_next_tick_and_its_file_is_untouched(self):
+        world = ManagedWorld(self)
+        with OLD_RULE:
+            world.run_managed(lambda builder: clock_photo(builder, google=DISAGREEING), parts=1)
         receipt = self.receipt(world)
         self.assertEqual((receipt.state, receipt.metadata_hold, world.fake.state.assets, self.events(world)), ("prepared", "unknown_offset", [], []))
-        self.tick(world)
-        self.assertEqual((self.receipt(world).metadata_hold, world.fake.state.assets, self.events(world)), ("unknown_offset", [], []))
-        found = self.listed(world)
-        self.assertEqual((len(found), "use_google" in found[0]["actions"], found[0]["reason"] == holds.NO_CLOCK_CAUSE), (1, True, False))
+        self.assertEqual(offset_release.held_due(world.opened, NOW), [receipt.id])
+        before = world.files()
+        with no_leaks(self, NAME, KEY, SECRET, world.fake.url):
+            self.tick(world)
+            self.tick(world, NOW + 200)
+        self.assert_clock_gave_way(world, self.receipt(world), managed_ingest.RELEASED_GOOGLE_TEXT)
+        self.assertEqual((world.files(), world.fake.requests().count(("POST", "/api/assets"))), (before, 1))
+
+    def test_a_held_clock_that_disagrees_stays_with_the_owner_once_the_owner_decided_and_stays_held_without_a_usable_google_time(self):
+        for name, google, action in (("an owner's offset", DISAGREEING, "offset"), ("skipped", DISAGREEING, "skip"), ("no usable Google time", 32503680000, None)):
+            with self.subTest(name):
+                world = ManagedWorld(self)
+                with OLD_RULE:
+                    world.run_managed(lambda builder, google=google: clock_photo(builder, google=google), parts=1)
+                receipt = self.receipt(world)
+                self.assertEqual(receipt.metadata_hold, "unknown_offset")
+                if action is not None:
+                    hold_resolutions.resolve(world.opened, receipt.id, action, -300 if action == "offset" else None, None, None, NOW + 50)
+                    world.opened.commit()
+                self.assertEqual(offset_release.held_due(world.opened, NOW), [])
+                self.tick(world)
+                intended = managed_metadata.intended_of(self.receipt(world).expected_metadata)
+                self.assertEqual((intended.taken_from, intended.offset), ("owner", -300) if action == "offset" else (None, None))
+                self.assertEqual(self.events(world), [])
+
+    def test_a_release_recorded_with_the_earlier_wording_is_still_resumed(self):
+        world, receipt_id = self.held_before()
+        with mock.patch.object(hold_apply, "send", return_value=False):
+            self.tick(world)
+        world.opened.execute(update(Event).where(Event.type == managed_ingest.AUTO_GOOGLE_EVENT).values(detail="held with no clock before, Google's time used as UTC"))
+        world.opened.commit()
+        self.assertEqual(offset_release.unsent_due(world.opened), [receipt_id])
+        self.tick(world, NOW + 200)
+        self.assert_sent_with_googles_time(world, self.receipt(world))
 
     def test_a_file_with_no_clock_and_no_google_time_is_still_held_for_review(self):
         world = ManagedWorld(self)

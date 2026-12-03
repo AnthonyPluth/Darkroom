@@ -13,7 +13,7 @@ from sqlalchemy import ColumnElement, select, update
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
-from darkroom.domain import alerts, dedupe, events, exports, holds, managed_compound, managed_ingest, same_shot, same_shot_resolution
+from darkroom.domain import alerts, dedupe, events, exports, hold_automatic, holds, managed_compound, managed_ingest, same_shot, same_shot_resolution
 from darkroom.domain.ingest import finish_progress, hold_apply, offset_release, pairing, part_ingest, part_pairing, run, same_shot_apply
 from darkroom.providers import immich
 from darkroom.storage import db, paths
@@ -734,6 +734,7 @@ def finish_ready(opened: Session, settings: config.Settings, now: float, tools: 
     alert_unfinished(opened, settings, now, chosen)
     photos = Photos(settings.photos_root)
     managed_ingest.send_kept(opened, settings, photos, now, chosen.immich)
+    hold_automatic.record(opened, now)
     hold_apply.apply(opened, settings, photos, now, chosen,
                      lambda stack, receipt, export, person: source_for_resolution(opened, settings, photos, stack, receipt, export, person))
     offset_release.apply(opened, settings, photos, now, chosen,

@@ -26,8 +26,13 @@ def unusable(kind: str) -> Result:
     return Result("still_unusable", managed_upload.UNUSABLE, json.dumps({"kind": kind}, sort_keys=True))
 
 
+def other_than_time(intended: managed_metadata.Intended, seen: immich.Extracted) -> bool:
+    differs = json.loads(managed_metadata.differences(intended, seen))["differs"]
+    return not set(differs) <= hold_resolutions.TIME_ONLY
+
+
 def inspect(reader: immich.ManagedReader, receipt: ManagedImportReceipt, intended: managed_metadata.Intended,
-            action: str, pause: Callable[[float], None] = time.sleep) -> Result | None:
+            action: str, pause: Callable[[float], None] = time.sleep, time_only: bool = False) -> Result | None:
     asset_id = receipt.asset_id
     if asset_id is None:
         return None
@@ -48,6 +53,8 @@ def inspect(reader: immich.ManagedReader, receipt: ManagedImportReceipt, intende
                 return unusable("other_bytes")
             if asset.kind != intended.kind or asset.live_video_id is not None:
                 return unusable("unavailable")
+            if seen is not None and time_only and not check and other_than_time(intended, seen):
+                break
             if seen is not None and (not check or managed_metadata.problem(intended, asset, seen, None) is None):
                 return Result("rechecked" if check else "cleared", None, evidence=managed_metadata.evidence(asset, seen))
     except (immich.NotCustody, immich.NotVisible) as error:

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import type { HoldResolution, HoldView } from "$lib/api-types";
@@ -338,6 +338,32 @@ it("pre-fills the same sign and hours for Record an offset in Darkroom and still
   await userEvent.click(screen.getByRole("button", { name: "Save offset" }));
   await waitFor(() => expect(server.sent("POST /api/holds/7/resolve")).toHaveLength(1));
   expect(server.sent("POST /api/holds/7/resolve")[0].body).toEqual({ action: "record_offset", offset_minutes: 0 });
+});
+
+it("records the intended offset at once for Record an offset in Darkroom when Darkroom knows it, with no form", async () => {
+  const facts = { differs: ["offset", "place"], immich_offset: null, intended_offset: -360 };
+  const row: HoldView = { ...base, hold: "not_enriched", facts, actions: ["accept", "record_offset", "recheck"] };
+  const server = show({
+    "GET /api/holds": { holds: [row], total: 1 },
+    "POST /api/holds/7/resolve": { resolution: resolution({ action: "record_offset", offset_minutes: -360 }) },
+  });
+  await userEvent.click(await screen.findByRole("button", { name: "Record an offset in Darkroom" }));
+  await waitFor(() => expect(server.sent("POST /api/holds/7/resolve")).toHaveLength(1));
+  expect(server.sent("POST /api/holds/7/resolve")[0].body).toEqual({ action: "record_offset", offset_minutes: -360 });
+  expect(screen.queryByLabelText("Sign")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Save offset" })).not.toBeInTheDocument();
+});
+
+it("still asks for the offset when the intended one is missing, not a zone or not among the fields that differ", async () => {
+  for (const facts of [{ differs: ["offset"], intended_offset: null }, { differs: ["offset"], intended_offset: -361 }, { differs: ["offset"], intended_offset: 900 },
+    { differs: ["place"], intended_offset: -360 }, { differs: ["offset"] }]) {
+    const row: HoldView = { ...base, hold: "not_enriched", facts, actions: ["record_offset", "skip"] };
+    const server = show({ "GET /api/holds": { holds: [row], total: 1 } });
+    await userEvent.click(await screen.findByRole("button", { name: "Record an offset in Darkroom" }));
+    expect(screen.getByLabelText("Hours")).toHaveValue(0);
+    expect(server.sent("POST /api/holds/7/resolve")).toHaveLength(0);
+    cleanup();
+  }
 });
 
 it("keeps form values after the server refuses the time zone", async () => {

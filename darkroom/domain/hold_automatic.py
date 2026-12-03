@@ -1,0 +1,74 @@
+from __future__ import annotations
+
+from typing import Final
+
+from sqlalchemy import exists, or_, select
+from sqlalchemy.orm import Session
+
+from darkroom.domain import events, hold_resolutions, holds, managed_metadata
+from darkroom.storage import db
+from darkroom.storage.models import Event, ManagedHoldResolution, ManagedImportReceipt
+
+HOLD: Final = "not_enriched"
+DECISIONS: Final = ("accept", "record_offset")
+RECORDED_EVENT: Final = "managed_hold_auto_recorded"
+RECORDED_TEXT: Final = "only the capture time or its offset differs in Immich, so the intended values were recorded without the owner"
+
+
+def decision_of(facts: dict[str, object] | None) -> tuple[str, int | None] | None:
+    differs = None if facts is None else facts.get("differs")
+    if facts is None or not isinstance(differs, list) or not differs or not set(differs) <= hold_resolutions.TIME_ONLY:
+        return None
+    offset = facts.get("intended_offset")
+    if ("offset" in differs and type(offset) is int and hold_resolutions.WESTMOST <= offset <= hold_resolutions.EASTMOST
+            and offset % hold_resolutions.STEP == 0):
+        return "record_offset", offset
+    return "accept", None
+
+
+def due(opened: Session, only: int | None = None) -> list[int]:
+    receipt, resolution = ManagedImportReceipt, ManagedHoldResolution
+    decided = exists().where(resolution.receipt_id == receipt.id, or_(resolution.state.in_(hold_resolutions.OPEN),
+                                                                     (resolution.hold == HOLD) & resolution.action.in_(DECISIONS)))
+    query = (select(receipt.id, receipt.resource_key, receipt.hold_facts, receipt.expected_metadata)
+             .where(receipt.metadata_hold == HOLD, receipt.state.in_(hold_resolutions.POST_UPLOAD_STATES), receipt.asset_id.is_not(None),
+                    receipt.resource_key == receipt.compound_key, ~decided, *(() if only is None else (receipt.id == only,)))
+             .order_by(receipt.id))
+    found = []
+    for receipt_id, resource_key, facts, snapshot in opened.execute(query).all():
+        intended = managed_metadata.intended_of(snapshot)
+        if (holds.source_of(resource_key) is not None and intended is not None and intended.role == "single"
+                and decision_of(holds.facts_of(facts)) is not None):
+            found.append(receipt_id)
+    return found
+
+
+def record(opened: Session, now: float) -> int:
+    recorded = 0
+    waiting = due(opened)
+    opened.rollback()
+    for receipt_id in waiting:
+        try:
+            recorded += record_one(opened, receipt_id, now)
+            opened.commit()
+        except (hold_resolutions.Refused, hold_resolutions.Conflict, hold_resolutions.NoSuchHold):
+            opened.rollback()
+    return recorded
+
+
+def record_one(opened: Session, receipt_id: int, now: float) -> int:
+    db.write_lock(opened)
+    if not due(opened, receipt_id):
+        return 0
+    receipt = opened.get(ManagedImportReceipt, receipt_id, populate_existing=True)
+    decision = None if receipt is None else decision_of(holds.facts_of(receipt.hold_facts))
+    if decision is None:
+        return 0
+    hold_resolutions.resolve(opened, receipt_id, decision[0], decision[1], None, None, now)
+    events.record(opened, now, RECORDED_EVENT, f"receipt {receipt_id}", RECORDED_TEXT)
+    return 1
+
+
+def decided(opened: Session, row: ManagedHoldResolution) -> bool:
+    recorded = exists().where(Event.type == RECORDED_EVENT, Event.subject == f"receipt {row.receipt_id}", Event.time == row.decided_at)
+    return row.decided_by_person_id is None and row.hold == HOLD and row.action in DECISIONS and bool(opened.scalar(select(recorded)))

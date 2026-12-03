@@ -135,6 +135,12 @@ export function resolutionText(resolution: HoldResolution): string | null {
 
 export const offsetDefaults = { sign: "-", hours: 0 } as const;
 
+export function knownOffset(row: HoldView): number | null {
+  const value = row.facts?.intended_offset;
+  const listed = row.hold === "not_enriched" && (row.facts?.differs ?? []).includes("offset");
+  return listed && typeof value === "number" && Number.isInteger(value) && value % 15 === 0 && value >= -720 && value <= 840 ? value : null;
+}
+
 export function offsetMinutes(sign: string, hours: number | undefined): number | null {
   if ((sign !== "+" && sign !== "-") || hours === undefined || !Number.isInteger(hours) || hours < 0) return null;
   const value = sign === "-" ? -hours * 60 : hours * 60;
