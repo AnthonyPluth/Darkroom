@@ -74,6 +74,7 @@ class CountingServer:
         self.server.handle_error = lambda request, address: None
         self.scheme = "http" if context is None else "https"
         if context is not None:
+            context.minimum_version = max(context.minimum_version, ssl.TLSVersion.TLSv1_2)
             self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
 

@@ -214,10 +214,18 @@ def kept_headers(netloc: str, data: bytes | Iterable[bytes] | None, headers: Map
     return {name.title(): value for name, value in sent.items()}
 
 
+def verified_https(host: str, port: int, context: ssl.SSLContext, timeout: float) -> HTTPSConnection:
+    if not isinstance(context, ssl.SSLContext) or context.verify_mode != ssl.CERT_REQUIRED or not context.check_hostname:
+        raise Refused("an https connection needs a context that checks certificates and host names")
+    return HTTPSConnection(host, port, timeout=timeout, context=context)  # nosemgrep: python.lang.security.audit.httpsconnection-detected.httpsconnection-detected -- the context is required, and checked just above to verify certificates and host names
+
+
 def connect(origin: Origin, context: ssl.SSLContext | None, timeout: float) -> HTTPConnection:
     scheme, host, port, _ = origin
     if scheme == "https":
-        return HTTPSConnection(host, port, timeout=timeout, context=context)
+        if context is None:
+            raise Refused("an https connection needs a context that checks certificates and host names")
+        return verified_https(host, port, context, timeout)
     return HTTPConnection(host, port, timeout=timeout)
 
 

@@ -121,6 +121,7 @@ class KeptHttpsTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.cert, key = generated_certificate(Path(folder.name))
         served = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        served.minimum_version = ssl.TLSVersion.TLSv1_2
         served.load_cert_chain(self.cert, key)
         self.server = CountingServer(context=served)
         self.server.__enter__()
@@ -152,6 +153,28 @@ class KeptHttpsTests(unittest.TestCase):
             self.get()
         self.assertTrue(tls.tls_failure(caught.exception))
         self.assertEqual(len(self.server.requests), 1)
+
+    def test_a_trusted_certificate_for_another_host_name_is_refused(self):
+        variable = ssl.get_default_verify_paths().openssl_cafile_env
+        elsewhere = self.server.url.replace(HOST, "localhost")
+        with mock.patch.dict(os.environ, {variable: str(self.cert)}), self.assertRaises(urllib.error.URLError) as caught:
+            tls.urlopen(f"{elsewhere}/ok", keep_alive=True, repeatable=True, timeout=5)
+        self.assertTrue(tls.tls_failure(caught.exception))
+        self.assertIsInstance(caught.exception.reason, ssl.SSLCertVerificationError)
+        self.assertEqual(self.server.requests, [])
+
+    def test_an_https_connection_is_never_made_without_a_verifying_context(self):
+        origin = ("https", HOST, self.server.server.server_address[1], None)
+        lax = ssl.create_default_context()
+        lax.check_hostname = False
+        unchecked = ssl.create_default_context()
+        unchecked.check_hostname = False
+        unchecked.verify_mode = ssl.CERT_NONE
+        for context in (None, lax, unchecked):
+            with self.subTest(context=context), self.assertRaisesRegex(tls.Refused, "checks certificates and host names"):
+                tls.connect(origin, context, 5)
+        self.assertIsInstance(tls.connect(origin, tls.client_context(), 5), tls.HTTPSConnection)
+        self.assertEqual(self.server.connections, 0)
 
 
 class KeptConnectionTests(unittest.TestCase):
