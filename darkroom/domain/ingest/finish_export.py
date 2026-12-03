@@ -743,12 +743,21 @@ def source_for_resolution(opened: Session, settings: config.Settings, photos: Ph
     return hold_apply.Source(stack.enter_context(paths.open_inbox_file(photos, source)), Path(unit.path).name, text, entry=unit.root)
 
 
-def finish_exports(opened: Session, settings: config.Settings, now: float, tools: run.Tools | None = None, step: tick_steps.Step | None = None) -> list[int]:
+EXPORTS_REST: Final = "exports"
+
+
+def finish_exports(opened: Session, settings: config.Settings, now: float, tools: run.Tools | None = None, step: tick_steps.Step | None = None,
+                   rest: tick_steps.Rest | None = None) -> list[int]:
     chosen = tools or run.Tools()
-    done = []
-    for export_id in ready_exports(opened):
+    memory = rest or tick_steps.Rest(remembers=False)
+    done: list[int] = []
+    last: int | None = None
+    for export_id in memory.from_last(EXPORTS_REST, ready_exports(opened)):
         if step is not None and step.over():
-            break
+            if last is not None:
+                memory.stopped_at(EXPORTS_REST, last)
+            return done
+        last = export_id
         export = opened.get(Export, export_id)
         if export is None:
             continue
@@ -763,6 +772,7 @@ def finish_exports(opened: Session, settings: config.Settings, now: float, tools
         if step is not None:
             step.count("done")
         done.append(export_id)
+    memory.stopped_at(EXPORTS_REST, None)
     return done
 
 
@@ -791,7 +801,7 @@ def finish_ready(opened: Session, settings: config.Settings, now: float, tools: 
         step.count("done", offset_release.close_alerts(opened, now))
 
     steps: tuple[tuple[str, Callable[[tick_steps.Step], object]], ...] = (
-        ("finish exports", lambda step: done.extend(finish_exports(opened, settings, now, chosen, step))),
+        ("finish exports", lambda step: done.extend(finish_exports(opened, settings, now, chosen, step, resting))),
         ("unfinished exports", unfinished),
         ("kept photos", lambda step: managed_ingest.send_kept(opened, settings, photos, now, chosen.immich, step, resting)),
         ("automatic hold resolutions", recorded),

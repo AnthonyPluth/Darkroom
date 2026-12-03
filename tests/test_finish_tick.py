@@ -313,6 +313,25 @@ class KeptQueueTests(unittest.TestCase):
         self.assertEqual(self.kept(None, 20.0), [1, 2])
 
 
+class ExportQueueTests(unittest.TestCase):
+    def finished(self, rest, seconds):
+        tried = []
+        step = tick_steps.Step("finish exports", seconds, Clock(4.0))
+        opened = mock.Mock()
+        opened.get.side_effect = lambda model, number: mock.Mock(id=number)
+        with mock.patch.object(finish_export, "ready_exports", return_value=[1, 2, 3, 4]), \
+                mock.patch.object(finish_export, "finish", side_effect=lambda *given: tried.append(given[2].id)):
+            finish_export.finish_exports(opened, mock.Mock(), NOW, mock.Mock(), step, rest)
+        return tried
+
+    def test_exports_cut_off_by_the_budget_are_the_first_finished_on_the_next_tick(self):
+        rest = tick_steps.Rest()
+        self.assertEqual(self.finished(rest, 20.0), [1, 2])
+        self.assertEqual(self.finished(rest, 20.0), [3, 4])
+        self.assertEqual(self.finished(rest, 1000.0), [1, 2, 3, 4])
+        self.assertEqual(rest.reached, {})
+
+
 class StepLogTests(unittest.TestCase):
     def test_a_step_logs_its_counts_and_its_slowest_item(self):
         clock = Clock(1.0)
