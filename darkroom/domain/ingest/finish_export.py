@@ -389,6 +389,10 @@ class Finish(part_ingest.Ingest):
         self.export.stage = self.row.stage = "deduped"
         self.commit()
 
+    def stored_bytes(self, entry: TakeoutEntry) -> bytes | None:
+        text = self.stored.get(entry.id)
+        return None if text is None else text.encode("utf-8")
+
     def sidecar_counts(self, canon: Canon) -> tuple[int, int]:
         wanted: list[int] = []
         beside = [unit for unit in canon.units if unit.sidecar_entry_id is not None]
@@ -412,8 +416,10 @@ class Finish(part_ingest.Ingest):
         try:
             for ids in batched(wanted[checked:], ROWS_AT_A_TIME, strict=False):
                 entries = {entry.id: entry for entry in self.entries_by_id(ids)}
+                self.stored.load(ids)
                 for entry_id in ids:
                     states[self.sidecar_state(entries[entry_id])] += 1
+                self.stored.clear()
                 checked += len(ids)
                 self.row.sidecars_unreadable, self.row.sidecars_repaired, self.row.sidecars_checked = states["unreadable"], states["repaired"], checked
                 self.commit()

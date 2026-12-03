@@ -666,6 +666,22 @@ rules:
       include: ["/darkroom/", "/darkroom_browser/", "/run.py"]
       exclude: ["/darkroom/domain/ingest/part_reader.py", "/darkroom/domain/ingest/part_ingest.py"]
 
+  - id: darkroom-non-durable-write-only-scratch
+    message: >-
+      paths.write_inbox_once(..., durable=False) skips the fsync, which only a part's scratch copy may do: it is swept
+      after each batch, the zip still holds its bytes, and everything made from it is copied, SHA-1 checked and fsynced
+      on its own (#727). Only part_reader.stream_one passes durable; a review hold, a held copy, a placement or a
+      sidecar keeps the default.
+    severity: ERROR
+    languages: [python]
+    patterns:
+      - pattern-either:
+          - pattern: $F(..., durable=$D, ...)
+          - pattern: $M.$F(..., durable=$D, ...)
+    paths:
+      include: ["/darkroom/", "/darkroom_browser/", "/run.py"]
+      exclude: ["/darkroom/domain/ingest/part_reader.py"]
+
   - id: darkroom-placement-copy-one-remover
     message: >-
       A placement copy is Darkroom's private copy of a Takeout file, made in _inbox/<person>/export-<id>/.placements/

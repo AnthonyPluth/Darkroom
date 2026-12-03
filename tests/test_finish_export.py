@@ -1,3 +1,4 @@
+import codecs
 import gc
 import json
 import unittest
@@ -462,6 +463,74 @@ class UnreadableSidecarTests(unittest.TestCase):
         self.assertIn(", 1 sidecar could not be read, so imported without Google metadata, 1 sidecar read with characters replaced", done)
         self.assertNotIn("IMG_91", done)
         self.assertEqual(world.run_row()[:14], twin.run_row()[:14])
+
+
+class StoredSidecarTests(unittest.TestCase):
+    def mixed(self, builder):
+        broken = builder.photo("IMG_9201.JPG", part=0, sidecar_part=1)
+        broken.sidecar_data = b"{not json at all"
+        replaced = builder.photo("IMG_9202.JPG", part=1)
+        replaced.sidecar_data = b'{"title": "x\xff", "photoTakenTime": {"timestamp": "1500000000"}}'
+        marked = builder.photo("IMG_9203.JPG", part=0, sidecar_part=1)
+        marked.sidecar_data = codecs.BOM_UTF8 + b'{"title": "a\\u00e9",\r\n "photoTakenTime": {"timestamp": "1500000000"}}\r\n'
+        wide = builder.photo("IMG_9204.JPG", part=1)
+        wide.sidecar_data = codecs.BOM_UTF16_LE + '{"title": "b", "photoTakenTime": {"timestamp": "1500000000"}}'.encode("utf-16-le")
+        builder.photo("IMG_9205.JPG", part=0, sidecar_part=1)
+        builder.photo("IMG_9206.JPG", part=1)
+
+    def stored(self, builder):
+        marked = builder.photo("IMG_9301.JPG", part=0, sidecar_part=1)
+        marked.sidecar_data = codecs.BOM_UTF8 + b'{"title": "c",\r\n "photoTakenTime": {"timestamp": "1500000000"}}\n'
+        builder.photo("IMG_9302.JPG", part=0, sidecar_part=1)
+        builder.photo("IMG_9303.JPG", part=1)
+
+    def counted(self, build):
+        world = FinishWorld(self)
+        export = world.create(build, parts=2)
+        world.ingest_all(export, (1, 2))
+        reads = []
+        real_counts, real_open = finish_export.Finish.sidecar_counts, zipfile.ZipFile.open
+
+        def opening(archive, name, *args, **kwargs):
+            reads.append(Path(getattr(name, "filename", name)).name)
+            return real_open(archive, name, *args, **kwargs)
+
+        def counting(finishing, canon):
+            with mock.patch.object(zipfile.ZipFile, "open", opening):
+                return real_counts(finishing, canon)
+
+        with mock.patch.object(finish_export.Finish, "sidecar_counts", counting):
+            world.finish(export)
+        row = world.opened.execute(select(ImportRun)).scalar_one()
+        return world, (row.sidecars_unreadable, row.sidecars_repaired), sorted(reads)
+
+    def test_counts_are_unchanged_and_only_unstored_sidecars_are_read_from_the_zip(self):
+        world, counts, reads = self.counted(self.mixed)
+        self.assertEqual(counts, (1, 1))
+        twin = world.whole_export(lambda each: self.mixed, parts=2)
+        last = twin.opened.execute(select(ImportRun)).scalar_one()
+        self.assertEqual(counts, (last.sidecars_unreadable, last.sidecars_repaired))
+        self.assertEqual(reads, ["IMG_9202.JPG.json", "IMG_9204.JPG.json"])
+
+    def test_no_sidecar_is_read_from_the_zip_when_every_one_is_stored(self):
+        _, counts, reads = self.counted(self.stored)
+        self.assertEqual(counts, (0, 0))
+        self.assertEqual(reads, [])
+
+    def test_a_stored_text_gives_back_the_sidecars_bytes_exactly(self):
+        world = FinishWorld(self)
+        export = world.create(self.mixed, parts=2)
+        world.ingest_all(export, (1, 2))
+        texts = {Path(row.name).name: row.text for row in world.opened.execute(select(TakeoutSidecar)).scalars()}
+        raw = {}
+        for zipped in sorted(Path(export.inbox_dir).glob("*.zip")):
+            with zipfile.ZipFile(zipped) as archive:
+                raw.update({Path(info.filename).name: archive.read(info) for info in archive.infolist() if info.filename.endswith(".json")})
+        self.assertEqual(sorted(texts), sorted(set(raw) - {"IMG_9202.JPG.json", "IMG_9204.JPG.json"}))
+        for name, text in texts.items():
+            self.assertEqual(text.encode("utf-8"), raw[name], name)
+        self.assertTrue(texts["IMG_9203.JPG.json"].startswith("﻿"))
+        self.assertIn("\r\n", texts["IMG_9203.JPG.json"])
 
 
 class CrashTests(unittest.TestCase):
