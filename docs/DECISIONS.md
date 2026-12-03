@@ -806,9 +806,9 @@ The owner reported that Hide on the Move photos page was slow or seemed not to w
 | Measured | `tests/test_transfer_start.py`'s `SurveyCountTests`, against the fake Immich: nine camera lists while three ticks each move a photo read the library 3 times before and 0 times after (once more when the move finishes); Hide, Show and Hide with a tick before each, starting with no cached listing, 3 before and 0 after |
 | Held by | `tests/test_transfer_start.py`'s `SurveyCountTests`, `tests/test_transfer_caches.py`'s `ListingCacheTests`, `tests/test_transfer_engine.py`'s `OnePassTests`, `tests/test_transfer_camera_move.py`'s `HiddenCameraTests` and `frontend/src/pages/Transfer.svelte.test.ts` |
 
-## Pixel copies from Immich always on (2026-12-03)
+## Pixel copies from Immich always on (#534, 2026-12-03)
 
-**Owner decision, in the owner's own words, 2026-12-03:** "Get rid of DARKROOM_PIXEL_IMMICH_SOURCE as a param - this should always be true". The product flow is phone to Immich to Google Photos, and Syncthing to the Pixels is the Immich to Google Photos leg. With the setting off, its default, nothing of a person on Immich-managed imports reached their Pixels: the import tick kept every person with a key `not_ready` (`pixel_source`), and a person already `on` had new photos catalogued but never queued.
+**Owner decision, in the owner's own words, 2026-12-03, given in session (no issue records it yet; #534 is the step that added the setting):** "Get rid of DARKROOM_PIXEL_IMMICH_SOURCE as a param - this should always be true". The product flow is phone to Immich to Google Photos, and Syncthing to the Pixels is the Immich to Google Photos leg. With the setting off, its default, nothing of a person on Immich-managed imports reached their Pixels: the import tick kept every person with a key `not_ready` (`pixel_source`), and a person already `on` had new photos catalogued but never queued.
 
 | Item | Decision | Source |
 | --- | --- | --- |
