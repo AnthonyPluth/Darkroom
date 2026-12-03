@@ -460,6 +460,19 @@ class PixelImmichSourceTests(unittest.TestCase):
         self.opened.flush()
         return account.id
 
+    def test_a_placed_copy_google_confirms_is_pruned_without_reading_immich_even_when_the_key_is_gone(self):
+        item, version_id, _ = self.managed()
+        self.queue(item, version_id)
+        self.tend()
+        self.match(item, self.jo_account, NOW + 10)
+        self.opened.get(Person, self.jo).immich_api_key_sealed = None
+        self.opened.commit()
+        before = len(self.fake.requests())
+        tended = pixel_folder.tend(self.opened, self.photos, pixel_folder.DEFAULT_CAP_BYTES, NOW + 20, jobs.pixel_readers(settings_from(IMMICH_URL=self.fake.url)))
+        self.assertEqual((tended.pruned, tended.blocked), (1, 0))
+        self.assertEqual((self.copy(self.jo_pixel, item).state, self.copy_path(self.jo_pixel, item).exists()), ("pruned", False))
+        self.assertEqual(len(self.fake.requests()), before)
+
     def test_editing_the_accounts_email_keeps_its_copies_placeable_and_prunable(self):
         placed, placed_version, _ = self.managed()
         self.queue(placed, placed_version)
