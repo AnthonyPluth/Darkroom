@@ -1122,22 +1122,24 @@ class MigrationTests(unittest.TestCase):
                                        "VALUES (1, 1, 'mapped', NULL, 1, 1.0, 1.0)")
             connection.exec_driver_sql("INSERT INTO managed_backfill_items (person_id, item_id, outcome, reason, checked_at, since) VALUES (1, 3, 'exception', 'embedded_motion', 1.0, 1.0)")
             before = snapshot(connection, ("managed_backfill_items",), " ORDER BY id")
-        covered = "UPDATE managed_backfill_items SET outcome = 'covered', reason = NULL, version_id = 1{extra} WHERE item_id = 3"
+        covered = "UPDATE managed_backfill_items SET outcome = 'covered', reason = {reason}, version_id = 1{extra} WHERE item_id = 3"
         with self.assertRaises(IntegrityError), self.engine.begin() as connection:
-            connection.exec_driver_sql(covered.format(extra=""))
+            connection.exec_driver_sql(covered.format(extra="", reason="NULL"))
         db.migrate(self.engine)
         with self.engine.begin() as connection:
             self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
             self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
             self.assertEqual(connection.exec_driver_sql("SELECT covered_by_item_id, motion FROM managed_backfill_items").all(), [(None, None), (None, None)])
-        for extra in ("", ", covered_by_item_id = 1", ", motion = 'covered'", ", covered_by_item_id = 1, motion = 'differs'", ", covered_by_item_id = 1, motion = 'covered', reason = 'pending'"):
-            with self.subTest(extra=extra), self.assertRaises(IntegrityError), self.engine.begin() as connection:
-                connection.exec_driver_sql(covered.format(extra=extra))
+        both = ", covered_by_item_id = 1, motion = 'covered'"
+        for extra, reason in (("", "NULL"), (", covered_by_item_id = 1", "NULL"), (", motion = 'covered'", "NULL"), (", covered_by_item_id = 1, motion = 'differs'", "NULL"),
+                              (both, "'pending'")):
+            with self.subTest(extra=extra, reason=reason), self.assertRaises(IntegrityError), self.engine.begin() as connection:
+                connection.exec_driver_sql(covered.format(extra=extra, reason=reason))
         with self.assertRaises(IntegrityError), self.engine.begin() as connection:
             connection.exec_driver_sql("UPDATE managed_backfill_items SET motion = 'invented' WHERE item_id = 1")
         with self.engine.begin() as connection:
             connection.exec_driver_sql("UPDATE managed_backfill_items SET motion = 'covered' WHERE item_id = 1")
-            connection.exec_driver_sql(covered.format(extra=", covered_by_item_id = 1, motion = 'covered'"))
+            connection.exec_driver_sql(covered.format(extra=both, reason="NULL"))
         with self.assertRaisesRegex(RuntimeError, "motion photos the backfill settled are kept"), self.engine.begin() as connection:
             config.attributes["connection"] = connection
             command.downgrade(config, "0073")
