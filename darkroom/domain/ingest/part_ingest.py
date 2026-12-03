@@ -9,11 +9,11 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import BinaryIO, Final, Protocol
+from typing import BinaryIO, Final, NamedTuple, Protocol
 
-from sqlalchemy import func, select, update
+from sqlalchemy import ColumnElement, and_, func, or_, select, update
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from darkroom import config, dates, monitoring
 from darkroom.domain import alerts, dedupe, events, exports, managed_switch, media, pixel_folder, takeout_copies
@@ -241,6 +241,23 @@ class Texts(Protocol):
     def get(self, entry_id: int, /) -> str | None: ...
 
 
+class Named(NamedTuple):
+    id: int
+    name: str
+
+
+class StoredSidecar(NamedTuple):
+    id: int
+    part_number: int
+    entry_id: int
+    folder: str
+    name: str
+    text: str
+
+
+ListingKey = tuple[int | None, ...]
+
+
 @dataclass(frozen=True)
 class Plan:
     sourced: tuple[int, ...]
@@ -261,6 +278,9 @@ class Ingest:
         self.measured: dict[int, MediaItem] = {}
         self.used: dict[int, int | None] = {}
         self.texts: Texts = {}
+        self.choices: tuple[ListingKey, Mapping[int, part_pairing.Choice], Mapping[int, str]] | None = None
+        self.copies_paired = False
+        self.counts: Counter[str] | None = None
         self.slot: tuple[int, contextlib.ExitStack, zipfile.ZipFile, dict[str, zipfile.ZipInfo]] | None = None
         self.managed = place.managed_import(opened, export)
         self.sweep_placements()
@@ -291,24 +311,85 @@ class Ingest:
         db.write_lock(self.opened)
         self.opened.expire_all()
 
-    def media_rows(self) -> list[TakeoutEntry]:
-        rows = self.opened.execute(select(TakeoutEntry).where(TakeoutEntry.export_id == self.export.id, TakeoutEntry.kind == "media")).scalars()
-        return part_pairing.listed_media(rows)
+    def rollback(self) -> None:
+        self.opened.rollback()
+        self.counts = None
 
-    def sidecar_rows(self) -> list[TakeoutSidecar]:
-        rows = list(self.opened.execute(select(TakeoutSidecar).where(TakeoutSidecar.export_id == self.export.id)).scalars())
-        self.texts = {row.entry_id: row.text for row in rows}
-        return rows
+    def listing_key(self) -> ListingKey:
+        media = (TakeoutEntry.export_id == self.export.id, TakeoutEntry.kind == "media")
+        sidecars = TakeoutSidecar.export_id == self.export.id
+        query = select(select(func.count(TakeoutEntry.id)).where(*media).scalar_subquery(), select(func.max(TakeoutEntry.id)).where(*media).scalar_subquery(),
+                       select(func.count(TakeoutSidecar.id)).where(sidecars).scalar_subquery(),
+                       select(func.max(TakeoutSidecar.id)).where(sidecars).scalar_subquery())
+        return tuple(self.opened.execute(query).one())
+
+    def sidecar_choices(self) -> tuple[Mapping[int, part_pairing.Choice], Mapping[int, str]]:
+        key = self.listing_key()
+        if self.choices is None or self.choices[0] != key:
+            names = [Named(*row) for row in self.opened.execute(
+                select(TakeoutEntry.id, TakeoutEntry.name).where(TakeoutEntry.export_id == self.export.id, TakeoutEntry.kind == "media")
+                .order_by(TakeoutEntry.id))]
+            sidecars = self.stored_sidecars()
+            texts = {row.entry_id: row.text for row in sidecars}
+            self.choices, self.copies_paired = (key, part_pairing.sidecar_choices(names, sidecars), texts), False
+        self.texts = self.choices[2]
+        return self.choices[1], self.choices[2]
+
+    def stored_sidecars(self) -> list[StoredSidecar]:
+        query = select(TakeoutSidecar.id, TakeoutSidecar.part_number, TakeoutSidecar.entry_id, TakeoutSidecar.folder, TakeoutSidecar.name,
+                       TakeoutSidecar.text).where(TakeoutSidecar.export_id == self.export.id)
+        return [StoredSidecar(*row) for row in self.opened.execute(query)]
+
+    def pairing_rows(self) -> list[TakeoutEntry]:
+        number = self.part.number
+        found, sharing = aliased(TakeoutEntry), aliased(TakeoutEntry)
+
+        def media(row: type[TakeoutEntry]) -> ColumnElement[bool]:
+            return and_(row.export_id == self.export.id, row.kind == "media")
+
+        def root(row: type[TakeoutEntry]) -> ColumnElement[bool]:
+            seen = or_(row.part_number == number, row.outcome != LISTED, row.sidecar_entry_id.is_not(None), row.metadata_pending)
+            undecided = and_(row.decision_id.is_(None), row.outcome.in_(sorted(part_pairing.UNDECIDED)), seen)
+            return and_(row.copy_of_id.is_(None), row.sha1.is_not(None), or_(row.metadata_pending, undecided))
+
+        def shares_a_fresh_hash(row: type[TakeoutEntry]) -> ColumnElement[bool]:
+            fresh = select(sharing.sha1).where(media(sharing), sharing.part_number == number, sharing.copy_of_id.is_(None), sharing.sha1.is_not(None),
+                                               sharing.decision_id.is_(None), sharing.outcome == LISTED, sharing.sidecar_entry_id.is_(None),
+                                               sharing.metadata_pending.is_(False))
+            return row.sha1.in_(fresh)
+
+        homes = select(found.id).where(media(found), or_(root(found), shares_a_fresh_hash(found)))
+        wanted = [root(TakeoutEntry), shares_a_fresh_hash(TakeoutEntry), TakeoutEntry.copy_of_id.in_(homes)]
+        if not self.copies_paired:
+            wanted.append(and_(TakeoutEntry.part_number == number, TakeoutEntry.outcome == part_pairing.COPY))
+        return list(self.opened.execute(select(TakeoutEntry).where(media(TakeoutEntry), or_(*wanted)).order_by(TakeoutEntry.id)).scalars())
 
     def fail(self, entry: TakeoutEntry, stage: str, error: BaseException) -> None:
-        entry.outcome, entry.done_at, entry.metadata_pending = FAILED, self.now, False
+        self.change_outcome(entry, FAILED)
+        entry.done_at, entry.metadata_pending = self.now, False
         run.item_failed(self.opened, self.export, stage, error, self.now)
         self.progress()
 
-    def progress(self) -> None:
+    def change_outcome(self, entry: TakeoutEntry, outcome: str) -> None:
+        if self.counts is not None and entry.part_number == self.part.number:
+            self.counts[entry.outcome] -= 1
+            self.counts[outcome] += 1
+        entry.outcome = outcome
+
+    def recount(self) -> None:
         query = select(TakeoutEntry.outcome, func.count()).where(TakeoutEntry.export_id == self.export.id, TakeoutEntry.part_number == self.part.number
                                                                  ).group_by(TakeoutEntry.outcome)
-        counted(self.part, Counter({outcome: count for outcome, count in self.opened.execute(query).all()}))
+        self.counts = Counter({outcome: count for outcome, count in self.opened.execute(query).all()})
+        self.show(self.counts)
+
+    def progress(self) -> None:
+        if self.counts is None:
+            self.recount()
+            return
+        self.show(self.counts)
+
+    def show(self, counts: Counter[str]) -> None:
+        counted(self.part, counts)
         self.beat.counted(self.part.entries_done or 0, self.part.entries or 0)
 
     def sweep_placements(self) -> None:
@@ -490,13 +571,12 @@ class Ingest:
         return {part.number: part.ingest_state for part in parts}
 
     def pair(self, sources: dict[int, Path]) -> Plan:
-        rows = {row.id: row for row in self.media_rows()}
-        sidecars = self.sidecar_rows()
-        chosen = part_pairing.sidecar_choices(rows.values(), sidecars)
-        self.measure([Target(rows[entry_id], chosen[entry_id].entry_id) for entry_id in sorted(sources)])
+        chosen, texts = self.sidecar_choices()
+        self.measure([Target(entry, chosen[entry.id].entry_id) for entry in self.entries_by_id(sorted(sources))])
         self.commit()
-        result = part_pairing.pair_part(self.media_rows(), self.sidecar_rows(), self.part.number, self.index)
-        self.progress()
+        result = part_pairing.pair_chosen(self.pairing_rows(), chosen, texts, self.part.number, self.index)
+        self.copies_paired = True
+        self.recount()
         self.commit()
         states = self.states()
         ready = [entry for entry in result.ready if states.get(entry.part_number) in (INGESTING, INGESTED)]
@@ -555,7 +635,7 @@ class Ingest:
             try:
                 row = dedupe.apply(self.opened, decision, self.export, self.now)
             except Exception as error:
-                self.opened.rollback()
+                self.rollback()
                 self.fail(entry, "dedupe", error)
                 self.commit()
                 return
@@ -566,7 +646,8 @@ class Ingest:
         seen = run.seen_at(self.export, self.now)
         if decision.matched_item_id is not None and seen is not None:
             pixel_folder.seen_again(self.opened, self.export.account_id, decision.matched_item_id, decision.person_id, seen)
-        entry.outcome, entry.metadata_pending, entry.done_at = SKIPPED, False, self.now
+        self.change_outcome(entry, SKIPPED)
+        entry.metadata_pending, entry.done_at = False, self.now
         self.progress()
         self.commit()
 
@@ -606,7 +687,7 @@ class Ingest:
         except Exception as error:
             if isinstance(error, OperationalError) and db.is_busy(error):
                 raise
-            self.opened.rollback()
+            self.rollback()
             self.fail(entry, "place", error)
             self.commit()
             return
@@ -636,7 +717,8 @@ class Ingest:
             self.changed.add(owner)
 
     def finish_entry(self, entry: TakeoutEntry, row: DedupeDecision) -> None:
-        entry.outcome = PLACED if self.managed and place.copies_into_google_only(row, self.export) else part_pairing.decided_outcome(row.tier, row.takeout_item_id)
+        self.change_outcome(entry, PLACED if self.managed and place.copies_into_google_only(row, self.export)
+                            else part_pairing.decided_outcome(row.tier, row.takeout_item_id))
         if row.tier == 5:
             entry.item_id = row.takeout_item_id
         entry.decision_id, entry.done_at = row.id, self.now
@@ -657,7 +739,7 @@ class Ingest:
             done = place.place(self.opened, self.photos, self.export, [place.Entry(item, self.light_fields(entry, True), row, Path(entry.name))],
                                self.tools.read, self.tools.write)
         except Exception as error:
-            self.opened.rollback()
+            self.rollback()
             self.fail(entry, "place", error)
             self.commit()
             return
