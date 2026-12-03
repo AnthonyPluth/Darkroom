@@ -22,7 +22,7 @@
   let recipient = $state("");
   let preparing = $state<number | null>(null);
   let hiddenOpen = $state(false);
-  let undo = $state<{ id: string; label: string } | null>(null);
+  let lastHidden = $state<{ id: string; label: string } | null>(null);
   let hideFailed = $state<string | null>(null);
   let pending = $state.raw<{ id: string; hide: boolean; row: TransferCamera | undefined }[]>([]);
   const rows = new SvelteMap<string, TransferCamera>();
@@ -94,18 +94,13 @@
     return pending.reduce((shown, choice) => turned(shown, choice.id, choice.hide, choice.row), data);
   }
 
-  function hiddenNow(id: string): boolean {
-    return loader.current.kind === "ready" && arranged(loader.current.data).hidden.some((tucked) => tucked.id === id);
-  }
-
   async function setHidden(id: string, label: string, hide: boolean): Promise<void> {
     hideFailed = null;
-    const undoBefore = undo;
     const shownNow = loader.current.kind === "ready" ? arranged(loader.current.data).cameras.find((camera) => camera.id === id) : undefined;
     const choice = { id, hide, row: shownNow ?? rows.get(id) ?? pending.findLast((earlier) => earlier.id === id && earlier.row !== undefined)?.row };
     pending = [...pending, choice];
-    undo = hide ? { id, label } : null;
-    const shown = undo;
+    if (hide) lastHidden = { id, label };
+    else if (lastHidden?.id !== id) lastHidden = null;
     const previous = sending.get(id) ?? Promise.resolve(true);
     const request = previous.then(() =>
       act(
@@ -120,11 +115,7 @@
     const done = await request;
     if (sending.get(id) === request) sending.delete(id);
     pending = pending.filter((earlier) => earlier !== choice);
-    if (!done) {
-      if (undo === shown) undo = undoBefore;
-      if (undo?.id === id && !hiddenNow(id)) undo = null;
-      return;
-    }
+    if (!done) return;
     confirmed.push(choice);
     if (loader.current.kind === "ready") loader.current = { kind: "ready", data: turned(loader.current.data, id, hide, choice.row) };
     if (hide && choice.row !== undefined) rows.set(id, choice.row);
@@ -276,8 +267,8 @@
           <p class="text-sm text-ink-muted">{PHOTOS_ONLY}</p>
         {/if}
         {#if hideFailed !== null}<p role="alert" class="text-sm text-warn">{hideFailed}</p>{/if}
-        {#if undo !== null}
-          {@const hid = undo}
+        {#if lastHidden !== null && data.hidden.some((tucked) => tucked.id === lastHidden?.id)}
+          {@const hid = lastHidden}
           <p role="status" class="flex flex-wrap items-center gap-3 text-sm">
             <span>{hidNotice(hid.label)}</span>
             <button type="button" class="btn" onclick={() => setHidden(hid.id, hid.label, false)}>Undo</button>

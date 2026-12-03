@@ -84,6 +84,72 @@ describe("hiding a camera", () => {
     return { server, open: () => open() };
   }
 
+  function twoHides(answers: { c1: boolean; unknown: boolean }) {
+    const opens: Record<string, () => void> = {};
+    const gates: Record<string, Promise<void>> = {};
+    for (const id of ["c1", "unknown"]) gates[id] = new Promise<void>((resolve) => (opens[id] = resolve));
+    const failed = reply(503, { error: "Immich could not be reached" });
+    const server = serve({
+      "GET /api/transfer/moves": { moves: [] }, "GET /api/transfer/cameras": ready, "GET /api/transfer/transfers": { transfers: [] },
+      "POST /api/transfer/cameras/c1/hide": () => (answers.c1 ? { hidden: true } : failed),
+      "POST /api/transfer/cameras/unknown/hide": () => (answers.unknown ? { hidden: true } : failed),
+    });
+    vi.stubGlobal("fetch", (url: string, init: RequestInit = {}) => {
+      const id = /cameras\/([^/]+)\/hide$/.exec(url)?.[1];
+      return id === undefined ? server.mock(url, init) : gates[id].then(() => server.mock(url, init));
+    });
+    render(Transfer);
+    const settle = async (id: string) => {
+      opens[id]();
+      await waitFor(() => expect(server.sent(`POST /api/transfer/cameras/${id}/hide`)).toHaveLength(1));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+    return { settle };
+  }
+
+  async function hideBoth(): Promise<void> {
+    await userEvent.click(await screen.findByRole("button", { name: "Hide Example DemoPhone 1" }));
+    await userEvent.click(screen.getByRole("button", { name: "Hide Unknown camera" }));
+    expect(screen.getByText("Unknown camera is hidden.")).toBeInTheDocument();
+    expect(screen.queryByText("Example DemoPhone 1 is hidden.")).toBeNull();
+  }
+
+  for (const order of [["c1", "unknown"], ["unknown", "c1"]]) {
+    it(`shows no notice and both cameras when hiding two cameras fails, the ${order[0]} answer first`, async () => {
+      const { settle } = twoHides({ c1: false, unknown: false });
+      await hideBoth();
+      await settle(order[0]);
+      await settle(order[1]);
+      expect(screen.queryByText(/ is hidden\./)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+      expect(screen.getByRole("button", { name: /^Example DemoPhone 1/ })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /^Unknown camera/ })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /hidden camera/ })).toBeNull();
+    });
+  }
+
+  it("keeps the notice of the second camera when hiding the first fails and the second succeeds", async () => {
+    const { settle } = twoHides({ c1: false, unknown: true });
+    await hideBoth();
+    await settle("c1");
+    await settle("unknown");
+    expect(screen.getByText("Unknown camera is hidden.")).toBeInTheDocument();
+    expect(screen.queryByText("Example DemoPhone 1 is hidden.")).toBeNull();
+    expect(screen.getByRole("button", { name: /^Example DemoPhone 1/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "1 hidden camera" })).toBeInTheDocument();
+  });
+
+  it("brings back no older notice when hiding the first camera succeeds and the second fails", async () => {
+    const { settle } = twoHides({ c1: true, unknown: false });
+    await hideBoth();
+    await settle("c1");
+    await settle("unknown");
+    expect(screen.queryByText(/ is hidden\./)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Example DemoPhone 1/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Unknown camera/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "1 hidden camera" })).toBeInTheDocument();
+  });
+
   function slowReload(hiddenAtStart: boolean) {
     let hidden = hiddenAtStart;
     let lists = 0;
