@@ -1,3 +1,6 @@
+import contextlib
+import dataclasses
+import itertools
 import types
 import unittest
 from collections import Counter
@@ -5,10 +8,12 @@ from unittest import mock
 
 from sqlalchemy import event
 
-from darkroom.domain import managed_ingest, managed_upload
+from darkroom.domain import managed_ingest, managed_metadata, managed_upload
+from darkroom.providers import immich
 from darkroom.storage.models import ManagedImportReceipt
 from tests.fakes import immich as fake_immich
 from tests.test_managed_ingest import ManagedWorld
+from tests.test_managed_live_photo import LiveWorld, live
 from tests.test_part_ingest import Crash
 
 PHOTOS = 4
@@ -88,7 +93,7 @@ class BatchedWaitTests(unittest.TestCase):
         self.assertEqual(Counter(state for state, _, _ in world.receipts().values()), Counter(committed=PHOTOS + 2))
         self.assertEqual((len(clock.paused), sum(clock.paused)), (4, 4 * managed_upload.POLL_SECONDS))
         self.assertEqual(Counter(asked)[("POST", "/api/assets")], PHOTOS + 2)
-        self.assertEqual(len(asked), 62)
+        self.assertEqual(len(asked), 65)
 
     def test_a_size_never_reported_leaves_each_photo_pending_after_its_five_reads_with_one_wait_per_round(self):
         clock = Clock()
@@ -131,6 +136,73 @@ class BatchedWaitTests(unittest.TestCase):
         self.assertEqual(world.status(export), ("imported", "done"))
         self.assertEqual(Counter(state for state, _, _ in world.receipts().values()), Counter(committed=PHOTOS + 2))
         self.assertEqual(world.fake.requests().count(("POST", "/api/assets")), uploads + 1)
+
+
+def one(builder):
+    builder.photo("IMG_4101.JPG", gps=(45.4, 12.3), description="A made-up quay", part=0)
+
+
+NEVER = None
+LOOKS = (*range(1, managed_upload.POLLS + 1), NEVER)
+
+
+class Scripted:
+    def __init__(self, size_on, metadata_on, mismatched):
+        self.size_on, self.metadata_on, self.mismatched = size_on, metadata_on, mismatched
+        self.reads, self.looks, self.paused = Counter(), Counter(), []
+        self.real_stored, self.real_extracted = immich.ManagedReader.verify_stored, immich.ManagedReader.extracted
+
+    def verify_stored(self, reader, asset_id, sha1, size):
+        self.reads[asset_id] += 1
+        if self.size_on is NEVER or self.reads[asset_id] < self.size_on:
+            raise immich.SizeNotReported("Immich has not reported the stored file's size")
+        return self.real_stored(reader, asset_id, sha1, size)
+
+    def extracted(self, reader, asset_id):
+        asset, seen = self.real_extracted(reader, asset_id)
+        self.looks[asset_id] += 1
+        if self.metadata_on is NEVER or self.looks[asset_id] < self.metadata_on:
+            return asset, dataclasses.replace(seen, taken=None) if self.mismatched and seen is not None else None
+        return asset, seen
+
+    def patches(self):
+        return (mock.patch.object(immich.ManagedReader, "verify_stored", lambda reader, *args: self.verify_stored(reader, *args)),
+                mock.patch.object(immich.ManagedReader, "extracted", lambda reader, asset_id: self.extracted(reader, asset_id)),
+                mock.patch.object(managed_ingest.time, "sleep", self.paused.append))
+
+
+def per_photo(script):
+    def receipt_steps(opened, reader, resource, now, live_video_id=None):
+        return managed_metadata.complete_receipt(opened, reader, resource, now, script.paused.append, live_video_id)
+        yield
+
+    def live_photo_steps(opened, reader, video, still, now):
+        return managed_metadata.complete_live_photo(opened, reader, video, still, now, script.paused.append)
+        yield
+    return (mock.patch.object(managed_metadata, "receipt_steps", receipt_steps), mock.patch.object(managed_metadata, "live_photo_steps", live_photo_steps))
+
+
+class SamePerPhotoOutcomeTests(unittest.TestCase):
+    def outcome(self, world_class, build, size_on, metadata_on, mismatched, reference):
+        world, export = world_class.prepared(self, "ingested", build, 1)
+        script = Scripted(size_on, metadata_on, mismatched)
+        with contextlib.ExitStack() as patched:
+            for each in (*script.patches(), *(per_photo(script) if reference else ())):
+                patched.enter_context(each)
+            world.finish(export)
+        return world.status(export), world.receipts(), len(script.paused), world.fake.requests().count(("POST", "/api/assets"))
+
+    def compare(self, world_class, build):
+        for size_on, metadata_on, mismatched in itertools.product(LOOKS, LOOKS, (False, True)):
+            with self.subTest(size_on=size_on, metadata_on=metadata_on, mismatched=mismatched):
+                expected = self.outcome(world_class, build, size_on, metadata_on, mismatched, reference=True)
+                self.assertEqual(self.outcome(world_class, build, size_on, metadata_on, mismatched, reference=False), expected)
+
+    def test_a_photo_ends_as_it_does_when_sent_alone_for_every_read_and_look_its_size_and_metadata_appear_on(self):
+        self.compare(ManagedWorld, one)
+
+    def test_a_live_photo_ends_as_it_does_when_sent_alone_for_every_read_and_look_its_size_and_metadata_appear_on(self):
+        self.compare(LiveWorld, live)
 
 
 if __name__ == "__main__":

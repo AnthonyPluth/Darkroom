@@ -58,7 +58,9 @@ VERIFIED = Report("verified", "Immich shows the intended metadata")
 WAITING = frozenset(REASONS[hold] for hold in ("not_extracted", "mismatch", "not_linked", "not_enriched"))
 NOT_ONE_LIVE_PHOTO = Report("pending", "the receipts are not one Live Photo's video and still")
 CHECKED = ("returned", "bytes_verified", "metadata_verified", "committed")
-Steps = Generator[None, None, Report]
+Turn = Literal["sent", "waiting"]
+Job = Generator[Turn]
+Steps = Generator[Turn, None, Report]
 
 
 @dataclass(frozen=True)
@@ -583,8 +585,10 @@ def waits(report: Report) -> bool:
 def receipt_steps(opened: Session, reader: immich.ManagedReader, resource: Resource, now: float, live_video_id: str | None = None) -> Steps:
     report = complete_receipt(opened, reader, resource, now, live_video_id=live_video_id, polls=0)
     tries = {"returned": 0, "bytes_verified": 0}
+    turn: Turn = "sent"
     while waits(report):
-        yield
+        yield turn
+        turn = "waiting"
         state = managed_upload.fresh(opened, resource.receipt_id).state
         if state not in CHECKED:
             return Report("pending", "the receipt moved")
@@ -593,8 +597,9 @@ def receipt_steps(opened: Session, reader: immich.ManagedReader, resource: Resou
         report = complete_receipt(opened, reader, resource, now, live_video_id=live_video_id, polls=1, last=last)
         tries[phase] += 1
         if phase == "returned" and managed_upload.fresh(opened, resource.receipt_id).state != "returned":
-            tries["bytes_verified"] += 1
-        if POLLS in tries.values():
+            phase = "bytes_verified"
+            tries[phase] += 1
+        if tries[phase] == POLLS:
             return report
     return report
 
@@ -615,32 +620,29 @@ def live_photo_steps(opened: Session, reader: immich.ManagedReader, video: Resou
     return commit_compound(opened, reader, *compound, now)
 
 
-def together[T](jobs: Sequence[Generator[None, None, T]], pause: Callable[[float], None]) -> None:
-    running = list(jobs)
+def together(jobs: Sequence[Job], pause: Callable[[float], None]) -> None:
+    running = [(job, "sent") for job in jobs]
     try:
-        turn = 0
         while running:
-            if turn > 1:
+            if any(turn == "waiting" for _, turn in running):
                 pause(POLL_SECONDS)
-            running = [job for job in running if advanced(job)]
-            turn += 1
+            running = [(job, turn) for job, _ in running if (turn := step(job)) is not None]
     finally:
-        for job in running:
+        for job, _ in running:
             job.close()
 
 
-def advanced[T](job: Generator[None, None, T]) -> bool:
+def step(job: Job) -> Turn | None:
     try:
-        next(job)
+        return next(job)
     except StopIteration:
-        return False
-    return True
+        return None
 
 
-def drive[T](steps: Generator[None, None, T], pause: Callable[[float], None]) -> T:
+def drive[T](steps: Generator[Turn, None, T], pause: Callable[[float], None]) -> T:
     found: list[T] = []
 
-    def kept() -> Generator[None]:
+    def kept() -> Job:
         found.append((yield from steps))
     together([kept()], pause)
     return found[0]

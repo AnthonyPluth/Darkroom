@@ -176,10 +176,10 @@ class Uploads:
         self.opened.commit()
         return receipt_id
 
-    def together(self, jobs: Sequence[Generator[None]]) -> None:
+    def together(self, jobs: Sequence[managed_metadata.Job]) -> None:
         managed_metadata.together(jobs, self.pause)
 
-    def sending(self, item: Item, source: Path, tags: dict[str, object] | None) -> Generator[None]:
+    def sending(self, item: Item, source: Path, tags: dict[str, object] | None) -> managed_metadata.Job:
         receipt_id = self.receipt(item, tags)
         if receipt_id is None:
             self.held += 1
@@ -194,7 +194,7 @@ class Uploads:
             report = managed_metadata.commit_compound(self.opened, self.reader, self.intent.id, resource_key(item.root), self.now)
         self.count(receipt_id, report)
 
-    def sending_pair(self, still: Item, video: Item, sources: dict[int, Path], tags: dict[int, dict[str, object] | None]) -> Generator[None]:
+    def sending_pair(self, still: Item, video: Item, sources: dict[int, Path], tags: dict[int, dict[str, object] | None]) -> managed_metadata.Job:
         pair = still.pair
         still_tags, video_tags = tags[still.root.id], tags[video.root.id]
         if pair is None or still_tags is None or video_tags is None or managed_compound.embedded_motion(still_tags):
@@ -226,7 +226,7 @@ class Uploads:
     def send_frozen(self, key: str, still: TakeoutEntry, still_resource: managed_metadata.Resource, video_resource: managed_metadata.Resource) -> str:
         return managed_metadata.drive(self.frozen_steps(key, still_resource, video_resource), self.pause)
 
-    def frozen_steps(self, key: str, still_resource: managed_metadata.Resource, video_resource: managed_metadata.Resource) -> Generator[None, None, str]:
+    def frozen_steps(self, key: str, still_resource: managed_metadata.Resource, video_resource: managed_metadata.Resource) -> Generator[managed_metadata.Turn, None, str]:
         still_id, video_id = still_resource.receipt_id, video_resource.receipt_id
         if not self.cleared(key, still_id, video_id):
             return "the Live Photo could not pass its upload checks"
