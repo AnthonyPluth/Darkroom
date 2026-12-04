@@ -56,7 +56,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Starts at:** `status`.
 - **Widths:** phone, desktop.
 - **Touches:** `article[aria-label='Held photos waiting to upload'] a >> visible=true`.
-- **Expects to see:** `3 of 8 moved`, `1 failed`, `500 found so far`, `Waiting, will try again: Immich could not be reached`, `Part 3 of 8`, `671 of 1,240 photos`, `Finishing: Sending to Immich`, `1 of 20 done`, `16 left, 3 need a look`, `3 released, not yet in Immich`, `4.4 of 8.1 GB`, `15.2 of 16.0 GB`, `Exceptions`, `Darkroom is on it`.
+- **Expects to see:** `3 of 8 moved`, `1 failed`, `500 found so far`, `Waiting, will try again: Immich could not be reached`, `Part 3 of 8`, `671 of 1,240 photos`, `Finishing: Sending to Immich`, `1 of 17 done`, `16 left`, `3 released, not yet in Immich`, `4.4 of 8.1 GB`, `15.2 of 16.0 GB`, `Exceptions`, `Darkroom is on it`.
 - **Drive it:** `tools/control flow status-in-progress`; or `poetry run python tools/verify.py run --flow status-in-progress`.
 
 #### `status-retention`
@@ -72,6 +72,14 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Widths:** phone, desktop.
 - **Expects to see:** `Syncthing is running with the settings Darkroom set.`, `Syncthing has not answered for 2 hours.`, `Syncthing down`, `The photo share failed Darkroom's check (the sentinel is missing from the share)`, `Share check failed`.
 - **Drive it:** `tools/control flow status-syncthing`; or `poetry run python tools/verify.py run --flow status-syncthing`.
+
+#### `status-tiles`
+
+- **Starts at:** `status`; goes to: `/`.
+- **Widths:** phone, desktop.
+- **Touches:** `section[aria-label='At a glance'] a[href='/exceptions?state=on_it']`, `article[aria-label='Avery Example'] a[href^='/exceptions?person=']`.
+- **Expects to see:** `Photos that need you`, `Open Exceptions`, `Darkroom is on it`, `Part 3 of 8, and finishing`, `Pixels needing a look`, `need a look on People.`, `Needs you`, `Exceptions`, `9 photos need you`.
+- **Drive it:** `tools/control flow status-tiles`; or `poetry run python tools/verify.py run --flow status-tiles`.
 
 ## People and devices (`people`)
 
