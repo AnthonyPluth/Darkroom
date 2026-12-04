@@ -757,6 +757,14 @@ class LockedRemoval(World):
         self.assertTrue(self.on_disk(item))
         self.assertEqual([(row.state, row.reason) for row in self.removals()], [("refused", "google_unproven")])
 
+    def test_a_person_whose_immich_user_changes_after_the_intent_is_recorded_keeps_the_file(self):
+        item = self.photo()
+        with self.after_claim(lambda other: other.execute(update(Person).where(Person.id == self.jo.id).values(immich_user_id=OTHER))):
+            report = self.remove()
+        self.assertEqual((report.removed, report.refused["immich_user_changed"]), (0, 1))
+        self.assertEqual(sha1((self.root / item.path).read_bytes()), item.sha1)
+        self.assertEqual([(row.state, row.reason) for row in self.removals()], [("refused", "immich_user_changed")])
+
     def test_a_pixel_copy_queued_after_the_intent_is_recorded_keeps_the_file(self):
         item = self.photo()
 
