@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from darkroom.domain import exceptions
+from darkroom.domain import exception_thumbs, exceptions
 from darkroom.server import contract
-from darkroom.server.api.review import BadQuery, whole
+from darkroom.server.api.review import THUMB_HEADERS, BadQuery, photos_of, whole
 from darkroom.server.common import Request, Response, engine_of, error_response, first_query, json_response, now, path_id
 from darkroom.storage import db
 
@@ -52,3 +52,15 @@ def exception_one(request: Request) -> Annotated[Response, contract.ExceptionDet
     except exceptions.NoSuchException:
         return error_response(NO_EXCEPTION, 404)
     return json_response(reply)
+
+
+def exception_thumb(request: Request) -> Response:
+    wanted, kind = path_id(request), request.params.get("kind", "")
+    if wanted is None or kind not in exceptions.KINDS:
+        return error_response(NO_EXCEPTION, 404)
+    try:
+        with db.session(engine_of(request)) as opened:
+            data = exception_thumbs.thumb(opened, photos_of(request), kind, wanted)
+    except exceptions.NoSuchException:
+        return error_response(NO_EXCEPTION, 404)
+    return Response(200, data, "image/jpeg", THUMB_HEADERS)

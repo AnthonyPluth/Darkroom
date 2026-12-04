@@ -6548,6 +6548,20 @@
         "x-auth": "session"
       }
     },
+    "/api/exceptions/{kind}/{id}/thumb": {
+      "get": {
+        "operationId": "exception_thumb",
+        "responses": {
+          "2XX": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
     "/api/exports": {
       "get": {
         "operationId": "list_exports",

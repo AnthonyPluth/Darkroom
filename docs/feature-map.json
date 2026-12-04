@@ -756,7 +756,8 @@
       "tests": [
         "tests/test_every_route.py",
         "tests/test_exceptions_detail.py",
-        "tests/test_exceptions_list.py"
+        "tests/test_exceptions_list.py",
+        "tests/test_exceptions_thumbs.py"
       ]
     },
     {
@@ -765,7 +766,18 @@
       "handler": "darkroom.server.api.exceptions.exception_one",
       "frontend": [],
       "tests": [
-        "tests/test_every_route.py"
+        "tests/test_every_route.py",
+        "tests/test_exceptions_thumbs.py"
+      ]
+    },
+    {
+      "route": "GET /api/exceptions/{kind}/{id}/thumb",
+      "auth": "session",
+      "handler": "darkroom.server.api.exceptions.exception_thumb",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_exceptions_thumbs.py"
       ]
     },
     {

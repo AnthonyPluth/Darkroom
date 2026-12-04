@@ -80,6 +80,7 @@ ROUTES: tuple[Route, ...] = (
     Route("POST", "/api/holds/{id}/undo", holds.undo_hold, "session"),
     Route("GET", "/api/exceptions", exceptions.list_exceptions, "session"),
     Route("GET", "/api/exceptions/{kind}/{id}", exceptions.exception_one, "session"),
+    Route("GET", "/api/exceptions/{kind}/{id}/thumb", exceptions.exception_thumb, "session"),
     Route("GET", "/api/parity", parity.report, "session"),
     Route("GET", "/api/transfer/cameras", transfer.list_cameras, "session"),
     Route("GET", "/api/transfer/cameras/{camera}/photos", transfer.camera_photos, "session"),
