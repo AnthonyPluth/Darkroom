@@ -91,21 +91,21 @@ export class RunWatch {
   }
 
   async follow(ids: readonly number[]): Promise<ExceptionRun[] | null> {
-    const ended: ExceptionRun[] = [];
-    for (const id of [...ids].sort((a, b) => a - b)) {
-      for (;;) {
+    const ended: Record<number, ExceptionRun> = {};
+    const order = [...ids].sort((a, b) => a - b);
+    let left = order;
+    for (;;) {
+      for (const id of left) {
         if (this.stopped) return null;
         const { run } = await apiCall<"GET /api/exceptions/runs/{id}">(`/api/exceptions/runs/${id}`, { failed: CHECK_FAILED });
         if (this.stopped) return null;
         this.note(run);
-        if (!isOpen(run)) {
-          ended.push(run);
-          break;
-        }
-        await sleep(polling.ms);
+        if (!isOpen(run)) ended[id] = run;
       }
+      left = left.filter((id) => !(id in ended));
+      if (!left.length) return order.flatMap((id) => ended[id] ?? []);
+      await sleep(polling.ms);
     }
-    return ended;
   }
 
   stop(): void {

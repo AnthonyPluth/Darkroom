@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen, waitFor, within } from "@testing-library/svelte";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExceptionDecision, ExceptionDetail, ExceptionRow, ExceptionRun, Exceptions as ExceptionList } from "$lib/api-types";
@@ -742,6 +742,57 @@ describe("Darkroom is on it, Run now", () => {
     expect(await within(card).findByText("Ran now, just now: 1 done, 1 with nothing to run.")).toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "Run all now" })).toBeEnabled();
     expect(server.sent("POST /api/exceptions/run-all")).toHaveLength(1);
+  });
+
+  it("shows a later run's result on Run all now while an earlier one still waits for a busy account", async () => {
+    const busy = "Waiting for an import of this photo's Google account to finish.";
+    let finish = false;
+    onIt([readBack, pendingItem], {
+      "POST /api/exceptions/run-all": reply(202, { ids: [50, 51] }),
+      "GET /api/exceptions/runs/50": () => ({ run: finish ? run({ state: "done", outcome: "done", started_at: NOW, finished_at: NOW, result: sentToImmich }) : run({ result: busy }) }),
+      "GET /api/exceptions/runs/51": { run: run({ id: 51, kind: "backfill", item_id: 4, state: "done", outcome: "done", started_at: NOW, finished_at: NOW, result: "Backfill: Immich holds it now." }) },
+    });
+    const card = await screen.findByRole("region", { name: "Import tick" });
+    await userEvent.click(within(card).getByRole("button", { name: "Run all now" }));
+    expect(await within(screen.getByRole("listitem", { name: "IMG_5120.JPG" })).findByText("Ran now, just now: Backfill: Immich holds it now.")).toBeInTheDocument();
+    expect(within(screen.getByRole("listitem", { name: "IMG_1082.HEIC" })).getByText(busy)).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "Run all now" })).toBeDisabled();
+    finish = true;
+    expect(await within(card).findByText("Ran now, just now: 2 done.")).toBeInTheDocument();
+  });
+
+  it("reads the import tick again every 10 seconds, and keeps the last one when a read fails", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    let answer: unknown = { running: true, finished_at: NOW - 300 };
+    const server = onIt([readBack], { "GET /api/imports/tick": () => answer });
+    const card = await screen.findByRole("region", { name: "Import tick" });
+    expect(within(card).getByText("Last tick finished at 11:55, its hold steps first. A tick is running now.")).toBeInTheDocument();
+    answer = reply(500, { error: "down" });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(within(card).getByText("Last tick finished at 11:55, its hold steps first. A tick is running now.")).toBeInTheDocument();
+    expect(screen.getByRole("listitem", { name: "IMG_1082.HEIC" })).toBeInTheDocument();
+    answer = { running: false, finished_at: NOW - 60 };
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await within(card).findByText("Last tick finished at 11:59, its hold steps first. Next tick in under a minute.")).toBeInTheDocument();
+    const asked = server.sent("GET /api/imports/tick").length;
+    cleanup();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(server.sent("GET /api/imports/tick")).toHaveLength(asked);
+  });
+
+  it("reads the import tick again when Run all now ends", async () => {
+    let answer: unknown = { running: true, finished_at: NOW - 300 };
+    onIt([readBack], {
+      "GET /api/imports/tick": () => answer,
+      "POST /api/exceptions/run-all": reply(202, { ids: [50] }),
+      "GET /api/exceptions/runs/50": () => {
+        answer = { running: false, finished_at: NOW - 60 };
+        return { run: run({ state: "done", outcome: "done", started_at: NOW, finished_at: NOW, result: sentToImmich }) };
+      },
+    });
+    const card = await screen.findByRole("region", { name: "Import tick" });
+    await userEvent.click(within(card).getByRole("button", { name: "Run all now" }));
+    expect(await within(card).findByText("Last tick finished at 11:59, its hold steps first. Next tick in under a minute.")).toBeInTheDocument();
   });
 
   it("says so when Run all now is refused", async () => {

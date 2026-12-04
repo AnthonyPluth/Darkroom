@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
-  import type { ExceptionRow, ExceptionRun, Exceptions } from "$lib/api-types";
+  import type { ExceptionRow, ExceptionRun, Exceptions, ImportTick } from "$lib/api-types";
   import { actGet, ignoreFailure } from "$lib/act";
   import { apiCall } from "$lib/contract";
   import {
@@ -35,6 +35,21 @@
   const watch = new RunWatch();
   let batches = $state<Record<string, Batch>>({});
   let gone = false;
+  const TICK_MS = 10_000;
+  let tick = $state<ImportTick | null>(null);
+  let ticks = 0;
+
+  async function readTick(): Promise<void> {
+    const turn = ++ticks;
+    const found = await actGet(() => apiCall<"GET /api/imports/tick">("/api/imports/tick", { failed: "Couldn't read the import tick" }), { onError: ignoreFailure });
+    if (found !== null && turn === ticks && !gone) tick = found;
+  }
+
+  $effect(() => {
+    if (filters.state !== "on_it" || filters.compare !== null) return;
+    const timer = setInterval(() => void readTick(), TICK_MS);
+    return () => clearInterval(timer);
+  });
 
   onDestroy(() => {
     gone = true;
@@ -47,14 +62,16 @@
     const unfiltered = wanted.type === null && wanted.person === null && wanted.source === null;
     const generation = unfiltered ? reservePending() : null;
     try {
-      const [list, people, tabs, tick] = await Promise.all([
+      const [list, people, tabs, read] = await Promise.all([
         apiCall<"GET /api/exceptions">(listAddress(wanted), { failed: "Couldn't load the exceptions" }),
         apiCall<"GET /api/people">("/api/people", { failed: "Couldn't load the people" }),
         wanted.type === null ? null : apiCall<"GET /api/exceptions">(countAddress({ ...wanted, type: null }), { failed: "Couldn't load the exceptions" }),
         wanted.state === "on_it" ? apiCall<"GET /api/imports/tick">("/api/imports/tick", { failed: "Couldn't read the import tick" }) : null,
       ]);
       if (generation !== null) showPending(generation, list.counts.state.needs_you ?? 0);
-      return { list, tabs: (tabs ?? list).counts.state, people: people.people, tick, now: nowSeconds() };
+      ticks += 1;
+      tick = null;
+      return { list, tabs: (tabs ?? list).counts.state, people: people.people, tick: read, now: nowSeconds() };
     } catch (failure) {
       if (generation !== null) releasePending(generation);
       throw failure;
@@ -138,6 +155,7 @@
     if (gone) return;
     batches = { ...batches, [key]: { open: false, error: message, ended } };
     if (ended !== null) void recount(group);
+    void readTick();
   }
 
   async function ask(row: ExceptionRow, id: number): Promise<number> {
@@ -239,12 +257,13 @@
       {@const shown = rowsOf(list)}
       {@const visible = showAll ? shown : shown.slice(0, SHOWN_AT_FIRST)}
       {#if data.tick}
+        {@const ticked = tick ?? data.tick}
         {@const all = batches[ALL]}
         <section class="card md:p-5" aria-labelledby="tick-heading">
           <div class="flex items-center justify-between gap-3">
             <div class="flex min-w-0 flex-col gap-0.5">
               <h2 id="tick-heading" class="font-semibold">Import tick</h2>
-              <p class="text-ink-muted">{tickLine(data.tick)}</p>
+              <p class="text-ink-muted">{tickLine(ticked)}</p>
             </div>
             <button type="button" class="btn flex-none" disabled={all?.open} onclick={runAll}>Run all now</button>
           </div>
