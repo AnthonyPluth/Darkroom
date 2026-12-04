@@ -137,10 +137,6 @@ class Rest:
         return [number for number in listed if number not in seen] + [number for number in listed if number in seen]
 
 
-def receipt_signature(row: ManagedImportReceipt) -> Signature:
-    return (row.state, row.updated_at, row.metadata_hold, row.hold_facts, row.expected_metadata, row.send_attempts, row.asset_id)
-
-
 def receipt_signatures(opened: Session, receipt_ids: Iterable[int]) -> dict[int, Signature]:
     wanted = sorted(set(receipt_ids))
     found: dict[int, Signature] = {}

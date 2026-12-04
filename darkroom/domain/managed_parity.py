@@ -12,8 +12,8 @@ from sqlalchemy.orm import Session
 
 from darkroom.domain import backfill, backfill_live, managed_compound, managed_metadata, same_shot, transfer_ledger
 from darkroom.providers import immich
-from darkroom.storage.models import (DedupeDecision, Export, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution,
-                                     ManagedImportIntent, ManagedImportReceipt, MediaItem, Person, ReviewItem, TakeoutEntry, known_contents)
+from darkroom.storage.models import (DedupeDecision, Export, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedCoveredEntry,
+                                     ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, MediaItem, Person, ReviewItem, TakeoutEntry, known_contents)
 
 BATCH: Final = 100
 MEMBER_CHUNK: Final = 500
@@ -380,10 +380,12 @@ def unsent_entries(person: Person) -> Select[int, int]:
     keyed = "takeout-entry:" + cast(root.id, String)
     sent = exists(select(ManagedImportReceipt.id).where(ManagedImportReceipt.intent_id == ManagedImportIntent.id, ManagedImportReceipt.resource_key == keyed))
     framed = exists(select(ManagedCompoundMember.id).where(ManagedCompoundMember.intent_id == ManagedImportIntent.id, ManagedCompoundMember.resource_key == keyed))
+    covered = exists(select(ManagedCoveredEntry.id).where(ManagedCoveredEntry.intent_id == ManagedImportIntent.id, ManagedCoveredEntry.resource_key == keyed,
+                                                          ManagedCoveredEntry.source_sha1 == root.sha1))
     return (select(root.id, root.export_id).join(ManagedImportIntent, ManagedImportIntent.export_id == root.export_id).join(DedupeDecision, DedupeDecision.id == root.decision_id)
             .where(ManagedImportIntent.person_id == person.id, ManagedImportIntent.kind == "import", root.kind == "media", root.outcome != "failed",
                    root.sha1.is_not(None), DedupeDecision.export_id == root.export_id, DedupeDecision.person_id == person.id, DedupeDecision.tier == 5,
-                   DedupeDecision.decided_by == "auto", DedupeDecision.reversed_at.is_(None), DedupeDecision.takeout_item_id.is_(None), ~sent, ~framed))
+                   DedupeDecision.decided_by == "auto", DedupeDecision.reversed_at.is_(None), DedupeDecision.takeout_item_id.is_(None), ~sent, ~framed, ~covered))
 
 
 Token = tuple[str | int, ...]

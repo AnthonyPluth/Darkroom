@@ -149,7 +149,7 @@ def enable(opened: Session, settings: config.Settings, person: Person, now: floa
     else:
         opened.rollback()
         return Result(False, (f"{person.slug}: {CHANGED}",))
-    unmet = managed_switch.request(opened, settings, person, now)
+    unmet = managed_switch.request(opened, person, now)
     if unmet is not None:
         return Result(False, (f"{person.slug}: {unmet}",))
     opened.refresh(person)

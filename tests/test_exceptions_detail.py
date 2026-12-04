@@ -137,7 +137,7 @@ class ExceptionDetailTests(HoldsWorld):
                 explain = "EXPLAIN"
             for statement, parameters in statements:
                 plan = " ".join(str(row[-1]) for row in connection.exec_driver_sql(f"{explain} {statement}", parameters))
-                self.assertIn("ix_events_subject", plan)
+                self.assertRegex(plan, r"\bix_events_subject\b(?!_)" if "ORDER BY" in statement else r"\bix_events_subject")
 
     def test_the_enrichment_gap_shows_only_which_fields_and_nothing_private_leaves(self):
         self.add(ManagedHoldResolution(id=1, receipt_id=2, hold="not_enriched", action="accept", state="applied", result="cleared", decided_at=5.0, applied_at=6.0))
