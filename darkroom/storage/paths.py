@@ -2591,10 +2591,6 @@ def sweep_placements(photos: Photos, person: str, export: str) -> int:
         return 0
 
 
-def catalogue_scratch(data_dir: Path, slug: str) -> Path:
-    return data_dir / "catalogue" / slug
-
-
 def open_catalogue_scratch(data_dir: Path, slug: str) -> Path:
     if not SLUG.fullmatch(slug):
         raise OutsideRoot("not a person's folder name")

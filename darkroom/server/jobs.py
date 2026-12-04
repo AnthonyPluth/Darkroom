@@ -52,7 +52,6 @@ class Scheduler:
         self.share: share_check.ShareCheck | None = None
         self.syncthing: syncthing_version.Gate | None = None
         self.transport = transport.Transport()
-        self.import_beat: heartbeat.Heartbeat | None = None
 
     def every(self, name: str, interval: float, run: Job, first_after: float = 0.0, now: float = 0.0, own_thread: bool = False,
               describe: Describe | None = None) -> None:
@@ -349,7 +348,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
         if queued:
             monitoring.log("schedule renewals queued", count=queued)
 
-    beat = scheduler.import_beat = heartbeat.Heartbeat()
+    beat = heartbeat.Heartbeat()
     stalls = heartbeat.StallWatch()
     finish_rest = tick_steps.Rest()
 

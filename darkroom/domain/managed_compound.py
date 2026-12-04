@@ -21,6 +21,10 @@ UNUSABLE: Final = "unusable"
 TAKEOUT_LIVE: Final = "takeout-live:"
 TAKEOUT_ENTRY: Final = "takeout-entry:"
 EMBEDDED_MOTION_TAGS: Final = frozenset({"MotionPhoto", "MicroVideo", "MotionPhotoVideo", "EmbeddedVideoFile", "EmbeddedVideoType"})
+COVERED: Final = "covered"
+DIFFERS: Final = "differs"
+NOT_EXTRACTED: Final = "not_extracted"
+MOTIONS: Final = (COVERED, DIFFERS, NOT_EXTRACTED)
 REASONS: Final[dict[Hold, str]] = {
     "live_partial": "one half of the Live Photo is not going to Immich, so the other half is kept in the inbox",
     "live_ambiguous": "the Live Photo's halves cannot be told apart, so they are kept in the inbox",
@@ -142,6 +146,12 @@ def embedded_motion(tags: Mapping[str, object]) -> bool:
         if group == "Trailer" or (name in EMBEDDED_MOTION_TAGS and value not in (None, 0, "0", "", False)):
             return True
     return False
+
+
+def motion(embedded: tuple[str, int] | None, video: tuple[str | None, int]) -> str:
+    if embedded is None:
+        return NOT_EXTRACTED
+    return COVERED if embedded == video else DIFFERS
 
 
 def takeout_key(entry: TakeoutEntry) -> str:
