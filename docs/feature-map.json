@@ -640,7 +640,9 @@
       "route": "GET /api/imports/tick",
       "auth": "session",
       "handler": "darkroom.server.api.imports.tick",
-      "frontend": [],
+      "frontend": [
+        "frontend/src/pages/Exceptions.svelte"
+      ],
       "tests": [
         "tests/test_every_route.py",
         "tests/test_import_tick.py"
@@ -776,7 +778,9 @@
       "route": "POST /api/exceptions/run-all",
       "auth": "session",
       "handler": "darkroom.server.api.exceptions.run_all",
-      "frontend": [],
+      "frontend": [
+        "frontend/src/pages/Exceptions.svelte"
+      ],
       "tests": [
         "tests/test_every_route.py",
         "tests/test_exceptions_run.py"
@@ -786,7 +790,9 @@
       "route": "GET /api/exceptions/runs/{id}",
       "auth": "session",
       "handler": "darkroom.server.api.exceptions.run_one",
-      "frontend": [],
+      "frontend": [
+        "frontend/src/lib/runs.svelte.ts"
+      ],
       "tests": [
         "tests/test_every_route.py"
       ]
@@ -807,7 +813,9 @@
       "route": "POST /api/exceptions/{kind}/{id}/run",
       "auth": "session",
       "handler": "darkroom.server.api.exceptions.run_exception",
-      "frontend": [],
+      "frontend": [
+        "frontend/src/pages/Exceptions.svelte"
+      ],
       "tests": [
         "tests/test_every_route.py"
       ]
