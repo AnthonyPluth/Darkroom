@@ -1,8 +1,8 @@
-# Exceptions page and consolidation (proposal, not signed off)
+# Exceptions page and consolidation (signed off)
 
-**Status: a draft for the owner's sign-off (AGENTS.md, promise 6). Nothing here is built, and nothing in the running app changes.** The mock-ups in `mockups/` are static HTML that the app never serves; the images in `images/` were rendered from them at make verify's widths (phone 440, desktop 1280) with make verify's Chromium. The "before" images are make verify's own, in `docs/screenshots/`.
+**Status: signed off by the owner on 2026-12-04 ("design looks great"), with the answers and the one change in section 5 (AGENTS.md, promise 6). Nothing here is built yet; section 4 is the order of the build pull requests.** The mock-ups in `mockups/` are static HTML that the app never serves; the images in `images/` were rendered from them at make verify's widths (phone 440, desktop 1280) with make verify's Chromium, and show the design as signed off with the owner's answers applied. The "before" images are make verify's own, in `docs/screenshots/`.
 
-Where it lives: the design-signoff skill names no place for proposals, so this one is in `docs/design/proposals/exceptions/` (`[tool.fleet] image-homes` allows images under `docs/design/`). Once signed off, the boards move to `docs/design/web/` with a row in its README, like the other boards.
+Where it lives: the design-signoff skill names no place for proposals, so this one is in `docs/design/proposals/exceptions/` (`[tool.fleet] image-homes` allows images under `docs/design/`). The sign-off is recorded in `docs/DECISIONS.md` ("Exceptions page", 2026-12-04) and in the table of `docs/design/web/README.md`, which points here. The pages are built against these images and this text.
 
 The owner's complaints this answers, verbatim:
 
@@ -88,19 +88,20 @@ Read from `darkroom/server/jobs.py` (`run_imports`) and `darkroom/domain/ingest/
 2. **Its own step's budget.** "hold resolutions" (and the offset and same-shot steps) stops taking new receipts after its own 240 seconds; a receipt it didn't reach is first in line next tick (`tick_steps.Rest.within`). "automatic hold resolutions" itself records every due hold in one go and has no such cut-off.
 3. **The back-off.** A receipt that a step read without it changing then waits 1, 2, 4… minutes, up to an hour (a day for a held photo whose copy was read again), between tries (`tick_steps.Rest`), and that memory is lost on a restart. Nothing on screen says any of this: the hold looks exactly like one that needs the owner.
 
-## 2. Proposal
+## 2. The signed-off design
 
 ### 2.1 One Exceptions page
 
-Replaces Review in the navigation (same place, same badge, which now counts what needs the owner). Three tabs:
+Exceptions replaces Review in the navigation, in Review's place and with its badge, which now counts what needs the owner (decision 1). Two tabs (decision 2):
 
-- **Needs you**: only items Darkroom will not finish without the owner (the six hold kinds while they offer an action, possible duplicates, backfill exceptions that no run retries, `pixel_refused`).
-- **Darkroom is on it**: items Darkroom will finish by itself (decisions saved and being applied, holds due for automatic acceptance, read-backs waiting on Immich, offset releases, retried backfill reasons such as `pending`, items waiting for a sidecar or the rest of their export). Shown as "in progress", never as needing the owner. Large groups collapse to one row ("16 photos · Waiting for Immich").
-- **Settled**: read-only record of what ended without being sent (`declined`, skipped) and gaps recorded for enrichment, so a photo never silently disappears.
+- **Needs you**: only items Darkroom will not finish without the owner: the hold kinds while they offer an action, possible duplicates, and every backfill exception that no backfill run retries by itself (section 2.5), `pixel_refused` included.
+- **Darkroom is on it**: items Darkroom will finish by itself: decisions saved and being applied, accepted copies being read back, read-backs waiting on Immich, offset releases, the retried backfill reasons (`pending`, `mismatch`, `export_unfinished`, `live_photo`, `no_gps`, `embedded_motion`, `unusable_recheck`), and items waiting for a sidecar or the rest of their export. Shown as "in progress", never as needing the owner.
 
-Filters on each tab: **Type** as pills with counts (counts for the tab and the other filters), **Person** and **Source** (Import, Kept from Review, Backfill, Pixel) as selects with counts. Filters live in the URL so a link from Status or People opens a filtered view.
+More than 3 photos of one type, person and source collapse into one row ("16 photos · Waiting for Immich", with "Show the 16"); 3 or fewer are listed one by one (decision 6).
 
-Each row says, in plain words: what is wrong; **Darkroom:** what it will do next by itself and when (or "Waits for you. It never guesses a time zone."); **You:** what the owner can do; then the actions the API returns for that row, and **Details**.
+Filters on both tabs: **Type** as buttons with counts (counts for the tab and the other filters), **Person** and **Source** (Import, Kept from Review, Backfill, Pixel) as selects with counts. Filters live in the URL so a link from Status, People, Imports or Immich check opens a filtered view.
+
+Each row has a thumbnail (decision 8; a stacked tile for a group) and says, in plain words: what is wrong; **Darkroom:** what it will do next by itself and when, or that it waits for the owner (for a backfill reason it does not retry, it says so: "Does not try it again by itself"); **You:** what the owner can do; then the actions the API returns for that row, **Run now** on the in-progress tab, and **Details**. After Run now the row shows the result in one line ("Ran now, 1 minute ago: sent to Immich. Immich hasn't read it yet.").
 
 ![Exceptions, Needs you, desktop](images/exceptions-needs-you-desktop.png)
 ![Exceptions, Needs you, phone](images/exceptions-needs-you-phone.png)
@@ -109,28 +110,65 @@ Each row says, in plain words: what is wrong; **Darkroom:** what it will do next
 
 Before (make verify, `main`): [Review desktop](../../../screenshots/review-desktop.png), [Review phone](../../../screenshots/review-phone.png), and the counts on [People desktop](../../../screenshots/people-desktop.png) and [Immich check desktop](../../../screenshots/immich-check-desktop.png).
 
-Possible duplicates keep their side-by-side comparison: **Compare** opens today's Current pair view for that pair (its layout unchanged), and Past decisions moves under Settled.
+Possible duplicates keep their side-by-side comparison: **Compare** opens today's Current pair view for that pair, layout unchanged, with Past decisions (and their Undo) below it as today.
+
+**Where finished items show, with no Settled tab.** A photo that leaves both tabs (declined because its copy is in Immich's trash, skipped, or cleared with an enrichment gap recorded) is not listed on any page. Its detail view stays reachable at its address and shows the outcome as the last timeline entry and in Details (declined, skipped and by whom, the gap's fields). The confirmation a row shows after Skip ("Skipped · Undo · Details") links there, and so does each Recent events line on Status that is about one photo. No new page is added. `python run.py managed-backfill status` keeps printing the declined count.
 
 ### 2.2 A detail view per photo
 
-`/exceptions/<kind>/<id>`: what is wrong; what Darkroom does next, when, and why it hasn't yet (how long the tick waited on the earlier steps, "not reached: its step used its own 4 minutes first", tries and the back-off wait); **Run now**; what the owner can do; the facts (hold kind and code, the facts the hold recorded, receipt state, upload outcome, sends, the decision and who made it, enrichment gap); a **timeline** of the photo's events, decisions, read-back results and tick steps, newest last, with the next step drawn dashed; and **Copy details for a bug report**, which copies the codes and numbers (no file name) so a stuck photo can be reported without reading logs.
+`/exceptions/<kind>/<id>`: a large thumbnail; what is wrong; what Darkroom does next, when, and why it hasn't yet (how long the tick spent on the steps before this photo's, "not reached: its step used its own 4 minutes first", tries and the back-off wait); **Run now**, with the result shown there when it is done; what the owner can do; **Details** of the error, with the technical codes shown by default beside the plain words (decision 9): hold kind and code, the hold's facts, receipt number and state, upload outcome, sends, the decision (who, when, its state and result), the last step that handled it and its outcome, the enrichment gap; and a **timeline** of the photo's events, decisions, read-back results, tick steps and Run now results, newest last, with the next step drawn dashed. There is no "copy for a bug report" button: the page shows the details of the error and nothing else (the owner's change).
 
 ![Exception detail, desktop](images/exception-detail-desktop.png)
 ![Exception detail, phone](images/exception-detail-phone.png)
 
-### 2.3 Run now
+### 2.3 Run now runs now
 
-A **Run now** on a row or the detail moves that photo to the front of the next import tick and wakes the tick if it is idle; "Run the automatic steps now" on the In progress tab wakes the tick for all of them. If a tick is running it says which step it is in and that the photo goes first in the next one. It never runs a step inside the web request (the steps take the account lock and can take minutes).
+Run now runs the photo's step immediately (decision 4), not in the next tick. It does not run inside the web request, which would hold the database write lock and the account lock for as long as Immich takes to answer and could run past the request's time-out. Instead:
 
-### 2.4 Consolidation plan
+1. `POST /api/exceptions/<kind>/<id>/run` writes a run request (a row: the item, who asked, when, `queued`) and answers 202 with the request's id at once.
+2. A dedicated job in the job runner, `exceptions.run_now`, on its own thread and woken at once by the request (an in-process event; a two-second poll of the table as the fallback), takes queued requests in order and runs just that photo's step: the automatic decision, the hold resolution's apply and read-back, the offset release, the same-shot release or send, or the backfill of that one item. It calls the same domain functions the tick calls for one receipt (`hold_automatic.record_one`, `hold_apply` for one resolution, `offset_release` for one receipt, `backfill` for one item), so every check before a send or a release is the same.
+3. It takes the same locks those functions take today (the write lock first, the account lock around Immich), so it can't race the import tick on the same photo. If the tick holds the account, the run waits for it (the row says "Waiting for the import tick to free Avery's account"); it never skips the lock. It clears the photo's back-off wait first, so an unchanged photo is really tried.
+4. The request row records the step, outcome and a one-line result; the detail and the row poll `GET /api/exceptions/runs/<id>` every 2 seconds until it is done, then show the result and add it to the timeline.
+
+"Run all now" on the in-progress tab queues every in-progress photo the same way, in the order the tick would take them.
+
+### 2.4 Accepted on finding, and the hold steps first (decision 5)
+
+- A `not_enriched` hold that `hold_automatic.decision_of` can decide is accepted (or its offset recorded) in the same transaction that records the hold, wherever the hold is recorded (the import's send, the kept-photo send, the backfill, the read-back). The read-back that clears it is queued as a Run now request at once, so it does not wait for a tick either. The tick's "automatic hold resolutions" step stays as a safety net for holds recorded before this change.
+- In `finish_ready` the hold steps run before "finish exports": automatic hold resolutions, hold resolutions, offset releases, same-shot releases, same-shot uploads, then finish exports, unfinished exports, kept photos and release alerts. Each keeps its own 240-second budget.
+
+### 2.5 Actions for backfill exceptions (decision 3)
+
+The owner: "whatever actions are necessary to be able to get the photo/video into a good state". Every action leaves the person's originals as they are (promise 1) and writes metadata only as XMP or through the decisions Darkroom already sends (promise 5). "Leave it out of Immich" records the item as declined by the owner: not an exception, not in "Items left", never sent, and undoable from the detail. "Check again" runs that one item through the backfill now (section 2.3) and is offered on every reason below.
+
+Today `backfill.left_to_do` revisits only the reasons in `backfill.REVISIT` (`pending`, `mismatch`, `export_unfinished`, `live_photo`, `no_gps`, `embedded_motion`, `unusable_recheck`); every other reason is never tried again by any run. So those reasons are listed under Needs you, and the row says Darkroom does not try them again by itself.
+
+| Reason | Tab | Actions | Backend |
+| --- | --- | --- | --- |
+| `missing` (not a plain file in the folder any more) | Needs you | Check again (after putting it back); Leave it out of Immich | Check again: new (one-item backfill run). Leave out: new owner-declined outcome |
+| `changed` (bytes differ from those recorded) | Needs you | Send it as it is now; Check again (after putting the old one back); Leave it out of Immich | Send as it is now: new; index the file again (`index.py`, new checksum, the original untouched) and backfill that item |
+| `unreadable` (metadata could not be read) | Needs you | Supply the capture time (date, time, offset); Check again; Leave it out | Supply the time: new for backfill items; the hold resolutions' `capture_time` path, written as XMP |
+| `name_refused` (Immich takes no file with this name) | Needs you | Send under a safe name; Leave it out | New: upload with a safe file name in the request; the file on disk keeps its name |
+| `live_photo`, `live_ambiguous` (the companion can't be established) | `live_photo` on it (retried); `live_ambiguous` Needs you | Choose the companion (from the candidates in the same folder); Send the still and the video as separate items; Check again | New: record the owner's pairing or split as a decision the compound builder reads |
+| `live_partial` (one half missing or already represented) | Needs you | Send the half that is here alone; Check again; Leave it out | New: as the motion-photo still that uploads alone (#743) |
+| `compound_conflict` (Immich holds conflicting parts) | Needs you | Accept Immich's parts as they are; Send this pair as a new Live Photo; Check again | New: map to the existing assets, or upload as new, as a decision |
+| `unusable` (offline, external library or another person's asset) | Needs you | Check again; Send a new copy to this person's library; Leave it out | Check again: new for backfill items (the import's `recheck` exists). Send a new copy: new |
+| `not_in_immich` (the phone original is not recorded as stored in Immich) | Needs you | Send it to Immich; Check again | New: backfill the item as a Takeout-style upload |
+| `no_source_account` (uploaded, but its Google account is unknown, so it never reaches a Pixel) | Needs you | Choose the Google account; Leave it off the Pixels | New: set the source account on the item |
+| `pixel_refused` (its Pixel copies could not be moved to the Immich original) | Needs you | Retry moving the Pixel copies; Check again | New: retry `pixel_source` for the item's copies |
+| `export_unfinished` (its export failed or expired) | On it while the export can be retried; Needs you once it expired | Retry the export's import (exists: `POST /api/exports/{id}/import`); for an expired export, Send without its companions | Send without companions: new |
+| Hold reasons from `managed_metadata.REASONS` (`unknown_offset`, `no_instant`, `unwritable`, `not_enriched`, `not_linked`) and `not_settled` | Needs you, except `not_enriched` accepted on finding | The hold actions of `HOLD_ACTIONS` (exist for backfill receipts today); `not_linked`: Check again, Accept as it is | `not_linked` accept: new |
+| `pending`, `mismatch`, `no_gps`, `embedded_motion`, `unusable_recheck`, and `same_shot` (revisited by `left_to_do` once its same-shot hold is released or when it has no receipt) | On it | Run now | Run now (section 2.3) |
+
+### 2.6 Consolidation plan
 
 | Fact | The one place it lives | What replaces it elsewhere |
 | --- | --- | --- |
-| Held photos, backfill exceptions, Pixel refusals, review pairs (anything a photo is waiting on) | Exceptions | Status: one "Photos that need you, N" tile and "Darkroom is on it, N"; Status In progress loses "Held photos waiting to upload" and the backfill card's "need a look"; People › Backfill shows "N exceptions, open in Exceptions" (a filtered link) instead of the reason list; Immich check keeps its reason table (it is a check of Immich, read only) but every row with photos links to Exceptions filtered by that reason; Imports "Sent to review" links to Exceptions › Possible duplicate filtered by the run |
+| Held photos, backfill exceptions, Pixel refusals, review pairs (anything a photo is waiting on) | Exceptions | Status: one "Photos that need you, N" tile and "Darkroom is on it, N"; Status In progress loses "Held photos waiting to upload" and the backfill card's "need a look" (decision 7); People › Backfill shows "N exceptions, open in Exceptions" (a filtered link) instead of the reason list; Immich check keeps its reason table (it is a check of Immich, read only) but every row with photos links to Exceptions filtered by that reason; Imports "Sent to review" links to Exceptions › Possible duplicate filtered by the run |
 | The nav badge | Exceptions, counting Needs you | Review's badge goes with Review |
 | An import's or download's progress | Status › In progress (the summary) and Exports (the parts) | Imports › Runs keeps only what each run added (counts) and the "Importing" chip, not a second progress bar; Exports › Earlier exports drops the finishing bar for the run already shown on Status and in the current export card |
-| Google session and schedule | People › Google accounts (state and Sign in) and Exports (schedule) | Status person cards drop the account rows; the alert stays on Status with its button |
-| Pixel / Syncthing per-Pixel state | People › Pixels (where Pair again and Share again are) | Status person cards drop the Pixel rows; Status › Syncthing keeps the service state and one line "1 up to date, 7 need a look on People" |
+| Google session and schedule | People › Google accounts (state and Sign in) and Exports (schedule) | Status person cards drop the account rows (decision 7); the alert stays on Status with its button |
+| Pixel / Syncthing per-Pixel state | People › Pixels (where Pair again and Share again are) | Status person cards drop the Pixel rows (decision 7); Status › Syncthing keeps the service state and one line "1 up to date, 7 need a look on People" |
 | Managed imports switch waiting | People › Immich: <name> | The Status alert stays (it is an alert) but its text links to People |
 | Missing GPS | Imports › Missing GPS (the list) | Status person card keeps "N with GPS" as a count of originals; Imports run column unchanged |
 | Needs attention per person | Status › Needs you | Each person card names what it is ("Sign-in, 7 photos, 2 Pixels") as a link, instead of a bare chip |
@@ -138,44 +176,60 @@ A **Run now** on a row or the detail moves that photo to the front of the next i
 ![Status, consolidated, desktop](images/status-consolidated-desktop.png)
 ![Status, consolidated, phone](images/status-consolidated-phone.png)
 
-Before: [Status desktop](../../../screenshots/status-desktop.png), [Status phone](../../../screenshots/status-phone.png). These committed baselines show six alerts, including the two managed "Needs a look" alerts; `make verify PAGES="status …"` on `main` at f59e7cc now writes Status with four (those two alerts absent), so the Status baseline is out of date on `main`. This proposal does not refresh it.
+Before: [Status desktop](../../../screenshots/status-desktop.png), [Status phone](../../../screenshots/status-phone.png). These committed baselines show six alerts, including the two managed "Needs a look" alerts; `make verify PAGES="status …"` on `main` at f59e7cc now writes Status with four (those two alerts absent), so the Status baseline is out of date on `main`. This design does not refresh it.
 
-Everything uses the existing tokens, card, chip, button, label and table; no token or colour is added. New elements are the tab strip (an underline in `ink` on the current tab), the type pills (the `aria-pressed` buttons Imports already uses for people) and the timeline (dots in the chip tones).
+Everything uses the existing tokens, card, chip, button, label and table; no token or colour is added. New elements are the tab strip (an underline in `ink` on the current tab), the type buttons (the `aria-pressed` buttons Imports already uses for people), the thumbnail tiles (the size of Imports' Missing GPS tiles in a row, full width on the detail), the one-line Run now result (a left rule in `ok`) and the timeline (dots in the chip tones).
 
 ## 3. Backend and API work each part needs
 
 | Part | Backend / API |
 | --- | --- |
 | Type filter on the existing list | `GET /api/holds?hold=<kind>` and a `counts` object (by hold, person, source) in `contract.Holds`; the web app sends `person` and `source`, which the route already takes |
-| One Exceptions list | `GET /api/exceptions?state=needs_you|on_it|settled&type=&person=&source=&after=` returning rows of one shape: `kind` (hold, review, backfill, pixel, part_entry), `id`, `type`, `state`, `person_id`, `source`, `name`, `since`, `wrong` (sentence), `next` (`{step, sentence, due_at}` or null), `actions`, plus `counts` and `total`. Built in a new `domain/exceptions.py` from `holds.listing`, open resolutions (including the offset-type ones `holds.held` hides today), `hold_automatic.due`, `offset_release.unsent_due`, `managed_backfill_items` (exceptions vs `backfill.REVISIT`, `declined`), `review_items`, `managed_enrichment_gaps` and the parts' waiting entries. Groups of more than N items of one type, person and source come back as one group row |
-| Detail and timeline | `GET /api/exceptions/<kind>/<id>`: the receipt's state fields, every resolution row, the enrichment gap, the backfill item, and its events. Events need `?subject=receipt <id>` on a new query and an index `ix_events_subject` (migration); events about a backfill item or review pair need a stable subject too |
-| Tick steps per photo | Persist what `tick_steps.Rest` keeps in memory: per receipt, the last step, outcome (`done`, `unchanged`, `failed`, `not_reached`), tries, last try and next try (a small table, e.g. `receipt_attempts`, migration; or columns on `managed_import_receipts`). Record `not_reached` for receipts that step's own budget ran out before (later steps still run, each with its own budget), and when the step that handles the photo started in each tick, so the detail can show how long the tick spent on earlier steps first. This also makes the waits survive restarts, which today forgets them. Logs stay counts only (promise on private data); the per-photo story is in the database and the UI, not the logs |
+| One Exceptions list | `GET /api/exceptions?state=needs_you|on_it&type=&person=&source=&after=` returning rows of one shape: `kind` (hold, review, backfill, pixel, part_entry), `id`, `type`, `state`, `person_id`, `source`, `name`, `since`, `wrong` (sentence), `next` (`{step, sentence, due_at}` or null), `retried` (whether Darkroom tries it again by itself), `actions`, `last_run`, plus `counts` and `total`. Built in a new `domain/exceptions.py` from `holds.listing`, open resolutions (including the offset-type ones `holds.held` hides today), `offset_release.unsent_due`, `managed_backfill_items` (split by `backfill.REVISIT`), `review_items` and the parts' waiting entries. More than 3 items of one type, person and source come back as one group row with its ids. No settled state |
+| Thumbnails | `GET /api/exceptions/<kind>/<id>/thumb` through `domain/thumbs.py` and the thumbnail cache, as `GET /api/review/{id}/thumb/{side}` does: from the original for a backfill item, from the held copy or the part's zip for an import, a placeholder tile when none can be made. Session auth, same visibility as the list |
+| Detail and timeline | `GET /api/exceptions/<kind>/<id>`: the receipt's state fields, every resolution row (undone and superseded included), the enrichment gap, the backfill item, declined or skipped outcome, its run requests and its events. Events need a subject query and an index `ix_events_subject` (migration); events about a backfill item or review pair get a stable subject too |
+| Tick steps per photo | Persist what `tick_steps.Rest` keeps in memory: per receipt, the last step, outcome (`done`, `unchanged`, `failed`, `not_reached`), tries, last try and next try (a small table, e.g. `receipt_attempts`, migration). Record `not_reached` for receipts that step's own budget ran out before (later steps still run, each with its own budget), and when the step that handles the photo started in each tick, so the detail can show how long the tick spent on earlier steps first. The waits then survive restarts. Logs stay counts only (promise on private data); the per-photo story is in the database and the UI, not the logs |
 | What the tick is doing now | `GET /api/imports/tick`: the heartbeat's current step and since when, and when the last tick ended |
-| Run now | `POST /api/exceptions/<kind>/<id>/run-now` and `POST /api/imports/tick/run-now`: forget that receipt's wait (`Rest.forget`), put it first in its step's queue, and set the imports job's `next_due` to now (`Scheduler` has no wake today; the server needs a handle on the scheduler, which it doesn't have: `jobs.py` builds it apart from the handler). Session auth, rate-limited; returns 202 with what will happen |
-| Stop missing automatic resolutions | Decide `hold_automatic.record_one` at the moment a `not_enriched` hold is recorded (in the same transaction that sets `metadata_hold`), so it never waits for a tick; and/or move "automatic hold resolutions" and "hold resolutions" before "finish exports" in `finish_ready`. Either changes behaviour, so it is an owner question below |
-| Settled tab | Read-only listing of `declined` receipts and backfill items, skipped holds and `managed_enrichment_gaps` |
+| Run now, immediately | A `run_requests` table (item kind and id, asked by, asked at, state `queued`/`running`/`done`/`failed`, step, outcome, result line; migration); `POST /api/exceptions/<kind>/<id>/run` and `POST /api/exceptions/run-all` (session auth, one open request per item, 202 with the id); `GET /api/exceptions/runs/<id>`; the `exceptions.run_now` job on its own thread in `jobs.py`, woken by an in-process event the handler sets (the server needs a handle on the scheduler, which it doesn't have today) with a two-second poll as the fallback; one-item entry points in `hold_apply`, `offset_release`, `same_shot_apply` and `backfill`, taking the same locks as the tick and clearing the item's back-off first. Tests: the request answers without running the step, a run never overlaps the tick on one receipt, the checks before a send are the same |
+| Accepted on finding | Call the `hold_automatic` decision in the transaction that records a `not_enriched` hold, at every place one is recorded, and queue a run request for its read-back; tests per path (import, kept, backfill, Live Photo halves) and that an owner's undo is still never overridden |
+| Hold steps first | Reorder the `steps` tuple in `finish_ready`; tests that the order is the new one and that finishing exports still happens in the same tick |
+| Backfill actions | Per section 2.5: one-item backfill run (Check again), owner-declined outcome with undo, index the file again, capture time for backfill items, safe upload name, companion choice and split, send a half alone, accept or re-send a compound, send a new copy for `unusable`, set the source account, retry Pixel copies, send without companions. Each is a decision row the backfill reads, recorded with an event naming the item |
 
-## 4. Suggested order of small pull requests
+## 4. Order of the build pull requests
 
-1. **Holds filter** (backend only): `hold` query parameter and `counts` on `GET /api/holds`; tests. No UI change.
-2. **Per-receipt tick memory** (backend): persist the step outcome, tries and next try; `not_reached`; migration and its test; still no UI.
-3. **Events by subject** (backend): `ix_events_subject`, `GET /api/exceptions/<kind>/<id>` for holds only.
-4. **Exceptions list API**: `GET /api/exceptions` for holds, resolutions in flight and review pairs; then backfill and Pixel items; then part entries.
-5. **Run now** (backend): the scheduler handle, the two routes, tests that it never runs a step in the request.
-6. **Exceptions page, Needs you** (UI, after sign-off): the page, tabs, filters, rows; Review's held section and pairs move here; nav change; make verify page and flow.
-7. **Darkroom is on it and Settled tabs** (UI).
-8. **Detail view and timeline** (UI), with Copy details.
-9. **Consolidation** (UI), one page per pull request: Status, then People, Imports, Exports, Immich check.
-10. **Automatic resolution without a tick** (backend), if the owner agrees (question 5).
+1. **Holds filter**: `hold` query parameter and `counts` on `GET /api/holds`; tests. No UI change.
+2. **Accept on finding**: decide `not_enriched` holds where they are recorded; tests per path.
+3. **Hold steps first**: reorder `finish_ready`'s steps; tests.
+4. **Per-photo tick memory**: persist each receipt's last step, outcome, tries and next try, with `not_reached`; migration and its test.
+5. **Events by subject and the detail API**: `ix_events_subject` (migration), `GET /api/exceptions/<kind>/<id>` for holds.
+6. **Exceptions list API**: `GET /api/exceptions` for holds, resolutions in flight and review pairs, with counts and groups of more than 3.
+7. **Backfill and Pixel items in the list API**: backfill items split by `REVISIT`, `pixel_refused`, part entries waiting.
+8. **Thumbnails API**: `GET /api/exceptions/<kind>/<id>/thumb`.
+9. **Run now backend**: `run_requests` (migration), the routes, the `exceptions.run_now` job and the scheduler handle, one-item entry points; queue the read-back from accept on finding.
+10. **Exceptions page, Needs you** (UI): the page, tabs, filters, rows with thumbnails; Review's held section and pairs move here; nav change; make verify page and flow.
+11. **Darkroom is on it tab and Run now** (UI): grouped rows, Run now and Run all now with their results, the tick card.
+12. **Detail view** (UI): thumbnail, details with codes, timeline, Run now result; Recent events and Skip confirmations link to it.
+13. **Backfill actions, part 1**: Check again (one-item run) and Leave it out of Immich (owner-declined with undo), backend and buttons.
+14. **Backfill actions, part 2**: Send it as it is now (`changed`), Supply the capture time (`unreadable`), Send under a safe name (`name_refused`).
+15. **Backfill actions, part 3**: Live Photo choices (`live_ambiguous`, `live_partial`, `compound_conflict`).
+16. **Backfill actions, part 4**: `unusable` new copy, `not_in_immich` send, `no_source_account` account choice, `pixel_refused` retry, `export_unfinished` send without companions.
+17. **Consolidate Status**: the tiles, person cards without Pixel and Google rows, the backfill card without "need a look", the held card gone.
+18. **Consolidate People, Imports, Exports and Immich check**: the filtered links and the removed duplicates, one page per pull request if the diff is large.
 
-## 5. Questions for the owner
+## 5. Decisions (owner, 2026-12-04)
 
-1. Should Exceptions replace Review in the navigation (pairs become one exception type with their comparison kept), or sit beside it (eight tabs on a phone)?
-2. Are the three tabs right: Needs you, Darkroom is on it, Settled? Should Settled exist, or should declined and skipped photos stay out of sight?
-3. Backfill exceptions that no run retries (`missing`, `changed`, `unreadable`, `name_refused`, `live_ambiguous`, `compound_conflict`, `not_in_immich`, `no_source_account`, `pixel_refused`) have no owner action today. List them under Needs you with only Details, or add actions (for example "Skip", "Check again now")? Which?
-4. Run now: is "put it first in the next tick and wake the tick" enough, or do you want a photo's step run at once, even if that waits behind a running tick?
-5. Should a `not_enriched` hold be accepted the moment it is found (no tick at all), and should the hold steps run before "finish exports" in each tick? Both change when Darkroom acts, not what it decides.
-6. Groups: collapse more than how many photos of one type, person and source into one row (the mock-ups use one row for 16)?
-7. The consolidation removes the Pixel and Google account rows from Status person cards and the "need a look" count from the backfill card. Agreed, or keep any of them?
-8. Show a thumbnail on Exceptions rows and the detail (Review's held section deliberately shows none)?
-9. Is the detail view's technical line (codes such as `not_enriched`, `bytes_verified`, receipt number) welcome, or should it be behind "Show technical details"?
+The owner signed off the design ("design looks great") and answered the nine questions, relayed by the coordinating session on 2026-12-04 for pull request #747. The owner's words, by question:
+
+1. Should Exceptions replace Review in the navigation? **"yes"**
+2. Three tabs, and should Settled exist? **"Settled should not exist"**. Two tabs; where finished items show is in section 2.1.
+3. Which actions for backfill exceptions? **"whatever actions are necessary to be able to get the photo/video into a good state"**. Section 2.5.
+4. Run now: next tick, or at once? **"It should run now"**. Section 2.3.
+5. Accept on finding, and hold steps before "finish exports"? **"yes, yes"**. Section 2.4.
+6. Above how many photos does a group collapse? **"3"**: more than 3 collapse into one row.
+7. Drop the Pixel and Google rows from Status person cards and the backfill card's "need a look"? **"yes"**
+8. Thumbnails on rows and the detail? **"yes"**
+9. Technical codes on the detail by default, or behind a toggle? **"show by default"**
+
+And one change: **"get rid of the 'copy for a bug report' thing. Just show the details of the error. No one is going to be filing a bug report - this is an application just for me"**. The button is gone; the detail shows the error's details.
+
+Not decided, and kept as the design says until the owner asks otherwise: part ingest still runs before the finishing steps in each tick (the decision moves the hold steps before "finish exports" only; accept on finding and Run now keep holds from waiting on it).

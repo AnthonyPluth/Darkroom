@@ -874,3 +874,20 @@ In production, with about 26,000 backfill exceptions and 2,300 `unknown_offset` 
 | Conservative choices | A value present in Immich but different from Google's is accepted like a missing one (as #739 already did for the time) and the gap records it. |
 | New text | The event text of an automatic resolution is now "Immich already had this photo, so its copy was accepted as it is and what it lacks was kept for enrichment, without the owner"; the backfill reason `unusable_recheck` is explained in the parity report ("Found unusable by an earlier version, and the next run checks whether it is only in Immich's trash") and the backfill's reasons |
 | Held by | `tests/test_hold_automatic.py` (a place or description accepted with its gap, an owner's accept keeping a gap, a recheck with no gap, other bytes, another kind, offline, external and another person's staying with the owner, a trashed copy declined with nothing deleted, `DeclinedImportTests`), `tests/test_backfill.py` (a trashed copy declined and never sent again, a phone original trashed against offline or external, an earlier `unusable` checked once more, a backfill duplicate accepted and mapped), `tests/test_managed_live_photo.py` (a whole Live Photo accepted and committed with a gap for each half, a half with other bytes, offline, external or of another kind kept for the owner with its still unsent) and `tests/test_migrations.py`'s 0075 test; tests that used a trashed copy to mean any unusable copy now use an offline one, or expect `declined` |
+
+## Exceptions page: one place for every photo Darkroom can't finish, and less repeated on Status (#747, 2026-12-04)
+
+**Owner sign-off, relayed by the coordinating session on 2026-12-04 (no issue of its own; #747 is the pull request that carries the design):** "design looks great", for the design in `docs/design/proposals/exceptions/` (its README and the images rendered from its mock-ups at 1280 and 440 wide), with these answers to its nine questions and one change, in the owner's words. Nothing is built yet; the README's section 4 is the order of the build pull requests.
+
+| Question | Owner's answer | As designed |
+| --- | --- | --- |
+| Exceptions replaces Review in the navigation | "yes" | Same place and badge; the badge counts what needs the owner; possible duplicates keep their comparison and Past decisions |
+| Tabs, and a Settled tab | "Settled should not exist" | Two tabs, Needs you and Darkroom is on it. Declined, skipped and gap-recorded photos are listed nowhere; their detail view, linked from the Skip confirmation and from Recent events, shows the outcome |
+| Actions for backfill exceptions | "whatever actions are necessary to be able to get the photo/video into a good state" | Per reason, in the README's section 2.5; reasons no run retries (`backfill.left_to_do` revisits only `REVISIT`) are under Needs you and say so |
+| Run now | "It should run now" | Runs that photo's step at once in a dedicated job on its own thread, not in the web request, with the tick's locks and checks; the page shows the result when done |
+| Accept on finding; hold steps before "finish exports" | "yes, yes" | A decidable `not_enriched` hold is accepted in the transaction that records it and its read-back is run at once; `finish_ready` runs the hold steps before "finish exports" |
+| Group size | "3" | More than 3 photos of one type, person and source collapse into one row |
+| Drop Pixel and Google rows from Status person cards, and "need a look" from the backfill card | "yes" | As asked; those facts live on People and Exceptions |
+| Thumbnails | "yes" | On every row (a stacked tile for a group) and on the detail |
+| Technical codes on the detail | "show by default" | Codes beside the plain words, no toggle |
+| The one change | "get rid of the 'copy for a bug report' thing. Just show the details of the error. No one is going to be filing a bug report - this is an application just for me" | No copy button; the detail shows the error's details |

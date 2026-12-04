@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Exceptions, Darkroom is on it (proposal)</title>
+<title>Exceptions, Darkroom is on it (signed off)</title>
 <link rel="stylesheet" href="mock.css">
 </head>
 <body>
@@ -31,17 +31,16 @@
 
     <nav class="tabset" aria-label="Exception state">
       <a href="#">Needs you <span class="chip warn"><i></i>9</span></a>
-      <a href="#" aria-current="page">Darkroom is on it <span class="chip"><i></i>27</span></a>
-      <a href="#">Settled <span class="chip"><i></i>4</span></a>
+      <a href="#" aria-current="page">Darkroom is on it <span class="chip"><i></i>29</span></a>
     </nav>
 
     <div class="card" aria-label="Import tick">
       <div class="between">
         <div class="stack">
           <b>Import tick</b>
-          <span class="muted">Running now: hold resolutions (step 5 of 9), for 2 minutes. The next tick starts within a minute of this one ending.</span>
+          <span class="muted">Running now: finish exports, for 2 minutes. This tick's hold steps ran first and finished at 10:04.</span>
         </div>
-        <a class="btn" href="#">Run the automatic steps now</a>
+        <a class="btn" href="#">Run all now</a>
       </div>
     </div>
 
@@ -49,41 +48,43 @@
       <div class="filter-group">
         <span class="label">Type</span>
         <div class="pills" role="group" aria-label="Type">
-          <a class="btn" href="#" aria-pressed="true">All <span class="n">27</span></a>
+          <a class="btn" href="#" aria-pressed="true">All <span class="n">29</span></a>
           <a class="btn" href="#">Waiting for Immich <span class="n">16</span></a>
-          <a class="btn" href="#">Accepting Immich's copy <span class="n">4</span></a>
+          <a class="btn" href="#">Waiting for a sidecar <span class="n">5</span></a>
+          <a class="btn" href="#">Checking Immich's copy <span class="n">4</span></a>
           <a class="btn" href="#">Your decision, being applied <span class="n">2</span></a>
-          <a class="btn" href="#">Waiting for a sidecar <span class="n">3</span></a>
           <a class="btn" href="#">Waiting for its export <span class="n">2</span></a>
         </div>
       </div>
       <div class="selects">
         <div class="filter-group">
           <span class="label">Person</span>
-          <span class="input">Everyone (27) <span aria-hidden="true">⌄</span></span>
+          <span class="input">Everyone (29) <span aria-hidden="true">⌄</span></span>
         </div>
         <div class="filter-group">
           <span class="label">Source</span>
-          <span class="input">All sources (27) <span aria-hidden="true">⌄</span></span>
+          <span class="input">All sources (29) <span aria-hidden="true">⌄</span></span>
         </div>
       </div>
     </section>
 
     <section class="card" aria-label="Darkroom is on it">
-      <div class="between"><h2>27 photos in progress</h2><span class="muted small hide-phone">Next step first</span></div>
+      <div class="between"><h2>29 photos in progress</h2><span class="muted small hide-phone">Next step first</span></div>
       <ul class="items">
         <li class="item">
-          <div class="what">
-            <span class="name">IMG_2207.JPG</span>
-            <span class="muted small">Avery Example · Import · export of 14 Jun, part 2</span>
-            <span class="muted small">In progress for 52 minutes</span>
+          <div class="who-row">
+            <span class="thumb" aria-hidden="true"></span>
+            <div class="what">
+              <span class="name">IMG_2207.JPG</span>
+              <span class="muted small">Avery Example · Import · export of 14 Jun, part 2</span>
+              <span class="muted small">In progress for 14 minutes</span>
+            </div>
           </div>
           <div class="stack-3">
-            <span class="chip" style="align-self:flex-start"><i></i>Accepting Immich's copy</span>
-            <p>Immich already had this photo. Its copy lacks the capture time and the place, so Darkroom accepts it as it is and keeps what it lacks for enrichment.</p>
+            <span class="chip" style="align-self:flex-start"><i></i>Checking Immich's copy</span>
+            <p>Immich already had this photo, and its copy lacks the capture time and the place. Darkroom accepted it as it is when it found this, and keeps what it lacks for enrichment.</p>
             <dl class="lines">
-              <dt>Next</dt><dd>Read Immich's copy back, on the next import tick (read 2 times without a change, next try in about 4 minutes).</dd>
-              <dt>Last tick</dt><dd class="warn-text">Not reached: "hold resolutions" used its own 4 minutes on other photos first. It starts from this one next tick.</dd>
+              <dt>Next</dt><dd>Read Immich's copy back: read 2 times without a change, next try in about 4 minutes.</dd>
             </dl>
           </div>
           <div class="actions">
@@ -92,30 +93,35 @@
           </div>
         </li>
         <li class="item">
-          <div class="what">
-            <span class="name">IMG_2210.JPG</span>
-            <span class="muted small">Blair Example · Kept from Review</span>
-            <span class="muted small">Decided 3 minutes ago</span>
+          <div class="who-row">
+            <span class="thumb b" aria-hidden="true"></span>
+            <div class="what">
+              <span class="name">IMG_2210.JPG</span>
+              <span class="muted small">Blair Example · Kept from Review</span>
+              <span class="muted small">Decided 3 minutes ago</span>
+            </div>
           </div>
           <div class="stack-3">
             <span class="chip" style="align-self:flex-start"><i></i>Your decision, being applied</span>
             <p>You supplied the offset UTC−05:00. Darkroom sends the photo with it.</p>
+            <p class="result small">Ran now, 1 minute ago: sent to Immich. Immich hasn't read it yet.</p>
             <dl class="lines">
-              <dt>Next</dt><dd>Send to Immich on the next import tick, in under a minute.</dd>
-              <dt>You</dt><dd>Undo is possible until it is sent.</dd>
+              <dt>Next</dt><dd>Read Immich's copy back, in about 1 minute.</dd>
             </dl>
           </div>
           <div class="actions">
             <a class="btn" href="#">Run now</a>
-            <a class="btn" href="#">Undo</a>
             <a class="btn" href="#">Details</a>
           </div>
         </li>
         <li class="item">
-          <div class="what">
-            <span class="name">16 photos</span>
-            <span class="muted small">Casey Example · Backfill</span>
-            <span class="muted small">Oldest waiting 3 hours</span>
+          <div class="who-row">
+            <span class="thumb stack" aria-hidden="true"></span>
+            <div class="what">
+              <span class="name">16 photos</span>
+              <span class="muted small">Casey Example · Backfill</span>
+              <span class="muted small">Oldest waiting 3 hours</span>
+            </div>
           </div>
           <div class="stack-3">
             <span class="chip" style="align-self:flex-start"><i></i>Waiting for Immich</span>
@@ -126,14 +132,18 @@
             </dl>
           </div>
           <div class="actions">
+            <a class="btn" href="#">Run now</a>
             <a class="btn" href="#">Show the 16</a>
           </div>
         </li>
         <li class="item">
-          <div class="what">
-            <span class="name">3 photos</span>
-            <span class="muted small">Avery Example · Import · export of 14 Jun, part 2</span>
-            <span class="muted small">Waiting since today, 11:40</span>
+          <div class="who-row">
+            <span class="thumb c stack" aria-hidden="true"></span>
+            <div class="what">
+              <span class="name">5 photos</span>
+              <span class="muted small">Avery Example · Import · export of 14 Jun, part 2</span>
+              <span class="muted small">Waiting since today, 11:40</span>
+            </div>
           </div>
           <div class="stack-3">
             <span class="chip" style="align-self:flex-start"><i></i>Waiting for a sidecar</span>
@@ -143,11 +153,11 @@
             </dl>
           </div>
           <div class="actions">
-            <a class="btn" href="#">Show the 3</a>
+            <a class="btn" href="#">Show the 5</a>
           </div>
         </li>
       </ul>
-      <a class="btn" href="#" style="align-self:flex-start">Show 2 more groups</a>
+      <a class="btn" href="#" style="align-self:flex-start">Show 6 more</a>
     </section>
   </main>
 

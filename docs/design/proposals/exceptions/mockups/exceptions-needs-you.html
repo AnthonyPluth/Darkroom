@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Exceptions, needs you (proposal)</title>
+<title>Exceptions, needs you (signed off)</title>
 <link rel="stylesheet" href="mock.css">
 </head>
 <body>
@@ -31,8 +31,7 @@
 
     <nav class="tabset" aria-label="Exception state">
       <a href="#" aria-current="page">Needs you <span class="chip warn"><i></i>9</span></a>
-      <a href="#">Darkroom is on it <span class="chip"><i></i>27</span></a>
-      <a href="#">Settled <span class="chip"><i></i>4</span></a>
+      <a href="#">Darkroom is on it <span class="chip"><i></i>29</span></a>
     </nav>
 
     <section class="filters" aria-label="Filters">
@@ -63,17 +62,20 @@
       <div class="between"><h2>9 photos need you</h2><span class="muted small hide-phone">Oldest first</span></div>
       <ul class="items">
         <li class="item">
-          <div class="what">
-            <span class="name">IMG_1082.HEIC</span>
-            <span class="muted small">Avery Example · Import · export of 14 Jun, part 2</span>
-            <span class="muted small">Held since 2 days ago</span>
+          <div class="who-row">
+            <span class="thumb" aria-hidden="true"></span>
+            <div class="what">
+              <span class="name">IMG_1082.HEIC</span>
+              <span class="muted small">Avery Example · Import · export of 14 Jun, part 2</span>
+              <span class="muted small">Held since 2 days ago</span>
+            </div>
           </div>
           <div class="stack-3">
             <span class="chip warn" style="align-self:flex-start"><i></i>Missing time zone</span>
             <p>The photo's clock says 12 Sep 2026, 14:03, but not which time zone, and neither Google's time nor a place settles it.</p>
             <dl class="lines">
               <dt>Darkroom</dt><dd>Waits for you. It never guesses a time zone.</dd>
-              <dt>You</dt><dd>Supply the offset, or skip and keep the file as it is.</dd>
+              <dt>You</dt><dd>Supply the offset, or leave it out of Immich and keep the file as it is.</dd>
             </dl>
           </div>
           <div class="actions">
@@ -83,10 +85,13 @@
           </div>
         </li>
         <li class="item">
-          <div class="what">
-            <span class="name">IMG_4101.JPG</span>
-            <span class="muted small">Avery Example · Import · export of 14 Jun, part 2</span>
-            <span class="muted small">Held since 2 days ago</span>
+          <div class="who-row">
+            <span class="thumb b" aria-hidden="true"></span>
+            <div class="what">
+              <span class="name">IMG_4101.JPG</span>
+              <span class="muted small">Avery Example · Import · export of 14 Jun, part 2</span>
+              <span class="muted small">Held since 2 days ago</span>
+            </div>
           </div>
           <div class="stack-3">
             <span class="chip warn" style="align-self:flex-start"><i></i>Missing time zone</span>
@@ -103,10 +108,13 @@
           </div>
         </li>
         <li class="item">
-          <div class="what">
-            <span class="name">IMG_0101.JPG</span>
-            <span class="muted small">Unmatched · Import · export of 15 Jun</span>
-            <span class="muted small">Waiting since today, 12:00</span>
+          <div class="who-row">
+            <span class="thumb c" aria-hidden="true"></span>
+            <div class="what">
+              <span class="name">IMG_0101.JPG</span>
+              <span class="muted small">Unmatched · Import · export of 15 Jun</span>
+              <span class="muted small">Waiting since today, 12:00</span>
+            </div>
           </div>
           <div class="stack-3">
             <span class="chip warn" style="align-self:flex-start"><i></i>Possible duplicate</span>
@@ -122,28 +130,36 @@
           </div>
         </li>
         <li class="item">
-          <div class="what">
-            <span class="name">IMG_5120.JPG</span>
-            <span class="muted small">Casey Example · Backfill</span>
-            <span class="muted small">Since 5 days ago</span>
+          <div class="who-row">
+            <span class="thumb" aria-hidden="true"></span>
+            <div class="what">
+              <span class="name">IMG_5120.JPG</span>
+              <span class="muted small">Casey Example · Backfill</span>
+              <span class="muted small">Since 5 days ago</span>
+            </div>
           </div>
           <div class="stack-3">
             <span class="chip warn" style="align-self:flex-start"><i></i>File changed on disk</span>
-            <p>The file's bytes are not the ones Darkroom recorded, so it is not sent to Immich.</p>
+            <p>The file in Casey's folder no longer has the bytes Darkroom recorded, so it was not sent to Immich.</p>
             <dl class="lines">
-              <dt>Darkroom</dt><dd>Checks it again on each backfill run (next in about 12 minutes). It stays here until the file is the one recorded.</dd>
-              <dt>You</dt><dd>Nothing to press yet. Open Details to see both checksums' dates.</dd>
+              <dt>Darkroom</dt><dd>Does not try it again by itself: backfill runs skip it until you choose.</dd>
+              <dt>You</dt><dd>Send the file as it is now, check again after putting the old one back, or leave it out of Immich.</dd>
             </dl>
           </div>
           <div class="actions">
+            <a class="btn btn-primary" href="#">Send it as it is now</a>
+            <a class="btn" href="#">Check again</a>
             <a class="btn" href="#">Details</a>
           </div>
         </li>
         <li class="item">
-          <div class="what">
-            <span class="name">IMG_1074.HEIC</span>
-            <span class="muted small">Avery Example · Import · export of 14 Jun, part 2</span>
-            <span class="muted small">Held since 2 days ago</span>
+          <div class="who-row">
+            <span class="thumb b" aria-hidden="true"></span>
+            <div class="what">
+              <span class="name">IMG_1074.HEIC</span>
+              <span class="muted small">Avery Example · Import · export of 14 Jun, part 2</span>
+              <span class="muted small">Held since 2 days ago</span>
+            </div>
           </div>
           <div class="stack-3">
             <span class="chip warn" style="align-self:flex-start"><i></i>Description can't be sent</span>
