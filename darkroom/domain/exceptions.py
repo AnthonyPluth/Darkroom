@@ -10,8 +10,10 @@ from sqlalchemy import cast as sql_cast
 from sqlalchemy.orm import Session, aliased
 
 from darkroom.domain import backfill, exports, hold_automatic, hold_resolutions, holds, immich_catalogue, managed_ingest, review
+from darkroom.domain.ingest import hold_apply, offset_release, same_shot_apply
 from darkroom.storage.models import (DedupeDecision, Event, Export, ImmichAsset, ManagedBackfillItem, ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportIntent,
-                                     ManagedImportReceipt, ManagedSameShotHold, MediaItem, PixelCopy, PixelPerson, ReviewItem, TakeoutEntry)
+                                     ManagedImportReceipt, ManagedSameShotHold, MediaItem, PixelCopy, PixelPerson, ReviewItem, TakeoutEntry,
+                                     TickAttempt)
 
 KINDS: Final = ("hold", "review", "backfill", "pixel", "part_entry")
 STATES: Final = ("needs_you", "on_it")
@@ -33,7 +35,8 @@ STEPS: Final = {
     "kept": "Nothing until you undo the skip: Darkroom keeps the copy as it is.",
 }
 RECEIPT_FIELDS: Final = ("state", "upload_outcome", "send_attempts", "send_lease_until", "bytes_verified_at", "metadata_verified_at", "committed_at", "updated_at")
-NO_STEP: Final = {"last_step": None, "outcome": None, "tries": None, "last_try_at": None, "next_try_at": None}
+NO_STEP: Final = {"last_step": None, "outcome": None, "tries": None, "last_try_at": None, "next_try_at": None, "tick_started_at": None, "step_started_at": None}
+RECEIPT_RESTS: Final = (offset_release.HELD_REST, offset_release.UNSENT_REST, same_shot_apply.REST, managed_ingest.KEPT_REST)
 
 
 class NoSuchException(LookupError):
@@ -101,6 +104,17 @@ def gap_of(opened: Session, receipt_id: int) -> dict[str, object] | None:
     return {"differs": fields, "recorded_at": gap.recorded_at, "filled_at": gap.filled_at}
 
 
+def step_memory(opened: Session, receipt_id: int, resolution_ids: list[int]) -> dict[str, object]:
+    about = or_(and_(TickAttempt.kind.in_(RECEIPT_RESTS), TickAttempt.number == receipt_id),
+                and_(TickAttempt.kind == hold_apply.REST, TickAttempt.number.in_(resolution_ids)))
+    latest = opened.scalars(select(TickAttempt).where(about).order_by(TickAttempt.step_started_at.desc().nulls_last(), TickAttempt.last_try_at.desc().nulls_last(),
+                                                                       TickAttempt.kind, TickAttempt.number.desc()).limit(1)).first()
+    if latest is None:
+        return dict(NO_STEP)
+    return {"last_step": latest.step, "outcome": latest.outcome, "tries": latest.tries, "last_try_at": latest.last_try_at, "next_try_at": latest.next_try_at,
+            "tick_started_at": latest.tick_started_at, "step_started_at": latest.step_started_at}
+
+
 def hold_actions(opened: Session, receipt: ManagedImportReceipt, hold: str, facts: dict[str, object] | None, now: float) -> list[str]:
     listed: list[dict[str, object]] = [{"id": receipt.id, "actions": holds.allowed(hold, facts, now)}]
     hold_resolutions.attach(opened, listed, now)
@@ -134,7 +148,7 @@ def hold_detail(opened: Session, receipt_id: int, now: float) -> dict[str, objec
             "next": next_of(in_flight), "retried": state == "on_it", "actions": actions, "last_run": None,
             "hold": {"hold": hold, "facts": facts, "receipt": {"id": receipt.id, **{field: getattr(receipt, field) for field in RECEIPT_FIELDS}},
                      "decisions": [decision_view(row, receipt, automatic) for row in rows], "enrichment_gap": gap_of(opened, receipt_id)},
-            "step": dict(NO_STEP), "events": timeline(opened, subject)}
+            "step": step_memory(opened, receipt_id, [row.id for row in rows]), "events": timeline(opened, subject)}
 
 
 def detail(opened: Session, kind: str, item_id: int, now: float) -> dict[str, object]:

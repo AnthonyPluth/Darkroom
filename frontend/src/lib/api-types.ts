@@ -283,6 +283,8 @@ export interface ExceptionStep {
   tries: number | null;
   last_try_at: number | null;
   next_try_at: number | null;
+  tick_started_at: number | null;
+  step_started_at: number | null;
 }
 
 export interface Exceptions {

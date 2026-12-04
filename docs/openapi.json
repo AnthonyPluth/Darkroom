@@ -1522,6 +1522,26 @@
               }
             ]
           },
+          "step_started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tick_started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "tries": {
             "anyOf": [
               {
@@ -1538,6 +1558,8 @@
           "last_try_at",
           "next_try_at",
           "outcome",
+          "step_started_at",
+          "tick_started_at",
           "tries"
         ],
         "type": "object"

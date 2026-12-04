@@ -234,6 +234,47 @@ class RestTests(unittest.TestCase):
         self.assertFalse(rest.resting("release", 7, ("same",), NOW + 1))
 
 
+class RestartTests(unittest.TestCase):
+    def reads(self, world, at, rest):
+        with OLD_RULE, mock.patch.object(hold_apply, "tags_of", wraps=hold_apply.tags_of) as read:
+            world.tick(at, rest=rest)
+        return read.call_count
+
+    def test_a_restart_keeps_a_still_held_receipts_wait_and_its_tries(self):
+        world = TickWorld(self)
+        self.assertEqual(self.reads(world, NOW + 100, tick_steps.Rest()), 1)
+        self.assertEqual(self.reads(world, NOW + 160, tick_steps.Rest()), 0)
+        self.assertEqual(self.reads(world, NOW + 100 + 2 * tick_steps.FIRST_WAIT + 1, tick_steps.Rest()), 1)
+        self.assertEqual(self.reads(world, NOW + 100 + 4 * tick_steps.FIRST_WAIT + 1, tick_steps.Rest()), 0)
+        self.assertEqual(self.reads(world, NOW + 100 + 6 * tick_steps.FIRST_WAIT + 2, tick_steps.Rest()), 1)
+
+    def test_a_restart_keeps_the_count_of_polls_so_only_the_fifth_may_hold_it(self):
+        world = PollTests.released_unsent(self)
+        times = [NOW + 200, NOW + 210, NOW + 400, NOW + 800, NOW + 1600, NOW + 3200, NOW + 6400]
+        asked = []
+        for at in times:
+            asked += PollTests.polls_over(self, world, tick_steps.Rest(), [at])
+        self.assertEqual(asked, [(1, False), (1, False), (1, False), (1, False), (1, True), (1, True)])
+
+    def test_a_resolution_that_raised_is_still_tried_last_after_a_restart(self):
+        world = TickWorld(self)
+        hold_resolutions.resolve(world.world.opened, world.receipts[0], "offset", -300, None, None, NOW + 50)
+        world.world.opened.commit()
+        with mock.patch.object(hold_apply, "apply_one", side_effect=ZeroDivisionError("boom")) as tried:
+            world.tick(NOW + 100, rest=tick_steps.Rest())
+            world.tick(NOW + 130, rest=tick_steps.Rest())
+        self.assertEqual(tried.call_count, 1)
+        resolution_id = world.world.opened.scalars(select(ManagedHoldResolution.id)).one()
+        rest = tick_steps.Rest()
+        rest.load(world.world.opened)
+        self.assertEqual(rest.failing_last("resolution", [resolution_id, resolution_id + 1]), [resolution_id + 1, resolution_id])
+
+    def test_without_a_remembered_rest_nothing_is_kept_for_a_restart(self):
+        world = TickWorld(self)
+        self.assertEqual(self.reads(world, NOW + 100, None), 1)
+        self.assertEqual(self.reads(world, NOW + 160, tick_steps.Rest()), 1)
+
+
 class PollTests(unittest.TestCase):
     def released_unsent(self):
         world = TickWorld(self)

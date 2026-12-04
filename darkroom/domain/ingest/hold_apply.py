@@ -333,15 +333,17 @@ def apply(opened: Session, settings: config.Settings, photos: Photos, now: float
                 outcome, action = apply_resolution(opened, settings, photos, resolution_id, now, tools, import_source, resting.polls(REST, resolution_id, signature))
         except Exception:
             opened.rollback()
-            resting.unchanged(REST, resolution_id, signature, now)
+            resting.unchanged(REST, resolution_id, signature, now, tick_steps.HOUR, "failed")
             raise
         results[f"{action}_{outcome}"] += 1
         if outcome in DONE:
             resting.forget(REST, resolution_id)
         elif outcome not in ("immich_failed", "gone"):
-            resting.unchanged(REST, resolution_id, signatures(opened, [resolution_id]).get(resolution_id, ()), now)
+            resting.unchanged(REST, resolution_id, signatures(opened, [resolution_id]).get(resolution_id, ()), now, tick_steps.HOUR)
+        summed = "done" if outcome in DONE else "failed" if outcome in ("unreadable", "immich_failed") else "unchanged"
+        resting.ended(REST, resolution_id, summed, now)
         if step is not None:
-            step.count("done" if outcome in DONE else "failed" if outcome in ("unreadable", "immich_failed") else "unchanged")
+            step.count(summed)
     if tried < len(waiting):
         results["not_reached"] += len(waiting) - tried
     if step is not None:

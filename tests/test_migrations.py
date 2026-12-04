@@ -805,7 +805,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0062")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0080")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0081")
             for table, _, point, _ in columns:
                 self.assertIsNone(connection.exec_driver_sql(f"SELECT {point} FROM {table}").scalar_one())
             config.attributes["connection"] = connection
@@ -852,7 +852,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0063")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0080")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0081")
             config.attributes["connection"] = connection
             command.downgrade(config, "0063")
             self.assertEqual(connection.exec_driver_sql("SELECT status, hold_path FROM review_items").one(), ("pending", "_inbox/jo/review/export-1/a.jpg"))
@@ -1372,6 +1372,39 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
         self.assertNotIn("third_copy_removals", inspect(self.engine).get_table_names())
         self.assertNotIn("third_copy_checks", inspect(self.engine).get_table_names())
+        db.migrate(self.engine)
+
+    def test_0081_tick_attempts_keep_each_items_step_memory_in_its_shape_and_go_on_undo(self):
+        self.start_at("0080")
+        config = db.alembic_config(self.engine)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
+            before = snapshot(connection, ("people",), " ORDER BY id")
+        self.assertNotIn("tick_attempts", inspect(self.engine).get_table_names())
+        db.migrate(self.engine)
+        row = ("INSERT INTO tick_attempts (kind, number, step, outcome, signature, tries, last_try_at, waited_from, next_try_at, tick_started_at, step_started_at) "
+               "VALUES ('{kind}', {number}, 'offset releases', {outcome}, {signature}, {tries}, 10.0, {waited}, {following}, 9.0, 40.0)")
+        good = {"kind": "release", "number": 1, "outcome": "'unchanged'", "signature": f"'{'a' * 64}'", "tries": 1, "waited": "10.0", "following": "130.0"}
+        forgotten = {"signature": "NULL", "tries": 0, "waited": "NULL", "following": "NULL"}
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+            connection.exec_driver_sql(row.format(**good))
+            connection.exec_driver_sql(row.format(**good | forgotten | {"number": 2, "outcome": "'not_reached'"}))
+            connection.exec_driver_sql(row.format(**good | {"kind": "resolution", "outcome": "'failed'"}))
+            connection.exec_driver_sql(row.format(**good | forgotten | {"kind": "exports", "outcome": "'done'"}))
+        for label, change in (("the same item twice", {}), ("an invented outcome", {"number": 3, "outcome": "'invented'"}),
+                              ("negative tries", {"number": 3, "tries": -1}), ("a wait without a signature", {"number": 3, "signature": "NULL"}),
+                              ("a signature without a wait", {"number": 3, "following": "NULL"}), ("a short signature", {"number": 3, "signature": "'ab'"}),
+                              ("a signature without the wait's start", {"number": 3, "waited": "NULL"}),
+                              ("a wait's start without a signature", {"number": 3} | forgotten | {"waited": "10.0"})):
+            with self.subTest(label), self.assertRaises(IntegrityError), self.engine.begin() as connection:
+                connection.exec_driver_sql(row.format(**good | change))
+        with self.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0080")
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+        self.assertNotIn("tick_attempts", inspect(self.engine).get_table_names())
         db.migrate(self.engine)
 
     def test_0054_retention_attestations_hold_one_active_record_of_each_kind_in_its_shape_and_keep_them_on_undo(self):
