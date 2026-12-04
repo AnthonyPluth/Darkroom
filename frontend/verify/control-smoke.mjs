@@ -57,7 +57,7 @@ expect(r.code === 0 && r.out.includes('heading "Status" [level=1]'), "snapshot: 
 r = control("goto", "people");
 expect(r.json?.ok && r.json.route === "/people" && r.json.settled === true, "goto people: the page settles");
 r = control("snapshot", "--text");
-expect(r.out.includes('heading "People" [level=1]') && r.out.includes("Avery Example"), "the browser is signed in as the demo member, on made-up people");
+expect(r.out.includes('heading "People and devices" [level=1]') && r.out.includes("Avery Example"), "the browser is signed in as the demo member, on made-up people");
 r = control("goto", "sign-in");
 expect(r.json?.ok && r.json.settled === true, "goto sign-in: the signed-out page settles");
 r = control("snapshot", "--text");

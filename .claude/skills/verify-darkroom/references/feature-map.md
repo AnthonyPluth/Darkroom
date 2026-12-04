@@ -63,15 +63,15 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Expects to see:** `Syncthing is running with the settings Darkroom set.`, `Syncthing has not answered for 2 hours.`, `Syncthing down`, `The photo share failed Darkroom's check (the sentinel is missing from the share)`, `Share check failed`.
 - **Drive it:** `tools/control flow status-syncthing`; or `poetry run python tools/verify.py run --flow status-syncthing`.
 
-## People (`people`)
+## People and devices (`people`)
 
-- **Reach it:** the navigation's People, at `/people`; control `tools/control goto people`.
+- **Reach it:** the navigation's Setup (`/manage`), then People and devices, at `/people`; control `tools/control goto people`.
 - **Drive it:** `tools/control goto people`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="people"`.
 - **What usually breaks:**
   - Every person, account and Pixel has its own Edit button: name it with the person (`click button "Edit Avery Example"`) or pass `--nth`.
   - Forms here change demo data only; `reset` puts it back. Put no real email, name or Immich key in one.
 
-### Flows on People
+### Flows on People and devices
 
 #### `people-immich`
 
@@ -168,7 +168,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 ## Imports (`imports`)
 
-- **Reach it:** the navigation's Imports, at `/imports`; control `tools/control goto imports`.
+- **Reach it:** the navigation's Setup (`/manage`), then Imports, at `/imports`; control `tools/control goto imports`.
 - **Drive it:** `tools/control goto imports`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="imports"`.
 - **What usually breaks:**
   - With the import (make verify, `start --with-import`) the demo has two runs; a plain `start` has only the earlier one, a recorded row. The newer one is a real import of a made-up export (`tools/demo_import.py`) with 4 added, 7 skipped as duplicates, 2 sent to review and 3 missing GPS. The list of photos with no location is the three videos of the originals, whichever run it is under; filters and the paging change what the list shows, not the demo data.
@@ -209,7 +209,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 ## Browser (`browser`)
 
-- **Reach it:** the navigation's Browser, at `/browser`; control `tools/control goto browser`.
+- **Reach it:** the navigation's Setup (`/manage`), then Browser, at `/browser`; control `tools/control goto browser`.
 - **Drive it:** `tools/control goto browser`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="browser"`.
 - **What usually breaks:**
   - A plain demo visit has no VNC address and shows the not-set-up state. `make verify PAGES="browser"` and the `browser-fullscreen` flow use a synthetic viewer served from the session's own loopback address, labelled as made-up demo data. This checks viewer sizing and full-screen controls without opening Google or a real VNC server.
@@ -226,7 +226,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 ## Move photos (`transfer`)
 
-- **Reach it:** the navigation's Move photos, at `/transfer`; control `tools/control goto transfer`.
+- **Reach it:** the navigation's Setup (`/manage`), then Move photos, at `/transfer`; control `tools/control goto transfer`.
 - **Drive it:** `tools/control goto transfer`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="transfer"`.
 
 ### Flows on Move photos
@@ -280,12 +280,12 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Console errors it expects:** `409`.
 - **Drive it:** `tools/control flow transfer-unfinished`; or `poetry run python tools/verify.py run --flow transfer-unfinished`.
 
-## immich-check (`immich-check`)
+## Immich check (`immich-check`)
 
-- **Reach it:** `/immich-check`; control `tools/control goto immich-check`.
+- **Reach it:** the navigation's Setup (`/manage`), then Immich check, at `/immich-check`; control `tools/control goto immich-check`.
 - **Drive it:** `tools/control goto immich-check`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="immich-check"`.
 
-### Flows on immich-check
+### Flows on Immich check
 
 #### `immich-check`
 
@@ -294,6 +294,11 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Touches:** `a[href='/exceptions'] >> visible=true >> nth=-1`, `button:has-text('Check again')`.
 - **Expects to see:** `Immich check`, `1`, `Immich has no such photo that you can read`, `The time zone is not known`, `Exceptions`, `Immich stopped answering partway through`, `no Immich user and key saved, so there is nothing to compare`.
 - **Drive it:** `tools/control flow immich-check`; or `poetry run python tools/verify.py run --flow immich-check`.
+
+## Setup (`manage`)
+
+- **Reach it:** the navigation's Setup, at `/manage`; control `tools/control goto manage`.
+- **Drive it:** `tools/control goto manage`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="manage"`.
 
 ## setup-welcome (`setup-welcome`)
 

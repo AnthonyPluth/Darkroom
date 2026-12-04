@@ -29,3 +29,14 @@ class UserFeatureMapTests(unittest.TestCase):
     def test_routes_and_labels_are_read_from_the_sources(self):
         self.assertEqual(ufm.routes('export const ROUTES = { "sign-in": "/", people: "/people" };'), {"sign-in": "/", "people": "/people"})
         self.assertEqual(ufm.nav_labels('{ path: "/people", label: "People" },'), {"/people": "People"})
+        nav = 'export const PAGES = [\n  { path: "/manage", label: "Setup" },\n];\nexport const SETUP_PAGES = [\n  { path: "/people", label: "People and devices", intro: X },\n];'
+        self.assertEqual(ufm.nav_labels(nav), {"/manage": "Setup"})
+        self.assertEqual(ufm.nav_labels(nav, "SETUP_PAGES"), {"/people": "People and devices"})
+        self.assertEqual(ufm.nav_labels('{ path: "/people", label: "People" },', "SETUP_PAGES"), {})
+
+    def test_a_setup_page_is_reached_through_setup(self):
+        text, _ = ufm.generate()
+        self.assertIn("## People and devices (`people`)", text)
+        self.assertIn("the navigation's Setup (`/manage`), then People and devices, at `/people`", text)
+        self.assertIn("## Setup (`manage`)", text)
+        self.assertIn("the navigation's Setup, at `/manage`", text)
