@@ -16,14 +16,14 @@ from sqlalchemy.orm import Session
 from darkroom import config, monitoring, oidc
 from darkroom.providers import exiftool, immich, resend
 from darkroom.dates import utc_now
-from darkroom.domain import demo, immich_reconcile, index, legacy, managed_backfill_command, managed_parity_command, managed_switch, retention_gate, share_bind, share_check, third_copies, video_times
+from darkroom.domain import demo, immich_reconcile, index, legacy, managed_backfill_command, managed_parity_command, managed_switch, retention_gate, reupload_candidates, share_bind, share_check, third_copies, video_times
 from darkroom.domain.managed_switch_command import Result
 from darkroom.domain.ingest import run as ingest_run
 from darkroom.domain.ingest import unpack
 from darkroom.server import auth, handler, jobs, wizard
 from darkroom.storage import browser_copy, db, secret_key, secretbox, share, stored_settings
 from darkroom.storage.settings_keys import SHARE_SENTINEL
-from darkroom.storage.models import Export, Person
+from darkroom.storage.models import Export, GoogleAccount, Person
 from darkroom.storage.paths import PIXELS, NotInTheInbox, Photos
 
 DEMO_SESSION_FILE = "demo-session.json"
@@ -358,6 +358,36 @@ def run_managed_parity(slug: str | None, after: str | None) -> int:
         opened.rollback()
     engine.dispose()
     return done.code
+
+
+def run_reupload_candidates(slug: str | None, email: str | None) -> int:
+    if not slug:
+        print("reupload-candidates needs --person", file=sys.stderr)
+        return 2
+    from_environment = config.load()
+    engine = db.make_engine(db.database_url(from_environment))
+    try:
+        settings = with_stored(from_environment, engine)
+        if settings is None:
+            return 2
+        with db.session(engine) as opened:
+            person = opened.query(Person).filter(Person.slug == slug).one_or_none()
+            if person is None:
+                print(f"no person called {slug}", file=sys.stderr)
+                return 2
+            account = None
+            if email:
+                account = opened.query(GoogleAccount).filter(GoogleAccount.email == email).one_or_none()
+                if account is None or account.id not in {each.id for each in reupload_candidates.accounts_of(opened, person)}:
+                    print(f"{slug} has no Google account with that address", file=sys.stderr)
+                    opened.rollback()
+                    return 2
+            found = reupload_candidates.report(opened, person, reupload_candidates.cap_bytes(settings.pixel_folder_cap_gb), account)
+            print("\n".join(reupload_candidates.lines(person, found, settings.pixel_folder_cap_gb)))
+            opened.rollback()
+    finally:
+        engine.dispose()
+    return 0
 
 
 def run_reconcile_immich(slug: str | None) -> int:
@@ -753,7 +783,7 @@ def serve() -> int:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="run.py")
     parser.add_argument("command", choices=["serve", "check-config", "migrate", "jobs", "index", "import-takeout", "import-legacy", "reconcile-immich", "reread-video-times", "legacy-report", "revoke-sessions", "demo", "seal-secret", "bind-share", "reopen-setup", "retention", 
-                                            "copy-browser-state", "managed-backfill", "managed-parity", "third-copies"])
+                                            "copy-browser-state", "managed-backfill", "managed-parity", "reupload-candidates", "third-copies"])
     parser.add_argument("name", nargs="?")
     parser.add_argument("--person")
     parser.add_argument("--dir")
@@ -795,6 +825,8 @@ def main(argv: list[str]) -> int:
         return run_managed_backfill(args.person, args.name)
     if args.command == "managed-parity":
         return run_managed_parity(args.person, args.after)
+    if args.command == "reupload-candidates":
+        return run_reupload_candidates(args.person, args.account)
     if args.command == "reconcile-immich":
         return run_reconcile_immich(args.person)
     if args.command == "reread-video-times":
