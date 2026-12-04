@@ -1,4 +1,5 @@
 import dataclasses
+import hashlib
 import unittest
 import uuid
 from pathlib import Path
@@ -6,12 +7,15 @@ from unittest import mock
 
 from sqlalchemy import select, update
 
-from darkroom.domain import dedupe, hold_automatic, holds, managed_compound, managed_ingest, managed_metadata, managed_upload, review, same_shot
-from darkroom.domain.ingest import finish_export, hold_readback, part_reader
-from darkroom.storage.models import DedupeDecision, Export, ManagedCompound, ManagedCompoundMember, ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportReceipt, ReviewItem, TakeoutEntry
+from darkroom.domain import dedupe, hold_automatic, holds, managed_compound, managed_ingest, managed_metadata, managed_parity, managed_upload, review, same_shot
+from darkroom.domain.ingest import finish_export, hold_readback, part_free, part_reader
+from darkroom.providers import exiftool
+from darkroom.storage.models import (DedupeDecision, Export, ManagedCompound, ManagedCompoundMember, ManagedCoveredEntry, ManagedEnrichmentGap, ManagedHoldResolution,
+                                     ManagedImportReceipt, ReviewItem, TakeoutEntry)
 from tests.fakes.immich import FakeAsset, extract
 from tests.import_world import NOW
 from tests.privacy import no_leaks
+from tests.test_backfill import MOTION_STILL, MOTION_VIDEO, MP4_STILL, MP4_VIDEO, motion_differs, motion_same, motion_same_mp4
 from tests.test_managed_ingest import ALLOWED, KEY, OWNER, PHOTOS, SECRET, ManagedWorld
 from tests.test_part_ingest import Crash, short
 
@@ -256,12 +260,16 @@ class FinishTests(unittest.TestCase):
         self.assertEqual((world.receipts(), world.uploads(), world.compound()), ({}, 0, None))
         self.assertIn("3 items of export 1 were not uploaded", world.alert("managed:held:1").message)
 
-    def test_a_still_that_carries_its_own_motion_video_holds_the_pair_and_nothing_is_frozen(self):
+    def test_a_still_marked_as_carrying_motion_with_no_video_read_out_of_it_sends_both_halves_alone_and_nothing_is_frozen(self):
         world = LiveWorld(self)
         with mock.patch.object(managed_compound, "embedded_motion", return_value=True):
-            world.run_live()
-        self.assertEqual((world.receipts(), world.uploads(), world.compound()), ({}, 0, None))
-        self.assertIn("2 items of export 1", world.alert("managed:held:1").message)
+            export = world.run_live()
+        self.assertEqual(world.status(export), ("imported", "done"))
+        committed = ("committed", "created", None)
+        self.assertEqual((world.receipts(), world.uploads(), world.compound(), world.count(ManagedCoveredEntry)),
+                         ({"IMG_3001.HEIC": committed, "IMG_3001.MOV": committed}, 2, None, 0))
+        self.assertEqual((world.asset_named("IMG_3001.HEIC").live_video_id, world.asset_named("IMG_3001.MOV").visibility), (None, "timeline"))
+        self.assertIsNone(world.alert("managed:held:1"))
 
     def test_a_half_that_cannot_go_as_it_is_freezes_the_compound_held_and_nothing_is_sent_for_either(self):
         world = LiveWorld(self)
@@ -595,4 +603,175 @@ class ManifestTests(unittest.TestCase):
         world.opened.commit()
         world.finish(export)
         self.assertEqual((world.uploads(), world.count(ManagedCompound), world.status(export)), (0, 0, ("downloading", "placed")))
+
+
+def sha1(data):
+    return hashlib.sha1(data, usedforsecurity=False).hexdigest()
+
+
+class MotionPhotoTests(unittest.TestCase):
+    def prepared(self, build=motion_same):
+        world, export = LiveWorld.prepared(self, "ingested", build, 1)
+        return world, export, world.files()
+
+    def settle(self, world, export, at=NOW, motion=None):
+        tools = world.tools if motion is None else dataclasses.replace(world.tools, motion=motion)
+        with mock.patch.object(managed_ingest.time, "sleep"):
+            world.finish(export, at=at, tools=tools)
+
+    def entry(self, world, name):
+        world.opened.expire_all()
+        return world.entry(f"{PHOTOS}{name}")
+
+    def covers(self, world):
+        world.opened.expire_all()
+        return [(row.resource_key, row.still_receipt_id, row.source_sha1, row.expected_bytes, row.motion)
+                for row in world.opened.execute(select(ManagedCoveredEntry).order_by(ManagedCoveredEntry.id)).scalars()]
+
+    def still_receipt(self, world):
+        key = f"takeout-entry:{self.entry(world, MOTION_STILL).id}"
+        return world.opened.execute(select(ManagedImportReceipt).where(ManagedImportReceipt.resource_key == key)).scalar_one()
+
+    def unsent(self, world):
+        return managed_parity.counted(world.opened, managed_parity.unsent_entries(world.jo()))
+
+    def kept(self, world, before):
+        after = world.files()
+        self.assertEqual({key: after.get(key) for key in before}, before)
+
+    def test_a_still_carrying_the_same_video_goes_alone_and_its_separate_video_is_covered_with_no_exception_and_nothing_deleted(self):
+        world, export, before = self.prepared()
+        with no_leaks(self, KEY, SECRET, "PXL_20190704", world.fake.url):
+            self.settle(world, export)
+        self.assertEqual(world.status(export), ("imported", "done"))
+        self.assertEqual((world.receipts(), world.uploads(), world.compound()), ({MOTION_STILL: ("committed", "created", None)}, 1, None))
+        still, video = self.entry(world, MOTION_STILL), self.entry(world, MOTION_VIDEO)
+        asset, = world.fake.state.assets
+        self.assertEqual((asset.kind, asset.name, sha1(asset.data), asset.live_video_id), ("IMAGE", MOTION_STILL, still.sha1, None))
+        self.assertEqual(self.covers(world), [(f"takeout-entry:{video.id}", self.still_receipt(world).id, video.sha1, video.bytes, "covered")])
+        self.assertIsNone(world.alert("managed:held:1"))
+        self.assertIsNone(world.alert("managed:pending:1"))
+        self.assertEqual(self.unsent(world), 0)
+        self.assertNotIn("no_receipt", [row.code for row in managed_parity.listed(world.opened, world.jo())])
+        self.assertEqual([f"{m} {p}" for m, p in world.fake.requests() if not ALLOWED.fullmatch(f"{m} {p}")], [])
+        self.assertEqual(world.google_only(), set())
+        self.assertEqual(len(world.zips(export)), 1)
+        self.kept(world, before)
+
+    def test_freeing_the_zip_after_a_cover_keeps_the_separate_videos_bytes_in_the_inbox(self):
+        world = LiveWorld(self)
+        export = world.create(motion_same, parts=1, google_id="export-1")
+        world.ingest_all(export, (1,))
+        self.settle(world, export)
+        reports = []
+        for at in (NOW + 600, NOW + 1200):
+            world.opened.expire_all()
+            reports.append(part_free.free_ready(world.opened, world.settings, at))
+        self.assertEqual([(report.parts, report.held, report.kept) for report in reports], [(1, 0, 1), (0, 0, 1)])
+        video = self.entry(world, MOTION_VIDEO)
+        self.assertEqual(world.zips(export), [])
+        held = world.root / str(video.held_path)
+        self.assertEqual((held.is_file(), sha1(held.read_bytes()), video.held_state), (True, video.sha1, None))
+        self.assertEqual(len(self.covers(world)), 1)
+
+    def test_a_still_whose_own_video_differs_goes_alone_and_the_separate_video_is_uploaded_alone_too(self):
+        world, export, before = self.prepared(motion_differs)
+        self.settle(world, export)
+        committed = ("committed", "created", None)
+        self.assertEqual((world.status(export), world.receipts(), world.uploads(), world.compound(), self.covers(world)),
+                         (("imported", "done"), {MP4_STILL: committed, MP4_VIDEO: committed}, 2, None, []))
+        still, video = world.asset_named(MP4_STILL), world.asset_named(MP4_VIDEO)
+        self.assertEqual((still.kind, still.live_video_id, video.kind, video.visibility), ("IMAGE", None, "VIDEO", "timeline"))
+        self.assertEqual((sha1(still.data), sha1(video.data)), (self.entry(world, MP4_STILL).sha1, self.entry(world, MP4_VIDEO).sha1))
+        self.assertIsNone(world.alert("managed:held:1"))
+        self.assertEqual(self.unsent(world), 0)
+        self.kept(world, before)
+
+    def test_no_video_read_out_of_the_still_uploads_both_halves_alone(self):
+        world, export, before = self.prepared(motion_same_mp4)
+        self.settle(world, export, motion=lambda path: None)
+        committed = ("committed", "created", None)
+        self.assertEqual((world.status(export), world.receipts(), world.uploads(), self.covers(world)),
+                         (("imported", "done"), {MP4_STILL: committed, MP4_VIDEO: committed}, 2, []))
+        self.assertIsNone(world.alert("managed:held:1"))
+        self.kept(world, before)
+
+    def test_a_video_that_cannot_be_read_out_of_the_still_sends_nothing_and_waits_and_the_next_run_covers_it(self):
+        world, export, before = self.prepared()
+
+        def broken(path):
+            raise exiftool.Unreadable("exiftool could not read the embedded video")
+
+        self.settle(world, export, motion=broken)
+        self.assertEqual((world.status(export), world.receipts(), world.uploads(), self.covers(world)), (("downloading", "placed"), {}, 0, []))
+        self.assertIn("2 uploads of export 1", world.alert("managed:pending:1").message)
+        self.assertIsNone(world.alert("managed:held:1"))
+        self.kept(world, before)
+        self.settle(world, export, at=NOW + 10)
+        self.assertEqual((world.status(export), world.uploads(), len(self.covers(world))), (("imported", "done"), 1, 1))
+        self.assertIsNone(world.alert("managed:held:1"))
+
+    def test_a_separate_video_waits_while_its_still_is_not_committed_and_is_covered_once_it_is(self):
+        world, export, before = self.prepared()
+        world.fake.state.intercept = lambda method, path, slug: 503 if (method, path) == ("POST", "/api/assets") else None
+        self.settle(world, export)
+        self.assertEqual((world.status(export), self.covers(world)), (("downloading", "placed"), []))
+        self.assertIn("2 uploads of export 1", world.alert("managed:pending:1").message)
+        world.fake.state.intercept = None
+        self.settle(world, export, at=NOW + 2 * managed_upload.LEASE_SECONDS)
+        self.assertEqual((world.status(export), len(self.covers(world)), world.receipts()),
+                         (("imported", "done"), 1, {MOTION_STILL: ("committed", "created", None)}))
+        self.assertEqual(len([asset for asset in world.fake.state.assets if sha1(asset.data) == self.entry(world, MOTION_STILL).sha1]), 1)
+        self.assertIsNone(world.alert("managed:held:1"))
+        self.kept(world, before)
+
+    def test_a_run_interrupted_after_the_still_is_committed_covers_the_video_on_the_next_runs_without_sending_again(self):
+        world, export, before = self.prepared()
+        export_id = export.id
+        real, crashed = managed_ingest.Uploads.cover, []
+
+        def crash_once(*args, **kwargs):
+            if not crashed:
+                crashed.append(True)
+                raise Crash()
+            return real(*args, **kwargs)
+        with mock.patch.object(managed_ingest.Uploads, "cover", crash_once), self.assertRaises(Crash):
+            self.settle(world, export)
+        world.reopen()
+        self.assertEqual((world.receipts(), world.uploads(), self.covers(world)), ({MOTION_STILL: ("committed", "created", None)}, 1, []))
+        export = world.opened.get(Export, export_id)
+        self.settle(world, export, at=NOW + 10)
+        with mock.patch.object(managed_ingest.time, "sleep"):
+            finish_export.finish_ready(world.opened, world.settings, NOW + 20, world.tools)
+        self.assertEqual((world.status(export), world.uploads(), len(self.covers(world)), world.count(ManagedImportReceipt)), (("imported", "done"), 1, 1, 1))
+        self.assertIsNone(world.alert("managed:held:1"))
+        self.kept(world, before)
+
+    def test_a_separate_video_recorded_again_with_other_bytes_after_it_was_compared_is_not_covered_and_stays_in_the_inbox(self):
+        world, export, before = self.prepared()
+        real = managed_ingest.Uploads.motion_of
+
+        def then_recorded_again(uploads, still, video, source):
+            found = real(uploads, still, video, source)
+            with world.engine.begin() as connection:
+                connection.execute(update(TakeoutEntry).where(TakeoutEntry.id == video.root.id).values(sha1="d" * 40))
+            return found
+        with mock.patch.object(managed_ingest.Uploads, "motion_of", then_recorded_again):
+            self.settle(world, export)
+        self.assertEqual((world.receipts(), world.uploads(), self.covers(world)), ({MOTION_STILL: ("committed", "created", None)}, 1, []))
+        self.assertIn("1 item of export 1", world.alert("managed:held:1").message)
+        self.assertEqual(self.unsent(world), 1)
+        self.kept(world, before)
+
+    def test_a_still_whose_copy_changed_sends_nothing_and_is_held_with_its_video(self):
+        world, export, before = self.prepared()
+        real = managed_ingest.Uploads.motion_of
+
+        def changed(uploads, still, video, source):
+            return real(uploads, dataclasses.replace(still, root=mock.Mock(sha1="e" * 40, bytes=still.root.bytes)), video, source)
+        with mock.patch.object(managed_ingest.Uploads, "motion_of", changed):
+            self.settle(world, export)
+        self.assertEqual((world.receipts(), world.uploads(), self.covers(world)), ({}, 0, []))
+        self.assertIn("2 items of export 1", world.alert("managed:held:1").message)
+        self.kept(world, before)
 

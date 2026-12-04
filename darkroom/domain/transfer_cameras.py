@@ -116,10 +116,6 @@ def local_day(shot: Nearby) -> tuple[date, bool]:
     return shot.taken.astimezone(UTC).date(), False
 
 
-def day_of(shot: Nearby) -> str:
-    return local_day(shot)[0].isoformat()
-
-
 class Counter:
     def __init__(self, reader: ManagedReader) -> None:
         self.reader = reader

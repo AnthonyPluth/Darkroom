@@ -230,7 +230,7 @@ def prerequisite_missing(person: Person) -> str | None:
     return None
 
 
-def request(opened: Session, settings: config.Settings, person: Person, now: float) -> str | None:
+def request(opened: Session, person: Person, now: float) -> str | None:
     claim(opened, person)
     state = state_of(person)
     if state is None:

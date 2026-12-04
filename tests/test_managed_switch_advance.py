@@ -45,7 +45,7 @@ class SwitchWorld(WayWorld):
         self.opened.commit()
 
     def request(self, at=NOW, slug="jo"):
-        return managed_switch.request(self.opened, self.settings, self.person(slug), at)
+        return managed_switch.request(self.opened, self.person(slug), at)
 
     def advance(self, at=NOW, slug="jo"):
         return managed_switch.advance(self.opened, self.settings, self.person(slug), at)

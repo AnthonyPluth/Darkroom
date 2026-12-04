@@ -805,7 +805,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0062")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0076")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0077")
             for table, _, point, _ in columns:
                 self.assertIsNone(connection.exec_driver_sql(f"SELECT {point} FROM {table}").scalar_one())
             config.attributes["connection"] = connection
@@ -852,7 +852,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0063")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0076")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0077")
             config.attributes["connection"] = connection
             command.downgrade(config, "0063")
             self.assertEqual(connection.exec_driver_sql("SELECT status, hold_path FROM review_items").one(), ("pending", "_inbox/jo/review/export-1/a.jpg"))
@@ -1154,6 +1154,30 @@ class MigrationTests(unittest.TestCase):
         with self.assertRaises(IntegrityError), self.engine.begin() as connection:
             connection.exec_driver_sql("UPDATE managed_backfill_items SET outcome = 'covered'")
 
+    def test_0077_lookup_indexes_are_added_and_dropped_and_rows_are_kept_both_ways(self):
+        self.start_at("0076")
+        config = db.alembic_config(self.engine)
+        added = {"events": {"ix_events_subject_type"}, "dedupe_decisions": {"ix_dedupe_decisions_takeout_item", "ix_dedupe_decisions_matched_item"},
+                 "pixel_copies": {"ix_pixel_copies_item"}}
+
+        def indexes(table):
+            return {index["name"] for index in inspect(self.engine).get_indexes(table)}
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO events (id, time, type, subject, detail) VALUES (1, 1.0, 'export_verified', 'export 1', 'kept')")
+            before = snapshot(connection, ("events",), " ORDER BY id")
+        db.migrate(self.engine)
+        for table, names in added.items():
+            self.assertLessEqual(names, indexes(table), table)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0076")
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+        for table, names in added.items():
+            self.assertEqual(names & indexes(table), set(), table)
+        db.migrate(self.engine)
+
     def test_0076_immich_assets_gain_the_pixel_backlog_columns_and_keep_their_rows_both_ways(self):
         self.start_at("0075")
         config = db.alembic_config(self.engine)
@@ -1247,6 +1271,42 @@ class MigrationTests(unittest.TestCase):
         kept_rules(set())
         with self.assertRaises(IntegrityError), self.engine.begin() as connection:
             connection.exec_driver_sql(declined.format(reason="NULL"))
+        db.migrate(self.engine)
+
+    def test_0077_a_managed_imports_motion_video_may_be_covered_by_its_stills_receipt_once_and_covered_videos_are_kept_on_undo(self):
+        self.start_at("0076")
+        config = db.alembic_config(self.engine)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
+            connection.exec_driver_sql("INSERT INTO google_accounts (id, email, default_person_id, created) VALUES (1, 'a@x.test', 1, 1.0)")
+            connection.exec_driver_sql("INSERT INTO exports (id, account_id, kind) VALUES (1, 1, 'manual')")
+            connection.exec_driver_sql("INSERT INTO managed_import_intents (id, person_id, export_id, owner_id, resource_manifest, created_at) VALUES (1, 1, 1, 'owner', '{}', 1.0)")
+            connection.exec_driver_sql("INSERT INTO managed_import_receipts (id, intent_id, resource_key, compound_key, source_sha1, expected_bytes, expected_metadata, updated_at) "
+                                       f"VALUES (1, 1, 'takeout-entry:1', 'takeout-entry:1', '{'1' * 40}', 5, '{{}}', 1.0)")
+            before = snapshot(connection, ("managed_import_intents", "managed_import_receipts"), " ORDER BY id")
+        db.migrate(self.engine)
+        cover = ("INSERT INTO managed_covered_entries (intent_id, resource_key, source_sha1, expected_bytes, still_receipt_id, motion, covered_at) "
+                 "VALUES (1, '{key}', '{sha1}', {size}, {receipt}, '{motion}', 2.0)")
+        good = {"key": "takeout-entry:2", "sha1": "2" * 40, "size": 7, "receipt": 1, "motion": "covered"}
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+        for field, value in (("key", ""), ("sha1", "ab"), ("size", 0), ("receipt", 9), ("motion", "differs")):
+            with self.subTest(field=field), self.assertRaises(IntegrityError), self.engine.begin() as connection:
+                connection.exec_driver_sql(cover.format(**(good | {field: value})))
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql(cover.format(**good))
+        with self.assertRaises(IntegrityError), self.engine.begin() as connection:
+            connection.exec_driver_sql(cover.format(**good))
+        with self.assertRaisesRegex(RuntimeError, "motion videos a managed import covered are kept"), self.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0076")
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("DELETE FROM managed_covered_entries")
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0076")
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+        self.assertNotIn("managed_covered_entries", inspect(self.engine).get_table_names())
         db.migrate(self.engine)
 
     def test_0054_retention_attestations_hold_one_active_record_of_each_kind_in_its_shape_and_keep_them_on_undo(self):
