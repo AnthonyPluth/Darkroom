@@ -6,11 +6,12 @@ from dataclasses import dataclass
 from typing import Final, cast
 
 from sqlalchemy import ColumnElement, RowMapping, Select, String, Subquery, and_, case, exists, func, literal, or_, select, union_all
+from sqlalchemy import cast as sql_cast
 from sqlalchemy.orm import Session, aliased
 
 from darkroom.domain import backfill, exports, hold_automatic, hold_resolutions, holds, immich_catalogue, managed_ingest, review
 from darkroom.storage.models import (DedupeDecision, Event, Export, ImmichAsset, ManagedBackfillItem, ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportIntent,
-                                     ManagedImportReceipt, ManagedSameShotHold, MediaItem, PixelCopy, PixelPerson, ReviewItem, TakeoutEntry)
+                                     ManagedImportReceipt, ManagedPixelSource, ManagedSameShotHold, MediaItem, PixelCopy, PixelPerson, ReviewItem, TakeoutEntry)
 
 KINDS: Final = ("hold", "review", "backfill", "pixel", "part_entry")
 STATES: Final = ("needs_you", "on_it")
@@ -146,6 +147,7 @@ BACKFILL: Final = "backfill_"
 PIXEL: Final = "pixel_"
 UNFINISHED_EXPORT: Final = "export_unfinished"
 SAME_SHOT: Final = "same_shot"
+PIXEL_REFUSED: Final = "pixel_refused"
 BACKFILL_NEXT: Final = "Darkroom tries it again on the next backfill run."
 PIXEL_NEXT: Final = "Darkroom tries again on the next sweep of the Pixel backlog."
 PIXEL_LATER: Final = "Darkroom reads it from Immich again a day after the last try."
@@ -186,6 +188,11 @@ def text(value: str) -> ColumnElement[str]:
     return literal(value, String)
 
 
+def hold_listed(opened_decision: ColumnElement[bool]) -> tuple[ColumnElement[bool], ...]:
+    return (ManagedImportReceipt.state != "committed", ManagedImportIntent.kind != "transfer", holds.source_column().is_not(None),
+            or_(opened_decision, ManagedImportReceipt.metadata_hold.in_(tuple(holds.ACTIONS))))
+
+
 def hold_items() -> Item:
     source = holds.source_column()
     kind = case((OpenResolution.id.is_(None), ManagedImportReceipt.metadata_hold), (OpenResolution.action.in_(hold_resolutions.POST_UPLOAD), text(READ_BACK)),
@@ -196,8 +203,7 @@ def hold_items() -> Item:
                    source.label("source"), since.label("since"))
             .select_from(ManagedImportReceipt).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
             .outerjoin(OpenResolution, and_(OpenResolution.receipt_id == ManagedImportReceipt.id, OpenResolution.state.in_(hold_resolutions.OPEN)))
-            .where(ManagedImportReceipt.state != "committed", ManagedImportIntent.kind != "transfer", source.is_not(None),
-                   or_(OpenResolution.id.is_not(None), ManagedImportReceipt.metadata_hold.in_(tuple(holds.ACTIONS)))))
+            .where(*hold_listed(OpenResolution.id.is_not(None))))
 
 
 def review_items() -> Item:
@@ -210,7 +216,9 @@ def backfill_retried() -> ColumnElement[bool]:
     row = ManagedBackfillItem
     still_ended = and_(row.reason == UNFINISHED_EXPORT, MediaItem.source == "takeout", Export.status.in_(backfill.ENDED))
     released = exists().where(ManagedSameShotHold.receipt_id == row.receipt_id, ManagedSameShotHold.status.in_(backfill.DECIDED))
-    return or_(and_(row.reason.in_(backfill.REVISIT), ~still_ended), and_(row.reason == SAME_SHOT, or_(row.receipt_id.is_(None), released)))
+    unconverted = exists().where(PixelCopy.item_id == row.item_id, ~exists().where(ManagedPixelSource.copy_id == PixelCopy.id))
+    return or_(and_(row.reason.in_(backfill.REVISIT), ~still_ended), and_(row.reason == SAME_SHOT, or_(row.receipt_id.is_(None), released)),
+               and_(row.reason == PIXEL_REFUSED, row.version_id.is_not(None), unconverted))
 
 
 def backfill_state() -> ColumnElement[str]:
@@ -219,11 +227,16 @@ def backfill_state() -> ColumnElement[str]:
 
 def backfill_items() -> Item:
     row = ManagedBackfillItem
-    shown_as_hold = and_(row.reason.in_(tuple(holds.ACTIONS)), row.receipt_id.is_not(None))
+    item_id = sql_cast(row.item_id, String)
+    opened_decision = exists().where(ManagedHoldResolution.receipt_id == ManagedImportReceipt.id, ManagedHoldResolution.state.in_(hold_resolutions.OPEN))
+    shown_as_hold = exists().where(ManagedImportIntent.id == ManagedImportReceipt.intent_id,
+                                   or_(ManagedImportReceipt.id == row.receipt_id,
+                                       ManagedImportReceipt.resource_key.in_((text(holds.BACKFILL_SINGLE) + item_id, text(holds.BACKFILL_HALF) + item_id))),
+                                   *hold_listed(opened_decision))
     return (select(text("backfill").label("kind"), row.id.label("id"), (text(BACKFILL) + row.reason).label("type"), backfill_state().label("state"),
                    row.person_id.label("person_id"), text("backfill").label("source"), row.since.label("since"))
             .select_from(row).join(MediaItem, MediaItem.id == row.item_id).outerjoin(Export, Export.id == MediaItem.export_id)
-            .where(row.outcome == "exception", row.reason.is_not(None), ~shown_as_hold))
+            .where(row.reason.is_not(None), ~shown_as_hold))
 
 
 def not_on_every_pixel() -> ColumnElement[bool]:

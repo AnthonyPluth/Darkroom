@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from darkroom.domain import backfill, exceptions, holds, immich_catalogue
 from darkroom.server import routes
-from darkroom.storage.models import (DedupeDecision, Export, ExportPart, ImmichAsset, ManagedBackfillItem, ManagedImportIntent, ManagedSameShotHold, MediaItem, Pixel, PixelCopy,
+from darkroom.storage.models import (DedupeDecision, Export, ExportPart, ImmichAsset, ManagedAssetVersion, ManagedBackfillItem, ManagedImportIntent, ManagedSameShotHold, MediaItem, Pixel, PixelCopy,
                                      PixelPerson, ReviewItem, TakeoutEntry)
 from tests.privacy import no_leaks
 from tests.test_managed_holds import ASSET, CLOCK, COORDINATE, DESCRIPTION, OWNER, SHA1, HoldsWorld
@@ -245,6 +245,39 @@ class ExceptionsOfEveryKindTests(ExceptionsOfEveryKindWorld):
         self.assertEqual([(row["kind"], row["id"]) for row in self.listed("?state=on_it&source=backfill")["rows"]],
                          [("backfill", 1), ("backfill", 2), ("backfill", 5), ("backfill", 6)])
         self.assertIn(("part_entry", 11), [(row["kind"], row["id"]) for row in self.listed("?state=on_it&source=import")["rows"]])
+
+    def test_a_backfill_hold_recorded_without_its_receipt_is_listed_once_as_its_hold(self):
+        self.held(8, 1, "unknown_offset", intent=2, key="media-item")
+        with Session(self.engine) as opened:
+            for number in (8, 9):
+                opened.add(MediaItem(id=number, person_id=1, source="phone", path=f"jo/originals/generated-backfill-canary-{number}.jpg", sha1=SHA1, bytes=5, indexed_at=1.0))
+            opened.flush()
+            opened.add_all([ManagedBackfillItem(id=7, person_id=1, item_id=1, outcome="exception", reason="not_settled", checked_at=36.0, since=36.0),
+                            ManagedBackfillItem(id=8, person_id=1, item_id=8, outcome="exception", reason="unknown_offset", checked_at=37.0, since=37.0),
+                            ManagedBackfillItem(id=9, person_id=1, item_id=9, outcome="exception", reason="unusable", checked_at=38.0, since=38.0)])
+            opened.commit()
+        body = self.listed("?source=backfill")
+        self.assertEqual([(row["kind"], row["id"], row["type"]) for row in body["rows"]],
+                         [("hold", 4, "not_settled"), ("hold", 8, "unknown_offset"), ("backfill", 2, "backfill_export_unfinished"), ("backfill", 3, "backfill_missing"),
+                          ("backfill", 6, "backfill_same_shot"), ("backfill", 9, "backfill_unusable")])
+        self.assertEqual((body["total"], body["counts"]["type"]["not_settled"], body["counts"]["type"]["unknown_offset"]), (6, 1, 1))
+
+    def test_a_mapped_photo_that_still_has_a_backfill_reason_is_listed(self):
+        with Session(self.engine) as opened:
+            for number in (10, 11, 12):
+                opened.add(MediaItem(id=number, person_id=1, source="phone", path=f"jo/originals/generated-backfill-canary-{number}.jpg", sha1=SHA1, bytes=5, indexed_at=1.0))
+            opened.add(ManagedAssetVersion(id=1, person_id=1, owner_id=OWNER, asset_id=ASSET, sha1=SHA1, bytes=5, kind="IMAGE", metadata_snapshot="{}", seen_at=1.0))
+            opened.flush()
+            opened.add_all([ManagedBackfillItem(id=10, person_id=1, item_id=10, outcome="mapped", reason="no_source_account", version_id=1, checked_at=39.0, since=39.0),
+                            ManagedBackfillItem(id=11, person_id=1, item_id=11, outcome="mapped", reason="pixel_refused", version_id=1, checked_at=40.0, since=40.0),
+                            PixelCopy(pixel_id=1, item_id=11, person_id=1, bytes=5, sha1=SHA1, queued_at=1.0),
+                            ManagedBackfillItem(id=12, person_id=1, item_id=12, outcome="covered", version_id=1, covered_by_item_id=10, motion="covered", checked_at=41.0, since=41.0)])
+            opened.commit()
+        needs_you = self.listed("?source=backfill&type=backfill_no_source_account")
+        self.assertEqual([(row["id"], row["state"], row["next"], row["wrong"]) for row in needs_you["rows"]], [(10, "needs_you", None, capital("no_source_account"))])
+        on_it = self.listed("?state=on_it&source=backfill&type=backfill_pixel_refused")
+        self.assertEqual([(row["id"], row["state"], row["retried"], row["next"]["step"]) for row in on_it["rows"]], [(11, "on_it", True, "backfill")])
+        self.assertNotIn(12, [row["id"] for row in self.listed("?source=backfill&grouped=0")["rows"] + self.listed("?state=on_it&source=backfill&grouped=0")["rows"]])
 
     def test_more_than_three_of_one_kind_collapse_with_the_next_step_of_the_kind(self):
         with Session(self.engine) as opened:
