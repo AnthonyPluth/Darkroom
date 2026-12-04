@@ -22,7 +22,8 @@ from darkroom.domain.ingest import pairing
 from darkroom.domain.managed_upload import Report
 from darkroom.providers import exiftool, immich
 from darkroom.storage import db, paths
-from darkroom.storage.models import (HOLD_ACTIONS, DedupeDecision, Export, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem, ManagedImportIntent,
+from darkroom.storage.models import (HOLD_ACTIONS, DedupeDecision, Export, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem, ManagedCompound,
+                                     ManagedCompoundMember, ManagedImportIntent,
                                      ManagedImportReceipt, ManagedPixelSource, ManagedSameShotHold, MediaItem, Person, PixelCopy, TakeoutEntry, known_contents)
 from darkroom.storage.paths import Photos
 
@@ -265,6 +266,7 @@ class Backfill:
         self.held_receipt: int | None = None
         self.awaiting: dict[int, int] = {}
         self.motions: dict[int, tuple[int, str, tuple[tuple[str, int], tuple[str, int]]]] = {}
+        self.borrowed: dict[int, str] = {}
         self.base, self.began = now, tools.clock()
 
     def mapped(self, item: MediaItem, version: ManagedAssetVersion, reason: str | None, receipt_id: int | None, queue: bool) -> None:
@@ -461,8 +463,9 @@ class Backfill:
         if tags is None or "Error" in tags:
             return None
         kind: managed_metadata.Kind = "VIDEO" if PurePosixPath(item.path).suffix.lower() in media.VIDEO_SUFFIXES else "IMAGE"
-        google = xmp.GoogleMetadata.of(item.sidecar_json)
-        intended = managed_metadata.intend(tags, google, kind, corrects=not item.sidecar_from_still)
+        borrowed = self.borrowed.get(item.id) if item.sidecar_json is None else None
+        google = xmp.GoogleMetadata.of(item.sidecar_json if borrowed is None else borrowed)
+        intended = managed_metadata.intend(tags, google, kind, corrects=not item.sidecar_from_still and borrowed is None)
         db.write_lock(self.opened)
         found = self.opened.execute(query).scalar_one_or_none()
         current = self.opened.get(MediaItem, item.id, populate_existing=True)
@@ -636,7 +639,7 @@ class Backfill:
             self.motion_pair(items, motion)
             return
         if not frozen and any(copied(self.opened, item.id) for item in items):
-            self.pair_exception(items, "compound_conflict")
+            self.alone(items, [item for item in items if not copied(self.opened, item.id)])
             return
         intent = self.intent(export)
 
@@ -655,6 +658,8 @@ class Backfill:
             return check.pairs.get(pair.still) == pair
 
         reason = self.takeout_pair_problem(intent, pair, items, wanted)
+        if reason == managed_compound.CONFLICT:
+            reason = self.conflict_alone(intent, pair, items)
         if reason is not None:
             if reason != MOVED:
                 self.pair_exception(items, reason)
@@ -690,6 +695,29 @@ class Backfill:
         if embedded is None:
             return NOT_EXTRACTED
         return COVERED if embedded == (video.sha1, video.bytes) else DIFFERS
+
+    def alone(self, pair: tuple[MediaItem, MediaItem], items: Sequence[MediaItem]) -> None:
+        still, video = pair
+        if video.sidecar_json is None and still.sidecar_json is not None:
+            self.borrowed[video.id] = still.sidecar_json
+        for item in items:
+            row = self.row_of(item.id)
+            if row is None or row.outcome != "mapped":
+                self.takeout(item)
+
+    def conflict_alone(self, intent: ManagedImportIntent, pair: backfill_live.Pair, items: tuple[MediaItem, MediaItem]) -> str | None:
+        members = managed_metadata.members(self.opened, intent.id, pair.key)
+        self.opened.commit()
+        if len(members) != 2 or any(row.state != "prepared" or row.send_attempts or row.asset_id is not None for row in members):
+            return managed_compound.CONFLICT
+        try:
+            trashed = managed_upload.any_trashed(self.reader, members)
+        except immich.ImmichFailed:
+            return "pending"
+        if trashed:
+            return managed_compound.CONFLICT
+        self.alone(items, items)
+        return None
 
     def motion_pair(self, items: tuple[MediaItem, MediaItem], motion: str) -> None:
         if motion not in MOTIONS:
@@ -979,6 +1007,12 @@ def takeout_held(opened: Session, person: Person, item: MediaItem) -> bool:
     alone = select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == item.id, ManagedBackfillItem.person_id == person.id,
                                                  ManagedBackfillItem.motion.is_not(None), ManagedBackfillItem.outcome != COVERED)
     if opened.execute(alone.limit(1)).first() is not None:
+        return False
+    single = (select(ManagedImportReceipt.id).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
+              .where(ManagedImportIntent.kind == KIND, ManagedImportIntent.person_id == person.id, ManagedImportReceipt.resource_key == f"{KEY}{item.id}"))
+    linked = (select(ManagedCompoundMember.id).join(ManagedCompound, ManagedCompound.id == ManagedCompoundMember.compound_id)
+              .where(ManagedCompoundMember.resource_key == f"{SOURCE}{item.id}", or_(ManagedCompound.hold.is_(None), ManagedCompound.hold != managed_compound.CONFLICT)))
+    if opened.execute(single.limit(1)).first() is not None and opened.execute(linked.limit(1)).first() is None:
         return False
     beside = opened.scalars(select(MediaItem).where(*own, MediaItem.path.startswith(f"{folder}/", autoescape=True)).order_by(MediaItem.id)).all()
     if item.id in live_halves(opened, person, [source for source in beside if str(PurePosixPath(source.path).parent) == folder], [item]):

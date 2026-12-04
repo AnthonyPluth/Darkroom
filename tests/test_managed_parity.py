@@ -343,7 +343,7 @@ class ExceptionTests(unittest.TestCase):
         world.backfill()
         done = world.parity()
         reasons = backfill.exceptions(world.opened, world.ids["jo"])
-        self.assertEqual({"unknown_offset", "no_instant", "no_source_account"}, set(reasons))
+        self.assertEqual({"no_instant", "no_source_account"}, set(reasons))
         for reason, ids in reasons.items():
             self.assertIn(f"  backfill: {reason}: {len(ids)} ({backfill.REASONS[reason]})", done.lines)
         self.assertEqual(done.code, managed_parity_command.NOT_COMPLETE)
@@ -351,10 +351,13 @@ class ExceptionTests(unittest.TestCase):
 
     def test_a_held_live_photo_compound_is_listed_with_its_reason(self):
         world = ParityWorld.prepared(self, "seeded")[0]
+        video = world.google_only_item("IMG_3001.MOV")
+        world.opened.execute(update(MediaItem).where(MediaItem.id == video.id).values(sidecar_json='{"photoTakenTime": {"timestamp": "0"}}', sidecar_from_still=False))
+        world.opened.commit()
         world.backfill()
         found = self.listed(world)
-        self.assertEqual(found[("compounds", "compound_held:unknown_offset")].count, 1)
-        self.assertIn(backfill.REASONS["unknown_offset"], found[("compounds", "compound_held:unknown_offset")].text)
+        self.assertEqual(found[("compounds", "compound_held:no_instant")].count, 1)
+        self.assertIn(backfill.REASONS["no_instant"], found[("compounds", "compound_held:no_instant")].text)
 
 
 class ImportWorld(ManagedWorld):

@@ -43,6 +43,22 @@ class DecisionTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(hold_automatic.decision_of(facts), expected)
 
+    def test_a_photo_immich_showed_at_another_time_for_a_day_is_accepted_only_when_the_time_alone_differs(self):
+        for name, facts, expected in (
+                ("time and offset", TIME_ONLY, ("accept", None)),
+                ("offset only", TIME_ONLY | {"differs": ["offset"]}, ("accept", None)),
+                ("time only", TIME_ONLY | {"differs": ["capture_time"]}, ("accept", None)),
+                ("a place too", TIME_ONLY | {"differs": ["offset", "place"]}, None),
+                ("a description only", TIME_ONLY | {"differs": ["description"]}, None),
+                ("something enrichment does not fill", TIME_ONLY | {"differs": ["capture_time", "kind"]}, None),
+                ("nothing listed", TIME_ONLY | {"differs": []}, None),
+                ("no facts", None, None)):
+            with self.subTest(name):
+                self.assertEqual(hold_automatic.decision_of(facts, "not_settled"), expected)
+        for hold in ("unknown_offset", "no_instant", "unusable", "declined", "mismatch"):
+            with self.subTest(hold):
+                self.assertIsNone(hold_automatic.decision_of(TIME_ONLY, hold))
+
 
 class AutomaticRecordTests(unittest.TestCase):
     def duplicate(self, build=clock_photo, name=NAME):
@@ -128,6 +144,41 @@ class AutomaticRecordTests(unittest.TestCase):
         self.tick(world)
         self.assertEqual((self.receipt(world).state, self.rows(world)), ("committed", [("not_enriched", "accept", None, "applied", "cleared", None)]))
 
+    def settled_late(self, differs=None):
+        world, export, asset, receipt = self.held()
+        facts = json.loads(receipt.hold_facts) | ({} if differs is None else {"differs": differs})
+        world.opened.execute(update(ManagedImportReceipt).values(metadata_hold="not_settled", upload_outcome="created", hold_facts=json.dumps(facts, sort_keys=True)))
+        world.opened.commit()
+        return world, export, asset, self.receipt(world), sorted(facts["differs"])
+
+    def test_a_photo_immich_showed_at_another_time_for_a_day_is_accepted_and_googles_time_is_kept_for_enrichment(self):
+        world, _export, asset, receipt, differs = self.settled_late()
+        before = world.files()
+        self.assertEqual(hold_automatic.due(world.opened), [receipt.id])
+        requests = self.tick(world)
+        self.tick(world, NOW + 240)
+        committed = self.receipt(world)
+        self.assertEqual((committed.state, committed.metadata_hold, committed.asset_id), ("committed", None, asset.id))
+        self.assertEqual(self.rows(world), [("not_settled", "accept", None, "applied", "cleared", None)])
+        self.assertEqual(self.events(world), [(f"receipt {receipt.id}", hold_automatic.SETTLED_TEXT)])
+        gaps = self.gaps(world)
+        self.assertEqual([gap[:4] for gap in gaps], [(receipt.id, world.ids["jo"], asset.id, differs)])
+        self.assertEqual((gaps[0][4]["intended_taken"], gaps[0][4]["intended_offset"]), ("2016-04-24T12:01:08-05:00", -300))
+        self.assertEqual((holds.listing(world.opened, None, None, None, NOW), world.files()), (([], 0), before))
+        self.assertTrue(all(method == "GET" for method, _ in requests), requests)
+        self.assertEqual([method for method, path in world.fake.requests() if method not in ("GET", "POST") or ("/api/assets/" in path and method != "GET")], [])
+        self.assertEqual((asset.exif, asset.sidecar, asset.trashed), (extract(asset.data, None), None, False))
+
+    def test_a_photo_immich_showed_with_another_place_or_description_for_a_day_stays_for_the_owner(self):
+        for differs in (["capture_time", "place"], ["description"]):
+            with self.subTest(differs):
+                world, _export, asset, _receipt, _ = self.settled_late(differs)
+                before = world.files()
+                self.assertEqual(hold_automatic.due(world.opened), [])
+                self.tick(world)
+                self.assertEqual((self.receipt(world).metadata_hold, self.rows(world), self.gaps(world)), ("not_settled", [], []))
+                self.assertEqual((world.files(), asset.trashed), (before, False))
+
     def gaps(self, world):
         world.opened.expire_all()
         return [(row.receipt_id, row.person_id, row.asset_id, json.loads(row.differs), json.loads(row.facts), row.filled_at)
@@ -185,7 +236,7 @@ class AutomaticRecordTests(unittest.TestCase):
         self.assertEqual((self.receipt(world).state, [(row[1], row[3]) for row in self.rows(world)][1:]), ("committed", [("record_offset", "applied")]))
 
     def test_every_receipt_that_is_not_a_single_uploaded_not_enriched_photo_is_left_alone(self):
-        changes = (("another hold", {"metadata_hold": "not_settled"}), ("no hold", {"metadata_hold": None}), ("a member of a compound", {"compound_key": "live:1"}),
+        changes = (("another hold", {"metadata_hold": "mismatch"}), ("no hold", {"metadata_hold": None}), ("a member of a compound", {"compound_key": "live:1"}),
                    ("a transfer", {"resource_key": "transfer:1", "compound_key": "transfer:1"}), ("facts that can't be read", {"hold_facts": "{"}),
                    ("no facts", {"hold_facts": None}), ("a snapshot that can't be read", {"expected_metadata": "{}"}))
         world, _, _asset, receipt = self.held()

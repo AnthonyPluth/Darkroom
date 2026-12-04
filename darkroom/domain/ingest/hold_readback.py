@@ -30,13 +30,13 @@ def unusable(kind: str) -> Result:
     return Result("still_unusable", managed_upload.unusable_hold(kind), json.dumps({"kind": kind}, sort_keys=True))
 
 
-def other_than_enrichment(intended: managed_metadata.Intended, seen: immich.Extracted) -> bool:
+def other_than_enrichment(intended: managed_metadata.Intended, seen: immich.Extracted, hold: str | None = NOT_ENRICHED) -> bool:
     differs = json.loads(managed_metadata.differences(intended, seen))["differs"]
-    return not set(differs) <= hold_resolutions.ENRICHABLE
+    return not set(differs) <= (hold_resolutions.TIME_ONLY if hold == hold_resolutions.SETTLED_LATE else hold_resolutions.ENRICHABLE)
 
 
 def gap_of(receipt: ManagedImportReceipt, intended: managed_metadata.Intended, seen: immich.Extracted, check: bool) -> str | None:
-    if check or receipt.metadata_hold != NOT_ENRICHED:
+    if check or receipt.metadata_hold not in (NOT_ENRICHED, hold_resolutions.SETTLED_LATE):
         return None
     found = managed_metadata.differences(intended, seen)
     return found if json.loads(found)["differs"] else None
@@ -65,7 +65,7 @@ def inspect(reader: immich.ManagedReader, receipt: ManagedImportReceipt, intende
                 return unusable("other_bytes")
             if asset.kind != intended.kind or asset.live_video_id != video_id or (intended.role == "live_still" and video_id is None):
                 return unusable("unavailable")
-            if seen is not None and automatic and not check and other_than_enrichment(intended, seen):
+            if seen is not None and automatic and not check and other_than_enrichment(intended, seen, receipt.metadata_hold):
                 break
             if seen is not None and (not check or managed_metadata.problem(intended, asset, seen, video_id) is None):
                 return Result("rechecked" if check else "cleared", None, evidence=managed_metadata.evidence(asset, seen),

@@ -206,6 +206,10 @@ def whole(reader: immich.ManagedReader, still: immich.BulkMatch, video: immich.B
             and seen_video.visibility == "hidden")
 
 
+def any_trashed(reader: immich.ManagedReader, rows: list[ManagedImportReceipt]) -> bool:
+    return any((seen := reader.bulk_check(row.source_sha1)) is not None and seen.trashed for row in rows)
+
+
 def preflight(reader: immich.ManagedReader, still: ManagedImportReceipt, video: ManagedImportReceipt) -> Preflight:
     return preflight_matches(reader, still, video)[0]
 

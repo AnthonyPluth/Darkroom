@@ -478,7 +478,7 @@ class DistinctPhotoTests(unittest.TestCase):
         groups = {(row.group, row.code): row.count for row in rows}
         self.assertNotIn(("backfill", "same_shot"), groups)
         self.assertNotIn(("held", "same_shot"), groups)
-        self.assertEqual((sum(groups.values()), waiting), (5, 3))
+        self.assertEqual((sum(groups.values()), waiting), (2, 2))
 
     def test_each_groups_own_count_is_unchanged_by_the_distinct_total(self):
         world = ParityWorld.prepared(self, "seeded")[0]
@@ -510,7 +510,7 @@ class DistinctPhotoTests(unittest.TestCase):
         rows, waiting = self.counts(world)
         found = managed_parity_command.Facts(False, "on", managed_parity.Report(), rows, None, 0, 0, 0, waiting)
         view = managed_parity_view.build(found, 1.0)
-        self.assertEqual((view.exception_total, sum(section.count for section in view.sections)), (3, 5))
+        self.assertEqual((view.exception_total, sum(section.count for section in view.sections)), (2, 2))
 
 
 class UnfinishedExportTests(unittest.TestCase):

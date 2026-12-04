@@ -140,7 +140,7 @@ class EveryWayToUnknownOffsetTests(unittest.TestCase):
                 intended = intend(tags, found, "VIDEO" if "QuickTime" in name else "IMAGE")
                 self.assertEqual((intended.hold, intended.taken_from, intended.taken_utc, intended.offset), (None, "google" if expected == 0 else "sidecar", found.taken_utc, expected))
 
-    def test_a_clock_never_gives_way_to_a_google_instant_that_is_missing_or_unusable_or_to_a_live_photo_half_or_a_transfer(self):
+    def test_a_clock_never_gives_way_to_a_google_instant_that_is_missing_or_unusable_or_to_a_transfer(self):
         clock = {"ExifIFD:DateTimeOriginal": CLOCK} | OFFSET
         own = utc("2016-04-24T17:01:08")
         intended = intend(clock, google(None), "IMAGE")
@@ -149,17 +149,25 @@ class EveryWayToUnknownOffsetTests(unittest.TestCase):
             with self.subTest(name):
                 intended = intend({"ExifIFD:CreateDate": CLOCK}, found, "IMAGE")
                 self.assertEqual((intended.hold, intended.taken_from, intended.taken_utc), (HELD, None, None))
-        for name, options in (("a Live Photo's still", {"role": "live_still"}), ("a transfer", {"google_clock": False}), ("an owner's offset", {"owner": OwnerValues(offset=-300)})):
+        for name, options in (("a transfer", {"google_clock": False}), ("an owner's offset", {"owner": OwnerValues(offset=-300)})):
             with self.subTest(name):
                 intended = intend(clock, google("2016-04-24T16:01:08"), "IMAGE", **options)
                 self.assertEqual((intended.taken_utc, intended.offset), (own, -300))
                 self.assertNotEqual(intended.taken_from, "google")
 
-    def test_only_a_single_photo_and_one_that_asks_for_it_takes_googles_instant(self):
+    def test_a_live_photo_half_takes_googles_instant_like_a_single_and_a_transfer_never_does(self):
+        clock = {"ExifIFD:DateTimeOriginal": CLOCK} | OFFSET
         for role in ("live_still", "live_video"):
             with self.subTest(role):
-                intended = intend({}, google(), "IMAGE" if role == "live_still" else "VIDEO", role)
-                self.assertEqual((intended.hold, intended.taken_from), (HELD, None))
+                kind = "IMAGE" if role == "live_still" else "VIDEO"
+                single, half = intend({}, google(), kind), intend({}, google(), kind, role)
+                self.assertEqual((half.hold, half.taken_from, half.taken_utc, half.offset, half.role), (None, "google", single.taken_utc, single.offset, role))
+                corrected = intend(clock, google("2016-04-24T16:01:08"), kind, role)
+                self.assertEqual((corrected.hold, corrected.taken_from, corrected.taken_utc), (None, "google", utc("2016-04-24T16:01:08")))
+                borrowed = intend(clock, google("2016-04-24T16:01:08"), kind, role, corrects=False)
+                self.assertEqual((borrowed.taken_from, borrowed.taken_utc), ("media", utc("2016-04-24T17:01:08")))
+                for name, found in (("zero", xmp.GoogleMetadata(None, None, 0.0, None)), ("far ahead", google("2999-04-24T17:01:08"))):
+                    self.assertEqual(intend({"ExifIFD:CreateDate": CLOCK}, found, kind, role).hold, HELD, name)
         intended = intend({}, google(), "IMAGE", google_clock=False)
         self.assertEqual((intended.hold, intended.taken_from), (HELD, None))
 

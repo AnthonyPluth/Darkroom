@@ -11,7 +11,7 @@ from unittest import mock
 
 from sqlalchemy import select, update
 
-from darkroom.domain import managed_ingest, managed_manifest, managed_metadata, managed_upload, review
+from darkroom.domain import hold_automatic, managed_ingest, managed_manifest, managed_metadata, managed_upload, review
 from darkroom.domain.ingest import cleanup, finish_export, part_free, place
 from darkroom.storage import secretbox
 from darkroom.storage.models import Alert, DedupeDecision, Export, ImportRun, ManagedCompound, ManagedImportIntent, ManagedImportReceipt, Person, ReviewItem, TakeoutEntry
@@ -126,18 +126,18 @@ class UploadTests(unittest.TestCase):
         with no_leaks(self, KEY, SECRET, "IMG_2001.JPG", world.fake.url):
             export = world.run_managed(world.scenario_with_live_photo)
         self.assertEqual(world.status(export), ("imported", "done"))
-        self.assertEqual([name for name, _ in world.assets()], ["IMG_2001.JPG", "IMG_2002.JPG"])
+        self.assertEqual([name for name, _ in world.assets()], ["IMG_2001.JPG", "IMG_2002.JPG", "IMG_3001.HEIC", "IMG_3001.MOV"])
         self.assertEqual(world.receipts(), {"IMG_2001.JPG": ("committed", "created", None), "IMG_2002.JPG": ("committed", "created", None),
-                                            "IMG_2003.JPG": ("prepared", None, "no_instant"), "IMG_3001.HEIC": ("prepared", None, None),
-                                            "IMG_3001.MOV": ("prepared", None, None)})
-        self.assertEqual(world.opened.execute(select(ManagedCompound.hold)).scalar_one(), "unknown_offset")
+                                            "IMG_2003.JPG": ("prepared", None, "no_instant"), "IMG_3001.HEIC": ("committed", "created", None),
+                                            "IMG_3001.MOV": ("committed", "created", None)})
+        self.assertEqual(world.opened.execute(select(ManagedCompound.hold, ManagedCompound.committed_at.is_not(None))).one(), (None, True))
         self.assertEqual(world.google_only(), set())
         self.assertEqual([key for key in world.files() if key.endswith(".xmp")], [])
         self.assertEqual(len(world.zips(export)), 3)
         self.assertTrue((world.root / "_inbox/jo/review/export-1/IMG_1005.JPG").is_file())
         self.assertEqual(world.outcomes()[f"{PHOTOS}IMG_2001.JPG"], "placed")
-        self.assertEqual(world.run_row()[2], 2)
-        self.assertIn("3 items of export 1 were not uploaded", world.alert("managed:held:1").message)
+        self.assertEqual(world.run_row()[2], 4)
+        self.assertIn("1 item of export 1 were not uploaded", world.alert("managed:held:1").message)
         self.assertIsNone(world.alert("managed:pending:1"))
         self.assertEqual([f"{m} {p}" for m, p in world.fake.requests() if not ALLOWED.fullmatch(f"{m} {p}")], [])
         self.assertEqual(world.opened.execute(select(ManagedImportIntent.person_id, ManagedImportIntent.owner_id)).one(), (world.ids["jo"], OWNER))
@@ -251,7 +251,7 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(json.loads(str(row.hold_facts)), {"wall_clock": None, "file_utc": None, "google_utc": None, "place_known": False,
                                                            "description_length": None, "description_unwritable": False})
         committed = world.opened.execute(select(ManagedImportReceipt.hold_facts).where(ManagedImportReceipt.state == "committed")).scalars().all()
-        self.assertEqual(committed, [None, None])
+        self.assertEqual(committed, [None, None, None, None])
 
     def test_an_unusable_receipt_is_a_terminal_hold_that_a_later_pass_of_the_same_export_does_not_try_again(self):
         world = ManagedWorld(self)
@@ -300,7 +300,8 @@ class UploadTests(unittest.TestCase):
         held = world.opened.execute(select(ReviewItem.id)).scalar_one()
         review.resolve(world.opened, world.photos, held, "keep_both", NOW + 5, review.FileEffects())
         world.opened.commit()
-        with mock.patch.object(managed_ingest.time, "sleep"), mock.patch("tests.fakes.immich.extract", return_value={"dateTimeOriginal": None}):
+        with (mock.patch.object(managed_ingest.time, "sleep"), mock.patch("tests.fakes.immich.extract", return_value={"dateTimeOriginal": None}),
+              mock.patch.object(hold_automatic, "record", return_value=0)):
             for at in (NOW + 10, NOW + 3 * DAY):
                 finish_export.finish_ready(world.opened, world.settings, at, world.tools)
             seen = len(world.fake.requests())

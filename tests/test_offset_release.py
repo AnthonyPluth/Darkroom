@@ -14,7 +14,8 @@ from darkroom.domain import backfill, hold_resolutions, holds, managed_metadata,
 from darkroom.domain import managed_ingest, xmp
 from darkroom.domain.ingest import finish_export, hold_apply, offset_release
 from darkroom.providers import immich
-from darkroom.storage.models import Alert, Event, Export, ManagedBackfillItem, ManagedHoldResolution, ManagedImportReceipt, ManagedSameShotHold, Person, ReviewItem
+from darkroom.storage.models import (Alert, Event, Export, ManagedBackfillItem, ManagedHoldResolution, ManagedImportReceipt, ManagedSameShotHold, Person, ReviewItem,
+                                     TakeoutEntry)
 from tests.fakes.immich import FakeAsset
 from tests.fixtures import media as fixtures
 from tests.import_world import NOW
@@ -657,6 +658,110 @@ def sidecar_of(world, name):
     return next(asset.sidecar for asset in world.fake.state.assets if asset.name == name)
 
 
+ORIGINAL_UTC = datetime(2016, 4, 24, 19, 1, 8, tzinfo=UTC).timestamp()
+
+
+def edit_of(originals, edited=EDITED):
+    def build(builder):
+        for index, name in enumerate(originals):
+            path = builder.root / "scratch-original.jpg"
+            fixtures.make_jpeg(path, size=(32, 24), colour=(40 * index, 90, 9), taken=CLOCK, offset="-07:00")
+            data = path.read_bytes()
+            path.unlink()
+            builder.photo(name, data=data, gps=None, taken=0)
+        path = builder.root / "scratch-edit.jpg"
+        fixtures.make_jpeg(path, size=(32, 24), colour=(200, 9, 9))
+        fixtures.set_tags(path, {"CreateDate": CLOCK})
+        data = path.read_bytes()
+        path.unlink()
+        builder.add(edited, data, "Photos from 2019", 0, None, None, None, "")
+    return build
+
+
+def replace_row(row):
+    return ManagedImportReceipt(id=row.id, state=row.state, metadata_hold=row.metadata_hold, expected_metadata=row.expected_metadata)
+
+
+class EditedOriginalTests(unittest.TestCase):
+    def receipts(self, world):
+        world.opened.expire_all()
+        found = {}
+        for row in world.opened.scalars(select(ManagedImportReceipt)):
+            entry = world.opened.get(TakeoutEntry, holds.number_after(row.resource_key, "takeout-entry:"))
+            found[review.name_of(entry.name)] = row
+        return found
+
+    def ticked(self, build):
+        world = ManagedWorld(self)
+        world.run_managed(build, parts=1)
+        row = self.receipts(world)[EDITED]
+        held = replace_row(row)
+        before = world.files()
+        start = len(world.fake.requests())
+        with no_leaks(self, EDITED, KEY, SECRET, world.fake.url):
+            finish_export.finish_ready(world.opened, world.settings, NOW + 100, world.tools)
+            finish_export.finish_ready(world.opened, world.settings, NOW + 200, world.tools)
+        requests = world.fake.requests()[start:]
+        self.assertEqual(world.files(), before)
+        self.assertEqual([(method, path) for method, path in requests if method not in ("GET", "POST") or ("/api/assets/" in path and method != "GET")], [])
+        self.assertFalse(any(asset.trashed for asset in world.fake.state.assets))
+        return world, held
+
+    def test_an_edited_copy_held_with_no_usable_google_time_takes_its_originals_time_on_the_next_tick(self):
+        for name, original in (("same extension", NAME), ("extension in another case", "IMG_4101.jpg")):
+            with self.subTest(name):
+                world, held = self.ticked(edit_of((original,)))
+                self.assertEqual(held.metadata_hold, "unknown_offset")
+                rows = self.receipts(world)
+                first, edit = (managed_metadata.intended_of(rows[key].expected_metadata) for key in (original, EDITED))
+                self.assertEqual((first.taken_from, first.taken_utc, first.offset), ("media", ORIGINAL_UTC, -420))
+                self.assertEqual((rows[EDITED].state, rows[EDITED].metadata_hold), ("committed", None))
+                self.assertEqual((edit.taken_from, edit.taken_utc, edit.offset, edit.hold), ("original", ORIGINAL_UTC, -420, None))
+                self.assertIn(b'exif:DateTimeOriginal="2016-04-24T12:01:08-07:00"', sidecar_of(world, EDITED))
+                events = world.opened.execute(select(Event.subject, Event.detail).where(Event.type == offset_release.RELEASED_EVENT)).all()
+                self.assertEqual([tuple(row) for row in events], [(f"receipt {held.id}", offset_release.ORIGINAL_TEXT)])
+
+    def test_an_edited_copy_with_no_original_or_two_that_could_be_it_stays_held(self):
+        for name, originals in (("no original", ()), ("two originals told apart only by the extension's case", (NAME, "IMG_4101.jpg")),
+                                ("an original with another name", ("IMG_4101-other.JPG",))):
+            with self.subTest(name):
+                world, held = self.ticked(edit_of(originals))
+                edit = self.receipts(world)[EDITED]
+                self.assertEqual((edit.state, edit.metadata_hold, edit.expected_metadata, edit.send_attempts), ("prepared", "unknown_offset", held.expected_metadata, 0))
+                self.assertNotIn(EDITED, [asset.name for asset in world.fake.state.assets])
+                self.assertEqual(offset_release.held_due(world.opened, NOW + 300), [])
+
+    def test_a_backfilled_edited_copy_takes_its_originals_time_and_one_with_two_candidates_stays_held(self):
+        for name, originals, expected in (("one original", (NAME,), ({}, "original")), ("two candidates", (NAME, "IMG_4101.jpg"), ({"unknown_offset": [EDITED]}, None))):
+            with self.subTest(name):
+                world = BackfillWorld(self)
+                world.run_managed(edit_of(originals), parts=1)
+                world.backfill()
+                self.assertEqual(world.report(), {"unknown_offset": [EDITED]})
+                before = world.library()
+                with no_leaks(self, EDITED, KEY, SECRET, world.fake.url):
+                    finish_export.finish_ready(world.opened, world.settings, NOW + 150, world.tools)
+                    world.backfill(at=NOW + 200)
+                world.opened.expire_all()
+                found = {managed_metadata.intended_of(row.expected_metadata).taken_from for row in world.opened.scalars(select(ManagedImportReceipt))
+                         if row.resource_key.startswith(holds.BACKFILL_SINGLE) and managed_metadata.intended_of(row.expected_metadata).hold is None
+                         and managed_metadata.intended_of(row.expected_metadata).taken_from == "original"}
+                self.assertEqual((world.report(), next(iter(found), None)), expected)
+                self.assertEqual(world.library(), before)
+                self.assertFalse(any(asset.trashed for asset in world.fake.state.assets))
+
+    def test_an_edited_copy_whose_original_is_held_too_stays_held(self):
+        def build(builder):
+            clock_photo(builder, google=0)
+            builder.items[-1].sidecar_data = None
+            builder.items[-1].sidecar_name = None
+            edit_of(())(builder)
+        world, _held = self.ticked(build)
+        rows = self.receipts(world)
+        self.assertEqual((rows[NAME].metadata_hold, rows[EDITED].metadata_hold, rows[EDITED].state), ("unknown_offset", "unknown_offset", "prepared"))
+        self.assertEqual(world.fake.state.assets, [])
+
+
 class EditedCopyTests(unittest.TestCase):
     def committed(self, world):
         world.opened.expire_all()
@@ -1124,10 +1229,10 @@ class AutomaticGoogleTimeTests(unittest.TestCase):
                 self.tick(world)
                 self.assertEqual((self.events(world), world.fake.state.assets), ([], []))
 
-    def test_a_live_photo_half_and_a_transfer_never_take_googles_time(self):
+    def test_a_live_photo_half_takes_googles_time_and_a_transfer_never_does(self):
         for role, kind in (("live_still", "IMAGE"), ("live_video", "VIDEO")):
             intended = managed_metadata.intend({}, xmp.GoogleMetadata(None, None, GOOGLE_UNDATED, None), kind, role)
-            self.assertEqual((intended.hold, intended.taken_from), ("unknown_offset", None))
+            self.assertEqual((intended.hold, intended.taken_from, intended.taken_utc, intended.offset, intended.role), (None, "google", GOOGLE_UNDATED, 0, role))
         carried = managed_metadata.intend({}, xmp.GoogleMetadata(None, None, GOOGLE_UNDATED, None), "IMAGE", google_clock=False)
         self.assertEqual((carried.hold, carried.taken_from), ("unknown_offset", None))
 
