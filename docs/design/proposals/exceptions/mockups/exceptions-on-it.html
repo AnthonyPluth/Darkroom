@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exceptions, Darkroom is on it (signed off)</title>
+<link rel="stylesheet" href="mock.css">
+</head>
+<body>
+<div class="app">
+  <aside class="rail">
+    <a class="brand" href="#"><i></i>Darkroom</a>
+    <nav aria-label="Main"><ul>
+      <li><a href="#">Status</a></li>
+      <li><a href="#">People</a></li>
+      <li><a href="#">Exports</a></li>
+      <li><a href="#">Imports</a></li>
+      <li><a href="#" aria-current="page">Exceptions<span class="badge">9</span></a></li>
+      <li><a href="#">Browser</a></li>
+      <li><a href="#">Move photos</a></li>
+    </ul></nav>
+    <p class="who">Signed in as<br><b>Avery Example</b></p>
+  </aside>
+  <header class="topbar"><a class="brand" href="#"><i></i>Darkroom</a><span class="btn">A</span></header>
+
+  <main class="main">
+    <div class="title">
+      <h1>Exceptions</h1>
+      <p class="muted">Photos Darkroom can't finish on its own, and what it is doing about the rest. Nothing here is removed until you decide.</p>
+    </div>
+
+    <nav class="tabset" aria-label="Exception state">
+      <a href="#">Needs you <span class="chip warn"><i></i>9</span></a>
+      <a href="#" aria-current="page">Darkroom is on it <span class="chip"><i></i>29</span></a>
+    </nav>
+
+    <div class="card" aria-label="Import tick">
+      <div class="between">
+        <div class="stack">
+          <b>Import tick</b>
+          <span class="muted">Last tick finished at 12:25, its hold steps first. Next tick in under a minute.</span>
+        </div>
+        <a class="btn" href="#">Run all now</a>
+      </div>
+    </div>
+
+    <section class="filters" aria-label="Filters">
+      <div class="filter-group">
+        <span class="label">Type</span>
+        <div class="pills" role="group" aria-label="Type">
+          <a class="btn" href="#" aria-pressed="true">All <span class="n">29</span></a>
+          <a class="btn" href="#">Waiting for Immich <span class="n">16</span></a>
+          <a class="btn" href="#">Waiting for a sidecar <span class="n">5</span></a>
+          <a class="btn" href="#">Checking Immich's copy <span class="n">4</span></a>
+          <a class="btn" href="#">Your decision, being applied <span class="n">2</span></a>
+          <a class="btn" href="#">Waiting for its export <span class="n">2</span></a>
+        </div>
+      </div>
+      <div class="selects">
+        <div class="filter-group">
+          <span class="label">Person</span>
+          <span class="input">Everyone (29) <span aria-hidden="true">⌄</span></span>
+        </div>
+        <div class="filter-group">
+          <span class="label">Source</span>
+          <span class="input">All sources (29) <span aria-hidden="true">⌄</span></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" aria-label="Darkroom is on it">
+      <div class="between"><h2>29 photos in progress</h2><span class="muted small hide-phone">Next step first</span></div>
+      <ul class="items">
+        <li class="item">
+          <div class="who-row">
+            <span class="thumb" aria-hidden="true"></span>
+            <div class="what">
+              <span class="name">IMG_2207.JPG</span>
+              <span class="muted small">Avery Example · Import · export of 14 Jun, part 2</span>
+              <span class="muted small">Check again chosen 12 minutes ago</span>
+            </div>
+          </div>
+          <div class="stack-3">
+            <span class="chip" style="align-self:flex-start"><i></i>Checking Immich's copy</span>
+            <p>Immich still shows a different capture time than Darkroom sent. You chose Check again, so Darkroom reads Immich's copy up to 5 times.</p>
+            <dl class="lines">
+              <dt>Next</dt><dd>Read Immich's copy back: read 3 of 5 times without a match, next try in about 1 minute.</dd>
+            </dl>
+          </div>
+          <div class="actions">
+            <a class="btn" href="#">Run now</a>
+            <a class="btn" href="#">Details</a>
+          </div>
+        </li>
+        <li class="item">
+          <div class="who-row">
+            <span class="thumb b" aria-hidden="true"></span>
+            <div class="what">
+              <span class="name">IMG_2210.JPG</span>
+              <span class="muted small">Blair Example · Kept from Review</span>
+              <span class="muted small">Decided 3 minutes ago</span>
+            </div>
+          </div>
+          <div class="stack-3">
+            <span class="chip" style="align-self:flex-start"><i></i>Your decision, being applied</span>
+            <p>You supplied the offset UTC−05:00. Darkroom sends the photo with it.</p>
+            <p class="result small">Ran now, 1 minute ago: sent to Immich. Immich hasn't read it yet.</p>
+            <dl class="lines">
+              <dt>Next</dt><dd>Read Immich's copy back, in about 1 minute.</dd>
+            </dl>
+          </div>
+          <div class="actions">
+            <a class="btn" href="#">Run now</a>
+            <a class="btn" href="#">Details</a>
+          </div>
+        </li>
+        <li class="item">
+          <div class="who-row">
+            <span class="thumb stack" aria-hidden="true"></span>
+            <div class="what">
+              <span class="name">16 photos</span>
+              <span class="muted small">Avery Example · Backfill</span>
+              <span class="muted small">Oldest waiting 3 hours</span>
+            </div>
+          </div>
+          <div class="stack-3">
+            <span class="chip" style="align-self:flex-start"><i></i>Waiting for Immich</span>
+            <p>Immich could not be reached, or had not finished reading them, on the last backfill run.</p>
+            <dl class="lines">
+              <dt>Next</dt><dd>Tried again on the next backfill run, in about 12 minutes.</dd>
+              <dt>Last run</dt><dd>3 minutes ago: 1 sent, 16 still waiting.</dd>
+            </dl>
+          </div>
+          <div class="actions">
+            <a class="btn" href="#">Run now</a>
+            <a class="btn" href="#">Show the 16</a>
+          </div>
+        </li>
+        <li class="item">
+          <div class="who-row">
+            <span class="thumb c stack" aria-hidden="true"></span>
+            <div class="what">
+              <span class="name">5 photos</span>
+              <span class="muted small">Avery Example · Import · export of 14 Jun, part 2</span>
+              <span class="muted small">Waiting since today, 11:40</span>
+            </div>
+          </div>
+          <div class="stack-3">
+            <span class="chip" style="align-self:flex-start"><i></i>Waiting for a sidecar</span>
+            <p>Their Google metadata file is in a part that hasn't been imported yet.</p>
+            <dl class="lines">
+              <dt>Next</dt><dd>Imported with part 3, which is importing now (671 of 1,240).</dd>
+            </dl>
+          </div>
+          <div class="actions">
+            <a class="btn" href="#">Show the 5</a>
+          </div>
+        </li>
+      </ul>
+      <a class="btn" href="#" style="align-self:flex-start">Show 6 more</a>
+    </section>
+  </main>
+
+  <nav class="tabs" aria-label="Main tabs">
+    <a href="#">Status</a><a href="#">People</a><a href="#">Exports</a><a href="#">Imports</a>
+    <a href="#" aria-current="page">Exceptions<span class="badge">9</span></a><a href="#">Browser</a><a href="#">Move photos</a>
+  </nav>
+</div>
+</body>
+</html>
