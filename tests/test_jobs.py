@@ -101,6 +101,37 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(ran, [0, 160])
         self.assertEqual(scheduler.jobs["slow"].next_due, 260)
 
+    def test_the_import_tick_says_whether_it_is_running_and_when_its_last_run_finished(self):
+        scheduler = jobs.Scheduler()
+        self.assertEqual(scheduler.import_tick(), {"running": False, "finished_at": None})
+        release, started = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def tick(now):
+            started.set()
+            release.wait(30)
+
+        def broken(now):
+            raise RuntimeError("boom")
+
+        scheduler.every(jobs.IMPORT_JOB, 60, tick)
+        scheduler.run_due(1000.0)
+        self.assertTrue(started.wait(5))
+        self.assertEqual(scheduler.import_tick(), {"running": True, "finished_at": None})
+        release.set()
+        scheduler.wait(5)
+        first = scheduler.import_tick()
+        self.assertFalse(first["running"])
+        self.assertGreaterEqual(first["finished_at"], 1000.0)
+        self.assertLess(first["finished_at"], 1030.0)
+        scheduler.jobs[jobs.IMPORT_JOB].run = broken
+        scheduler.run_due(1060.0)
+        scheduler.wait(5)
+        second = scheduler.import_tick()
+        self.assertFalse(second["running"])
+        self.assertGreaterEqual(second["finished_at"], 1060.0)
+        self.assertLess(second["finished_at"], 1090.0)
+
     def test_a_job_never_runs_twice_at_once(self):
         scheduler = jobs.Scheduler()
         release, started = threading.Event(), threading.Event()

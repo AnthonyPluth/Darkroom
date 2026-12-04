@@ -89,3 +89,10 @@ def request(request: Request) -> Annotated[Response, contract.ImportQueued]:
     except (run.AlreadyImported, run.NotReady, managed_switch.Refused) as error:
         return error_response(str(error), 409)
     return json_response(reply, 202)
+
+
+def tick(request: Request) -> Annotated[Response, contract.ImportTick]:
+    if request.tick is None:
+        return json_response({"running": False, "finished_at": None})
+    found = request.tick()
+    return json_response({"running": bool(found.get("running")), "finished_at": found.get("finished_at")})

@@ -632,7 +632,18 @@
       "tests": [
         "tests/test_demo_import.py",
         "tests/test_every_route.py",
+        "tests/test_import_tick.py",
         "tests/test_imports_api.py"
+      ]
+    },
+    {
+      "route": "GET /api/imports/tick",
+      "auth": "session",
+      "handler": "darkroom.server.api.imports.tick",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_import_tick.py"
       ]
     },
     {

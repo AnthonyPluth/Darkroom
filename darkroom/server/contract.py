@@ -609,6 +609,11 @@ class ImportReply(TypedDict):
     run: ImportView
 
 
+class ImportTick(TypedDict):
+    running: bool
+    finished_at: float | None
+
+
 class ImportQueued(TypedDict):
     export_id: int
     status: str

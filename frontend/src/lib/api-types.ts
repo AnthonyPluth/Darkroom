@@ -551,6 +551,11 @@ export interface ImportReply {
   run: ImportView;
 }
 
+export interface ImportTick {
+  running: boolean;
+  finished_at: number | null;
+}
+
 export interface ImportView {
   id: number;
   export_id: number;
@@ -1239,6 +1244,7 @@ export interface Endpoints {
   "POST /api/exports/{id}/import": { body: never; reply: ImportQueued };
   "POST /api/exports/{id}/retry-download": { body: never; reply: RetryDownloadReply };
   "GET /api/imports": { body: never; reply: Imports };
+  "GET /api/imports/tick": { body: never; reply: ImportTick };
   "GET /api/imports/{id}": { body: never; reply: ImportReply };
   "GET /api/review": { body: never; reply: Reviews };
   "GET /api/review/{id}": { body: never; reply: ReviewDetail };
