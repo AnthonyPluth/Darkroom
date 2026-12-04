@@ -125,6 +125,7 @@ class Handler(BaseHTTPRequestHandler):
     settings: Settings
     engine: Engine | None = None
     worker_socket = False
+    wake: Callable[[], None] | None = None
 
     def peer(self) -> str:
         return str(self.client_address[0])
@@ -140,7 +141,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         request = Request(self.command, parts.path, parse_qs(parts.query), dict(self.headers.items()),
                           self.rfile.read(length) if length else b"", self.settings, self.engine, client=self.peer(), target=self.path,
-                          worker_socket=self.worker_socket)
+                          worker_socket=self.worker_socket, wake=type(self).wake)
         try:
             self.answer(safe_dispatch(request))
         except DISCONNECTED as error:
@@ -203,8 +204,10 @@ class Server(ThreadingHTTPServer):
         report_unless_disconnected()
 
 
-def make_server(settings: Settings, host: str | None = None, port: int | None = None, engine: Engine | None = None) -> ThreadingHTTPServer:
-    bound = type("BoundHandler", (Handler,), {"settings": settings, "engine": engine or db.make_engine(db.database_url(settings))})
+def make_server(settings: Settings, host: str | None = None, port: int | None = None, engine: Engine | None = None,
+                wake: Callable[[], None] | None = None) -> ThreadingHTTPServer:
+    woken = {} if wake is None else {"wake": staticmethod(wake)}
+    bound = type("BoundHandler", (Handler,), {"settings": settings, "engine": engine or db.make_engine(db.database_url(settings)), **woken})
     return Server((host or settings.host, settings.port if port is None else port), bound)
 
 

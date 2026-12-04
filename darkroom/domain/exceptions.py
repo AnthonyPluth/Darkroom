@@ -9,7 +9,7 @@ from sqlalchemy import ColumnElement, RowMapping, Select, String, Subquery, and_
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.orm import Session, aliased
 
-from darkroom.domain import backfill, exports, hold_automatic, hold_resolutions, holds, immich_catalogue, managed_ingest, review
+from darkroom.domain import backfill, exports, hold_automatic, hold_resolutions, holds, immich_catalogue, managed_ingest, review, run_requests
 from darkroom.domain.ingest import hold_apply, offset_release, same_shot_apply
 from darkroom.storage.models import (DedupeDecision, Event, Export, ImmichAsset, ManagedBackfillItem, ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportIntent,
                                      ManagedImportReceipt, ManagedSameShotHold, MediaItem, PixelCopy, PixelPerson, ReviewItem, TakeoutEntry,
@@ -36,6 +36,14 @@ RECEIPT_RESTS: Final = (offset_release.HELD_REST, offset_release.UNSENT_REST, sa
 
 
 class NoSuchException(LookupError):
+    pass
+
+
+class NotRunnable(LookupError):
+    pass
+
+
+class NoSuchRun(LookupError):
     pass
 
 
@@ -137,7 +145,8 @@ def hold_detail(opened: Session, receipt_id: int, now: float) -> dict[str, objec
     return {"kind": "hold", "id": receipt_id, "type": hold if in_flight is None else in_flight_type(in_flight.action), "state": state, "person_id": intent.person_id,
             "source": source, "export_id": intent.export_id, "name": holds.name_of(opened, source, receipt.resource_key),
             "since": receipt.updated_at if in_flight is None else in_flight.decided_at, "wrong": wrong_of(hold, facts, in_flight),
-            "next": next_of(in_flight), "retried": state == "on_it", "actions": actions, "last_run": None,
+            "next": next_of(in_flight), "retried": state == "on_it", "actions": actions, "last_run": run_requests.latest(opened, "hold", [receipt_id]).get(receipt_id),
+            "runs": run_requests.of_item(opened, "hold", receipt_id),
             "hold": {"hold": hold, "facts": facts, "receipt": {"id": receipt.id, **{field: getattr(receipt, field) for field in RECEIPT_FIELDS}},
                      "decisions": [decision_view(row, receipt, automatic) for row in rows], "enrichment_gap": gap_of(opened, receipt_id)},
             "step": step_memory(opened, receipt_id, [row.id for row in rows]), "events": timeline(opened, subject)}
@@ -435,6 +444,10 @@ def rows_of(opened: Session, wanted: list[tuple[str, int]], now: float) -> list[
         ids = [number for found, number in wanted if found == kind]
         if ids:
             built.update({(kind, number): row for number, row in build(opened, ids, now).items()})
+        if ids and kind in run_requests.KINDS:
+            for number, last in run_requests.latest(opened, kind, ids).items():
+                if (kind, number) in built:
+                    built[(kind, number)]["last_run"] = last
     return [built[key] for key in wanted if key in built]
 
 
@@ -474,3 +487,55 @@ def listing(opened: Session, wanted: Wanted, grouped: bool, page: int, now: floa
 def listed(opened: Session, kind: str, item_id: int) -> bool:
     found = ITEMS_OF[kind]().subquery("listed")
     return opened.execute(select(found.c.id).where(found.c.id == item_id).limit(1)).first() is not None
+
+
+def runnable(opened: Session, kind: str, item_id: int) -> None:
+    if kind not in KINDS:
+        raise NoSuchException(item_id)
+    if kind not in run_requests.KINDS:
+        raise NotRunnable(kind)
+    if not listed(opened, kind, item_id):
+        raise NoSuchException(item_id)
+
+
+def ask(opened: Session, kind: str, item_id: int, person_id: int | None, now: float) -> dict[str, object]:
+    runnable(opened, kind, item_id)
+    row, _ = run_requests.queue(opened, kind, item_id, person_id, now)
+    return run_requests.view(row)
+
+
+def on_it_in_order(opened: Session) -> list[tuple[str, int]]:
+    found = ITEMS_OF["hold"]().subquery("held")
+    held = select(found.c.id).where(found.c.state == "on_it")
+    waits = exists().where(TickAttempt.kind == hold_apply.REST, TickAttempt.number == ManagedHoldResolution.id, TickAttempt.signature.is_not(None))
+    resolutions = opened.execute(select(ManagedHoldResolution.receipt_id).where(ManagedHoldResolution.state.in_(hold_resolutions.OPEN),
+                                                                               ManagedHoldResolution.receipt_id.in_(held))
+                                 .order_by(waits, ManagedHoldResolution.id)).scalars().all()
+    ordered = [("hold", int(number)) for number in dict.fromkeys(resolutions)]
+    retried = ITEMS_OF["backfill"]().subquery("retried")
+    rows = opened.execute(select(retried.c.id).join(ManagedBackfillItem, ManagedBackfillItem.id == retried.c.id).where(retried.c.state == "on_it")
+                          .order_by(ManagedBackfillItem.person_id, ManagedBackfillItem.checked_at, ManagedBackfillItem.item_id)).scalars().all()
+    return ordered + [("backfill", int(number)) for number in rows]
+
+
+def ask_all(opened: Session, person_id: int | None, now: float) -> list[int]:
+    return [run_requests.queue(opened, kind, item_id, person_id, now)[0].id for kind, item_id in on_it_in_order(opened)]
+
+
+def run_view(opened: Session, request_id: int, now: float) -> dict[str, object]:
+    row = run_requests.one(opened, request_id)
+    if row is None or not known(opened, row.kind, row.item_id, now):
+        raise NoSuchRun(request_id)
+    return run_requests.view(row)
+
+
+def known(opened: Session, kind: str, item_id: int, now: float) -> bool:
+    if listed(opened, kind, item_id):
+        return True
+    if kind == "hold":
+        try:
+            hold_detail(opened, item_id, now)
+        except NoSuchException:
+            return False
+        return True
+    return False

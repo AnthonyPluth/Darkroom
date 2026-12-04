@@ -767,6 +767,28 @@ class ExceptionNext(TypedDict):
     due_at: float | None
 
 
+class ExceptionRun(TypedDict):
+    id: int
+    kind: Literal["hold", "backfill"]
+    item_id: int
+    state: Literal["queued", "running", "done", "failed"]
+    asked_by: int | None
+    asked_at: float
+    started_at: float | None
+    finished_at: float | None
+    step: str | None
+    outcome: Literal["done", "unchanged", "failed", "nothing"] | None
+    result: str | None
+
+
+class ExceptionRunReply(TypedDict):
+    run: ExceptionRun
+
+
+class ExceptionRunAllReply(TypedDict):
+    ids: list[int]
+
+
 class ExceptionRow(TypedDict):
     kind: ExceptionKind
     id: int | None
@@ -781,7 +803,7 @@ class ExceptionRow(TypedDict):
     next: ExceptionNext | None
     retried: bool
     actions: list[str]
-    last_run: None
+    last_run: ExceptionRun | None
     count: int
     ids: list[int]
 
@@ -864,7 +886,8 @@ class ExceptionDetail(TypedDict):
     next: ExceptionNext | None
     retried: bool
     actions: list[str]
-    last_run: None
+    last_run: ExceptionRun | None
+    runs: list[ExceptionRun]
     hold: NotRequired[ExceptionHold]
     step: ExceptionStep
     events: list[ExceptionEvent]

@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from darkroom import config, monitoring
 from darkroom.domain import (alerts, backfill_live, events, immich_reconcile, managed_compound, managed_ingest, managed_manifest, managed_metadata,
                              managed_upload, media, pixel_folder, pixel_source, same_shot, transfer_ledger, xmp)
-from darkroom.domain.ingest import pairing
+from darkroom.domain.ingest import pairing, tick_steps
 from darkroom.domain.managed_upload import Report
 from darkroom.providers import exiftool, immich
 from darkroom.storage import db, paths
@@ -57,6 +57,7 @@ DRAIN_BATCHES: Final = 30
 DRAIN_SECONDS: Final = 1200.0
 VERIFY_ROUNDS: Final = 3
 ROUND_SECONDS: Final = 3.0
+PERSON: Final = "backfill_person"
 REASONS: Final[dict[str, str]] = {
     "missing": "the file is not a plain file in the person's folder any more",
     "changed": "the file's bytes are not the ones Darkroom recorded",
@@ -956,14 +957,16 @@ class Backfill:
     def left(self) -> int:
         return int(self.opened.scalar(select(func.count()).select_from(MediaItem).where(*left_to_do(self.person))) or 0)
 
-    def run(self, limit: int) -> Summary:
+    def run(self, limit: int, only: int | None = None) -> Summary:
         remaining = self.report.left_before = self.left()
-        self.convert_deferred()
+        if only is None:
+            self.convert_deferred()
         row = ManagedBackfillItem
         mine = and_(row.item_id == MediaItem.id, row.person_id == self.person.id)
         retried = exists(select(row.id).where(mine, or_(row.reason.in_(REVISIT), recheck_conflict())))
         checked = func.coalesce(select(row.checked_at).where(mine).scalar_subquery(), 0.0)
-        waiting = self.opened.execute(select(MediaItem).where(*left_to_do(self.person)).order_by(retried, checked, MediaItem.id).limit(limit)).scalars().all()
+        one = () if only is None else (MediaItem.id == only,)
+        waiting = self.opened.execute(select(MediaItem).where(*left_to_do(self.person), *one).order_by(retried, checked, MediaItem.id).limit(limit)).scalars().all()
         pending = [item for item in waiting if item.source == "takeout"]
         exports = {item.export_id for item in pending if item.export_id is not None}
         status = dict(self.opened.execute(select(Export.id, Export.status).where(Export.id.in_(exports))).tuples().all()) if exports else {}
@@ -1188,14 +1191,20 @@ def alert(opened: Session, settings: config.Settings, person: Person, report: Su
 
 
 def run_person(opened: Session, settings: config.Settings, photos: Photos, person: Person, now: float, client: immich.Client | None = None,
-               tools: Tools | None = None, limit: int = BATCH, notifier: alerts.Notifier | None = None) -> Summary:
+               tools: Tools | None = None, limit: int = BATCH, notifier: alerts.Notifier | None = None, only: int | None = None) -> Summary:
     if person.managed_backfill != ON or not immich.is_canonical_id(person.immich_user_id):
         return Summary()
+    with tick_steps.ITEMS.holding(PERSON, person.id):
+        return run_held(opened, settings, photos, person, now, client, tools, limit, notifier, only)
+
+
+def run_held(opened: Session, settings: config.Settings, photos: Photos, person: Person, now: float, client: immich.Client | None,
+             tools: Tools | None, limit: int, notifier: alerts.Notifier | None, only: int | None) -> Summary:
     key = immich_reconcile.person_key(settings, person)
     reader = immich.ManagedReader(client or immich.Client.at(settings), key, str(person.immich_user_id), access="import")
     started = time.monotonic()
     monitoring.log("backfill batch started", person=person.id, limit=limit)
-    report = Backfill(opened, settings, photos, person, reader, now, tools or Tools()).run(limit)
+    report = Backfill(opened, settings, photos, person, reader, now, tools or Tools()).run(limit, only)
     events.record(opened, now, "managed_backfill_run", person.slug, f"mapped {report.mapped}, covered {report.covered}, exceptions {sum(report.exceptions.values())}")
     opened.commit()
     alert(opened, settings, person, report, now, notifier)
@@ -1206,6 +1215,19 @@ def run_person(opened: Session, settings: config.Settings, photos: Photos, perso
     if report.exceptions:
         monitoring.log("backfill exceptions", person=person.id, **{reason: count for reason, count in sorted(report.exceptions.items()) if reason in REASONS})
     return report
+
+
+def run_item(opened: Session, settings: config.Settings, photos: Photos, row_id: int, now: float, client: immich.Client | None = None,
+             tools: Tools | None = None, notifier: alerts.Notifier | None = None) -> tuple[Summary, ManagedBackfillItem | None] | None:
+    row = opened.get(ManagedBackfillItem, row_id, populate_existing=True)
+    person = None if row is None else opened.get(Person, row.person_id, populate_existing=True)
+    if row is None or person is None:
+        opened.rollback()
+        return None
+    item_id = row.item_id
+    report = run_person(opened, settings, photos, person, now, client, tools, 1, notifier, item_id)
+    opened.rollback()
+    return report, opened.get(ManagedBackfillItem, row_id, populate_existing=True)
 
 
 def progressed(report: Summary) -> bool:

@@ -57,6 +57,7 @@ class Request:
     target: str = ""
     client: str = ""
     worker_socket: bool = False
+    wake: Callable[[], None] | None = None
 
 
 @dataclass(frozen=True)

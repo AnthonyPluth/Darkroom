@@ -221,14 +221,15 @@ def saved_receipt(receipt: ManagedImportReceipt) -> str:
                        "state": receipt.state, "updated_at": receipt.updated_at}, sort_keys=True)
 
 
-def due(opened: Session) -> list[int]:
+def due(opened: Session, only: int | None = None) -> list[int]:
     resolution, receipt = ManagedHoldResolution, ManagedImportReceipt
     pre = and_(resolution.action.in_(PRE_UPLOAD), receipt.state != "committed",
                or_(receipt.metadata_hold.is_(None), receipt.metadata_hold == "mismatch"))
     post = and_(resolution.action.in_(POST_UPLOAD), receipt.state == "metadata_verified", receipt.metadata_hold.is_(None))
     resuming = and_(resolution.state == "applied", or_(pre, post))
     query = (select(resolution.id).join(receipt, receipt.id == resolution.receipt_id)
-             .where(or_(and_(resolution.action.in_((*PRE_UPLOAD, *POST_UPLOAD)), resolution.state == "recorded"), resuming))
+             .where(or_(and_(resolution.action.in_((*PRE_UPLOAD, *POST_UPLOAD)), resolution.state == "recorded"), resuming),
+                    *(() if only is None else (receipt.id == only,)))
              .order_by(resolution.id))
     return list(opened.scalars(query))
 

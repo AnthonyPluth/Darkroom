@@ -1,6 +1,9 @@
 import threading
 import unittest
 from datetime import UTC, datetime
+from unittest import mock
+
+from sqlalchemy import select
 
 from darkroom import config
 from darkroom.domain import alerts, events
@@ -248,6 +251,24 @@ class SchedulerTests(unittest.TestCase):
         self.assertGreater(len(ran), 1)
 
 
+    def test_a_wake_runs_the_woken_job_before_its_interval_and_the_loop_still_stops(self):
+        scheduler = jobs.Scheduler()
+        ran = []
+        scheduler.every("a", 3600, ran.append, first_after=3600)
+        scheduler.every("b", 3600, ran.append, first_after=3600)
+        thread = scheduler.start(lambda: 5.0, poll=60)
+        scheduler.wake("a")
+        for _ in range(500):
+            if ran:
+                break
+            thread.join(0.01)
+        scheduler.stop()
+        thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(ran, [5.0])
+        self.assertEqual(scheduler.jobs["a"].next_due, 3605.0)
+
+
 class BuildTests(unittest.TestCase):
     def test_the_alert_tick_is_registered_every_ten_minutes_and_sends_due_repeats(self):
         engine = own_database(self)
@@ -358,6 +379,37 @@ class BuildTests(unittest.TestCase):
             scheduler.jobs["imports"].worker.join(30)
         self.assertEqual(world.reopen().get(Export, export_id).status, "imported")
 
+    def test_the_run_now_job_runs_on_its_own_thread_every_two_seconds_marks_left_runs_failed_once_and_drains_the_queue(self):
+        from darkroom.domain import hold_resolutions, run_requests
+        from darkroom.storage.models import ManagedImportReceipt, RunRequest
+        from tests.import_world import NOW
+        from tests.test_finish_tick import TickWorld
+        from tests.test_offset_release import OLD_RULE
+
+        world = TickWorld(self)
+        receipt_id = world.receipts[0]
+        opened = world.world.opened
+        left, _ = run_requests.queue(opened, run_requests.HOLD, world.receipts[-1], None, NOW)
+        opened.commit()
+        run_requests.start(opened, left.id, NOW)
+        hold_resolutions.resolve(opened, receipt_id, "offset", -300, None, None, NOW + 50)
+        asked, _ = run_requests.queue(opened, run_requests.HOLD, receipt_id, None, NOW + 60)
+        opened.commit()
+        scheduler = jobs.build(world.world.settings, world.world.engine)
+        job = scheduler.jobs["exceptions.run_now"]
+        self.assertEqual((job.interval, job.own_thread), (2.0, True))
+        with OLD_RULE, mock.patch("darkroom.domain.ingest.run.Tools", return_value=world.world.tools):
+            scheduler.run_one("exceptions.run_now", NOW + 100)
+        opened.expire_all()
+        self.assertEqual([(row.id, row.state) for row in opened.scalars(select(RunRequest).order_by(RunRequest.id))], [(left.id, "failed"), (asked.id, "done")])
+        self.assertEqual(opened.get(ManagedImportReceipt, receipt_id).state, "committed")
+        again, _ = run_requests.queue(opened, run_requests.HOLD, world.receipts[-1], None, NOW + 200)
+        opened.commit()
+        run_requests.start(opened, again.id, NOW + 200)
+        scheduler.run_one("exceptions.run_now", NOW + 300)
+        opened.expire_all()
+        self.assertEqual(opened.get(RunRequest, again.id).state, "running")
+
     def test_the_import_job_runs_requested_imports_in_its_own_thread(self):
         from darkroom.domain.ingest import run
         from darkroom.storage.models import Export
@@ -367,7 +419,7 @@ class BuildTests(unittest.TestCase):
         export_id = world.hand_dropped().id
         scheduler = jobs.build(world.settings, world.engine)
         self.assertEqual((scheduler.jobs["imports"].interval, scheduler.jobs["imports"].own_thread), (60.0, True))
-        self.assertFalse(any(job.own_thread for name, job in scheduler.jobs.items() if name not in ("imports", "pixels.tend", "immich.reconcile", "transfers.tick", "transfers.camera_moves", "alerts.push")))
+        self.assertFalse(any(job.own_thread for name, job in scheduler.jobs.items() if name not in ("imports", "exceptions.run_now", "pixels.tend", "immich.reconcile", "transfers.tick", "transfers.camera_moves", "alerts.push")))
         scheduler.run_one("imports", NOW)
         self.assertEqual(world.reopen().get(Export, export_id).status, "downloaded")
         run.request_import(world.opened, export_id)

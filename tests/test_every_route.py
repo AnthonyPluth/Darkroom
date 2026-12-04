@@ -19,7 +19,7 @@ PEOPLE_AND_STATUS_ROUTES = {
     "GET /api/immich/people", "POST /api/people/{id}/managed-backfill",
 }
 REVIEW_AND_IMPORT_ROUTES = {
-    "GET /api/holds", "POST /api/holds/{id}/resolve", "POST /api/holds/{id}/undo", "GET /api/exceptions", "GET /api/exceptions/{kind}/{id}", "GET /api/exceptions/{kind}/{id}/thumb", "GET /api/imports", "GET /api/imports/{id}", "POST /api/exports/{id}/import", "POST /api/exports/{id}/retry-download", "GET /api/review", "GET /api/review/{id}",
+    "GET /api/holds", "POST /api/holds/{id}/resolve", "POST /api/holds/{id}/undo", "GET /api/exceptions", "GET /api/exceptions/{kind}/{id}", "GET /api/exceptions/{kind}/{id}/thumb", "POST /api/exceptions/{kind}/{id}/run", "POST /api/exceptions/run-all", "GET /api/exceptions/runs/{id}", "GET /api/imports", "GET /api/imports/{id}", "POST /api/exports/{id}/import", "POST /api/exports/{id}/retry-download", "GET /api/review", "GET /api/review/{id}",
     "GET /api/review/{id}/thumb/{side}", "POST /api/review/{id}/resolve", "POST /api/review/{id}/undo", "GET /api/decisions",
     "POST /api/decisions/{id}/reverse", "GET /api/media", "POST /api/media/{id}/reassign",
 }

@@ -13,8 +13,8 @@ from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring, oidc
 from darkroom.config import Settings
-from darkroom.domain import alert_push, alerts, backfill, browser_jobs, downloads, events, exports, immich_reconcile, index, managed_switch, managed_switch_command, pixel_check, pixel_folder, renewal, retention_gate, share_check, syncthing_version, third_copies, transfer_camera_move, transfer_engine, transfer_library, transport, transport_status
-from darkroom.domain.ingest import cleanup, finish_export, heartbeat, part_free, part_ingest, run, tick_steps
+from darkroom.domain import alert_push, alerts, backfill, browser_jobs, downloads, events, exports, immich_reconcile, index, managed_switch, managed_switch_command, pixel_check, pixel_folder, renewal, retention_gate, run_requests, share_check, syncthing_version, third_copies, transfer_camera_move, transfer_engine, transfer_library, transport, transport_status
+from darkroom.domain.ingest import cleanup, finish_export, heartbeat, part_free, part_ingest, run, run_now, tick_steps
 from darkroom.providers import immich, resend, syncthing
 from darkroom.providers.push_note import Pusher
 from darkroom.storage import db, stored_settings
@@ -48,6 +48,7 @@ class Scheduler:
         self.zone = ZoneInfo(zone)
         self.jobs: dict[str, Registered] = {}
         self.stopping = threading.Event()
+        self.waking = threading.Event()
         self.placed_copies = pixel_check.PlacedCopyCheck()
         self.share: share_check.ShareCheck | None = None
         self.syncthing: syncthing_version.Gate | None = None
@@ -119,8 +120,18 @@ class Scheduler:
     def run_one(self, name: str, now: float) -> None:
         self.jobs[name].run(now)
 
+    def wake(self, name: str = "exceptions.run_now") -> None:
+        job = self.jobs.get(name)
+        if job is not None:
+            job.next_due = float("-inf")
+        self.waking.set()
+
     def loop(self, clock: Callable[[], float], poll: float = SCHEDULER_POLL_SECONDS) -> None:
-        while not self.stopping.wait(poll):
+        while not self.stopping.is_set():
+            self.waking.wait(poll)
+            self.waking.clear()
+            if self.stopping.is_set():
+                return
             self.run_due(clock())
 
     def start(self, clock: Callable[[], float], poll: float = SCHEDULER_POLL_SECONDS) -> threading.Thread:
@@ -130,6 +141,7 @@ class Scheduler:
 
     def stop(self) -> None:
         self.stopping.set()
+        self.waking.set()
 
 
 ALERT_TICK_SECONDS = 600.0
@@ -151,6 +163,7 @@ CAMERA_MOVE_TICK_SECONDS = 2.0
 SCHEDULE_WATCH_HOUR = 5
 SYNCTHING_RECHECK_SECONDS = 60.0
 SYNCTHING_RECONCILE_SECONDS = 60.0
+RUN_NOW_SECONDS = SCHEDULER_POLL_SECONDS
 
 
 def pixel_readers(settings: Settings) -> pixel_folder.Readers:
@@ -393,6 +406,23 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
         if freed.parts or freed.held or freed.holds or freed.failed:
             monitoring.log("zips freed", parts=freed.parts, held=freed.held, holds=freed.holds, kept=freed.kept, failed=freed.failed, bytes=freed.bytes)
 
+    run_now_rest = finish_rest.beside()
+    recovered = threading.Event()
+
+    def run_now_requests(at: float) -> None:
+        current = live()
+        with db.session(engine) as opened:
+            if not recovered.is_set():
+                left = run_requests.recover(opened, at)
+                recovered.set()
+                if left:
+                    monitoring.log("run now requests left running were marked failed", count=left)
+            try:
+                client: immich.Client | None = immich.Client.at(current)
+            except immich.NotConfigured:
+                client = None
+            run_now.Runner(current, run_now_rest, tools=run.Tools(), stopping=scheduler.stopping.is_set, share_problem=share.problem, client=client).drain(opened)
+
     def watch_imports(at: float) -> None:
         current = live()
         with db.session(engine) as opened:
@@ -519,6 +549,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
     scheduler.every("sessions.recheck", SESSION_RECHECK_SECONDS, tick_sessions, now=now)
     scheduler.every("browser.leases", BROWSER_LEASE_TICK_SECONDS, expire_browser_leases, now=now)
     scheduler.every("imports", IMPORT_TICK_SECONDS, run_imports, now=now, own_thread=True, describe=beat.fields)
+    scheduler.every("exceptions.run_now", RUN_NOW_SECONDS, run_now_requests, now=now, own_thread=True)
     scheduler.every("imports.watch", IMPORT_WATCH_SECONDS, watch_imports, first_after=IMPORT_WATCH_SECONDS, now=now)
     scheduler.every("exports.check", EXPORT_CHECK_TICK_SECONDS, check_exports, now=now)
     scheduler.every("exports.expiry", EXPIRY_WATCH_SECONDS, watch_expiry, now=now)
