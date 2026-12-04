@@ -817,6 +817,16 @@ describe("Darkroom is on it, Run now", () => {
     expect(server.sent("GET /api/imports/tick")).toHaveLength(asked);
   });
 
+  it("names the tick's day from when it was read, on a page left open past midnight", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    onIt([readBack], { "GET /api/imports/tick": { running: true, finished_at: NOW - 300 } });
+    const card = await screen.findByRole("region", { name: "Import tick" });
+    expect(within(card).getByText("Last tick finished at 11:55, its hold steps first. A tick is running now.")).toBeInTheDocument();
+    vi.setSystemTime(new Date((NOW + 13 * 3600) * 1000));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await within(card).findByText("Last tick finished yesterday 11:55, its hold steps first. A tick is running now.")).toBeInTheDocument();
+  });
+
   it("reads the import tick again when Run all now ends", async () => {
     let answer: unknown = { running: true, finished_at: NOW - 300 };
     onIt([readBack], {

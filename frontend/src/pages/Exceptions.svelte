@@ -36,13 +36,13 @@
   let batches = $state<Record<string, Batch>>({});
   let gone = false;
   const TICK_MS = 10_000;
-  let tick = $state<ImportTick | null>(null);
+  let tick = $state<{ read: ImportTick; at: number } | null>(null);
   let ticks = 0;
 
   async function readTick(): Promise<void> {
     const turn = ++ticks;
     const found = await actGet(() => apiCall<"GET /api/imports/tick">("/api/imports/tick", { failed: "Couldn't read the import tick" }), { onError: ignoreFailure });
-    if (found !== null && turn === ticks && !gone) tick = found;
+    if (found !== null && turn === ticks && !gone) tick = { read: found, at: nowSeconds() };
   }
 
   $effect(() => {
@@ -263,13 +263,13 @@
       {@const shown = rowsOf(list)}
       {@const visible = showAll ? shown : shown.slice(0, SHOWN_AT_FIRST)}
       {#if data.tick}
-        {@const ticked = tick ?? data.tick}
+        {@const ticked = tick ?? { read: data.tick, at: data.now }}
         {@const all = batches[ALL]}
         <section class="card md:p-5" aria-labelledby="tick-heading">
           <div class="flex items-center justify-between gap-3">
             <div class="flex min-w-0 flex-col gap-0.5">
               <h2 id="tick-heading" class="font-semibold">Import tick</h2>
-              <p class="text-ink-muted">{tickLine(ticked, data.now)}</p>
+              <p class="text-ink-muted">{tickLine(ticked.read, ticked.at)}</p>
             </div>
             <button type="button" class="btn flex-none" disabled={all?.open} onclick={runAll}>Run all now</button>
           </div>
