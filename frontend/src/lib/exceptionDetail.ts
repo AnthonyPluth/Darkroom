@@ -1,6 +1,6 @@
-import type { ExceptionDecision, ExceptionDetail, ExceptionEvent, ExceptionReceipt, ExceptionRun, ExceptionStep, PersonView } from "./api-types";
+import type { ExceptionBackfill, ExceptionBackfillDecision, ExceptionDecision, ExceptionDetail, ExceptionEvent, ExceptionReceipt, ExceptionRun, ExceptionStep, PersonView } from "./api-types";
 import type { Tone } from "../components/Chip.svelte";
-import { addressOf, BASE, filtersOf, rowMeta, sinceLine, stateLabels, typeLabel, youLine, type ExceptionState } from "./exceptions";
+import { addressOf, BASE, backfillLabels, filtersOf, rowMeta, sinceLine, stateLabels, typeLabel, youLine, type ExceptionState } from "./exceptions";
 import { ago, lasted, timeOfDay, when } from "./format";
 import { actionLabels, holdFacts, offset, type HoldShape } from "./holds";
 import { wallClock } from "./review";
@@ -13,7 +13,16 @@ export type Moment = { at: number; when: string; text: string; code: string | nu
 const OPEN_DECISION: readonly ExceptionDecision["state"][] = ["recorded", "applied"];
 const DECLINED = "In Immich’s trash";
 const STEP_SECONDS_WORDS = "4 minutes";
-const TICK_EVENTS = ["managed_hold_resolved", "managed_hold_applied", "managed_hold_undone", "managed_hold_auto_recorded"];
+const TICK_EVENTS = ["managed_hold_resolved", "managed_hold_applied", "managed_hold_undone", "managed_hold_auto_recorded", "backfill_left_out", "backfill_left_out_undone"];
+const LEFT_OUT = "backfill_owner_declined";
+
+const backfillOutcomes: Record<ExceptionBackfill["outcome"], string> = {
+  mapped: "In Immich",
+  exception: "Needs you",
+  covered: "Inside its Live Photo’s still",
+  declined: DECLINED,
+  owner_declined: "Left out of Immich",
+};
 
 const receiptLabels: Record<ExceptionReceipt["state"], string> = {
   prepared: "Prepared, not sent yet",
@@ -80,7 +89,10 @@ export function metaLine(detail: ExceptionDetail, people: People, now: number): 
 }
 
 export function chipOf(detail: ExceptionDetail): { tone: Tone; label: string } {
-  if (detail.state === "finished") return detail.type === "declined" ? { tone: "neutral", label: DECLINED } : { tone: "ok", label: "Finished" };
+  if (detail.state === "finished") {
+    if (detail.type === LEFT_OUT) return { tone: "neutral", label: typeLabel(LEFT_OUT) };
+    return detail.type === "declined" ? { tone: "neutral", label: DECLINED } : { tone: "ok", label: "Finished" };
+  }
   return { tone: detail.state === "needs_you" ? "warn" : "neutral", label: typeLabel(detail.type) };
 }
 
@@ -135,7 +147,23 @@ function copyInImmich(receipt: ExceptionReceipt, now: number): Fact | null {
   return { label: "Copy in Immich", value: `${sent}${verified}`, code: `upload_outcome ${receipt.upload_outcome}` };
 }
 
+function backfillFacts(backfill: ExceptionBackfill, people: People, now: number): Fact[] {
+  const facts: Fact[] = [{ label: "Outcome", value: backfillOutcomes[backfill.outcome], code: backfill.outcome }];
+  if (backfill.reason !== null) facts.push({ label: "Reason", value: typeLabel(`backfill_${backfill.reason}`), code: backfill.reason });
+  facts.push({ label: "Last checked", value: day(backfill.checked_at, now), code: null });
+  const decision = backfill.decisions.at(-1);
+  if (decision) {
+    const undone = decision.undone_at === null ? [] : [`undone by ${nameOf(people, decision.undone_by)}`];
+    facts.push({
+      label: "Decision", value: [backfillLabels[decision.action], `by ${nameOf(people, decision.decided_by)}`, day(decision.decided_at, now), ...undone].join(", "),
+      code: [decision.action, `was ${decision.prior_reason}`, ...(decision.undone_at === null ? [] : ["undone"])].join(" · "),
+    });
+  }
+  return facts;
+}
+
 export function detailFacts(detail: ExceptionDetail, people: People, now: number): Fact[] {
+  if (detail.backfill) return backfillFacts(detail.backfill, people, now);
   const hold = detail.hold;
   if (!hold) return [];
   const facts: Fact[] = [{ label: "Hold", value: hold.hold === "declined" ? DECLINED : typeLabel(hold.hold), code: hold.hold }];
@@ -200,6 +228,12 @@ function decisionMoments(decision: ExceptionDecision, people: People, now: numbe
   return found;
 }
 
+function leftOutMoments(decision: ExceptionBackfillDecision, people: People, now: number): Moment[] {
+  const found = [moment(decision.decided_at, now, `${capitalized(nameOf(people, decision.decided_by))} left it out of Immich.`, `${decision.action} · ${decision.prior_reason}`, "neutral")];
+  if (decision.undone_at !== null) found.push(moment(decision.undone_at, now, `${capitalized(nameOf(people, decision.undone_by))} undid it: back in Needs you.`, "undone", "neutral"));
+  return found;
+}
+
 function eventMoment(event: ExceptionEvent, now: number): Moment {
   const text = Object.hasOwn(eventWords, event.type) ? eventWords[event.type] : `${capitalized(event.type.replaceAll("_", " "))}.`;
   return moment(event.time, now, text, [event.type, event.detail].filter((part) => part !== null).join(" · "), "neutral");
@@ -226,6 +260,7 @@ export function timelineOf(detail: ExceptionDetail, people: People, now: number)
   const found: Moment[] = [
     ...(hold ? receiptMoments(hold.receipt, now) : []),
     ...(hold?.decisions ?? []).flatMap((decision) => decisionMoments(decision, people, now)),
+    ...(detail.backfill?.decisions ?? []).flatMap((decision) => leftOutMoments(decision, people, now)),
     ...detail.events.filter((event) => !TICK_EVENTS.includes(event.type)).map((event) => eventMoment(event, now)),
     ...detail.runs.map((run) => runMoment(run, people, now)),
   ];

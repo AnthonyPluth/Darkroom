@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ExceptionDecision, ExceptionDetail, ExceptionRun } from "./api-types";
+import type { ExceptionBackfillDecision, ExceptionDetail, ExceptionDecision, ExceptionRun } from "./api-types";
 import { backTo, chipOf, detailFacts, metaLine, openDecision, runHint, stepLine, timelineOf, youText } from "./exceptionDetail";
 import { detailAddress } from "./exceptions";
 import { timeOfDay, when } from "./format";
@@ -188,5 +188,63 @@ describe("the timeline", () => {
     expect(due.at(-1)?.when).toBe(`Next, about ${timeOfDay(NOW + 60)}`);
     const now = timelineOf({ ...checking, step: { ...checking.step, next_try_at: NOW - 5 }, hold: { ...checking.hold!, decisions: [] } }, people, NOW);
     expect(now.at(-1)?.when).toBe("Next");
+  });
+});
+
+const leftOut = (extra: Partial<ExceptionBackfillDecision> = {}): ExceptionBackfillDecision => ({
+  id: 5, action: "leave_out", prior_reason: "missing", decided_by: 2, decided_at: NOW - 600, undone_at: null, undone_by: null, ...extra,
+});
+const backfillItem: ExceptionDetail = {
+  kind: "backfill", id: 12, type: "backfill_missing", state: "needs_you", person_id: 2, source: "backfill", export_id: null, name: "IMG_5120.JPG", since: NOW - 432_000,
+  wrong: "The file is not a plain file in the folder any more.", next: null, retried: false, actions: ["check_again", "leave_out"], last_run: null, runs: [],
+  backfill: { outcome: "exception", reason: "missing", checked_at: NOW - 3600, listed: true, decisions: [] }, step: NO_STEP, events: [],
+};
+const leftOutItem: ExceptionDetail = {
+  ...backfillItem, type: "backfill_owner_declined", state: "finished", actions: ["undo"], since: NOW - 600,
+  wrong: "You chose to leave this photo out of Immich, so Darkroom does not send it. Undo puts it back where it was.",
+  backfill: { outcome: "owner_declined", reason: null, checked_at: NOW - 3600, listed: false, decisions: [leftOut()] },
+  events: [{ id: 7, time: NOW - 600, type: "backfill_left_out", detail: "missing" }],
+};
+
+describe("a backfill photo's detail", () => {
+  it("chips a photo left out of Immich as left out, and one Immich holds as finished", () => {
+    expect(chipOf(backfillItem)).toEqual({ tone: "warn", label: "File missing" });
+    expect(chipOf(leftOutItem)).toEqual({ tone: "neutral", label: "Left out of Immich" });
+    expect(chipOf({ ...leftOutItem, type: "backfill_mapped", actions: [] })).toEqual({ tone: "ok", label: "Finished" });
+  });
+
+  it("says what the owner can do from the actions offered, and nothing more once it is left out", () => {
+    expect(youText(backfillItem)).toBe("Check again after putting it back, or leave it out of Immich.");
+    expect(youText(leftOutItem)).toBeNull();
+  });
+
+  it("lists the backfill outcome, the reason, when it was last checked and the decision, with their codes", () => {
+    expect(detailFacts(backfillItem, people, NOW).map((fact) => [fact.label, fact.value, fact.code])).toEqual([
+      ["Outcome", "Needs you", "exception"],
+      ["Reason", "File missing", "missing"],
+      ["Last checked", when(NOW - 3600, NOW).replace(/^Today/, "today"), null],
+    ]);
+    expect(detailFacts(leftOutItem, people, NOW).map((fact) => [fact.label, fact.value, fact.code])).toEqual([
+      ["Outcome", "Left out of Immich", "owner_declined"],
+      ["Last checked", when(NOW - 3600, NOW).replace(/^Today/, "today"), null],
+      ["Decision", `Leave it out of Immich, by Blair Example, ${when(NOW - 600, NOW).replace(/^Today/, "today")}`, "leave_out · was missing"],
+    ]);
+    const undone = { ...leftOutItem, backfill: { ...leftOutItem.backfill!, outcome: "exception" as const, reason: "missing", decisions: [leftOut({ undone_at: NOW - 60, undone_by: 1 })] } };
+    expect(detailFacts(undone, people, NOW).at(-1)).toEqual({ label: "Decision", value: `Leave it out of Immich, by Blair Example, ${when(NOW - 600, NOW).replace(/^Today/, "today")}, undone by Avery Example`, code: "leave_out · was missing · undone" });
+  });
+
+  it("puts each decision and its undo in the timeline once, beside the runs, newest last", () => {
+    const detail: ExceptionDetail = {
+      ...backfillItem,
+      backfill: { ...backfillItem.backfill!, decisions: [leftOut({ undone_at: NOW - 300, undone_by: 1 })] },
+      events: [{ id: 7, time: NOW - 600, type: "backfill_left_out", detail: "missing" }, { id: 8, time: NOW - 300, type: "backfill_left_out_undone", detail: "missing" }],
+      runs: [run({ kind: "backfill", item_id: 12, step: "backfill", outcome: "unchanged", asked_at: NOW - 130, finished_at: NOW - 120, result: "Backfill: still needs you." })],
+    };
+    expect(timelineOf(detail, people, NOW).map((moment) => [moment.text, moment.code, moment.tone])).toEqual([
+      ["Blair Example left it out of Immich.", "leave_out · missing", "neutral"],
+      ["Avery Example undid it: back in Needs you.", "undone", "neutral"],
+      ["Avery Example ran it now. Backfill: still needs you.", "run now · backfill · unchanged", "neutral"],
+    ]);
+    expect(timelineOf(leftOutItem, people, NOW).map((moment) => moment.text)).toEqual(["Blair Example left it out of Immich."]);
   });
 });

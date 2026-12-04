@@ -4,7 +4,7 @@
   import { actGet, ignoreFailure } from "$lib/act";
   import { apiCall } from "$lib/contract";
   import {
-    PAST_THE_LAST_PAGE, addressOf, BASE, compareAddress, countAddress, detailAddress, emptyLine, filtersOf, groupAddress, groupKey, heading, listAddress, PAST_DECISIONS, personOptions, SHOWN_AT_FIRST, sourceOptions, stateLabels, STATES, sum, typeOptions,
+    PAST_THE_LAST_PAGE, addressOf, BASE, checkable, compareAddress, countAddress, detailAddress, emptyLine, filtersOf, groupAddress, groupKey, heading, listAddress, PAST_DECISIONS, personOptions, SHOWN_AT_FIRST, sourceOptions, stateLabels, STATES, sum, typeOptions,
     type ExceptionState, type Filters,
   } from "$lib/exceptions";
   import { ago, nowSeconds } from "$lib/format";
@@ -167,7 +167,7 @@
   }
 
   function runOf(row: ExceptionRow, group: ExceptionRow | null, now: number): RunView | null {
-    if (!runnable(row)) return null;
+    if (!runnable(row) && !checkable(row)) return null;
     const batch = batches[batchKey(row)];
     const latest = row.id === null ? null : watch.latest(row.kind, row.id, row.last_run);
     const ended = row.id === null ? (batch?.ended ?? null) : null;
@@ -292,7 +292,7 @@
             {#each visible as entry (keyOf(entry.row))}
               <ExceptionItem row={entry.row} people={data.people} now={data.now} compare={(id) => router.go(compareAddress(id))}
                 expand={(row) => expand(row)} changed={() => recount(entry.group)} expanding={opening === groupKey(entry.row)} run={runOf(entry.row, entry.group, data.now)}
-                details={entry.row.kind === "hold" && entry.row.id !== null ? detailAddress(entry.row.kind, entry.row.id, filters) : null} />
+                details={(entry.row.kind === "hold" || entry.row.kind === "backfill") && entry.row.id !== null ? detailAddress(entry.row.kind, entry.row.id, filters) : null} />
             {/each}
           </ul>
           {#each list.rows.filter((row) => row.id === null && expanded[groupKey(row)]?.more) as group (groupKey(group))}

@@ -48,6 +48,7 @@ const typeLabels: Record<string, string> = {
   backfill_not_enriched: "Missing metadata in Immich",
   backfill_not_linked: "Live Photo not linked in Immich",
   backfill_not_settled: "Metadata still differs",
+  backfill_owner_declined: "Left out of Immich",
   pixel_transferred: "Moved to another person",
   pixel_not_an_original: "Not matched to an original",
   pixel_other_bytes: "Other bytes in Immich",
@@ -178,9 +179,28 @@ function sentence(words: string[]): string {
   return `${joined.charAt(0).toUpperCase()}${joined.slice(1)}.`;
 }
 
+export const BACKFILL_ACTIONS = ["check_again", "leave_out"] as const;
+export type BackfillAction = (typeof BACKFILL_ACTIONS)[number];
+export const backfillLabels: Record<BackfillAction, string> = { check_again: "Check again", leave_out: "Leave it out of Immich" };
+const checkAgainWords: Record<string, string> = { backfill_missing: "check again after putting it back", backfill_changed: "check again after putting the old one back" };
+
+export function backfillButtons(row: Pick<Described, "kind" | "state" | "actions">): BackfillAction[] {
+  return row.state === "needs_you" && row.kind === "backfill" ? BACKFILL_ACTIONS.filter((action) => row.actions.includes(action)) : [];
+}
+
+export function checkable(row: Pick<Described, "kind" | "state" | "actions"> & { id: number | null }): boolean {
+  return row.id !== null && backfillButtons(row).includes("check_again");
+}
+
+function backfillYou(row: Described): string | null {
+  const words = backfillButtons(row).map((action) => action === "leave_out" ? "leave it out of Immich" : (checkAgainWords[row.type] ?? "check again"));
+  return words.length ? sentence(words) : null;
+}
+
 export function youLine(row: Described): string | null {
   if (row.state !== "needs_you") return null;
   if (row.kind === "review") return "Compare the two, then keep both or reassign.";
+  if (row.kind === "backfill") return backfillYou(row);
   if (row.kind !== "hold") return null;
   const words = row.actions.filter((action) => isHoldAction(action) && Object.hasOwn(youWords, action)).map((action) => youWords[action]);
   return words.length ? sentence(words) : null;

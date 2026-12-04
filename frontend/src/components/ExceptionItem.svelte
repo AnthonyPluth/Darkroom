@@ -3,10 +3,11 @@
   import { followLink } from "$lib/nav.svelte";
   import type { ExceptionDetail, ExceptionRow, PersonView } from "$lib/api-types";
   import { apiCall } from "$lib/contract";
-  import { darkroomLine, holdButtons, photos, rowMeta, sinceLine, typeLabel, youLine } from "$lib/exceptions";
+  import { backfillLabels, darkroomLine, holdButtons, photos, rowMeta, sinceLine, typeLabel, youLine } from "$lib/exceptions";
   import { holdFacts, isHoldAction, type HoldShape } from "$lib/holds";
   import { failedRun, isOpen, nextTry, ranLine, type RunView } from "$lib/runs.svelte";
   import FormError from "../forms/FormError.svelte";
+  import BackfillActions from "./BackfillActions.svelte";
   import Chip from "./Chip.svelte";
   import HoldActions from "./HoldActions.svelte";
 
@@ -18,11 +19,15 @@
   const failures = ["still_differs", "still_unusable"];
   let detail = $state<ExceptionDetail | null>(null);
   let detailFailed = $state(false);
+  let backfillNow = $state<ExceptionDetail | null>(null);
 
   const group = $derived(row.count > 1 || row.id === null);
   const name = $derived(group ? photos(row.count) : (row.name ?? "Unknown file"));
   const thumbId = $derived(row.id ?? row.ids[0] ?? null);
   const single = $derived(!group && row.kind === "hold" && row.id !== null);
+  const backfillOne = $derived(!group && row.kind === "backfill" && row.id !== null);
+  const backfillOffered = $derived(backfillNow ? backfillNow.actions : row.actions);
+  const checking = $derived(backfillOne && row.state === "needs_you" && backfillOffered.includes("check_again"));
   const held = $derived(detail?.hold && detail.hold.hold !== "declined" ? detail.hold : null);
   const shape = $derived<HoldShape | null>(held ? { hold: held.hold as HoldShape["hold"], facts: held.facts, bytes_verified_at: held.receipt.bytes_verified_at } : null);
   const shown = $derived(shape ? holdFacts(shape) : []);
@@ -32,7 +37,7 @@
   const latest = $derived(held?.decisions.filter((decision) => decision.state === "recorded" || decision.state === "applied" || failures.includes(decision.result ?? "")).at(-1) ?? null);
   const start = $derived(detail?.state === "on_it" && latest && !failures.includes(latest.result ?? "") ? latest : null);
   const outcome = $derived(detail?.state === "needs_you" && latest && failures.includes(latest.result ?? "") ? latest : null);
-  const you = $derived(youLine(row));
+  const you = $derived(backfillOne && backfillNow !== null ? youLine({ ...row, actions: backfillOffered }) : youLine(row));
   const runLine = $derived(run ? ranLine(run.latest, now) : null);
   const runFailed = $derived(run?.latest ? !isOpen(run.latest) && failedRun(run.latest) : false);
   const tryLine = $derived(row.state === "on_it" ? nextTry(detail?.step.next_try_at ?? row.next?.due_at, now) : null);
@@ -41,12 +46,13 @@
   let turns = 0;
 
   async function load(): Promise<void> {
-    if (!single || row.id === null) return;
+    if ((!single && !(backfillOne && row.state === "needs_you")) || row.id === null) return;
     const turn = ++turns;
     try {
-      const found = await apiCall<"GET /api/exceptions/{kind}/{id}">(`/api/exceptions/hold/${row.id}`);
+      const found = await apiCall<"GET /api/exceptions/{kind}/{id}">(`/api/exceptions/${row.kind}/${row.id}`);
       if (turn !== turns) return;
-      detail = found;
+      if (backfillOne) backfillNow = found;
+      else detail = found;
       detailFailed = false;
     } catch {
       if (turn === turns) detailFailed = true;
@@ -58,6 +64,13 @@
     void load();
   }
 
+  function backfillDecided(found: ExceptionDetail): void {
+    turns += 1;
+    backfillNow = found;
+    detailFailed = false;
+    changed();
+  }
+
   async function runNow(): Promise<void> {
     if (!run) return;
     await run.start();
@@ -65,7 +78,7 @@
   }
 
   onMount(() => {
-    void load();
+    if (single) void load();
     if (run?.latest && isOpen(run.latest)) void run.resume().then(load);
   });
 </script>
@@ -122,19 +135,21 @@
     </dl>
   </div>
   <div class="flex min-w-0 flex-col gap-2 md:max-w-80 md:flex-row md:flex-wrap md:justify-end">
-    {#if run}
-      <button type="button" class="btn w-full md:w-auto" disabled={run.busy} onclick={runNow}>Run now</button>
+    {#if run && (row.state === "on_it" || checking)}
+      <button type="button" class="btn w-full md:w-auto" disabled={run.busy} onclick={runNow}>{row.state === "on_it" ? "Run now" : backfillLabels.check_again}</button>
     {/if}
     {#if group}
       <button type="button" class="btn w-full md:w-auto" disabled={expanding} onclick={() => expand(row)}>Show the {row.count}</button>
     {:else if row.kind === "review" && row.state === "needs_you" && row.id !== null}
       {@const pairId = row.id}
       <button type="button" class="btn btn-primary w-full md:w-auto" onclick={() => compare(pairId)}>Compare</button>
+    {:else if backfillOne && row.id !== null && (backfillOffered.includes("leave_out") || backfillOffered.includes("undo"))}
+      <BackfillActions id={row.id} offered={backfillOffered} changed={backfillDecided} blocked={run?.busy ?? false} said="Left out of Immich. Darkroom keeps the file as it is." />
     {:else if single && row.id !== null && (buttons.length || undoable || start)}
       <HoldActions id={row.id} hold={shape?.hold ?? (row.type as HoldShape["hold"])} facts={held?.facts ?? null} actions={buttons} {name} changed={decided}
         {start} {outcome} {undoable} factsReady={shape !== null} />
     {/if}
-    {#if details !== null && single}
+    {#if details !== null && (single || backfillOne)}
       {@const address = details}
       <a class="btn w-full md:w-auto" href={address} onclick={(event) => followLink(event, address)}>Details</a>
     {/if}

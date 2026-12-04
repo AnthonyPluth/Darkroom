@@ -221,3 +221,95 @@ describe("a photo's detail", () => {
     expect(screen.getByRole("img", { name: "IMG_3000.JPG" })).toHaveAttribute("src", "/api/exceptions/hold/8/thumb");
   });
 });
+
+const missingItem: Detail = {
+  kind: "backfill", id: 12, type: "backfill_missing", state: "needs_you", person_id: sam.id, source: "backfill", export_id: null, name: "IMG_5120.JPG", since: NOW - 3600,
+  wrong: "The file is not a plain file in the folder any more.", next: null, retried: false, actions: ["check_again", "leave_out"], last_run: null, runs: [],
+  backfill: { outcome: "exception", reason: "missing", checked_at: NOW - 600, listed: true, decisions: [] },
+  step: { last_step: null, outcome: null, tries: null, last_try_at: null, next_try_at: null, tick_started_at: null, step_started_at: null }, events: [],
+};
+const leftOutItem: Detail = {
+  ...missingItem, type: "backfill_owner_declined", state: "finished", actions: ["undo"], since: NOW - 60,
+  wrong: "You chose to leave this photo out of Immich, so Darkroom does not send it. Undo puts it back where it was.",
+  backfill: { outcome: "owner_declined", reason: null, checked_at: NOW - 600, listed: false,
+    decisions: [{ id: 1, action: "leave_out", prior_reason: "missing", decided_by: jo.id, decided_at: NOW - 60, undone_at: null, undone_by: null }] },
+  events: [{ id: 9, time: NOW - 60, type: "backfill_left_out", detail: "missing" }],
+};
+const backfillRun = (extra: Partial<ExceptionRun> = {}): ExceptionRun => run({ id: 70, kind: "backfill", item_id: 12, ...extra });
+
+describe("a backfill photo's detail", () => {
+  it("shows its backfill facts with their codes, says what the owner can do and offers Check again and Leave it out of Immich", async () => {
+    show({ "GET /api/exceptions/backfill/12": missingItem }, "/exceptions/backfill/12?state=needs_you");
+    const wrong = await screen.findByRole("region", { name: "What is wrong" });
+    expect(screen.getByRole("heading", { level: 1, name: "IMG_5120.JPG" })).toBeInTheDocument();
+    expect(screen.getByText("File missing", { selector: "span" })).toBeInTheDocument();
+    expect(within(wrong).getByText("Does not try it again by itself: backfill runs skip it until you choose.")).toBeInTheDocument();
+    expect(within(wrong).getByText("Check again after putting it back, or leave it out of Immich.")).toBeInTheDocument();
+    expect(within(wrong).getAllByRole("button").map((button) => button.textContent)).toEqual(["Check again", "Leave it out of Immich"]);
+    const details = screen.getByRole("region", { name: "Details" });
+    expect(within(details).getByText("Needs you")).toBeInTheDocument();
+    expect(within(details).getByText("exception")).toBeInTheDocument();
+    expect(within(details).getByText("missing")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "IMG_5120.JPG" })).toHaveAttribute("src", "/api/exceptions/backfill/12/thumb");
+  });
+
+  it("checks it again now, shows the result there, and reads the photo again", async () => {
+    let current = missingItem;
+    const server = show({
+      "GET /api/exceptions/backfill/12": () => current,
+      "POST /api/exceptions/backfill/12/run": () => {
+        current = { ...missingItem, type: "backfill_mapped", state: "finished", actions: [], wrong: "Immich holds this photo now, so it needs nothing more.",
+          backfill: { ...missingItem.backfill!, outcome: "mapped", reason: null } };
+        return reply(202, { run: backfillRun() });
+      },
+      "GET /api/exceptions/runs/70": { run: backfillRun({ state: "done", step: "backfill", outcome: "done", started_at: NOW, finished_at: NOW, result: "Backfill: Immich holds it now." }) },
+    }, "/exceptions/backfill/12");
+    await userEvent.click(await screen.findByRole("button", { name: "Check again" }));
+    expect(await screen.findByText(`Ran now at ${timeOfDay(NOW)}: Backfill: Immich holds it now.`)).toBeInTheDocument();
+    expect(await screen.findByText("Finished")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Leave it out of Immich" })).not.toBeInTheDocument();
+    expect(server.sent("POST /api/exceptions/backfill/12/run")).toHaveLength(1);
+  });
+
+  it("leaves it out of Immich, then shows it left out with its Undo and timeline, and Undo puts it back under Needs you", async () => {
+    let current: Detail = missingItem;
+    const server = show({
+      "GET /api/exceptions/backfill/12": () => current,
+      "POST /api/exceptions/backfill/12/leave-out": () => {
+        current = leftOutItem;
+        return { exception: leftOutItem };
+      },
+      "POST /api/exceptions/backfill/12/undo": () => {
+        current = missingItem;
+        return { exception: missingItem };
+      },
+    }, "/exceptions/backfill/12");
+    await userEvent.click(await screen.findByRole("button", { name: "Leave it out of Immich" }));
+    expect(await screen.findByRole("button", { name: "Undo Leave it out of Immich" })).toBeInTheDocument();
+    expect(screen.getByText("Left out of Immich", { selector: "span" })).toBeInTheDocument();
+    expect(screen.getByText(leftOutItem.wrong)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Check again" })).not.toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Timeline" })).getByText("Jo Example left it out of Immich.")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Details" })).getByText("leave_out · was missing")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "← Exceptions" })).toHaveAttribute("href", "/exceptions");
+    await userEvent.click(screen.getByRole("button", { name: "Undo Leave it out of Immich" }));
+    expect(await screen.findByRole("button", { name: "Leave it out of Immich" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "← Exceptions · Needs you" })).toHaveAttribute("href", "/exceptions");
+    expect(server.sent("POST /api/exceptions/backfill/12/leave-out")).toHaveLength(1);
+    expect(server.sent("POST /api/exceptions/backfill/12/undo")).toHaveLength(1);
+  });
+
+  it("reaches a photo left out of Immich at its address, with Undo, though no tab lists it", async () => {
+    show({ "GET /api/exceptions/backfill/12": leftOutItem }, "/exceptions/backfill/12");
+    expect(await screen.findByRole("button", { name: "Undo Leave it out of Immich" })).toBeInTheDocument();
+    expect(screen.queryByText("What Darkroom does next, by itself")).not.toBeInTheDocument();
+  });
+
+  it("shows the server's refusal and keeps the button", async () => {
+    const refusal = "This photo may already be in Immich, so it can't be left out.";
+    show({ "GET /api/exceptions/backfill/12": missingItem, "POST /api/exceptions/backfill/12/leave-out": reply(409, { error: refusal }) }, "/exceptions/backfill/12");
+    await userEvent.click(await screen.findByRole("button", { name: "Leave it out of Immich" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(`${refusal} Reload the page to see where it is now.`);
+    expect(screen.getByRole("button", { name: "Leave it out of Immich" })).toBeEnabled();
+  });
+});
