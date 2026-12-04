@@ -320,10 +320,11 @@ def receipt_of(opened: Session, resolution_id: int) -> int | None:
     return opened.scalar(select(ManagedHoldResolution.receipt_id).where(ManagedHoldResolution.id == resolution_id))
 
 
-def attempt(opened: Session, settings: config.Settings, photos: Photos, resolution_id: int, signature: tick_steps.Signature, now: float, tools: run.Tools,
+def attempt(opened: Session, settings: config.Settings, photos: Photos, resolution_id: int, now: float, tools: run.Tools,
             import_source: ImportSource, resting: tick_steps.Rest, step: tick_steps.Step | None = None) -> tuple[str, str]:
     receipt_id = receipt_of(opened, resolution_id)
     with tick_steps.ITEMS.one_at_a_time(tick_steps.RECEIPT, receipt_id) if receipt_id is not None else nullcontext():
+        signature = signatures(opened, [resolution_id]).get(resolution_id, ())
         try:
             with step.item(resolution_id) if step is not None else nullcontext():
                 outcome, action = apply_resolution(opened, settings, photos, resolution_id, now, tools, import_source, resting.polls(REST, resolution_id, signature))
@@ -331,11 +332,11 @@ def attempt(opened: Session, settings: config.Settings, photos: Photos, resoluti
             opened.rollback()
             resting.unchanged(REST, resolution_id, signature, now, tick_steps.HOUR, "failed")
             raise
-    if outcome in DONE:
-        resting.forget(REST, resolution_id)
-    elif outcome not in ("immich_failed", "gone"):
-        resting.unchanged(REST, resolution_id, signatures(opened, [resolution_id]).get(resolution_id, ()), now, tick_steps.HOUR)
-    resting.ended(REST, resolution_id, summed(outcome), now)
+        if outcome in DONE:
+            resting.forget(REST, resolution_id)
+        elif outcome not in ("immich_failed", "gone"):
+            resting.unchanged(REST, resolution_id, signatures(opened, [resolution_id]).get(resolution_id, ()), now, tick_steps.HOUR)
+        resting.ended(REST, resolution_id, summed(outcome), now)
     if step is not None:
         step.count(summed(outcome))
     return outcome, action
@@ -343,9 +344,10 @@ def attempt(opened: Session, settings: config.Settings, photos: Photos, resoluti
 
 def apply_now(opened: Session, settings: config.Settings, photos: Photos, resolution_id: int, now: float, tools: run.Tools, import_source: ImportSource,
               rest: tick_steps.Rest) -> tuple[str, str]:
-    signature = signatures(opened, [resolution_id]).get(resolution_id, ())
-    rest.wake(REST, resolution_id, now)
-    return attempt(opened, settings, photos, resolution_id, signature, now, tools, import_source, rest)
+    receipt_id = receipt_of(opened, resolution_id)
+    with tick_steps.ITEMS.one_at_a_time(tick_steps.RECEIPT, receipt_id) if receipt_id is not None else nullcontext():
+        rest.wake(REST, resolution_id, now)
+        return attempt(opened, settings, photos, resolution_id, now, tools, import_source, rest)
 
 
 def apply(opened: Session, settings: config.Settings, photos: Photos, now: float, tools: run.Tools, import_source: ImportSource,
@@ -363,7 +365,7 @@ def apply(opened: Session, settings: config.Settings, photos: Photos, now: float
     tried = 0
     for resolution_id in resting.within(REST, waiting, step):
         tried += 1
-        outcome, action = attempt(opened, settings, photos, resolution_id, before.get(resolution_id, ()), now, tools, import_source, resting, step)
+        outcome, action = attempt(opened, settings, photos, resolution_id, now, tools, import_source, resting, step)
         results[f"{action}_{outcome}"] += 1
     if tried < len(waiting):
         results["not_reached"] += len(waiting) - tried

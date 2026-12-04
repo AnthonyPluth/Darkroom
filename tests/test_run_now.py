@@ -197,6 +197,55 @@ class HoldRunTests(unittest.TestCase):
         self.assertTrue(all(began >= tick_span[2] for name, began, _ in spans if name == "run"), spans)
         self.assertEqual(request_of(world.world.opened, request_id)[0], "done")
 
+    def test_a_run_after_the_ticks_fourth_read_counts_the_fifth_and_the_tick_never_overwrites_it(self):
+        world = PollTests.released_unsent(self)
+        receipt_id = world.receipts[0]
+        rest = tick_steps.Rest()
+        self.assertEqual(len(PollTests.polls_over(self, world, rest, [NOW + 200, NOW + 400, NOW + 800])), 3)
+        request_id = asked(world.world.opened, run_requests.HOLD, receipt_id, NOW + 1590)
+        entered, release, polled = threading.Event(), threading.Event(), []
+        real_unchanged = tick_steps.Rest.unchanged
+        running = threading.Thread(target=lambda: None)
+
+        def pending(*args, polls=managed_metadata.POLLS, last=True, **kwargs):
+            polled.append((threading.current_thread().name, polls, last))
+            if threading.current_thread().name == "tick":
+                entered.set()
+                release.wait(30)
+            return managed_upload.Report("pending", managed_upload.NOT_EXTRACTED)
+
+        def unchanged(memory, kind, number, *args, **kwargs):
+            held = tick_steps.ITEMS.busy.get((tick_steps.RECEIPT, number))
+            if threading.current_thread().name == "tick" and kind == offset_release.UNSENT_REST and (held is None or held[0] != threading.get_ident()):
+                running.join(30)
+            return real_unchanged(memory, kind, number, *args, **kwargs)
+
+        def tick():
+            with Session(world.world.engine, expire_on_commit=False) as opened:
+                finish_export.finish_ready(opened, world.world.settings, NOW + 1600, world.world.tools, rest=rest)
+
+        def ran():
+            with Session(world.world.engine, expire_on_commit=False) as opened:
+                runner(world.world, rest.beside(), NOW + 1605).drain(opened)
+        with mock.patch.object(managed_metadata, "complete_receipt", pending), mock.patch.object(tick_steps.Rest, "unchanged", unchanged):
+            ticking = threading.Thread(target=tick, name="tick")
+            ticking.start()
+            self.assertTrue(entered.wait(30))
+            running = threading.Thread(target=ran, name="run")
+            running.start()
+            for _ in range(300):
+                if result_of(world.world.opened, request_id) in (run_now.WAITING_ACCOUNT, run_now.WAITING_TICK):
+                    break
+                time.sleep(0.05)
+            self.assertIn(result_of(world.world.opened, request_id), (run_now.WAITING_ACCOUNT, run_now.WAITING_TICK))
+            release.set()
+            ticking.join(60)
+            running.join(60)
+        self.assertEqual(polled, [("tick", 1, False), ("run", 1, True)])
+        world.world.opened.expire_all()
+        saved = world.world.opened.scalars(select(TickAttempt).where(TickAttempt.kind == offset_release.UNSENT_REST, TickAttempt.number == receipt_id)).one()
+        self.assertEqual((saved.tries, saved.step, saved.tick_started_at), (5, "offset releases", None))
+
     def test_a_run_waits_while_an_import_holds_the_photos_account_and_never_skips_that_lock(self):
         world = TickWorld(self)
         receipt_id = world.receipts[0]
