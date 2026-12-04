@@ -809,6 +809,8 @@ class ExceptionStep(TypedDict):
     tries: int | None
     last_try_at: float | None
     next_try_at: float | None
+    tick_started_at: float | None
+    step_started_at: float | None
 
 
 class ExceptionEvent(TypedDict):

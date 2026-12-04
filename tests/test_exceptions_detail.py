@@ -6,12 +6,13 @@ from sqlalchemy.orm import Session
 
 from darkroom.domain import exceptions, hold_automatic, holds
 from darkroom.server import routes
-from darkroom.storage.models import Event, ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportIntent
+from darkroom.domain.ingest import hold_apply, offset_release, same_shot_apply
+from darkroom.storage.models import Event, ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportIntent, TickAttempt
 from tests.privacy import no_leaks
 from tests.shared import on_postgres
 from tests.test_managed_holds import ASSET, CLOCK, COORDINATE, DESCRIPTION, OWNER, HoldsWorld
 
-NO_STEP = {"last_step": None, "outcome": None, "tries": None, "last_try_at": None, "next_try_at": None}
+NO_STEP = {"last_step": None, "outcome": None, "tries": None, "last_try_at": None, "next_try_at": None, "tick_started_at": None, "step_started_at": None}
 RECEIPT_ONE = {"id": 1, "state": "prepared", "upload_outcome": None, "send_attempts": 0, "send_lease_until": None, "bytes_verified_at": None, "metadata_verified_at": None,
                "committed_at": None, "updated_at": 1.0}
 
@@ -109,6 +110,24 @@ class ExceptionDetailTests(HoldsWorld):
                     replies.append(json.dumps(body).encode())
                     self.assertEqual((status, body), (404, {"error": "no such exception"}))
         self.assertNotIn("settled", exceptions.KINDS)
+
+    def attempt(self, kind, number, step, outcome, tries, last, following, tick, started):
+        return TickAttempt(kind=kind, number=number, step=step, outcome=outcome, signature="a" * 64 if tries else None, tries=tries, last_try_at=last,
+                           next_try_at=following, tick_started_at=tick, step_started_at=started)
+
+    def test_the_step_memory_is_the_photos_latest_attempt_with_when_its_step_and_tick_started(self):
+        self.add(ManagedHoldResolution(id=1, receipt_id=1, hold="unknown_offset", action="offset", offset_minutes=60, state="recorded", decided_at=5.0),
+                 ManagedHoldResolution(id=2, receipt_id=2, hold="not_enriched", action="accept", state="recorded", decided_at=5.0))
+        self.add(self.attempt(offset_release.HELD_REST, 1, "offset releases", "unchanged", 2, 10.0, 250.0, 9.0, 40.0),
+                 self.attempt(hold_apply.REST, 1, "hold resolutions", "not_reached", 1, 8.0, 128.0, 20.0, 260.0),
+                 self.attempt(hold_apply.REST, 2, "hold resolutions", "failed", 3, 30.0, 990.0, 20.0, 300.0),
+                 self.attempt(offset_release.HELD_REST, 2, "offset releases", "done", 0, 31.0, None, 20.0, 301.0),
+                 self.attempt("exports", 1, "finish exports", "done", 0, 31.0, None, 20.0, 400.0))
+        self.assertEqual(self.detail("hold", 1)["step"], {"last_step": "hold resolutions", "outcome": "not_reached", "tries": 1, "last_try_at": 8.0,
+                                                          "next_try_at": 128.0, "tick_started_at": 20.0, "step_started_at": 260.0})
+        self.add(self.attempt(same_shot_apply.REST, 1, "same-shot uploads", "unchanged", 4, 270.0, 1230.0, 20.0, 270.0))
+        self.assertEqual(self.detail("hold", 1)["step"]["last_step"], "same-shot uploads")
+        self.assertEqual(self.detail("hold", 3)["step"], NO_STEP)
 
     def test_the_timeline_is_this_photos_events_oldest_first_and_only_the_newest_ones(self):
         self.add(*(Event(time=float(10 + number), type=f"step_{number}", subject="receipt 1", detail=None) for number in range(4)),
