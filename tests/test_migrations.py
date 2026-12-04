@@ -805,7 +805,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0062")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0076")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0077")
             for table, _, point, _ in columns:
                 self.assertIsNone(connection.exec_driver_sql(f"SELECT {point} FROM {table}").scalar_one())
             config.attributes["connection"] = connection
@@ -852,7 +852,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0063")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0076")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0077")
             config.attributes["connection"] = connection
             command.downgrade(config, "0063")
             self.assertEqual(connection.exec_driver_sql("SELECT status, hold_path FROM review_items").one(), ("pending", "_inbox/jo/review/export-1/a.jpg"))
@@ -1153,6 +1153,30 @@ class MigrationTests(unittest.TestCase):
         self.assertNotIn("motion", {column["name"] for column in inspect(self.engine).get_columns("managed_backfill_items")})
         with self.assertRaises(IntegrityError), self.engine.begin() as connection:
             connection.exec_driver_sql("UPDATE managed_backfill_items SET outcome = 'covered'")
+
+    def test_0077_lookup_indexes_are_added_and_dropped_and_rows_are_kept_both_ways(self):
+        self.start_at("0076")
+        config = db.alembic_config(self.engine)
+        added = {"events": {"ix_events_subject_type"}, "dedupe_decisions": {"ix_dedupe_decisions_takeout_item", "ix_dedupe_decisions_matched_item"},
+                 "pixel_copies": {"ix_pixel_copies_item"}}
+
+        def indexes(table):
+            return {index["name"] for index in inspect(self.engine).get_indexes(table)}
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO events (id, time, type, subject, detail) VALUES (1, 1.0, 'export_verified', 'export 1', 'kept')")
+            before = snapshot(connection, ("events",), " ORDER BY id")
+        db.migrate(self.engine)
+        for table, names in added.items():
+            self.assertLessEqual(names, indexes(table), table)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0076")
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+        for table, names in added.items():
+            self.assertEqual(names & indexes(table), set(), table)
+        db.migrate(self.engine)
 
     def test_0076_immich_assets_gain_the_pixel_backlog_columns_and_keep_their_rows_both_ways(self):
         self.start_at("0075")
