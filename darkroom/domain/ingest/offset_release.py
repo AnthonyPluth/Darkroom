@@ -113,6 +113,9 @@ def unsent_due(opened: Session) -> list[int]:
 def clear(opened: Session, receipt: ManagedImportReceipt, intent: ManagedImportIntent, person: Person, intended: managed_metadata.Intended,
           tags: dict[str, object], google: xmp.GoogleMetadata, now: float) -> bool:
     db.write_lock(opened)
+    if intended.taken_from == edited_original.SOURCE and edited_original.time_of(opened, receipt) != (intended.taken_utc, intended.offset):
+        opened.rollback()
+        return False
     table = ManagedImportReceipt
     query = (update(table).where(table.id == receipt.id, table.state == "prepared", table.send_attempts == 0, table.send_lease_until.is_(None),
                                  table.updated_at == receipt.updated_at, table.metadata_hold == receipt.metadata_hold, table.metadata_hold.in_(HOLDS),

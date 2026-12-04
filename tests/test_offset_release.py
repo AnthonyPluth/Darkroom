@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from darkroom.domain import same_shot_resolution as resolution
 from darkroom.domain import backfill, hold_resolutions, holds, managed_metadata, managed_upload, review
 from darkroom.domain import managed_ingest, xmp
-from darkroom.domain.ingest import finish_export, hold_apply, offset_release
+from darkroom.domain.ingest import edited_original, finish_export, hold_apply, offset_release
 from darkroom.providers import immich
 from darkroom.storage.models import (Alert, Event, Export, ManagedBackfillItem, ManagedHoldResolution, ManagedImportReceipt, ManagedSameShotHold, Person, ReviewItem,
                                      TakeoutEntry)
@@ -749,6 +749,38 @@ class EditedOriginalTests(unittest.TestCase):
                 self.assertEqual((world.report(), next(iter(found), None)), expected)
                 self.assertEqual(world.library(), before)
                 self.assertFalse(any(asset.trashed for asset in world.fake.state.assets))
+
+    def test_an_original_held_again_while_its_edited_copy_is_released_leaves_the_copy_held(self):
+        world = ManagedWorld(self)
+        world.run_managed(edit_of((NAME,)), parts=1)
+        rows = self.receipts(world)
+        original_id, edited_id = rows[NAME].id, rows[EDITED].id
+        self.assertEqual(rows[EDITED].metadata_hold, "unknown_offset")
+        real = edited_original.time_of
+        calls = []
+
+        def withdrawn_after_reading(opened, receipt):
+            found = real(opened, receipt)
+            if receipt.id == edited_id and found is not None and not calls:
+                calls.append(found)
+                with world.engine.begin() as connection:
+                    connection.execute(update(ManagedImportReceipt).where(ManagedImportReceipt.id == original_id).values(metadata_hold="unknown_offset"))
+            return found
+
+        world.opened.commit()
+        with mock.patch.object(edited_original, "time_of", side_effect=withdrawn_after_reading):
+            pictures = finish_export.Pictures()
+
+            def source(stack, receipt, export, person):
+                return finish_export.source_for_resolution(world.opened, world.settings, world.photos, stack, receipt, export, person, pictures)
+
+            self.assertEqual(offset_release.release_one(world.opened, world.settings, world.photos, edited_id, NOW + 100, world.tools, source, send=False),
+                             "not_released")
+        world.opened.expire_all()
+        edit = world.opened.get(ManagedImportReceipt, edited_id)
+        self.assertEqual((len(calls), edit.state, edit.metadata_hold, edit.send_attempts), (1, "prepared", "unknown_offset", 0))
+        self.assertEqual(world.opened.scalars(select(Event.subject).where(Event.type == offset_release.RELEASED_EVENT)).all(), [])
+        self.assertNotIn(EDITED, [asset.name for asset in world.fake.state.assets])
 
     def test_an_edited_copy_whose_original_is_held_too_stays_held(self):
         def build(builder):
