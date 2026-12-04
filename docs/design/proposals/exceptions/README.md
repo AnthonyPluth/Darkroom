@@ -86,7 +86,7 @@ Read from `darkroom/server/jobs.py` (`run_imports`) and `darkroom/domain/ingest/
 
 1. **A long tick.** A hold waits while everything before its step runs: part ingest, then "finish exports", "unfinished exports" and "kept photos", each of which may take up to its 240 seconds. During a big import one tick can take many minutes, and the hold looks untouched all that time.
 2. **Its own step's budget.** "hold resolutions" (and the offset and same-shot steps) stops taking new receipts after its own 240 seconds; a receipt it didn't reach is first in line next tick (`tick_steps.Rest.within`). "automatic hold resolutions" itself records every due hold in one go and has no such cut-off.
-3. **The back-off.** A receipt that a step read without it changing then waits 1, 2, 4… minutes, up to an hour (a day for a held photo whose copy was read again), between tries (`tick_steps.Rest`), and that memory is lost on a restart. Nothing on screen says any of this: the hold looks exactly like one that needs the owner.
+3. **The back-off.** A receipt that a step read without it changing then waits 2, 4, 8… minutes (one minute doubled per unchanged try), up to an hour (a day for a held photo whose copy was read again), between tries (`tick_steps.Rest`), and that memory is lost on a restart. Nothing on screen says any of this: the hold looks exactly like one that needs the owner.
 
 ## 2. The signed-off design
 
@@ -127,7 +127,7 @@ Run now runs the photo's step immediately (decision 4), not in the next tick. It
 
 1. `POST /api/exceptions/<kind>/<id>/run` writes a run request (a row: the item, who asked, when, `queued`) and answers 202 with the request's id at once.
 2. A dedicated job in the job runner, `exceptions.run_now`, on its own thread and woken at once by the request (an in-process event; a two-second poll of the table as the fallback), takes queued requests in order and runs just that photo's step: the automatic decision, the hold resolution's apply and read-back, the offset release, the same-shot release or send, or the backfill of that one item. It calls the same domain functions the tick calls for one receipt (`hold_automatic.record_one`, `hold_apply` for one resolution, `offset_release` for one receipt, `backfill` for one item), so every check before a send or a release is the same.
-3. It takes the same locks those functions take today (the write lock first, the account lock around Immich), so it can't race the import tick on the same photo. If the tick holds the account, the run waits for it (the row says "Waiting for the import tick to free Avery's account"); it never skips the lock. It clears the photo's back-off wait first, so an unchanged photo is really tried.
+3. It takes the same locks those functions take today (the write lock first, the account lock around Immich), so it can't race the import tick on the same photo. If the tick holds the account, the run waits for it (the row says "Waiting for the import tick to free Avery's account"); it never skips the lock. It clears the photo's back-off wait first, so an unchanged photo is really tried, but keeps its count of tries: a Check again still ends after its fifth read (`tick_steps.Rest.polls`), and the wait after the run follows that count.
 4. The request row records the step, outcome and a one-line result; the detail and the row poll `GET /api/exceptions/runs/<id>` every 2 seconds until it is done, then show the result and add it to the timeline.
 
 "Run all now" on the in-progress tab queues every in-progress photo the same way, in the order the tick would take them.
@@ -168,10 +168,10 @@ Today `backfill.left_to_do` revisits only the reasons in `backfill.REVISIT` (`pe
 | The nav badge | Exceptions, counting Needs you | Review's badge goes with Review |
 | An import's or download's progress | Status › In progress (the summary) and Exports (the parts) | Imports › Runs keeps only what each run added (counts) and the "Importing" chip, not a second progress bar; Exports › Earlier exports drops the finishing bar for the run already shown on Status and in the current export card |
 | Google session and schedule | People › Google accounts (state and Sign in) and Exports (schedule) | Status person cards drop the account rows (decision 7); the alert stays on Status with its button |
-| Pixel / Syncthing per-Pixel state | People › Pixels (where Pair again and Share again are) | Status person cards drop the Pixel rows (decision 7); Status › Syncthing keeps the service state and one line "1 up to date, 7 need a look on People" |
+| Pixel / Syncthing per-Pixel state | People › Pixels (where Pair again and Share again are) | Status person cards drop the Pixel rows (decision 7); Status › Syncthing keeps the service state and one line "1 up to date, 4 need a look on People" |
 | Managed imports switch waiting | People › Immich: <name> | The Status alert stays (it is an alert) but its text links to People |
 | Missing GPS | Imports › Missing GPS (the list) | Status person card keeps "N with GPS" as a count of originals; Imports run column unchanged |
-| Needs attention per person | Status › Needs you | Each person card names what it is ("Sign-in, 7 photos, 2 Pixels") as a link, instead of a bare chip |
+| Needs attention per person | Status › Needs you | Each person card names what it is ("Sign-in, 5 photos, 2 Pixels") as a link, instead of a bare chip |
 
 ![Status, consolidated, desktop](images/status-consolidated-desktop.png)
 ![Status, consolidated, phone](images/status-consolidated-phone.png)
