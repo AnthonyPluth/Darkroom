@@ -968,7 +968,7 @@ The design (`docs/design/google-photos-video-reupload.md`, approved 2026-12-03 a
 | The name "Setup", and People under Setup | Covered by "Yeah that grouping sounds good" | These were the coordinating session's recommendations, approved with the grouping; they were not asked as separate questions |
 | How Setup's pages are reached | Not asked; the design's choice | A Setup landing page, not an expanding group in the rail: the phone bar can't expand a group, and one page works the same at every width. Its address is `/manage`, because `/setup` is the first-run wizard's. Every existing page address keeps working, `/review` opens Exceptions, Status's links still open setup pages directly, and the pending badge sits on Exceptions only |
 
-## A file's own UTC instant is its capture time (this PR, 2026-12-04)
+## A file's own UTC instant is its capture time (#757, 2026-12-04)
 
 **Owner decision, in the owner's own words on 2026-12-04, relayed by the coordinating session** (no issue of its own), about a held card for a Pixel `.MP` video of a backfill (Takeout export #3) held "Missing UTC offset" (`unknown_offset`), whose photo time was "14 Nov 2022, 15:05:55 UTC", with no Google capture time and no place: "Stop seeing these - why do we need to know the offset? We know what time the photo was taken in UTC".
 
