@@ -300,9 +300,12 @@ describe("a backfill photo's detail", () => {
   });
 
   it("reaches a photo left out of Immich at its address, with Undo, though no tab lists it", async () => {
-    show({ "GET /api/exceptions/backfill/12": leftOutItem }, "/exceptions/backfill/12");
+    const earlier = backfillRun({ state: "done", step: "backfill", outcome: "unchanged", finished_at: NOW - 120, result: "Backfill: still needs you." });
+    show({ "GET /api/exceptions/backfill/12": { ...leftOutItem, last_run: earlier, runs: [earlier] } }, "/exceptions/backfill/12");
     expect(await screen.findByRole("button", { name: "Undo Leave it out of Immich" })).toBeInTheDocument();
     expect(screen.queryByText("What Darkroom does next, by itself")).not.toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "What is wrong" })).queryByRole("status")).not.toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Timeline" })).getByText("Jo Example ran it now. Backfill: still needs you.")).toBeInTheDocument();
   });
 
   it("shows the server's refusal and keeps the button", async () => {

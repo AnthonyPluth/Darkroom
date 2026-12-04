@@ -31,6 +31,7 @@
   const watch = new RunWatch();
   let running = $state(false);
   let runError = $state("");
+  let askedHere = $state(false);
   let gone = false;
 
   onDestroy(() => {
@@ -59,6 +60,7 @@
   $effect(() => {
     void router.path;
     runError = "";
+    askedHere = false;
     void loader.load();
   });
 
@@ -82,6 +84,7 @@
   }
 
   function runNow(current: ExceptionDetail): void {
+    askedHere = true;
     void watchRun(() => askRun(current.kind, current.id, watch));
   }
 
@@ -122,6 +125,7 @@
     {@const checks = backfillItem && detail.state === "needs_you" && detail.actions.includes("check_again")}
     {@const decides = backfillItem && (detail.actions.includes("leave_out") || detail.actions.includes("undo"))}
     {@const ranHere = backfillItem && !canRun}
+    {@const ranShown = ranHere && (checks || askedHere)}
     {@const moments = timelineOf(detail, people, now)}
     <div class="flex flex-col gap-1">
       <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
@@ -159,7 +163,7 @@
               {/if}
             </div>
           {/if}
-          {#if you || actions.length || undoable || checks || decides || (ranHere && (result || runError))}
+          {#if you || actions.length || undoable || checks || decides || (ranShown && (result || runError))}
             <div class="flex flex-col gap-1.5 rounded-lg border border-line bg-canvas p-3">
               <span class="label">What you can do</span>
               {#if you}
@@ -186,7 +190,7 @@
                   {/if}
                 </div>
               {/if}
-              {#if ranHere && result}
+              {#if ranShown && result}
                 <p role="status" class="border-l-3 pl-2.5 text-sm {failed ? 'border-danger' : 'border-ok'}" data-failed={failed ? "true" : undefined}>{result}</p>
               {/if}
               {#if ranHere}
