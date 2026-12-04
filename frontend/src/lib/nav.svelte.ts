@@ -1,18 +1,38 @@
+import { SUMMARY as IMMICH_CHECK_INTRO } from "./parity";
+import { INTRO as MOVE_PHOTOS_INTRO } from "./transfer";
+
 export type Page = { path: string; label: string };
+export type SetupPage = Page & { intro: string };
 
 export const PAGES: readonly Page[] = [
   { path: "/", label: "Status" },
-  { path: "/people", label: "People" },
-  { path: "/exports", label: "Exports" },
-  { path: "/imports", label: "Imports" },
   { path: "/exceptions", label: "Exceptions" },
-  { path: "/browser", label: "Browser" },
-  { path: "/transfer", label: "Move photos" },
+  { path: "/exports", label: "Exports" },
+  { path: "/manage", label: "Setup" },
 ];
 
-export const UNLISTED: readonly Page[] = [
-  { path: "/immich-check", label: "Immich check" },
+export const MANAGE_PATH = "/manage";
+
+export const PEOPLE_INTRO = "Who the family is, and which Google accounts and Pixels serve them.";
+export const IMPORTS_INTRO = "What each export added to the library, and what needs a look.";
+export const BROWSER_INTRO = "A browser running inside Darkroom, used to sign in to Google.";
+
+export const SETUP_PAGES: readonly SetupPage[] = [
+  { path: "/people", label: "People and devices", intro: PEOPLE_INTRO },
+  { path: "/imports", label: "Imports", intro: IMPORTS_INTRO },
+  { path: "/transfer", label: "Move photos", intro: MOVE_PHOTOS_INTRO },
+  { path: "/browser", label: "Browser", intro: BROWSER_INTRO },
+  { path: "/immich-check", label: "Immich check", intro: IMMICH_CHECK_INTRO },
 ];
+
+export function underSetup(page: Page | null): boolean {
+  return page !== null && SETUP_PAGES.some((item) => item.path === page.path);
+}
+
+export function navCurrent(page: Page | null): string | null {
+  if (page === null) return null;
+  return underSetup(page) ? MANAGE_PATH : page.path;
+}
 
 export const SETUP_PATH = "/setup";
 
@@ -29,7 +49,7 @@ function trimmed(path: string): string {
 export function pageFor(path: string): Page | null {
   const bare = path.split(/[?#]/)[0];
   const target = (movedTo(bare) ?? bare).split(/[?#]/)[0];
-  return [...PAGES, ...UNLISTED].find((page) => page.path === trimmed(target)) ?? null;
+  return [...PAGES, ...SETUP_PAGES].find((page) => page.path === trimmed(target)) ?? null;
 }
 
 export function movedTo(path: string): string | null {

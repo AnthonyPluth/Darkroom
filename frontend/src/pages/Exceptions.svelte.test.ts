@@ -586,6 +586,28 @@ describe("Darkroom is on it, Run now", () => {
     expect(await within(row).findByText("Ran now, just now: Saved decision: nothing changed.")).toBeInTheDocument();
   });
 
+  it("shows a queued run's waiting line for a running backfill batch, and a run that never started without saying it ran", async () => {
+    const batch = "Waiting for this person's backfill batch to finish.";
+    const gaveUp = "This person's backfill batch kept running for an hour, so this run did not start. Darkroom tries again on its next backfill run.";
+    let finish = false;
+    onIt([pendingItem], {
+      "POST /api/exceptions/backfill/4/run": reply(202, { run: run({ kind: "backfill", item_id: 4 }) }),
+      "GET /api/exceptions/runs/50": () => ({
+        run: finish ? run({ kind: "backfill", item_id: 4, state: "done", outcome: "nothing", started_at: NOW, finished_at: NOW, result: gaveUp })
+          : run({ kind: "backfill", item_id: 4, result: batch }),
+      }),
+    });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    await userEvent.click(within(row).getByRole("button", { name: "Run now" }));
+    expect(await within(row).findByText(batch)).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Run now" })).toBeDisabled();
+    finish = true;
+    const line = await within(row).findByText(gaveUp);
+    expect(line).not.toHaveAttribute("data-failed");
+    expect(within(row).queryByText(/Ran now/)).not.toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Run now" })).toBeEnabled();
+  });
+
   it("shows a failed run's line as a failure, and the server's refusal when it won't run", async () => {
     const failed = "The run stopped with an error before it finished. Darkroom tries again on its next tick.";
     onIt([readBack, pendingItem], {

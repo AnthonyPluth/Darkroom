@@ -23,9 +23,11 @@ def routes(text: str) -> dict[str, str]:
     return dict(re.findall(r'"?([\w-]+)"?:\s*"([^"]+)"', found.group(1))) if found else {}
 
 
-def nav_labels(nav: str) -> dict[str, str]:
-    listed = nav.split("export const PAGES", 1)[-1].split("];", 1)[0]
-    return {path: label for path, label in re.findall(r'\{ path: "([^"]+)", label: "([^"]+)" \}', listed)}
+def nav_labels(nav: str, name: str = "PAGES") -> dict[str, str]:
+    if name != "PAGES" and f"export const {name}" not in nav:
+        return {}
+    listed = nav.split(f"export const {name}", 1)[-1].split("];", 1)[0]
+    return {path: label for path, label in re.findall(r'\{ path: "([^"]+)", label: "([^"]+)"', listed)}
 
 
 def flows(directory: Path) -> list[dict]:
@@ -102,8 +104,18 @@ def flow_lines(flow: dict, notes: dict[str, list[str]]) -> list[str]:
     return lines
 
 
+def reach_of(page: str, path: str, labels: dict[str, str], setup: dict[str, str], signed_out: list[str]) -> str:
+    if page in signed_out:
+        return "the browser signed out, at `/`"
+    if path in setup:
+        manage = next((p for p, label in labels.items() if label == "Setup"), "/manage")
+        return f"the navigation's Setup (`{manage}`), then {setup[path]}, at `{path}`"
+    return f"the navigation's {labels[path]}, at `{path}`" if path in labels else f"`{path}`"
+
+
 def render(page_names: list[str], paths: dict[str, str], labels: dict[str, str], signed_out: list[str], all_flows: list[dict],
-           notes: dict[str, list[str]]) -> str:
+           notes: dict[str, list[str]], setup: dict[str, str] | None = None) -> str:
+    setup = setup or {}
     lines = [
         "# User feature map",
         "",
@@ -118,8 +130,8 @@ def render(page_names: list[str], paths: dict[str, str], labels: dict[str, str],
     ]
     for page in page_names:
         path = paths.get(page, f"/{page}")
-        label = labels.get(path, page)
-        reach = "the browser signed out, at `/`" if page in signed_out else f"the navigation's {labels[path]}, at `{path}`" if path in labels else f"`{path}`"
+        label = labels.get(path) or setup.get(path, page)
+        reach = reach_of(page, path, labels, setup, signed_out)
         lines += [f"## {label} (`{page}`)", "", f"- **Reach it:** {reach}; control `tools/control goto {page}`.",
                   f"- **Drive it:** `tools/control goto {page}`, `tools/control snapshot --text`, then `click`/`type`/`press`; "
                   f"`tools/control viewport phone|desktop`; batch check `make verify PAGES=\"{page}\"`."]
@@ -145,7 +157,8 @@ def generate(root: Path = ROOT) -> tuple[str, list[str]]:
     notes, problems = gotchas(gotcha_file.read_text() if gotcha_file.exists() else "", names)
     if not page_names:
         problems.append("no PAGES found in frontend/verify/verify.mjs")
-    text = render(page_names, routes(route_file), nav_labels(nav), exported_list(route_file, "SIGNED_OUT_PAGES"), all_flows, notes)
+    text = render(page_names, routes(route_file), nav_labels(nav), exported_list(route_file, "SIGNED_OUT_PAGES"), all_flows, notes,
+                  nav_labels(nav, "SETUP_PAGES"))
     return text, problems
 
 

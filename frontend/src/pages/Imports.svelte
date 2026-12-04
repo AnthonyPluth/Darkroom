@@ -5,7 +5,7 @@
   import { nowSeconds, onDay, when } from "$lib/format";
   import { Loader, type Loaded } from "$lib/loader.svelte";
   import { actGet } from "$lib/act";
-  import { followLink } from "$lib/nav.svelte";
+  import { followLink, IMPORTS_INTRO } from "$lib/nav.svelte";
   import { camera, counted, partsSentence, personName, RANGES, rangeStart, type RangeKey, runChip, skipped, unmatchedNames, unmatchedTotal, wallClock } from "$lib/review";
   import { runProgress } from "$lib/progress";
   import { NOT_CHECKED } from "$lib/view";
@@ -90,7 +90,7 @@
 <div class="flex flex-col gap-6">
   <div class="flex flex-col gap-1">
     <h1 class="text-xl font-bold tracking-tight">Imports</h1>
-    <p class="text-ink-muted">What each export added to the library, and what needs a look.</p>
+    <p class="text-ink-muted">{IMPORTS_INTRO}</p>
   </div>
 
   {#if loader.current.kind === "loading"}
