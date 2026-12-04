@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO, Final
 
-from sqlalchemy import ColumnElement, Select, and_, exists, func, or_, select, update
+from sqlalchemy import ColumnElement, Select, and_, exists, false, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
@@ -46,6 +46,9 @@ DIFFERS: Final = managed_compound.DIFFERS
 NOT_EXTRACTED: Final = managed_compound.NOT_EXTRACTED
 MOTIONS: Final = managed_compound.MOTIONS
 SETTLED: Final = ("mapped", COVERED)
+OWNER_DECLINED: Final = "owner_declined"
+CHECK_AGAIN: Final = ("missing", "changed", "unreadable", "live_ambiguous", "live_partial", "compound_conflict", "unusable", "not_in_immich")
+LEAVE_OUT: Final = ("missing", "changed", "unreadable", "name_refused", "live_partial", "unusable")
 CHUNK: Final = 1024 * 1024
 LIVE_SECONDS: Final = 1.0
 MOVED: Final = "moved"
@@ -162,13 +165,22 @@ def note(opened: Session, person: Person, item_id: int, reason: str | None, now:
     if item is None or item.person_id != person.id:
         opened.commit()
         return False
-    record(opened, person, item_id, reason, now, version_id, receipt_id)
+    written = record(opened, person, item_id, reason, now, version_id, receipt_id)
     opened.commit()
-    return True
+    return written
 
 
-def record(opened: Session, person: Person, item_id: int, reason: str | None, now: float, version_id: int | None, receipt_id: int | None) -> None:
-    row = opened.execute(select(ManagedBackfillItem).where(ManagedBackfillItem.item_id == item_id)).scalar_one_or_none()
+def left_out(opened: Session, item_ids: Sequence[int]) -> set[int]:
+    if not item_ids:
+        return set()
+    return set(opened.scalars(select(ManagedBackfillItem.item_id).where(ManagedBackfillItem.item_id.in_(sorted(set(item_ids))),
+                                                                        ManagedBackfillItem.outcome == OWNER_DECLINED).execution_options(populate_existing=True)))
+
+
+def record(opened: Session, person: Person, item_id: int, reason: str | None, now: float, version_id: int | None, receipt_id: int | None) -> bool:
+    row = opened.execute(select(ManagedBackfillItem).where(ManagedBackfillItem.item_id == item_id).execution_options(populate_existing=True)).scalar_one_or_none()
+    if row is not None and row.outcome == OWNER_DECLINED:
+        return False
     outcome = "mapped" if version_id is not None else DECLINED if reason == DECLINED else "exception"
     if outcome == DECLINED:
         reason, receipt_id = None, None
@@ -178,6 +190,7 @@ def record(opened: Session, person: Person, item_id: int, reason: str | None, no
     elif (row.outcome, row.reason) != (outcome, reason):
         row.since = now
     row.person_id, row.outcome, row.reason, row.version_id, row.receipt_id, row.checked_at = person.id, outcome, reason, version_id, receipt_id, now
+    return True
 
 
 def revisit_resolution(opened: Session, person: Person, intent: ManagedImportIntent, receipt: ManagedImportReceipt,
@@ -273,6 +286,8 @@ class Backfill:
     def mapped(self, item: MediaItem, version: ManagedAssetVersion, reason: str | None, receipt_id: int | None, queue: bool) -> None:
         version_id = version.id
         self.opened.commit()
+        if left_out(self.opened, [item.id]):
+            return
         refused = pixels(self.opened, item, version_id, self.now, self.report) if queue else None
         if not note(self.opened, self.person, item.id, reason or refused, self.now, version_id, receipt_id):
             return
@@ -320,7 +335,7 @@ class Backfill:
 
     def mapped_pair(self, items: tuple[MediaItem, MediaItem], found: tuple[Verified, Verified], kind: str, wanted: Callable[[], bool]) -> None:
         db.write_lock(self.opened)
-        if not wanted():
+        if not wanted() or left_out(self.opened, [item.id for item in items]):
             self.opened.rollback()
             raise Moved("the Live Photo changed while the backfill ran")
         mapped = []
@@ -346,8 +361,8 @@ class Backfill:
             current = self.opened.get(MediaItem, item_id, populate_existing=True)
             mapped = self.opened.scalar(select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == item_id,
                                                                              ManagedBackfillItem.outcome == "mapped"))
-            if current is not None and current.person_id == self.person.id and mapped is None:
-                record(self.opened, self.person, item_id, reason, self.now, None, None if receipts is None else receipts.get(item_id))
+            if (current is not None and current.person_id == self.person.id and mapped is None
+                    and record(self.opened, self.person, item_id, reason, self.now, None, None if receipts is None else receipts.get(item_id))):
                 counted += 1
         self.opened.commit()
         if counted:
@@ -372,6 +387,8 @@ class Backfill:
         still, video = records
         ids = items[0].id, items[1].id
         self.handled.update(ids)
+        if self.half_left_out(items):
+            return
         asset_ids = still.asset_id, video.asset_id
         saved = [contents(half) for half in items]
 
@@ -405,6 +422,14 @@ class Backfill:
             self.pair_exception(items, "changed")
         except immich.ImmichFailed:
             self.pair_exception(items, "pending")
+
+    def half_left_out(self, items: tuple[MediaItem, MediaItem]) -> bool:
+        self.opened.commit()
+        if not left_out(self.opened, [item.id for item in items]):
+            return False
+        self.handled.update(item.id for item in items)
+        self.pair_exception(items, "live_partial")
+        return True
 
     def phone(self, item: MediaItem) -> None:
         assets = self.stored_phone(item.id)
@@ -472,7 +497,7 @@ class Backfill:
         current = self.opened.get(MediaItem, item.id, populate_existing=True)
         export = None if current is None or current.export_id is None else self.opened.get(Export, current.export_id, populate_existing=True)
         if found is None and (current is None or (current.person_id, current.path, current.sha1, current.bytes) != (self.person.id, item.path, item.sha1, item.bytes)
-                              or (export is not None and export.status != IMPORTED)):
+                              or (export is not None and export.status != IMPORTED) or left_out(self.opened, [item.id])):
             self.opened.commit()
             raise Moved("the photo changed while the backfill ran")
         if found is None:
@@ -649,7 +674,7 @@ class Backfill:
             return found is not None and found.status == IMPORTED and self.current(pair.items, saved)
 
         def wanted() -> bool:
-            if not current():
+            if not current() or left_out(self.opened, list(pair.items)):
                 return False
             if frozen:
                 return True
@@ -797,6 +822,9 @@ class Backfill:
         if kept is None:
             reason = held.reason if held is not None and held.outcome == "exception" and held.reason is not None else "pending"
         row = self.row_of(video_id)
+        if row is not None and row.outcome == OWNER_DECLINED:
+            self.opened.commit()
+            return
         if row is None:
             row = ManagedBackfillItem(person_id=self.person.id, item_id=video_id, outcome="exception", reason="pending", checked_at=self.now, since=self.now)
             self.opened.add(row)
@@ -966,7 +994,7 @@ class Backfill:
         retried = exists(select(row.id).where(mine, or_(row.reason.in_(REVISIT), recheck_conflict())))
         checked = func.coalesce(select(row.checked_at).where(mine).scalar_subquery(), 0.0)
         one = () if only is None else (MediaItem.id == only,)
-        waiting = self.opened.execute(select(MediaItem).where(*left_to_do(self.person), *one).order_by(retried, checked, MediaItem.id).limit(limit)).scalars().all()
+        waiting = self.opened.execute(select(MediaItem).where(*left_to_do(self.person, only), *one).order_by(retried, checked, MediaItem.id).limit(limit)).scalars().all()
         pending = [item for item in waiting if item.source == "takeout"]
         exports = {item.export_id for item in pending if item.export_id is not None}
         status = dict(self.opened.execute(select(Export.id, Export.status).where(Export.id.in_(exports))).tuples().all()) if exports else {}
@@ -991,7 +1019,7 @@ class Backfill:
                 still, video = (sources.get(half) for half in pair.items)
                 if still is None or video is None:
                     self.exception(item, "live_partial")
-                else:
+                elif not self.half_left_out((still, video)):
                     self.takeout_pair(pair, (still, video), item.id in frozen.pairs)
             elif item.id in halves or item.id in frozen.holds:
                 self.exception(item, recorded.holds.get(item.id, "live_photo"))
@@ -1009,15 +1037,16 @@ def recheck_conflict() -> ColumnElement[bool]:
     return and_(ManagedBackfillItem.reason == managed_compound.CONFLICT, ManagedBackfillItem.receipt_id.is_(None))
 
 
-def left_to_do(person: Person) -> tuple[ColumnElement[bool], ...]:
+def left_to_do(person: Person, again: int | None = None) -> tuple[ColumnElement[bool], ...]:
     row = ManagedBackfillItem
     mine = and_(row.item_id == MediaItem.id, row.person_id == person.id)
+    checked_again = and_(MediaItem.id == again, row.outcome == "exception", row.reason.in_(CHECK_AGAIN)) if again is not None else false()
     released = exists(select(ManagedSameShotHold.id).where(ManagedSameShotHold.receipt_id == row.receipt_id, ManagedSameShotHold.status.in_(DECIDED)))
     undecided = and_(row.receipt_id.is_not(None), ~released)
     ended = exists(select(Export.id).where(Export.id == MediaItem.export_id, Export.status.in_(ENDED)).correlate(MediaItem))
     still_ended = and_(row.reason == "export_unfinished", MediaItem.source == "takeout", ended)
     unsettled = ~exists(select(row.id).where(mine, or_(row.reason.is_(None), and_(row.reason.not_in(REVISIT), ~recheck_conflict()), still_ended),
-                                             or_(row.reason.is_(None), row.reason != "same_shot", undecided)))
+                                             or_(row.reason.is_(None), row.reason != "same_shot", undecided), ~checked_again))
     finished = ~exists(select(Export.id).where(Export.id == MediaItem.export_id, Export.status.not_in((IMPORTED, *ENDED))))
     phones = and_(MediaItem.source == "phone", MediaItem.path.startswith(f"{person.slug}/originals/{IMMICH_FOLDER}/"))
     return MediaItem.person_id == person.id, known_contents(), or_(phones, google_only(person)), unsettled, finished, transfer_ledger.not_transferred(person.id, MediaItem.sha1)

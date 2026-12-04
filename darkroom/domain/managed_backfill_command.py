@@ -47,6 +47,7 @@ class Progress:
     last_run: float | None
     left: int
     declined: int = 0
+    left_out: int = 0
 
 
 def progress(opened: Session, person: Person) -> Progress:
@@ -60,9 +61,11 @@ def progress(opened: Session, person: Person) -> Progress:
     left = opened.scalar(select(func.count(MediaItem.id)).where(*backfill.left_to_do(person))) or 0
     declined = opened.scalar(select(func.count(ManagedBackfillItem.id)).where(ManagedBackfillItem.person_id == person.id,
                                                                             ManagedBackfillItem.outcome == backfill.DECLINED)) or 0
+    left_out = opened.scalar(select(func.count(ManagedBackfillItem.id)).where(ManagedBackfillItem.person_id == person.id,
+                                                                            ManagedBackfillItem.outcome == backfill.OWNER_DECLINED)) or 0
     exceptions = tuple((str(reason), count, backfill.REASONS.get(str(reason), UNKNOWN_REASON)) for reason, count in rows)
     return Progress(is_on(person), imports_state(person), managed_switch.has_key(person), mapped, duplicates, exceptions,
-                    last_run(opened, person), left, declined)
+                    last_run(opened, person), left, declined, left_out)
 
 
 def covered(opened: Session, person: Person) -> int:
@@ -83,6 +86,7 @@ def status_lines(opened: Session, person: Person, now: float) -> list[str]:
     else:
         lines.append("Exceptions: none")
     lines.append(f"Declined (in Immich's trash, not sent again): {found.declined}")
+    lines.append(f"Left out of Immich by you: {found.left_out}")
     lines.append("Last backfill run: never" if found.last_run is None else f"Last backfill run: {managed_switch_command.duration(now - found.last_run)} ago")
     lines.append(f"Local items left to process: {found.left}")
     return lines
