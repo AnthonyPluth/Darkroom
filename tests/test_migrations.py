@@ -805,7 +805,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0062")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0082")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0083")
             for table, _, point, _ in columns:
                 self.assertIsNone(connection.exec_driver_sql(f"SELECT {point} FROM {table}").scalar_one())
             config.attributes["connection"] = connection
@@ -852,7 +852,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0063")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0082")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0083")
             config.attributes["connection"] = connection
             command.downgrade(config, "0063")
             self.assertEqual(connection.exec_driver_sql("SELECT status, hold_path FROM review_items").one(), ("pending", "_inbox/jo/review/export-1/a.jpg"))
@@ -1269,7 +1269,7 @@ class MigrationTests(unittest.TestCase):
                              [(1, "declined"), (2, "unusable"), (3, "declined"), (4, "unusable"), (5, "not_enriched")])
             self.assertEqual(connection.exec_driver_sql("SELECT item_id, outcome, reason FROM managed_backfill_items ORDER BY id").all(),
                              [(1, "exception", "unusable_recheck"), (2, "exception", "no_gps")])
-        kept_rules({"ck_managed_backfill_items_declined"})
+        kept_rules({"ck_managed_backfill_items_declined", "ck_managed_backfill_items_owner_declined"})
         with self.assertRaises(IntegrityError), self.engine.begin() as connection:
             connection.exec_driver_sql(declined.format(reason="'unusable'"))
         gap = ("INSERT INTO managed_enrichment_gaps (receipt_id, resolution_id, person_id, asset_id, differs, facts, recorded_at) "
