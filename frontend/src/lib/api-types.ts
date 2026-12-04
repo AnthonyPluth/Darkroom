@@ -239,12 +239,18 @@ export interface ExceptionHold {
   receipt: ExceptionReceipt;
   decisions: ExceptionDecision[];
   enrichment_gap: EnrichmentGap | null;
+  reads: ExceptionReads | null;
 }
 
 export interface ExceptionNext {
   step: string;
   sentence: string;
   due_at: number | null;
+}
+
+export interface ExceptionReads {
+  done: number;
+  of: number;
 }
 
 export interface ExceptionReceipt {

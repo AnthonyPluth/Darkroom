@@ -34,7 +34,7 @@ function listing(rows: ExceptionRow[], extra: Partial<ExceptionList> = {}): Exce
 const detail: ExceptionDetail = {
   ...hold, id: 7, state: "needs_you", step: { last_step: null, outcome: null, tries: null, last_try_at: null, next_try_at: null, tick_started_at: null, step_started_at: null }, events: [], runs: [],
   hold: {
-    hold: "unknown_offset", facts: { wall_clock: "2026-09-12T14:03:22", google_utc: null, place_known: false }, decisions: [], enrichment_gap: null,
+    hold: "unknown_offset", facts: { wall_clock: "2026-09-12T14:03:22", google_utc: null, place_known: false }, decisions: [], enrichment_gap: null, reads: null,
     receipt: { id: 7, state: "prepared", upload_outcome: null, send_attempts: 0, send_lease_until: null, bytes_verified_at: null, metadata_verified_at: null, committed_at: null, updated_at: NOW },
   },
 };
