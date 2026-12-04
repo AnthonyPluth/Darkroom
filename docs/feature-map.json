@@ -805,14 +805,18 @@
       "auth": "session",
       "handler": "darkroom.server.api.exceptions.leave_out",
       "frontend": [],
-      "tests": []
+      "tests": [
+        "tests/test_every_route.py"
+      ]
     },
     {
       "route": "POST /api/exceptions/backfill/{id}/undo",
       "auth": "session",
       "handler": "darkroom.server.api.exceptions.undo_leave_out",
       "frontend": [],
-      "tests": []
+      "tests": [
+        "tests/test_every_route.py"
+      ]
     },
     {
       "route": "GET /api/exceptions/{kind}/{id}/thumb",
