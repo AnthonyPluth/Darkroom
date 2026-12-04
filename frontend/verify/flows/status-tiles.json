@@ -1,0 +1,22 @@
+{
+  "name": "status-tiles",
+  "page": "status",
+  "steps": [
+    { "expect_text": { "selector": "section[aria-label='At a glance'] a[href='/exceptions']", "text": "Photos that need you" } },
+    { "expect_text": { "selector": "section[aria-label='At a glance'] a[href='/exceptions']", "text": "Open Exceptions" } },
+    { "expect_text": { "selector": "section[aria-label='At a glance'] a[href='/exceptions?state=on_it']", "text": "Darkroom is on it" } },
+    { "expect_text": { "selector": "section[aria-label='At a glance'] a[href='/exports']", "text": "Part 3 of 8, and finishing" } },
+    { "expect_text": { "selector": "section[aria-label='At a glance'] a[href='/people']", "text": "Pixels needing a look" } },
+    { "expect_text": { "selector": "section[aria-label='Syncthing']", "text": "need a look on People." } },
+    { "expect_text": { "selector": "article[aria-label='Avery Example']", "text": "Needs you" } },
+    { "screenshot": "tiles" },
+    { "click": "section[aria-label='At a glance'] a[href='/exceptions?state=on_it']" },
+    { "expect_text": { "selector": "nav[aria-label='Exception state'] a[aria-current=page]", "text": "Darkroom is on it" } },
+    { "screenshot": "on-it" },
+    { "goto": "/" },
+    { "click": "article[aria-label='Avery Example'] a[href^='/exceptions?person=']" },
+    { "expect_text": { "selector": "h1", "text": "Exceptions" } },
+    { "expect_text": { "selector": "main", "text": "9 photos need you" } },
+    { "screenshot": "person" }
+  ]
+}

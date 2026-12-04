@@ -61,10 +61,8 @@ export function importProgress(item: InProgressImport): Progress | null {
 }
 
 export function backfillProgress(item: InProgressBackfill): Progress {
-  const total = item.done + item.left + item.exceptions;
-  const halves = [`${thousands(item.left)} left`];
-  if (item.exceptions > 0) halves.push(`${thousands(item.exceptions)} ${item.exceptions === 1 ? "needs" : "need"} a look`);
-  return { title: `${thousands(item.done)} of ${thousands(total)} done`, detail: halves.join(", "), percent: share(item.done, total) };
+  const total = item.done + item.left;
+  return { title: `${thousands(item.done)} of ${thousands(total)} done`, detail: `${thousands(item.left)} left`, percent: share(item.done, total) };
 }
 
 export function heldLine(item: InProgressHeld): string {

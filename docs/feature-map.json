@@ -764,7 +764,8 @@
       "handler": "darkroom.server.api.exceptions.list_exceptions",
       "frontend": [
         "frontend/src/lib/pending.svelte.ts",
-        "frontend/src/pages/Exceptions.svelte"
+        "frontend/src/pages/Exceptions.svelte",
+        "frontend/src/pages/Status.svelte"
       ],
       "tests": [
         "tests/test_every_route.py",

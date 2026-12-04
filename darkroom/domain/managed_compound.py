@@ -162,7 +162,7 @@ def planned(member: Member, role: MemberRole, tags: dict[str, object] | None, si
     if tags is None or "Error" in tags or member.root.sha1 is None:
         return None
     kind: managed_metadata.Kind = "VIDEO" if is_video(member) else "IMAGE"
-    intended = managed_metadata.intend(tags, xmp.GoogleMetadata.of(sidecar), kind, role, corrects=not borrowed)
+    intended = managed_metadata.intend(tags, xmp.GoogleMetadata.of(sidecar), kind, role, corrects=not borrowed, name=Path(member.root.name).name)
     return Planned(takeout_key(member.root), role, member.root.sha1, member.root.bytes, intended)
 
 

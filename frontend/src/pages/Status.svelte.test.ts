@@ -3,8 +3,13 @@ import { render, screen, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { router } from "$lib/nav.svelte";
+import type { Exceptions } from "$lib/api-types";
 import { devVersion, emptyStatus, reply, runningCard, seededStatus, serve, someEvents, syncthingStatus, transport } from "../test/server";
 import Status from "./Status.svelte";
+
+function counted(needs: number, onIt: number, person: Record<string, number> = {}): Exceptions {
+  return { state: "needs_you", rows: [], counts: { state: { needs_you: needs, on_it: onIt }, type: {}, person, source: {} }, total: needs, grouped: false, page: 99_999, page_size: 50 };
+}
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -18,7 +23,7 @@ afterEach(() => {
 });
 
 function show(routes: Parameters<typeof serve>[0]) {
-  const server = serve({ "GET /api/version": devVersion, "GET /api/retention": { totals: [], exports: [] }, ...routes });
+  const server = serve({ "GET /api/version": devVersion, "GET /api/retention": { totals: [], exports: [] }, "GET /api/exceptions": counted(0, 0), ...routes });
   vi.stubGlobal("fetch", server.mock);
   render(Status);
   return server;
@@ -64,25 +69,31 @@ describe("the Status page with the seeded data", () => {
     expect(router.path).toBe("/browser");
   });
 
-  it("shows a card per person with their health, accounts, Pixels and counts", async () => {
-    show(routes);
+  it("shows a card per person with their originals, last import and what needs them, and no account, Pixel or unmatched rows", async () => {
+    show({ ...routes, "GET /api/exceptions": counted(5, 0, { "2": 5 }) });
     const jo = await screen.findByRole("article", { name: "Jo Example" });
     expect(within(jo).getByText("Healthy")).toBeInTheDocument();
     expect(within(jo).getByText("120 photos, 100 with GPS, 3 without a time")).toBeInTheDocument();
-    expect(within(jo).getByText("jo.photos@example.com")).toBeInTheDocument();
-    expect(within(jo).getByText("Session ok")).toBeInTheDocument();
-    expect(within(jo).getByText(/^Pixel 9a, synced /)).toBeInTheDocument();
-    expect(within(jo).getAllByText("Not checked yet")).toHaveLength(1);
-    for (const unknown of within(jo).getAllByText("Not checked yet")) expect(unknown).toHaveClass("text-ink-muted");
-    expect(within(jo).queryByText(/^0 (photos|originals)$/)).not.toBeInTheDocument();
+    expect([...jo.querySelectorAll("dt")].map((term) => term.textContent)).toEqual(["Originals", "Last import"]);
+    expect(within(jo).queryByRole("link")).not.toBeInTheDocument();
+    for (const gone of ["jo.photos@example.com", "Session ok", /^Pixel 9a/, "Not checked yet", "Unmatched"]) expect(within(jo).queryByText(gone)).not.toBeInTheDocument();
 
     const sam = screen.getByRole("article", { name: "Sam Example" });
     expect(within(sam).getByText("Needs attention")).toBeInTheDocument();
-    expect(within(sam).getByText("Sign-in needed")).toBeInTheDocument();
-    expect(within(sam).getByText(/Schedule ends/)).toBeInTheDocument();
+    expect([...sam.querySelectorAll("dt")].map((term) => term.textContent)).toEqual(["Originals", "Last import", "Needs you"]);
     expect(within(sam).getByText("None yet")).toBeInTheDocument();
-    expect(within(sam).getAllByText("None")).toHaveLength(1);
-    await userEvent.click(within(sam).getByRole("link", { name: "Open Sam Example" }));
+    for (const gone of ["family.photos@example.com", "Sign-in needed", /Schedule ends/, "None"]) expect(within(sam).queryByText(gone)).not.toBeInTheDocument();
+    await userEvent.click(within(sam).getByRole("link", { name: "Sign-in, Check backup, 5 photos" }));
+    expect(router.path).toBe("/exceptions");
+    expect(location.search).toBe("?person=2");
+  });
+
+  it("links a person's needs to People when no photo needs them, and says Needs attention for a Pixel that needs a look", async () => {
+    const pixel = { id: 24, name: "Pixel 5", google_account_id: 10, last_sync: null, syncthing: transport(24, "Pixel 5", "held", { copies: 1 }) };
+    show({ ...routes, "GET /api/status": { ...seededStatus, people: [{ ...seededStatus.people[0], pixels: [pixel] }] } });
+    const jo = await screen.findByRole("article", { name: "Jo Example" });
+    expect(within(jo).getByText("Needs attention")).toBeInTheDocument();
+    await userEvent.click(within(jo).getByRole("link", { name: "1 Pixel" }));
     expect(router.path).toBe("/people");
   });
 
@@ -96,22 +107,67 @@ describe("the Status page with the seeded data", () => {
     expect(items[2]).toHaveTextContent("Added jo-example.");
   });
 
-  it("notes when a person has no account or Pixel", async () => {
-    const lonely = { ...seededStatus, alerts: [], people: [{ ...seededStatus.people[0], accounts: [], pixels: [] }] };
-    show({ ...routes, "GET /api/status": lonely });
-    const card = await screen.findByRole("article", { name: "Jo Example" });
-    expect(within(card).getAllByText("None")).toHaveLength(2);
+});
+
+describe("the Status page's tiles", () => {
+  const imports = [
+    { kind: "import", id: 3, created_at: 0, part: 3, parts: 8, photos_done: 671, photos: 1240, finishing: null },
+    { kind: "import", id: 4, created_at: 0, part: null, parts: 2, photos_done: null, photos: null, finishing: { phase: "send_to_immich", done: 1, total: 4 } },
+  ] as const;
+  const routes = { "GET /api/status": { ...syncthingStatus, in_progress: [...imports] }, "GET /api/events": { events: [] }, "GET /api/exceptions": counted(9, 29, { "2": 9 }) };
+
+  it("counts the photos that need the reader, what Darkroom is on, the imports running and the Pixels needing a look, before the alerts", async () => {
+    show(routes);
+    const tiles = await screen.findByRole("region", { name: "At a glance" });
+    const links = within(tiles).getAllByRole("link");
+    expect(links.map((link) => [...link.children].map((part) => part.textContent))).toEqual([
+      ["Photos that need you", "9", "Open Exceptions"],
+      ["Darkroom is on it", "29"],
+      ["Imports running", "2", "Part 3 of 8, and finishing"],
+      ["Pixels needing a look", "3", "Open People"],
+    ]);
+    expect(links.map((link) => link.getAttribute("href"))).toEqual(["/exceptions", "/exceptions?state=on_it", "/exports", "/people"]);
+    expect(links[0]).toHaveClass("border-accent");
+    for (const other of links.slice(1)) expect(other).not.toHaveClass("border-accent");
+    expect(screen.getByText(/^2 things need you, and 9 photos\. The browser worker was last seen 1 minute ago\.$/)).toBeInTheDocument();
+    const order = [...document.querySelectorAll("section")].map((each) => each.getAttribute("aria-label"));
+    expect(order.indexOf("At a glance")).toBeLessThan(order.indexOf("Open alerts"));
   });
 
-  it("shows the counts once they have been checked, and a count of 0 as checked", async () => {
-    const jo = seededStatus.people[0];
-    const checked = { ...seededStatus, people: [{ ...jo, unmatched: 0 }] };
-    show({ ...routes, "GET /api/status": checked });
-    const card = await screen.findByRole("article", { name: "Jo Example" });
-    expect(within(card).getByText("0 originals")).not.toHaveClass("text-ink-muted");
-    expect(within(card).queryByText("Not checked yet")).not.toBeInTheDocument();
+  it.each([
+    ["Photos that need you", "/exceptions", ""],
+    ["Darkroom is on it", "/exceptions", "?state=on_it"],
+    ["Imports running", "/exports", ""],
+    ["Pixels needing a look", "/people", ""],
+  ])("opens %s's page without a reload", async (name, path, search) => {
+    show(routes);
+    const tiles = await screen.findByRole("region", { name: "At a glance" });
+    await userEvent.click(within(tiles).getByRole("link", { name: new RegExp(`^${name}`) }));
+    expect(router.path).toBe(path);
+    expect(location.search).toBe(search);
   });
 
+  it("shows zeros with no lines under them, and no accent, when nothing needs the reader or runs", async () => {
+    show({ "GET /api/status": emptyStatus, "GET /api/events": { events: [] } });
+    const tiles = await screen.findByRole("region", { name: "At a glance" });
+    const links = within(tiles).getAllByRole("link");
+    expect(links.map((link) => [...link.children].map((part) => part.textContent))).toEqual([
+      ["Photos that need you", "0", "Open Exceptions"], ["Darkroom is on it", "0"], ["Imports running", "0"], ["Pixels needing a look", "0", "Open People"],
+    ]);
+    expect(links[0]).not.toHaveClass("border-accent");
+  });
+
+  it("asks Exceptions only for its counts", async () => {
+    const server = show(routes);
+    await screen.findByRole("region", { name: "At a glance" });
+    expect(server.calls.filter((call) => call.key.startsWith("GET /api/exceptions")).map((call) => call.key)).toEqual(["GET /api/exceptions?state=needs_you&grouped=0&page=99999"]);
+  });
+
+  it("says why when the counts could not be loaded, and shows no stale numbers", async () => {
+    show({ ...routes, "GET /api/exceptions": reply(500, { error: "the database is busy" }) });
+    expect(await screen.findByRole("alert")).toHaveTextContent("the database is busy");
+    expect(screen.queryByRole("region", { name: "At a glance" })).not.toBeInTheDocument();
+  });
 });
 
 describe("when loading fails", () => {
@@ -170,7 +226,7 @@ describe("the version row", () => {
   it("shows the version once it arrives after the status", async () => {
     let answer: (value: unknown) => void = () => {};
     const late = new Promise((resolve) => (answer = resolve));
-    const server = serve({ ...quiet, "GET /api/version": { version: "v4.7.1", commit: null } });
+    const server = serve({ ...quiet, "GET /api/exceptions": counted(0, 0), "GET /api/version": { version: "v4.7.1", commit: null } });
     vi.stubGlobal("fetch", (url: string, init?: RequestInit) => (url === "/api/version" ? late.then(() => server.mock(url, init)) : server.mock(url, init)));
     render(Status);
     const about = await screen.findByRole("region", { name: "About" });
@@ -189,7 +245,7 @@ describe("the version row", () => {
 describe("the Status page with Darkroom's Syncthing", () => {
   const routes = (status: typeof syncthingStatus) => ({ "GET /api/status": status, "GET /api/events": { events: [] } });
 
-  it("puts the card after People and before Recent events, with each Pixel's chip and line", async () => {
+  it("puts the card after People and before Recent events, with the service's state and one line for the Pixels", async () => {
     show(routes(syncthingStatus));
     const card = await screen.findByRole("region", { name: "Syncthing" });
     const order = [...document.querySelectorAll("section")].map((section) => section.getAttribute("aria-label"));
@@ -197,45 +253,9 @@ describe("the Status page with Darkroom's Syncthing", () => {
     expect(order.indexOf("People")).toBeLessThan(order.indexOf("Syncthing"));
     expect(within(card).getByRole("heading", { name: "Syncthing" })).toBeInTheDocument();
     expect(within(card).getByText("Running")).toBeInTheDocument();
-    expect(within(card).getByText("Syncthing is running with the settings Darkroom set.")).toBeInTheDocument();
-    for (const text of ["Connected", "Up to date", "Sending", "82% sent", "Not seen for 4 days", "Folder held", "Not connected", "Last seen 5 hours ago."]) {
-      expect(within(card).getByText(text)).toBeInTheDocument();
-    }
-    expect(within(card).getByText("Darkroom reaches the Pixel only on the home network. Check it is on, on the Wi-Fi, with Syncthing running.")).toBeInTheDocument();
-    expect(within(card).getByText("1 photo could not be written again, so its folder is not shared.")).toBeInTheDocument();
-    expect(within(card).getByText("Its folder has 3 files Darkroom did not put there, so it is not shared.")).toBeInTheDocument();
-  });
-
-  it("writes the person card's Pixel row with its sync and a chip only when it is not ok", async () => {
-    show(routes(syncthingStatus));
-    const jo = await screen.findByRole("article", { name: "Jo Example" });
-    expect(within(jo).getByText("Pixel 9a, synced 6 minutes ago")).toBeInTheDocument();
-    expect(within(jo).queryByText("Connected")).not.toBeInTheDocument();
-    expect(within(jo).getByText("Pixel 5, synced 2 days ago")).toBeInTheDocument();
-    expect(within(jo).getByText("Folder held")).toBeInTheDocument();
-    expect(within(jo).getByText("Pixel 4a, not synced yet")).toBeInTheDocument();
-    expect(within(jo).getByText("Waiting for the Pixel")).toBeInTheDocument();
-  });
-
-  it("shows the states with no usable folder on the card and the person card, with no button", async () => {
-    const pixels = [
-      transport(30, "Pixel 3", "device_id_invalid"), transport(31, "Pixel 2", "device_id_shared", { others: ["Pixel 1", "Pixel 0"] }),
-      transport(32, "Pixel 1", "folder_removed"), transport(33, "Pixel 0", "folder_path_refused"),
-    ];
-    const status = {
-      ...syncthingStatus, syncthing: { ...runningCard, pixels },
-      people: syncthingStatus.people.map((person) => person.id === 1 ? { ...person, pixels: [{ id: 32, name: "Pixel 1", google_account_id: 10, last_sync: null, syncthing: pixels[2] }] } : person),
-    };
-    show(routes(status));
-    const card = await screen.findByRole("region", { name: "Syncthing" });
-    for (const text of ["Device ID not valid", "Same device ID", "Folder removed", "Folder refused",
-      "Pixel 1 and Pixel 0 have the same device ID, so Darkroom shares neither folder. Pair again whichever one is wrong."]) {
-      expect(within(card).getByText(text)).toBeInTheDocument();
-    }
-    expect(within(card).queryByRole("button")).not.toBeInTheDocument();
-    const jo = await screen.findByRole("article", { name: "Jo Example" });
-    expect(within(jo).getByText("Pixel 1, not synced yet")).toBeInTheDocument();
-    expect(within(jo).getByText("Folder removed")).toBeInTheDocument();
+    expect(within(card).getByText("Syncthing is running with the settings Darkroom set. 2 Pixels are up to date; 3 need a look on People.")).toBeInTheDocument();
+    for (const gone of ["Connected", "Up to date", "Sending", "Folder held", "Pixel 9a", "Pixel 5"]) expect(within(card).queryByText(gone)).not.toBeInTheDocument();
+    expect(within(card).queryByRole("link")).not.toBeInTheDocument();
   });
 
   it("puts one person card per row", async () => {
@@ -260,14 +280,13 @@ describe("the Status page with Darkroom's Syncthing", () => {
     ["version", "Syncthing reported v2.2.0, outside the tested range v2.1.7", 900, "Not started", "Syncthing reported v2.2.0, outside the tested range v2.1.7, so Darkroom has not started Syncthing."],
     ["key", "Syncthing refused the API key the init handed over", 900, "Not started", "Syncthing refused the API key the init handed over, so Darkroom has not started Syncthing. Restart the container."],
     ["share_check_failed", "the sentinel is missing from the share", 900, "Paused", "The photo share failed Darkroom's check (the sentinel is missing from the share), so placing, pruning and syncing are paused, and nothing on the share is changed."],
-  ] as const)("shows the %s card with its chip and sentence, and every Pixel as not syncing", async (state, reason, since, chip, sentence) => {
+  ] as const)("shows the %s card with its chip and sentence, and every Pixel as needing a look", async (state, reason, since, chip, sentence) => {
     const pixels = runningCard.pixels.map((pixel) => ({ ...pixel, state: "not_syncing" as const }));
     show(routes({ ...syncthingStatus, syncthing: { state, reason, since, pixels } }));
     const card = await screen.findByRole("region", { name: "Syncthing" });
     expect(within(card).getByText(chip)).toBeInTheDocument();
-    expect(within(card).getByText(sentence)).toBeInTheDocument();
-    expect(within(card).getAllByText("Not syncing")).toHaveLength(pixels.length);
-    expect(within(card).getAllByText("Nothing syncs until Syncthing is running again.")).toHaveLength(pixels.length);
+    expect(within(card).getByText(`${sentence} 5 Pixels need a look on People.`)).toBeInTheDocument();
+    expect(within(card).queryByText("Not syncing")).not.toBeInTheDocument();
   });
 
   it("labels the new alerts with their chips and no button", async () => {
@@ -318,8 +337,9 @@ describe("the Status page's In progress section", () => {
     expect(within(cards[1]).queryByRole("progressbar")).toBeNull();
     expect(within(cards[2]).getByText("Part 2 of 5")).toBeInTheDocument();
     expect(within(cards[2]).getByText("1,840 of 6,200 photos")).toBeInTheDocument();
-    expect(within(cards[3]).getByText("8,700 of 10,004 done")).toBeInTheDocument();
-    expect(within(cards[3]).getByText("1,300 left, 4 need a look")).toBeInTheDocument();
+    expect(within(cards[3]).getByText("8,700 of 10,000 done")).toBeInTheDocument();
+    expect(within(cards[3]).getByText("1,300 left")).toBeInTheDocument();
+    expect(within(cards[3]).queryByText(/need a look/)).not.toBeInTheDocument();
     expect(within(cards[4]).getByText("37 released, not yet in Immich")).toBeInTheDocument();
     expect(within(cards[5]).getByText("Part 3 of 7")).toBeInTheDocument();
     expect(within(cards[5]).getByText("11.2 of 26.0 GB")).toBeInTheDocument();
