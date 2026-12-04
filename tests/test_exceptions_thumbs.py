@@ -5,13 +5,13 @@ from sqlalchemy.orm import Session
 
 from darkroom.domain import thumbs
 from darkroom.server import routes
-from darkroom.storage.models import TakeoutEntry
+from darkroom.storage.models import ManagedAssetVersion, ManagedBackfillItem, MediaItem, TakeoutEntry
 from darkroom.storage.paths import Photos
 from tests.fixtures import media as fixtures
 from tests.privacy import no_leaks
 from tests.shared import fetch
 from tests.test_exceptions_list import ExceptionsOfEveryKindWorld
-from tests.test_managed_holds import BACKFILL_NAME, ENTRY_NAME
+from tests.test_managed_holds import ASSET, BACKFILL_NAME, ENTRY_NAME, OWNER, SHA1
 
 SECRET = "generated-secret-original-canary.jpg"
 
@@ -53,8 +53,7 @@ class ExceptionThumbTests(ExceptionsOfEveryKindWorld):
     def test_a_photo_with_no_copy_to_draw_from_gets_the_placeholder_tile(self):
         for path in self.files.values():
             path.unlink()
-        for kind, number in (("hold", 1), ("hold", 3), ("hold", 4), ("review", 2), ("backfill", 1), ("backfill", 3), ("pixel", 4), ("part_entry", 10),
-                             ("part_entry", 11)):
+        for kind, number in (("hold", 1), ("hold", 3), ("hold", 4), ("review", 2), ("backfill", 1), ("backfill", 3), ("pixel", 4), ("part_entry", 10)):
             with self.subTest(kind=kind, number=number):
                 self.assertEqual(self.picture(kind, number)[::2], (200, thumbs.placeholder()))
 
@@ -65,6 +64,27 @@ class ExceptionThumbTests(ExceptionsOfEveryKindWorld):
             self.files[key].symlink_to(secret)
             with self.subTest(key=key):
                 self.assertEqual(self.picture(*key)[::2], (200, thumbs.placeholder()))
+
+    def test_every_listed_backfill_pixel_and_part_entry_row_has_a_thumbnail_and_no_other_row_does(self):
+        fixtures.make_jpeg(self.root.root / "jo" / "google-only" / "generated-backfill-canary-20.jpg", colour=(10, 120, 120))
+        with Session(self.engine) as opened:
+            for number in (20, 21):
+                opened.add(MediaItem(id=number, person_id=1, source="takeout", path=f"jo/google-only/generated-backfill-canary-{number}.jpg", sha1=SHA1, bytes=5,
+                                     indexed_at=1.0))
+            opened.add(ManagedAssetVersion(id=1, person_id=1, owner_id=OWNER, asset_id=ASSET, sha1=SHA1, bytes=5, kind="IMAGE", metadata_snapshot="{}", seen_at=1.0))
+            opened.flush()
+            opened.add_all([ManagedBackfillItem(id=10, person_id=1, item_id=20, outcome="mapped", reason="no_source_account", version_id=1, checked_at=39.0, since=39.0),
+                            ManagedBackfillItem(id=11, person_id=1, item_id=21, outcome="mapped", version_id=1, checked_at=40.0, since=40.0)])
+            opened.commit()
+        listed = {(row["kind"], row["id"]) for state in ("needs_you", "on_it") for row in self.listed(f"?state={state}&grouped=0")["rows"]}
+        self.assertIn(("backfill", 10), listed)
+        for kind, number in (("backfill", 1), ("backfill", 10), ("backfill", 11), ("backfill", 4), ("pixel", 1), ("pixel", 2), ("pixel", 3), ("part_entry", 10),
+                             ("part_entry", 11)):
+            with self.subTest(kind=kind, number=number):
+                status, _, body = self.picture(kind, number)
+                self.assertEqual(status, 200 if (kind, number) in listed else 404)
+        status, _, body = self.picture("backfill", 10)
+        self.assertNotEqual(body, thumbs.placeholder())
 
     def test_an_unknown_kind_or_item_is_not_found_without_naming_any_photo(self):
         with no_leaks(self, ENTRY_NAME, BACKFILL_NAME, str(self.root.root), replies=self.replies):

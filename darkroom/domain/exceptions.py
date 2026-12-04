@@ -411,7 +411,9 @@ def part_entry_rows(opened: Session, ids: list[int], now: float) -> dict[int, di
             for number, outcome, person_id, export_id, name, since in found}
 
 
-ITEMS: Final[tuple[Callable[[], Item], ...]] = (hold_items, review_items, backfill_items, pixel_items, part_entry_items)
+ITEMS_OF: Final[dict[str, Callable[[], Item]]] = {"hold": hold_items, "review": review_items, "backfill": backfill_items, "pixel": pixel_items,
+                                                   "part_entry": part_entry_items}
+ITEMS: Final = tuple(ITEMS_OF.values())
 ROWS: Final[dict[str, Callable[[Session, list[int], float], dict[int, dict[str, object]]]]] = {
     "hold": hold_rows, "review": review_rows, "backfill": backfill_rows, "pixel": pixel_rows, "part_entry": part_entry_rows}
 
@@ -456,3 +458,8 @@ def listing(opened: Session, wanted: Wanted, grouped: bool, page: int, now: floa
     chosen = select(items).where(*filters(items, wanted)).subquery("chosen")
     rows = grouped_rows(opened, chosen, now) if grouped else page_of(opened, chosen, page, now)
     return {"state": wanted.state, "rows": rows, "counts": counts, "total": total, "grouped": grouped, "page": page, "page_size": PAGE_SIZE}
+
+
+def listed(opened: Session, kind: str, item_id: int) -> bool:
+    found = ITEMS_OF[kind]().subquery("listed")
+    return opened.execute(select(found.c.id).where(found.c.id == item_id).limit(1)).first() is not None

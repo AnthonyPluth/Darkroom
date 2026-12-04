@@ -66,23 +66,30 @@ def hold_picture(opened: Session, photos: Photos, receipt_id: int) -> Picture:
     return lambda preview: item_picture(opened, photos, holds.backfill_item(key), preview)
 
 
+def backfill_picture(opened: Session, photos: Photos, row_id: int) -> Picture:
+    item_id = opened.execute(select(ManagedBackfillItem.item_id).where(ManagedBackfillItem.id == row_id)).scalar_one()
+    return lambda preview: item_picture(opened, photos, item_id, preview)
+
+
+def pixel_picture(opened: Session, photos: Photos, asset_id: int) -> Picture:
+    item_id = opened.execute(select(ImmichAsset.original_item_id).where(ImmichAsset.id == asset_id)).scalar_one()
+    return lambda preview: item_picture(opened, photos, item_id, preview)
+
+
+def part_entry_picture(opened: Session, photos: Photos, entry_id: int) -> Picture:
+    return lambda preview: entry_picture(opened, photos, entry_id, preview)
+
+
+LISTED: Final[dict[str, Callable[[Session, Photos, int], Picture]]] = {"backfill": backfill_picture, "pixel": pixel_picture, "part_entry": part_entry_picture}
+
+
 def picture_of(opened: Session, photos: Photos, kind: str, item_id: int) -> Picture:
     if kind == "hold":
         return hold_picture(opened, photos, item_id)
     if kind == "review" and opened.get(ReviewItem, item_id) is not None:
         return lambda preview: held_picture(opened, photos, item_id, preview)
-    if kind == "backfill":
-        row = opened.get(ManagedBackfillItem, item_id)
-        if row is not None and row.outcome == "exception":
-            return lambda preview: item_picture(opened, photos, row.item_id, preview)
-    if kind == "pixel":
-        asset = opened.get(ImmichAsset, item_id)
-        if asset is not None and asset.pixel_refusal is not None:
-            return lambda preview: item_picture(opened, photos, asset.original_item_id, preview)
-    if kind == "part_entry":
-        entry = opened.get(TakeoutEntry, item_id)
-        if entry is not None and entry.kind == "media":
-            return lambda preview: entry_picture(opened, photos, item_id, preview)
+    if kind in LISTED and exceptions.listed(opened, kind, item_id):
+        return LISTED[kind](opened, photos, item_id)
     raise exceptions.NoSuchException(item_id)
 
 
