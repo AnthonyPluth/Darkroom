@@ -344,6 +344,14 @@ class Refusals(World):
         self.opened.commit()
         self.assert_kept(item, "google_unproven")
 
+    def test_a_takeout_copy_matched_in_a_takeout_uploaded_by_hand_is_unproven(self):
+        item = self.photo(folder="jo/google-only/2024", source="takeout", google=False, export_id=self.first.id)
+        manual = self.export("20240101T000000Z")
+        manual.kind, manual.created_at = "manual", NOW - 40 * DAY
+        self.decide(item, export=manual)
+        self.opened.commit()
+        self.assert_kept(item, "google_unproven")
+
     def test_a_takeout_copy_matched_in_a_takeout_of_the_same_time_is_unproven(self):
         item = self.photo(folder="jo/google-only/2024", source="takeout", google=False, export_id=self.first.id)
         self.decide(item, export=self.second)
@@ -565,7 +573,21 @@ class CrashResume(World):
         self.assertEqual([(row.state, row.reason) for row in self.removals()], [("refused", "immich_trashed")])
         self.assertEqual(self.remove(third_copy_removal=False).removed, 0)
 
-    def test_a_file_unlinked_before_the_record_was_marked_is_recorded_as_removed(self):
+    def test_a_file_gone_before_it_was_set_aside_is_recorded_as_found_gone_not_removed(self):
+        item = self.photo()
+        with mock.patch.object(paths, "claim_third_copy", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.remove()
+        self.opened.rollback()
+        (self.root / item.path).unlink()
+        report = self.remove()
+        self.assertEqual((report.removed, report.gone, report.resumed), (0, 1, 1))
+        self.assertEqual([(row.state, row.reason) for row in self.removals()], [("removed", third_copies.FOUND_GONE)])
+        self.assertEqual(self.opened.scalars(select(Event.type).where(Event.type.like("third_copy%"))).all(), ["third_copy_found_gone"])
+        self.assertIn("recorded: 1 removed (of which 1 found gone after a restart), 0 pending, 0 refused at removal time",
+                      third_copies.status_lines(self.opened, self.settings))
+        self.assertIn("removed: 0, found gone after a restart: 1, failed: 0, recorded removals taken up again: 1", third_copies.report_lines(report, dry_run=False))
+
+    def test_a_file_unlinked_before_the_record_was_marked_is_recorded_as_found_gone(self):
         item = self.photo()
         real = paths.drop_third_copy
 
@@ -580,8 +602,8 @@ class CrashResume(World):
         self.assertFalse(self.on_disk(item))
         self.assertEqual([row.state for row in self.removals()], ["pending"])
         report = self.remove()
-        self.assertEqual((report.removed, report.resumed), (1, 1))
-        self.assertEqual([row.state for row in self.removals()], ["removed"])
+        self.assertEqual((report.removed, report.gone, report.resumed), (0, 1, 1))
+        self.assertEqual([(row.state, row.reason) for row in self.removals()], [("removed", third_copies.FOUND_GONE)])
         self.assertEqual(os.listdir(self.root / FOLDER), [])
 
 
@@ -669,8 +691,8 @@ class MoreRefusals(World):
         report = self.remove()
         lines = third_copies.status_lines(self.opened, self.settings) + third_copies.report_lines(report, dry_run=False)
         self.assertIn("third-copy removal: on", lines)
-        self.assertIn("recorded: 1 removed, 0 pending, 0 refused at removal time", lines)
-        self.assertIn("removed: 1 (of which finished after a restart: 0), failed: 0", lines)
+        self.assertIn("recorded: 1 removed (of which 0 found gone after a restart), 0 pending, 0 refused at removal time", lines)
+        self.assertIn("removed: 1, found gone after a restart: 0, failed: 0, recorded removals taken up again: 0", lines)
 
 
 class ClaimAndDrop(World):
@@ -749,7 +771,7 @@ class LockedRemoval(World):
         self.assertEqual((report.removed, report.refused["pixel_copy_unplaced"]), (0, 1))
         self.assertTrue(self.on_disk(item))
 
-    def test_the_unlink_happens_under_the_write_lock_and_the_slow_work_outside_it(self):
+    def test_the_unlink_and_a_last_immich_read_happen_under_the_write_lock_and_the_hashing_outside_it(self):
         self.photo()
         unlinking, slow = [], []
         real_drop, real_claim = paths.drop_third_copy, paths.claim_third_copy
@@ -763,14 +785,16 @@ class LockedRemoval(World):
             return real_claim(*args, **kwargs)
 
         def watch(method, path, slug):
-            slow.append(self.write_blocked())
+            reads.append(self.write_blocked())
 
+        reads = []
         self.fake.state.intercept = watch
         with mock.patch.object(paths, "drop_third_copy", side_effect=drop), mock.patch.object(paths, "claim_third_copy", side_effect=claim):
             self.assertEqual(self.remove().removed, 1)
         self.assertEqual(unlinking, [True])
-        self.assertTrue(slow)
-        self.assertNotIn(True, slow)
+        self.assertEqual(slow, [False])
+        self.assertIn(False, reads)
+        self.assertEqual(reads[-1], True)
 
 
 class Budgets(World):
@@ -801,6 +825,16 @@ class Budgets(World):
         for _ in range(3):
             third_copies.run_all(self.opened, settings, self.photos, NOW, checks=2)
         self.assertFalse(self.on_disk(eligible))
+
+    def test_people_take_turns_when_one_persons_refusals_use_up_the_checks(self):
+        sam = self.add_sam()
+        for n in range(3):
+            self.photo(name=f"IMG_{n}.JPG", google=False, captured=1_600_000_000.0 + 100 * n)
+        theirs = self.photo(name="IMG_9.JPG", folder="sam/originals/immich/2024", person=sam, captured=1_600_900_000.0)
+        third_copies.run_all(self.opened, self.settings, self.photos, NOW, checks=2)
+        self.assertTrue(self.on_disk(theirs))
+        third_copies.run_all(self.opened, self.settings, self.photos, NOW + 1, checks=2)
+        self.assertFalse(self.on_disk(theirs))
 
     def test_a_dry_run_checks_every_candidate(self):
         for n in range(3):
@@ -879,9 +913,25 @@ class SwitchedOff(World):
         self.assertTrue(self.sidecar(item).exists())
         self.assertEqual([row.state for row in self.removals()], ["pending"])
         report = self.remove()
-        self.assertEqual((report.removed, report.resumed), (1, 1))
+        self.assertEqual((report.gone, report.resumed), (1, 1))
         self.assertFalse(self.sidecar(item).exists())
         self.assertEqual([row.state for row in self.removals()], ["removed"])
+
+
+class ImmichUnderTheLock(World):
+    def test_an_asset_trashed_in_immich_just_before_the_lock_keeps_the_file(self):
+        item = self.photo()
+        real = third_copies.lock
+
+        def trash_then_lock(*args, **kwargs):
+            self.asset(item).trashed = True
+            return real(*args, **kwargs)
+
+        with mock.patch.object(third_copies, "lock", side_effect=trash_then_lock):
+            report = self.remove()
+        self.assertEqual((report.removed, report.refused["immich_trashed"]), (0, 1))
+        self.assertEqual(sha1((self.root / item.path).read_bytes()), item.sha1)
+        self.assertEqual([(row.state, row.reason) for row in self.removals()], [("refused", "immich_trashed")])
 
 
 class EveryRefusal(World):
@@ -1006,7 +1056,7 @@ class Sidecars(World):
         self.assertFalse(self.on_disk(item))
         self.assertTrue(self.sidecar(item).exists())
         report = self.remove()
-        self.assertEqual((report.removed, report.resumed), (1, 1))
+        self.assertEqual((report.gone, report.resumed), (1, 1))
         self.assertEqual(os.listdir(self.root / "jo/google-only/2024"), [])
 
     def crash_after_the_sidecar_is_set_aside(self, item):
@@ -1080,7 +1130,7 @@ class DailyJob(World):
         _, log = self.run_job()
         self.assertFalse(self.on_disk(item))
         self.assertEqual([row.state for row in self.removals()], ["removed"])
-        log.assert_any_call("third copies removed", removed=1, resumed=0, failed=0, refused=0)
+        log.assert_any_call("third copies removed", removed=1, gone=0, resumed=0, failed=0, refused=0)
 
     def test_the_share_check_failing_stops_the_job(self):
         item = self.photo()
@@ -1135,7 +1185,7 @@ class Command(World):
         code, out, err = self.call("status")
         self.assertEqual((code, err), (0, ""))
         self.assertIn("third-copy removal: off (set DARKROOM_THIRD_COPY_REMOVAL=1 to turn it on)", out.splitlines())
-        self.assertIn("recorded: 0 removed, 0 pending, 0 refused at removal time", out.splitlines())
+        self.assertIn("recorded: 0 removed (of which 0 found gone after a restart), 0 pending, 0 refused at removal time", out.splitlines())
         self.assertNotIn("would remove", out)
 
     def test_a_dry_run_lists_and_removes_nothing(self):
