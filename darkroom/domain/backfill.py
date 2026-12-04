@@ -639,7 +639,7 @@ class Backfill:
             self.motion_pair(items, motion)
             return
         if not frozen and any(copied(self.opened, item.id) for item in items):
-            self.alone(items, items)
+            self.copied_pair(items)
             return
         intent = self.intent(export)
 
@@ -707,13 +707,35 @@ class Backfill:
             if row is None or row.outcome not in SETTLED:
                 self.takeout(item)
 
+    def copied_pair(self, items: tuple[MediaItem, MediaItem]) -> None:
+        try:
+            trashed = managed_upload.any_trashed(self.reader, [item.sha1 for item in items])
+        except immich.ImmichFailed:
+            self.opened.rollback()
+            self.pair_exception(items, "pending")
+            return
+        if not trashed:
+            self.alone(items, items)
+            return
+        sent = [receipt for item in items if (receipt := self.single_receipt(item)) is not None]
+        self.pair_exception(items, managed_compound.CONFLICT, {item.id: sent[0] for item in items} if sent else None)
+
+    def single_receipt(self, item: MediaItem) -> int | None:
+        row = self.row_of(item.id)
+        if row is not None and row.receipt_id is not None:
+            return row.receipt_id
+        query = (select(ManagedImportReceipt.id).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
+                 .where(ManagedImportIntent.kind == KIND, ManagedImportIntent.person_id == self.person.id, ManagedImportReceipt.resource_key == f"{KEY}{item.id}")
+                 .order_by(ManagedImportReceipt.id).limit(1))
+        return self.opened.execute(query).scalar_one_or_none()
+
     def conflict_alone(self, intent: ManagedImportIntent, pair: backfill_live.Pair, items: tuple[MediaItem, MediaItem]) -> str | None:
         members = managed_metadata.members(self.opened, intent.id, pair.key)
         self.opened.commit()
         if len(members) != 2 or any(row.state != "prepared" or row.send_attempts or row.asset_id is not None for row in members):
             return managed_compound.CONFLICT
         try:
-            trashed = managed_upload.any_trashed(self.reader, members)
+            trashed = managed_upload.any_trashed(self.reader, [row.source_sha1 for row in members])
         except immich.ImmichFailed:
             return "pending"
         if trashed:
