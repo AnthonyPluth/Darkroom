@@ -1348,6 +1348,16 @@
               "declined"
             ]
           },
+          "reads": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExceptionReads"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "receipt": {
             "$ref": "#/components/schemas/ExceptionReceipt"
           }
@@ -1357,6 +1367,7 @@
           "enrichment_gap",
           "facts",
           "hold",
+          "reads",
           "receipt"
         ],
         "type": "object"
@@ -1385,6 +1396,22 @@
           "due_at",
           "sentence",
           "step"
+        ],
+        "type": "object"
+      },
+      "ExceptionReads": {
+        "additionalProperties": false,
+        "properties": {
+          "done": {
+            "type": "integer"
+          },
+          "of": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "done",
+          "of"
         ],
         "type": "object"
       },
@@ -3147,6 +3174,29 @@
         },
         "required": [
           "run"
+        ],
+        "type": "object"
+      },
+      "ImportTick": {
+        "additionalProperties": false,
+        "properties": {
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "running": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "finished_at",
+          "running"
         ],
         "type": "object"
       },
@@ -7168,6 +7218,27 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Imports"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/imports/tick": {
+      "get": {
+        "operationId": "tick",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportTick"
                 }
               }
             },

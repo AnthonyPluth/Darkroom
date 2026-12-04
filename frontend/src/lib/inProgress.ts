@@ -19,7 +19,7 @@ const gigabytes = new Intl.NumberFormat("en-GB", { minimumFractionDigits: 1, max
 const MOVE_PHOTOS = { path: "/transfer", label: "Open Move photos" };
 const EXPORTS = { path: "/exports", label: "Open Exports" };
 const PEOPLE = { path: "/people", label: "Open People" };
-const REVIEW = { path: "/review", label: "Open Review" };
+const EXCEPTIONS = { path: "/exceptions?state=on_it", label: "Open Exceptions" };
 
 export function thousands(n: number): string {
   return whole.format(n);
@@ -91,7 +91,7 @@ export function workCard(item: InProgressItem): WorkCard {
     case "backfill":
       return { key: `backfill-${item.id}`, heading: `Backfill to Immich for ${item.name}`, progress: backfillProgress(item), line: null, reason: null, link: PEOPLE };
     case "held":
-      return { key: "held", heading: "Held photos waiting to upload", progress: null, line: heldLine(item), reason: null, link: REVIEW };
+      return { key: "held", heading: "Held photos waiting to upload", progress: null, line: heldLine(item), reason: null, link: EXCEPTIONS };
     case "download":
       return { key: `download-${item.id}`, heading: `Downloading the export of ${onDay(item.created_at ?? 0)}`, progress: downloadProgress(item), line: null, reason: null, link: EXPORTS };
   }

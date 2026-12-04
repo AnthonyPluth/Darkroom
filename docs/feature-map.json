@@ -201,8 +201,10 @@
       "auth": "session",
       "handler": "darkroom.server.api.people.list_people",
       "frontend": [
+        "frontend/src/components/ComparePair.svelte",
+        "frontend/src/pages/ExceptionDetail.svelte",
+        "frontend/src/pages/Exceptions.svelte",
         "frontend/src/pages/Imports.svelte",
-        "frontend/src/pages/Review.svelte",
         "frontend/src/people/family.ts"
       ],
       "tests": [
@@ -631,7 +633,20 @@
       "tests": [
         "tests/test_demo_import.py",
         "tests/test_every_route.py",
+        "tests/test_import_tick.py",
         "tests/test_imports_api.py"
+      ]
+    },
+    {
+      "route": "GET /api/imports/tick",
+      "auth": "session",
+      "handler": "darkroom.server.api.imports.tick",
+      "frontend": [
+        "frontend/src/pages/Exceptions.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_import_tick.py"
       ]
     },
     {
@@ -649,8 +664,7 @@
       "auth": "session",
       "handler": "darkroom.server.api.review.list_reviews",
       "frontend": [
-        "frontend/src/lib/pending.svelte.ts",
-        "frontend/src/pages/Review.svelte"
+        "frontend/src/components/ComparePair.svelte"
       ],
       "tests": [
         "tests/test_demo.py",
@@ -667,7 +681,7 @@
       "auth": "session",
       "handler": "darkroom.server.api.review.review_one",
       "frontend": [
-        "frontend/src/pages/Review.svelte"
+        "frontend/src/components/ComparePair.svelte"
       ],
       "tests": [
         "tests/test_every_route.py",
@@ -689,7 +703,7 @@
       "auth": "session",
       "handler": "darkroom.server.api.review.resolve",
       "frontend": [
-        "frontend/src/pages/Review.svelte"
+        "frontend/src/components/ComparePair.svelte"
       ],
       "tests": [
         "tests/test_every_route.py",
@@ -701,7 +715,7 @@
       "auth": "session",
       "handler": "darkroom.server.api.review.undo",
       "frontend": [
-        "frontend/src/pages/Review.svelte"
+        "frontend/src/components/ComparePair.svelte"
       ],
       "tests": [
         "tests/test_every_route.py",
@@ -712,9 +726,7 @@
       "route": "GET /api/holds",
       "auth": "session",
       "handler": "darkroom.server.api.holds.list_holds",
-      "frontend": [
-        "frontend/src/components/HeldPhotos.svelte"
-      ],
+      "frontend": [],
       "tests": [
         "tests/test_every_route.py",
         "tests/test_exceptions_detail.py",
@@ -728,7 +740,7 @@
       "auth": "session",
       "handler": "darkroom.server.api.holds.resolve_hold",
       "frontend": [
-        "frontend/src/components/HeldPhoto.svelte"
+        "frontend/src/components/HoldActions.svelte"
       ],
       "tests": [
         "tests/test_every_route.py",
@@ -740,8 +752,7 @@
       "auth": "session",
       "handler": "darkroom.server.api.holds.undo_hold",
       "frontend": [
-        "frontend/src/components/HeldPhoto.svelte",
-        "frontend/src/components/HeldPhotos.svelte"
+        "frontend/src/components/HoldActions.svelte"
       ],
       "tests": [
         "tests/test_every_route.py",
@@ -752,7 +763,10 @@
       "route": "GET /api/exceptions",
       "auth": "session",
       "handler": "darkroom.server.api.exceptions.list_exceptions",
-      "frontend": [],
+      "frontend": [
+        "frontend/src/lib/pending.svelte.ts",
+        "frontend/src/pages/Exceptions.svelte"
+      ],
       "tests": [
         "tests/test_every_route.py",
         "tests/test_exceptions_backfill_actions.py",
@@ -766,7 +780,9 @@
       "route": "POST /api/exceptions/run-all",
       "auth": "session",
       "handler": "darkroom.server.api.exceptions.run_all",
-      "frontend": [],
+      "frontend": [
+        "frontend/src/pages/Exceptions.svelte"
+      ],
       "tests": [
         "tests/test_every_route.py",
         "tests/test_exceptions_run.py"
@@ -776,7 +792,9 @@
       "route": "GET /api/exceptions/runs/{id}",
       "auth": "session",
       "handler": "darkroom.server.api.exceptions.run_one",
-      "frontend": [],
+      "frontend": [
+        "frontend/src/lib/runs.svelte.ts"
+      ],
       "tests": [
         "tests/test_every_route.py"
       ]
@@ -785,7 +803,10 @@
       "route": "GET /api/exceptions/{kind}/{id}",
       "auth": "session",
       "handler": "darkroom.server.api.exceptions.exception_one",
-      "frontend": [],
+      "frontend": [
+        "frontend/src/components/ExceptionItem.svelte",
+        "frontend/src/pages/ExceptionDetail.svelte"
+      ],
       "tests": [
         "tests/test_every_route.py",
         "tests/test_exceptions_thumbs.py"
@@ -795,7 +816,9 @@
       "route": "POST /api/exceptions/{kind}/{id}/run",
       "auth": "session",
       "handler": "darkroom.server.api.exceptions.run_exception",
-      "frontend": [],
+      "frontend": [
+        "frontend/src/lib/runs.svelte.ts"
+      ],
       "tests": [
         "tests/test_every_route.py"
       ]
@@ -1017,7 +1040,7 @@
       "auth": "session",
       "handler": "darkroom.server.api.review.reassign",
       "frontend": [
-        "frontend/src/pages/Review.svelte"
+        "frontend/src/components/ComparePair.svelte"
       ],
       "tests": [
         "tests/test_every_route.py",

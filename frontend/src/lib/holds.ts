@@ -40,15 +40,6 @@ export function isFormAction(action: HoldAction): action is FormAction {
   return Object.hasOwn(formLabels, action);
 }
 
-export function holdSource(row: HoldView): string {
-  const exportName = row.export_id === null ? "Takeout export" : `Takeout export #${row.export_id}`;
-  switch (row.source) {
-    case "import": return exportName;
-    case "kept": return row.export_id === null ? "Kept from Review" : `Kept from Review · ${exportName}`;
-    case "backfill": return row.export_id === null ? "Backfill" : `Backfill · ${exportName}`;
-  }
-}
-
 type Fact = [string, string];
 const UNAVAILABLE = "Not available";
 const fields: Record<string, string> = { capture_time: "Capture time", offset: "Offset", place: "Place", description: "Description" };
@@ -75,7 +66,7 @@ function capture(value: string | null | undefined): string {
   return utcTime(Date.parse(value) / 1000);
 }
 
-function offset(value: number | null | undefined): string {
+export function offset(value: number | null | undefined): string {
   if (value === undefined) return UNAVAILABLE;
   if (value === null) return "Missing";
   const abs = Math.abs(value);
@@ -84,7 +75,9 @@ function offset(value: number | null | undefined): string {
   return `UTC${value < 0 ? "−" : "+"}${hours}:${minutes}`;
 }
 
-export function holdFacts(row: HoldView): Fact[] {
+export type HoldShape = Pick<HoldView, "hold" | "facts" | "bytes_verified_at">;
+
+export function holdFacts(row: HoldShape): Fact[] {
   const facts = row.facts ?? {};
   if (row.hold === "unknown_offset") {
     const clock = wallClock(facts.wall_clock ?? null);
@@ -135,7 +128,7 @@ export function resolutionText(resolution: HoldResolution): string | null {
 
 export const offsetDefaults = { sign: "-", hours: 0 } as const;
 
-export function knownOffset(row: HoldView): number | null {
+export function knownOffset(row: Pick<HoldView, "hold" | "facts">): number | null {
   const value = row.facts?.intended_offset;
   const listed = row.hold === "not_enriched" && (row.facts?.differs ?? []).includes("offset");
   return listed && typeof value === "number" && Number.isInteger(value) && value % 15 === 0 && value >= -720 && value <= 840 ? value : null;

@@ -5,11 +5,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { router } from "$lib/nav.svelte";
 import { pending } from "$lib/pending.svelte";
 import { session } from "$lib/session.svelte";
-import { devVersion, emptyStatus, joAccount, me, reply, serve } from "./test/server";
+import { devVersion, emptyStatus, joAccount, me, reply, serve, signInAlert } from "./test/server";
 import App from "./App.svelte";
 
-const LABELS = ["Status", "People", "Exports", "Imports", "Review", "Browser", "Move photos"];
-const quiet = { "GET /api/me": me, "GET /api/status": emptyStatus, "GET /api/version": devVersion, "GET /api/events": { events: [] }, "GET /api/people": { people: [] }, "GET /api/accounts": { accounts: [joAccount] }, "GET /api/pixels": { pixels: [], syncthing: [] }, "GET /api/pairing/device": { device_id: "DRKROOM-AAAAAAA" } };
+const LABELS = ["Status", "Exceptions", "Exports", "Setup"];
+const SETUP_LABELS = ["People and devices", "Imports", "Move photos", "Browser", "Immich check"];
+const HEADINGS: Record<string, string> = { "/people": "People and devices", "/imports": "Imports", "/transfer": "Move photos", "/browser": "Remote browser", "/immich-check": "Immich check" };
+const COUNT = "GET /api/exceptions?state=needs_you&grouped=0&page=99999";
+const noExceptions = { state: "needs_you", rows: [], counts: { state: {}, type: {}, person: {}, source: {} }, total: 0, grouped: true, page: 0, page_size: 100 };
+const quiet = { "GET /api/me": me, "GET /api/status": emptyStatus, "GET /api/version": devVersion, "GET /api/events": { events: [] }, "GET /api/people": { people: [] }, "GET /api/accounts": { accounts: [joAccount] }, "GET /api/pixels": { pixels: [], syncthing: [] }, "GET /api/pairing/device": { device_id: "DRKROOM-AAAAAAA" }, "GET /api/exceptions": noExceptions };
 
 function start(routes: Parameters<typeof serve>[0]) {
   const server = serve(routes);
@@ -50,7 +54,7 @@ describe("signed out", () => {
 });
 
 describe("signed in", () => {
-  it("shows the rail and the tab bar with every page, who is signed in and a sign-out form that POSTs to /auth/logout", async () => {
+  it("shows the rail and the tab bar with Status, Exceptions, Exports and Setup, who is signed in and a sign-out form that POSTs to /auth/logout", async () => {
     start(quiet);
     const rail = await screen.findByRole("navigation", { name: "Main" });
     const tabs = screen.getByRole("navigation", { name: "Main tabs" });
@@ -77,38 +81,37 @@ describe("signed in", () => {
     expect(form?.querySelector("button")).toHaveTextContent("Sign out");
   });
 
-  it("shows the number of pairs waiting for review on the Review item of both navigations, and nothing when none wait", async () => {
+  it("shows the number of photos that need the owner on the Exceptions item of both navigations, and nothing when none wait", async () => {
     let waiting = 4;
-    const count = "GET /api/review?status=pending&after=2147483647";
-    start({ ...quiet, [count]: () => ({ reviews: [], pending: waiting, before: waiting }) });
+    start({ ...quiet, [COUNT]: () => ({ ...noExceptions, total: waiting }) });
     const rail = await screen.findByRole("navigation", { name: "Main" });
     const tabs = screen.getByRole("navigation", { name: "Main tabs" });
     for (const nav of [rail, tabs]) {
       expect(await within(nav).findByLabelText("4 waiting")).toHaveTextContent("4");
-      expect(within(nav).getByRole("link", { name: /^Review/ })).toHaveTextContent("Review4");
+      expect(within(nav).getByRole("link", { name: /^Exceptions/ })).toHaveTextContent("Exceptions4");
       expect(within(nav).getByRole("link", { name: "Status" })).toHaveTextContent(/^Status$/);
     }
     waiting = 0;
-    await userEvent.click(within(rail).getByRole("link", { name: "People" }));
+    await userEvent.click(within(rail).getByRole("link", { name: "Exports" }));
     await waitFor(() => expect(screen.queryByLabelText(/waiting/)).not.toBeInTheDocument());
-    expect(within(rail).getByRole("link", { name: "Review" })).toHaveTextContent(/^Review$/);
+    expect(within(rail).getByRole("link", { name: "Exceptions" })).toHaveTextContent(/^Exceptions$/);
   });
 
   it("hides the count again when a later refresh fails", async () => {
-    let answer: unknown = { reviews: [], pending: 4, before: 4 };
-    start({ ...quiet, "GET /api/review?status=pending&after=2147483647": () => answer });
+    let answer: unknown = { ...noExceptions, total: 4 };
+    start({ ...quiet, [COUNT]: () => answer });
     const rail = await screen.findByRole("navigation", { name: "Main" });
     expect(await within(rail).findByLabelText("4 waiting")).toBeInTheDocument();
     answer = reply(500, { error: "down" });
-    await userEvent.click(within(rail).getByRole("link", { name: "People" }));
+    await userEvent.click(within(rail).getByRole("link", { name: "Exports" }));
     await waitFor(() => expect(screen.queryByLabelText(/waiting/)).not.toBeInTheDocument());
   });
 
   it("shows no count and no error when the count cannot be fetched", async () => {
-    start(quiet);
+    start({ ...quiet, [COUNT]: reply(500, { error: "down" }) });
     const rail = await screen.findByRole("navigation", { name: "Main" });
     await screen.findByText("No one has been added yet.");
-    expect(within(rail).getByRole("link", { name: "Review" })).toHaveTextContent(/^Review$/);
+    expect(within(rail).getByRole("link", { name: "Exceptions" })).toHaveTextContent(/^Exceptions$/);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
@@ -116,30 +119,50 @@ describe("signed in", () => {
     const server = start(quiet);
     const nav = await screen.findByRole("navigation", { name: "Main" });
     await screen.findByText("No one has been added yet.");
-    for (const label of ["People", "Exports", "Imports", "Review", "Browser", "Status"]) {
+    for (const label of ["Exceptions", "Exports", "Setup", "Status"]) {
       await userEvent.click(within(nav).getByRole("link", { name: label }));
-      expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(label === "Browser" ? "Remote browser" : label);
+      expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(label);
       expect(within(nav).getByRole("link", { name: label })).toHaveAttribute("aria-current", "page");
     }
-    await userEvent.click(within(nav).getByRole("link", { name: "Browser" }));
+    await userEvent.click(within(nav).getByRole("link", { name: "Setup" }));
     await userEvent.click(screen.getAllByRole("link", { name: "Darkroom" })[0]);
     expect(location.pathname).toBe("/");
     expect(server.sent("GET /api/me")).toHaveLength(1);
   });
 
+  it("opens Exceptions on possible duplicates at Review's old address, marked current in the navigation", async () => {
+    history.replaceState(null, "", "/review");
+    router.sync();
+    start(quiet);
+    expect(await screen.findByRole("heading", { level: 1, name: "Exceptions" })).toBeInTheDocument();
+    expect(`${location.pathname}${location.search}`).toBe("/exceptions?type=possible_duplicate");
+    const rail = screen.getByRole("navigation", { name: "Main" });
+    expect(within(rail).getByRole("link", { name: "Exceptions" })).toHaveAttribute("aria-current", "page");
+  });
+
+  it("opens a photo's detail at /exceptions/<kind>/<id> under Exceptions, and says when there is none", async () => {
+    history.replaceState(null, "", "/exceptions/hold/7");
+    router.sync();
+    start({ ...quiet, "GET /api/exceptions/hold/7": reply(404, { error: "no such exception" }) });
+    expect(await screen.findByRole("heading", { level: 1, name: "Photo not found" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "← Exceptions" })).toHaveAttribute("href", "/exceptions");
+    const rail = screen.getByRole("navigation", { name: "Main" });
+    expect(within(rail).getByRole("link", { name: "Exceptions" })).toHaveAttribute("aria-current", "page");
+  });
+
   it("goes home from the brand on the phone bar too", async () => {
     start(quiet);
     const nav = await screen.findByRole("navigation", { name: "Main" });
-    await userEvent.click(within(nav).getByRole("link", { name: "People" }));
+    await userEvent.click(within(nav).getByRole("link", { name: "Exports" }));
     await userEvent.click(screen.getAllByRole("link", { name: "Darkroom" })[1]);
     expect(location.pathname).toBe("/");
   });
 
-  it("shows the People page at /people", async () => {
+  it("shows the People and devices page at /people", async () => {
     history.replaceState(null, "", "/people");
     router.sync();
     start(quiet);
-    expect(await screen.findByRole("heading", { level: 1, name: "People" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "People and devices" })).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: "Add person" })).toBeInTheDocument();
   });
 
@@ -149,6 +172,85 @@ describe("signed in", () => {
     start(quiet);
     expect(await screen.findByRole("heading", { name: "Page not found" })).toBeInTheDocument();
     expect(screen.getByRole("navigation", { name: "Main" })).toBeInTheDocument();
+  });
+});
+
+describe("Setup", () => {
+  const navs = () => [screen.getByRole("navigation", { name: "Main" }), screen.getByRole("navigation", { name: "Main tabs" })];
+
+  it("lists the five setup pages at /manage, each with its intro, and marks Setup current with no badge", async () => {
+    history.replaceState(null, "", "/manage");
+    router.sync();
+    start({ ...quiet, [COUNT]: { ...noExceptions, total: 4 } });
+    expect(await screen.findByRole("heading", { level: 1, name: "Setup" })).toBeInTheDocument();
+    expect(screen.getByText("Pages for setting Darkroom up and changing how it runs. Status links straight to any of them when one needs you.")).toBeInTheDocument();
+    const list = screen.getByRole("navigation", { name: "Setup pages" });
+    const links = within(list).getAllByRole("link");
+    expect(links.map((a) => a.querySelector("b")?.textContent)).toEqual(SETUP_LABELS);
+    expect(links.map((a) => a.getAttribute("href"))).toEqual(["/people", "/imports", "/transfer", "/browser", "/immich-check"]);
+    expect(links[0]).toHaveTextContent("Who the family is, and which Google accounts and Pixels serve them.");
+    expect(links[4]).toHaveTextContent("Compares the photos Darkroom recorded as sent to Immich with what Immich holds right now.");
+    for (const nav of navs()) {
+      expect(within(nav).getByRole("link", { name: "Setup" })).toHaveAttribute("aria-current", "page");
+      expect(await within(nav).findByLabelText("4 waiting")).toBeInTheDocument();
+      expect(within(nav).getAllByLabelText(/waiting/)).toHaveLength(1);
+      expect(within(nav).getByRole("link", { name: "Setup" })).toHaveTextContent(/^Setup$/);
+    }
+    expect(screen.queryByRole("link", { name: "← Setup" })).not.toBeInTheDocument();
+  });
+
+  it("opens each setup page from the list, with Setup current and a link back", async () => {
+    history.replaceState(null, "", "/manage");
+    router.sync();
+    const server = start(quiet);
+    for (const label of SETUP_LABELS) {
+      const list = await screen.findByRole("navigation", { name: "Setup pages" });
+      await userEvent.click(within(list).getByRole("link", { name: new RegExp(`^${label}`) }));
+      const path = location.pathname;
+      expect(await screen.findByRole("heading", { level: 1, name: HEADINGS[path] })).toBeInTheDocument();
+      for (const nav of navs()) expect(within(nav).getByRole("link", { name: "Setup" })).toHaveAttribute("aria-current", "page");
+      await userEvent.click(screen.getByRole("link", { name: "← Setup" }));
+      expect(location.pathname).toBe("/manage");
+    }
+    expect(server.sent("GET /api/me")).toHaveLength(1);
+  });
+
+  it("keeps every old address opening its own page, not the Setup list", async () => {
+    for (const path of ["/people", "/imports", "/transfer", "/browser", "/immich-check"]) {
+      history.replaceState(null, "", path);
+      router.sync();
+      session.current = { kind: "loading" };
+      vi.stubGlobal("fetch", serve(quiet).mock);
+      const { unmount } = render(App);
+      expect(await screen.findByRole("heading", { level: 1, name: HEADINGS[path] }), path).toBeInTheDocument();
+      expect(location.pathname).toBe(path);
+      expect(screen.getByRole("link", { name: "← Setup" })).toHaveAttribute("href", "/manage");
+      expect(within(screen.getByRole("navigation", { name: "Main" })).getByRole("link", { name: "Setup" })).toHaveAttribute("aria-current", "page");
+      unmount();
+    }
+  });
+
+  it("leaves the wizard's own way back on the Browser page opened from /setup", async () => {
+    history.replaceState(null, "", "/browser?from=setup");
+    router.sync();
+    start(quiet);
+    expect(await screen.findByRole("heading", { level: 1, name: "Remote browser" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Back to setup" })).toHaveAttribute("href", "/setup");
+    expect(screen.queryByRole("link", { name: "← Setup" })).not.toBeInTheDocument();
+  });
+
+  it("follows Status's links straight into the setup pages, not the Setup list", async () => {
+    const status = { ...emptyStatus, alerts: [signInAlert], in_progress: [{ kind: "transfer", id: 1, recipient: "Blair Example", moved: 1, failed: 0, total: 2 }] };
+    start({ ...quiet, "GET /api/status": status });
+    const links: [string, string][] = [["Open remote browser", "/browser"], ["Open Move photos", "/transfer"], ["Add the first person", "/people"], ["Open Immich check", "/immich-check"], ["Open People", "/people"]];
+    for (const [name, path] of links) {
+      await userEvent.click(await screen.findByRole("link", { name }));
+      expect(location.pathname).toBe(path);
+      expect(await screen.findByRole("heading", { level: 1, name: HEADINGS[path] })).toBeInTheDocument();
+      expect(within(screen.getByRole("navigation", { name: "Main" })).getByRole("link", { name: "Setup" })).toHaveAttribute("aria-current", "page");
+      await userEvent.click(within(screen.getByRole("navigation", { name: "Main" })).getByRole("link", { name: "Status" }));
+      expect(await screen.findByRole("heading", { level: 1, name: "Status" })).toBeInTheDocument();
+    }
   });
 });
 

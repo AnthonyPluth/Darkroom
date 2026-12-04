@@ -195,7 +195,7 @@ class ServedAppTests(unittest.TestCase):
         self.assertEqual(policy["frame-ancestors"], ["'none'"])
 
     def test_a_page_address_serves_the_index_so_the_app_can_route_it(self):
-        for path in ("/people", "/exports", "/review"):
+        for path in ("/people", "/exports", "/review", "/exceptions", "/manage", "/imports", "/transfer", "/browser", "/immich-check"):
             with self.subTest(path=path):
                 status, _, body = fetch(self.base, "GET", path)
                 self.assertEqual(status, 200)

@@ -609,6 +609,11 @@ class ImportReply(TypedDict):
     run: ImportView
 
 
+class ImportTick(TypedDict):
+    running: bool
+    finished_at: float | None
+
+
 class ImportQueued(TypedDict):
     export_id: int
     status: str
@@ -864,12 +869,18 @@ class EnrichmentGap(TypedDict):
     filled_at: float | None
 
 
+class ExceptionReads(TypedDict):
+    done: int
+    of: int
+
+
 class ExceptionHold(TypedDict):
     hold: Literal["unknown_offset", "no_instant", "unwritable", "not_enriched", "not_settled", "unusable", "declined"]
     facts: HoldFacts | None
     receipt: ExceptionReceipt
     decisions: list[ExceptionDecision]
     enrichment_gap: EnrichmentGap | None
+    reads: ExceptionReads | None
 
 
 class ExceptionBackfillDecision(TypedDict):

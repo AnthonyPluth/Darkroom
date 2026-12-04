@@ -1,0 +1,77 @@
+import { describe, expect, it } from "vitest";
+import type { ExceptionRow, ExceptionRun } from "./api-types";
+import { finishedAt, newer, nextTry, outcomeOf, ranAtLine, ranLine, runnable, tally, tickLine } from "./runs.svelte";
+import { timeOfDay } from "./format";
+
+const NOW = 1_781_524_800;
+const run = (extra: Partial<ExceptionRun> = {}): ExceptionRun => ({
+  id: 5, kind: "hold", item_id: 7, state: "queued", asked_by: null, asked_at: NOW - 600, started_at: null, finished_at: null, step: null, outcome: null, result: null, ...extra,
+});
+const row: ExceptionRow = {
+  kind: "hold", id: 7, type: "decision", state: "on_it", person_id: 1, source: "import", export_id: null, name: "IMG_1.JPG", since: NOW, wrong: "", next: null, retried: true,
+  actions: [], last_run: null, count: 1, ids: [7],
+};
+
+describe("which rows can run now", () => {
+  it("are on-it holds and backfill items, alone or grouped, but not a skipped photo or another kind", () => {
+    expect(runnable(row)).toBe(true);
+    expect(runnable({ ...row, kind: "backfill", type: "backfill_pending" })).toBe(true);
+    expect(runnable({ ...row, id: null, count: 5, ids: [1, 2, 3, 4, 5] })).toBe(true);
+    expect(runnable({ ...row, id: null, ids: [] })).toBe(false);
+    expect(runnable({ ...row, type: "skipped" })).toBe(false);
+    expect(runnable({ ...row, state: "needs_you" })).toBe(false);
+    for (const kind of ["review", "pixel", "part_entry"] as const) expect(runnable({ ...row, kind })).toBe(false);
+  });
+});
+
+describe("the newer of two answers about a run", () => {
+  it("is the later run, then the further state, and never an earlier state of the same run", () => {
+    expect(newer(null, run())).toEqual(run());
+    expect(newer(run(), undefined)).toEqual(run());
+    expect(newer(run({ id: 6 }), run({ id: 5, state: "done" }))?.id).toBe(6);
+    expect(newer(run({ state: "done" }), run({ state: "running" }))?.state).toBe("done");
+    expect(newer(run({ state: "running" }), run({ state: "failed" }))?.state).toBe("failed");
+    expect(newer(run({ state: "running" }), run({ state: "running", result: "Waiting." }))?.result).toBe("Waiting.");
+  });
+});
+
+describe("the lines a run gives", () => {
+  it("is the server's waiting line while open and its result once ended", () => {
+    expect(ranLine(null, NOW)).toBeNull();
+    expect(ranLine(run(), NOW)).toBeNull();
+    expect(ranLine(run({ state: "running", result: "Waiting." }), NOW)).toBe("Waiting.");
+    expect(ranLine(run({ state: "done", finished_at: NOW - 60, result: "Backfill: Immich holds it now." }), NOW)).toBe("Ran now, 1 minute ago: Backfill: Immich holds it now.");
+    expect(ranLine(run({ state: "failed", result: "Stopped." }), NOW)).toBe("Ran now, 10 minutes ago: Stopped.");
+  });
+
+  it("says at what time it ran, for the detail view, and nothing while it is open", () => {
+    expect(ranAtLine(null)).toBeNull();
+    expect(ranAtLine(run({ state: "running", result: "Waiting for the import tick to finish with this photo." }))).toBe("Waiting for the import tick to finish with this photo.");
+    const ended = run({ state: "done", outcome: "unchanged", finished_at: NOW - 60, result: "Saved decision: Immich still differs." });
+    expect(ranAtLine(ended)).toBe(`Ran now at ${timeOfDay(NOW - 60)}: Saved decision: Immich still differs.`);
+  });
+
+  it("counts a batch by outcome, a failed state as failed", () => {
+    expect(tally([])).toBe("nothing to run");
+    expect(tally([run({ state: "done", outcome: "unchanged" }), run({ state: "failed" }), run({ state: "done", outcome: "nothing" }), run({ state: "done" })]))
+      .toBe("1 done, 1 unchanged, 1 with nothing to run, 1 failed");
+    expect(outcomeOf(run({ state: "failed", outcome: "done" }))).toBe("failed");
+    expect(finishedAt([run({ finished_at: NOW - 5 }), run({ finished_at: null })], NOW)).toBe(NOW - 5);
+    expect(finishedAt([], NOW)).toBe(NOW);
+  });
+
+  it("says when the next try is due only when it is still ahead", () => {
+    expect(nextTry(null, NOW)).toBeNull();
+    expect(nextTry(undefined, NOW)).toBeNull();
+    expect(nextTry(NOW, NOW)).toBeNull();
+    expect(nextTry(NOW + 59, NOW)).toBe("Next try in under a minute.");
+    expect(nextTry(NOW + 7200, NOW)).toBe("Next try in about 2 hours.");
+  });
+
+  it("says when the last tick finished and whether one runs now", () => {
+    expect(tickLine({ running: false, finished_at: NOW - 300 })).toBe("Last tick finished at 11:55, its hold steps first. Next tick in under a minute.");
+    expect(tickLine({ running: true, finished_at: NOW - 300 })).toBe("Last tick finished at 11:55, its hold steps first. A tick is running now.");
+    expect(tickLine({ running: true, finished_at: null })).toBe("A tick is running now, its hold steps first.");
+    expect(tickLine({ running: false, finished_at: null })).toBe("Next tick in under a minute.");
+  });
+});

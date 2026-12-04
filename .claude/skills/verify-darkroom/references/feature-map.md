@@ -36,17 +36,27 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Starts at:** `status`.
 - **Widths:** phone, desktop.
 - **Touches:** `a[href='/people'] >> visible=true`.
-- **Expects to see:** `Status`, `People`.
+- **Expects to see:** `Status`, `People and devices`.
 - **Drive it:** `tools/control flow open-people`; or `poetry run python tools/verify.py run --flow open-people`.
 - **What usually breaks:**
-  - Starts on Status and follows the navigation to People: the tab bar at phone width, the sidebar at desktop.
+  - Starts on Status and follows Status's own link into People and devices, which opens the page directly, not the Setup list. People is no longer in the navigation: it is under Setup (`/manage`).
+
+#### `setup-navigation`
+
+- **Starts at:** `status`; goes to: `/imports`, `/`.
+- **Widths:** phone, desktop.
+- **Touches:** `a[href='/manage'] >> visible=true`, `nav[aria-label='Setup pages'] a[href='/people']`, `a:has-text('← Setup')`, `a:has-text('Open Immich check')`, `a[href='/exceptions'] >> visible=true`.
+- **Expects to see:** `Status`, `Setup`, `People and devices`, `Immich check`, `Imports`, `Exceptions`.
+- **Drive it:** `tools/control flow setup-navigation`; or `poetry run python tools/verify.py run --flow setup-navigation`.
+- **What usually breaks:**
+  - The navigation is Status, Exceptions, Exports, then Setup: below a rule in the sidebar at desktop, last of four in the tab bar at phone width. A setup page marks Setup current (`a[href='/manage'][aria-current=page]`, the visible one of the two navigations) and starts with "← Setup".
 
 #### `status-in-progress`
 
 - **Starts at:** `status`.
 - **Widths:** phone, desktop.
 - **Touches:** `article[aria-label='Held photos waiting to upload'] a >> visible=true`.
-- **Expects to see:** `3 of 8 moved`, `1 failed`, `500 found so far`, `Waiting, will try again: Immich could not be reached`, `Part 3 of 8`, `671 of 1,240 photos`, `Finishing: Sending to Immich`, `1 of 20 done`, `16 left, 3 need a look`, `3 released, not yet in Immich`, `4.4 of 8.1 GB`, `15.2 of 16.0 GB`, `Review queue`.
+- **Expects to see:** `3 of 8 moved`, `1 failed`, `500 found so far`, `Waiting, will try again: Immich could not be reached`, `Part 3 of 8`, `671 of 1,240 photos`, `Finishing: Sending to Immich`, `1 of 20 done`, `16 left, 3 need a look`, `3 released, not yet in Immich`, `4.4 of 8.1 GB`, `15.2 of 16.0 GB`, `Exceptions`, `Darkroom is on it`.
 - **Drive it:** `tools/control flow status-in-progress`; or `poetry run python tools/verify.py run --flow status-in-progress`.
 
 #### `status-retention`
@@ -63,15 +73,15 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Expects to see:** `Syncthing is running with the settings Darkroom set.`, `Syncthing has not answered for 2 hours.`, `Syncthing down`, `The photo share failed Darkroom's check (the sentinel is missing from the share)`, `Share check failed`.
 - **Drive it:** `tools/control flow status-syncthing`; or `poetry run python tools/verify.py run --flow status-syncthing`.
 
-## People (`people`)
+## People and devices (`people`)
 
-- **Reach it:** the navigation's People, at `/people`; control `tools/control goto people`.
+- **Reach it:** the navigation's Setup (`/manage`), then People and devices, at `/people`; control `tools/control goto people`.
 - **Drive it:** `tools/control goto people`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="people"`.
 - **What usually breaks:**
   - Every person, account and Pixel has its own Edit button: name it with the person (`click button "Edit Avery Example"`) or pass `--nth`.
   - Forms here change demo data only; `reset` puts it back. Put no real email, name or Immich key in one.
 
-### Flows on People
+### Flows on People and devices
 
 #### `people-immich`
 
@@ -111,7 +121,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 - **Starts at:** `people`.
 - **Widths:** phone, desktop.
-- **Expects to see:** `People`, `Sign in`.
+- **Expects to see:** `People and devices`, `Sign in`.
 - **Signs the demo member out** (`sign_out`): what follows is the sign-in page.
 - **Drive it:** `tools/control flow sign-out`; or `poetry run python tools/verify.py run --flow sign-out`.
 - **What usually breaks:**
@@ -168,7 +178,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 ## Imports (`imports`)
 
-- **Reach it:** the navigation's Imports, at `/imports`; control `tools/control goto imports`.
+- **Reach it:** the navigation's Setup (`/manage`), then Imports, at `/imports`; control `tools/control goto imports`.
 - **Drive it:** `tools/control goto imports`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="imports"`.
 - **What usually breaks:**
   - With the import (make verify, `start --with-import`) the demo has two runs; a plain `start` has only the earlier one, a recorded row. The newer one is a real import of a made-up export (`tools/demo_import.py`) with 4 added, 7 skipped as duplicates, 2 sent to review and 3 missing GPS. The list of photos with no location is the three videos of the originals, whichever run it is under; filters and the paging change what the list shows, not the demo data.
@@ -182,33 +192,70 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Expects to see:** `Finishing: Sending to Immich`, `1,200 of 4,000`, `Importing part 3`, `812 of 1,488 items, 3 of 8 parts`, `Part 3 of 8`.
 - **Drive it:** `tools/control flow import-progress`; or `poetry run python tools/verify.py run --flow import-progress`.
 
-## Review (`review`)
+## Exceptions (`exceptions`)
 
-- **Reach it:** the navigation's Review, at `/review`; control `tools/control goto review`.
-- **Drive it:** `tools/control goto review`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="review"`.
+- **Reach it:** the navigation's Exceptions, at `/exceptions`; control `tools/control goto exceptions`.
+- **Drive it:** `tools/control goto exceptions`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="exceptions"`.
 - **What usually breaks:**
-  - The demo has one pending pair, the recorded one (IMG_0101); with the import (make verify, `start --with-import`) it has three, the other two being the likely re-encodes the import held back (IMG_0001(1) and IMG_0102(1)). Each pair is a library copy beside a slightly different held copy. Keep both, skip and undo change demo data; `reset` puts it back.
+  - Needs you holds the recorded pending pair (IMG_0101), the demo's held photos (IMG_1082, IMG_4101, IMG_4102, IMG_1078, IMG_1074) and Avery's backfill exceptions; with the import (make verify, `start --with-import`) it also holds the two likely re-encodes the import held back (IMG_0001(1) and IMG_0102(1)). Darkroom is on it holds the waiting entries of an unfinished export, whose 21 waiting for a sidecar collapse into one row ("Show the 21"). Compare opens the pair view at `/exceptions?compare=<pair id>`, and `/review` opens Needs you filtered to possible duplicates. Skip, the offsets, keep both and undo change demo data; `reset` puts it back.
 
-### Flows on Review
+### Flows on Exceptions
 
-#### `review-held-photos`
+#### `exception-detail-skip`
 
-- **Starts at:** `review`.
+- **Starts at:** `exceptions`.
 - **Widths:** phone, desktop.
-- **Touches:** `a[href='#held-photos']`, `article:has-text('IMG_1082.HEIC') button:has-text('Supply the offset')`, `article:has-text('IMG_1082.HEIC') button:has-text('Cancel')`, `article:has-text('IMG_1082.HEIC') button:has-text('Skip')`, `article:has-text('IMG_1082.HEIC') button:has-text('Undo')`, `article:has-text('IMG_4101.JPG') button:has-text('Use Google’s time')`, `article:has-text('IMG_4101.JPG') button:has-text('Undo')`, `article:has-text('IMG_1082.HEIC') button:has-text('Save offset')`, `#held-photos [role=status] button:has-text('Undo')`.
-- **Expects to see:** `Missing UTC offset`, `Skipped. Darkroom is keeping the copy.`, `Google capture time`, `Saved; it goes to Immich on the next import tick.`, `Saved for IMG_1082.HEIC.`.
-- **Drive it:** `tools/control flow review-held-photos`; or `poetry run python tools/verify.py run --flow review-held-photos`.
+- **Touches:** `[role=group][aria-labelledby=type-filter] button:has-text('Missing time zone')`, `li:has-text('IMG_1082.HEIC') button:has-text('Skip')`, `li:has-text('IMG_1082.HEIC') a:has-text('Details')`, `section[aria-labelledby=wrong-heading] button:has-text('Undo Skip')`, `a:has-text('← Exceptions')`.
+- **Expects to see:** `Skipped. Darkroom is keeping the copy.`, `IMG_1082.HEIC`, `Needs you`.
+- **Drive it:** `tools/control flow exception-detail-skip`; or `poetry run python tools/verify.py run --flow exception-detail-skip`.
 
-#### `review-item`
+#### `exceptions-compare`
 
-- **Starts at:** `review`.
+- **Starts at:** `exceptions`.
 - **Widths:** phone, desktop.
-- **Expects to see:** `Review queue`, `Likely re-encode`, `In library`, `From export`.
-- **Drive it:** `tools/control flow review-item`; or `poetry run python tools/verify.py run --flow review-item`.
+- **Touches:** `li:has-text('IMG_0101.JPG') button:has-text('Compare')`, `a:has-text('← Exceptions')`, `a:has-text('Past decisions')`.
+- **Expects to see:** `Possible duplicates`, `Likely re-encode`, `In library`, `From export`.
+- **Drive it:** `tools/control flow exceptions-compare`; or `poetry run python tools/verify.py run --flow exceptions-compare`.
+
+#### `exceptions-needs-you`
+
+- **Starts at:** `exceptions`; goes to: `/review`.
+- **Widths:** phone, desktop.
+- **Touches:** `[role=group][aria-labelledby=type-filter] button:has-text('Missing time zone')`, `li:has-text('IMG_1082.HEIC') button:has-text('Supply the offset')`, `li:has-text('IMG_1082.HEIC') button:has-text('Cancel')`, `li:has-text('IMG_1082.HEIC') button:has-text('Skip')`, `li:has-text('IMG_1082.HEIC') button:has-text('Undo')`, `li:has-text('IMG_4101.JPG') button:has-text('Use Google’s time')`, `li:has-text('IMG_4101.JPG') button:has-text('Undo')`, `nav[aria-label='Exception state'] a:has-text('Darkroom is on it')`, `button:has-text('Show the')`.
+- **Expects to see:** `Exceptions`, `Needs you`, `Google capture time`, `Skipped. Darkroom is keeping the copy.`, `Saved; it goes to Immich on the next import tick.`, `Waiting for a sidecar`.
+- **Drive it:** `tools/control flow exceptions-needs-you`; or `poetry run python tools/verify.py run --flow exceptions-needs-you`.
+
+## exceptions-on-it (`exceptions-on-it`)
+
+- **Reach it:** `/exceptions?state=on_it`; control `tools/control goto exceptions-on-it`.
+- **Drive it:** `tools/control goto exceptions-on-it`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="exceptions-on-it"`.
+
+### Flows on exceptions-on-it
+
+#### `exception-detail`
+
+- **Starts at:** `exceptions-on-it`.
+- **Widths:** phone, desktop.
+- **Touches:** `li:has-text('IMG_2210.JPG') a:has-text('Details')`, `section[aria-labelledby=wrong-heading] button:has-text('Run now')`, `a:has-text('← Exceptions')`.
+- **Expects to see:** `IMG_2210.JPG`, `The result shows here when it is done.`, `unknown_offset`, `Newest last`, `Ran now at `, `Saved decision: its person or Immich account changed, so nothing was sent.`, `Darkroom is on it`.
+- **Drive it:** `tools/control flow exception-detail`; or `poetry run python tools/verify.py run --flow exception-detail`.
+
+#### `exceptions-run-now`
+
+- **Starts at:** `exceptions-on-it`.
+- **Widths:** phone, desktop.
+- **Touches:** `li:has-text('IMG_2210.JPG') button:has-text('Run now')`, `section[aria-labelledby=tick-heading] button:has-text('Run all now')`.
+- **Expects to see:** `Darkroom is on it`, `its hold steps first`, `Ran now, `, `Ran now, just now: Saved decision: its person or Immich account changed, so nothing was sent.`, `Ran now, just now: 1 unchanged.`.
+- **Drive it:** `tools/control flow exceptions-run-now`; or `poetry run python tools/verify.py run --flow exceptions-run-now`.
+
+## exception-detail (`exception-detail`)
+
+- **Reach it:** `/exceptions/hold/9`; control `tools/control goto exception-detail`.
+- **Drive it:** `tools/control goto exception-detail`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="exception-detail"`.
 
 ## Browser (`browser`)
 
-- **Reach it:** the navigation's Browser, at `/browser`; control `tools/control goto browser`.
+- **Reach it:** the navigation's Setup (`/manage`), then Browser, at `/browser`; control `tools/control goto browser`.
 - **Drive it:** `tools/control goto browser`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="browser"`.
 - **What usually breaks:**
   - A plain demo visit has no VNC address and shows the not-set-up state. `make verify PAGES="browser"` and the `browser-fullscreen` flow use a synthetic viewer served from the session's own loopback address, labelled as made-up demo data. This checks viewer sizing and full-screen controls without opening Google or a real VNC server.
@@ -225,7 +272,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 ## Move photos (`transfer`)
 
-- **Reach it:** the navigation's Move photos, at `/transfer`; control `tools/control goto transfer`.
+- **Reach it:** the navigation's Setup (`/manage`), then Move photos, at `/transfer`; control `tools/control goto transfer`.
 - **Drive it:** `tools/control goto transfer`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="transfer"`.
 
 ### Flows on Move photos
@@ -279,20 +326,25 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Console errors it expects:** `409`.
 - **Drive it:** `tools/control flow transfer-unfinished`; or `poetry run python tools/verify.py run --flow transfer-unfinished`.
 
-## immich-check (`immich-check`)
+## Immich check (`immich-check`)
 
-- **Reach it:** `/immich-check`; control `tools/control goto immich-check`.
+- **Reach it:** the navigation's Setup (`/manage`), then Immich check, at `/immich-check`; control `tools/control goto immich-check`.
 - **Drive it:** `tools/control goto immich-check`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="immich-check"`.
 
-### Flows on immich-check
+### Flows on Immich check
 
 #### `immich-check`
 
 - **Starts at:** `immich-check`; goes to: `/immich-check`.
 - **Widths:** phone, desktop.
-- **Touches:** `a[href='/review'] >> visible=true`, `button:has-text('Check again')`.
-- **Expects to see:** `Immich check`, `1`, `Immich has no such photo that you can read`, `The time zone is not known`, `Review`, `Immich stopped answering partway through`, `no Immich user and key saved, so there is nothing to compare`.
+- **Touches:** `a[href='/exceptions'] >> visible=true >> nth=-1`, `button:has-text('Check again')`.
+- **Expects to see:** `Immich check`, `1`, `Immich has no such photo that you can read`, `The time zone is not known`, `Exceptions`, `Immich stopped answering partway through`, `no Immich user and key saved, so there is nothing to compare`.
 - **Drive it:** `tools/control flow immich-check`; or `poetry run python tools/verify.py run --flow immich-check`.
+
+## Setup (`manage`)
+
+- **Reach it:** the navigation's Setup, at `/manage`; control `tools/control goto manage`.
+- **Drive it:** `tools/control goto manage`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="manage"`.
 
 ## setup-welcome (`setup-welcome`)
 

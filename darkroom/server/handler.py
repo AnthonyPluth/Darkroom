@@ -4,7 +4,7 @@ import os
 import socketserver
 import stat
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -126,6 +126,7 @@ class Handler(BaseHTTPRequestHandler):
     engine: Engine | None = None
     worker_socket = False
     wake: Callable[[], None] | None = None
+    tick: Callable[[], Mapping[str, object]] | None = None
 
     def peer(self) -> str:
         return str(self.client_address[0])
@@ -141,7 +142,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         request = Request(self.command, parts.path, parse_qs(parts.query), dict(self.headers.items()),
                           self.rfile.read(length) if length else b"", self.settings, self.engine, client=self.peer(), target=self.path,
-                          worker_socket=self.worker_socket, wake=type(self).wake)
+                          worker_socket=self.worker_socket, wake=type(self).wake, tick=type(self).tick)
         try:
             self.answer(safe_dispatch(request))
         except DISCONNECTED as error:
@@ -205,9 +206,10 @@ class Server(ThreadingHTTPServer):
 
 
 def make_server(settings: Settings, host: str | None = None, port: int | None = None, engine: Engine | None = None,
-                wake: Callable[[], None] | None = None) -> ThreadingHTTPServer:
+                wake: Callable[[], None] | None = None, tick: Callable[[], Mapping[str, object]] | None = None) -> ThreadingHTTPServer:
     woken = {} if wake is None else {"wake": staticmethod(wake)}
-    bound = type("BoundHandler", (Handler,), {"settings": settings, "engine": engine or db.make_engine(db.database_url(settings)), **woken})
+    ticked = {} if tick is None else {"tick": staticmethod(tick)}
+    bound = type("BoundHandler", (Handler,), {"settings": settings, "engine": engine or db.make_engine(db.database_url(settings)), **woken, **ticked})
     return Server((host or settings.host, settings.port if port is None else port), bound)
 
 

@@ -96,6 +96,17 @@ describe("the Status page with the seeded data", () => {
     expect(items[2]).toHaveTextContent("Added jo-example.");
   });
 
+  it("links a recent event about one held photo to its detail", async () => {
+    const skip = { id: 9, time: 999, type: "managed_hold_resolved", subject: "receipt 12", detail: "unknown_offset skip" };
+    show({ ...routes, "GET /api/events": { events: [skip, ...someEvents] } });
+    const events = await screen.findByRole("region", { name: "Recent events" });
+    const link = within(events).getByRole("link", { name: "Managed hold resolved: receipt 12 (unknown_offset skip)." });
+    expect(link).toHaveAttribute("href", "/exceptions/hold/12");
+    expect(within(events).getAllByRole("link")).toHaveLength(1);
+    await userEvent.click(link);
+    expect(router.path).toBe("/exceptions/hold/12");
+  });
+
   it("notes when a person has no account or Pixel", async () => {
     const lonely = { ...seededStatus, alerts: [], people: [{ ...seededStatus.people[0], accounts: [], pixels: [] }] };
     show({ ...routes, "GET /api/status": lonely });
@@ -309,7 +320,7 @@ describe("the Status page's In progress section", () => {
       "Moving photos to Blair Example", "Finding photos for a move to Casey Example", "Import of the export of 4 Jan 1970", "Backfill to Immich for Avery Example",
       "Held photos waiting to upload", "Downloading the export of 8 Jan 1970",
     ]);
-    expect(cards.map((card) => within(card).getByRole("link").textContent)).toEqual(["Open Move photos", "Open Move photos", "Open Exports", "Open People", "Open Review", "Open Exports"]);
+    expect(cards.map((card) => within(card).getByRole("link").textContent)).toEqual(["Open Move photos", "Open Move photos", "Open Exports", "Open People", "Open Exceptions", "Open Exports"]);
     expect(within(cards[0]).getByText("4,200 of 10,000 moved")).toBeInTheDocument();
     expect(within(cards[0]).getByText("12 failed")).toBeInTheDocument();
     expect(within(cards[0]).getByRole("progressbar")).toHaveAttribute("aria-valuenow", "42");

@@ -1,0 +1,223 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, waitFor, within } from "@testing-library/svelte";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ExceptionDecision, ExceptionDetail as Detail, ExceptionRun } from "$lib/api-types";
+import { timeOfDay } from "$lib/format";
+import { router } from "$lib/nav.svelte";
+import { pending } from "$lib/pending.svelte";
+import { polling } from "$lib/runs.svelte";
+import { jo, reply, sam, serve } from "../test/server";
+import ExceptionDetail from "./ExceptionDetail.svelte";
+
+const NOW = 1_781_524_800;
+
+const decision = (extra: Partial<ExceptionDecision> = {}): ExceptionDecision => ({
+  id: 3, receipt_id: 7, hold: "not_settled", action: "recheck", offset_minutes: null, taken_local: null, state: "recorded", result: null, decided_by_person_id: jo.id,
+  decided_at: NOW - 720, applied_at: null, undone_at: null, can_undo: true, made_by: "person", ...extra,
+});
+const run = (extra: Partial<ExceptionRun> = {}): ExceptionRun => ({
+  id: 50, kind: "hold", item_id: 7, state: "queued", asked_by: jo.id, asked_at: NOW, started_at: null, finished_at: null, step: null, outcome: null, result: null, ...extra,
+});
+
+const checking: Detail = {
+  kind: "hold", id: 7, type: "readback", state: "on_it", person_id: jo.id, source: "import", export_id: 4, name: "IMG_2207.JPG", since: NOW - 720,
+  wrong: "A decision was saved for this photo, and Darkroom is reading Immich's copy back to check it.",
+  next: { step: "read_back", sentence: "Darkroom reads Immich's copy back in the import tick's hold steps.", due_at: null }, retried: true, actions: ["undo"],
+  last_run: null, runs: [],
+  hold: {
+    hold: "not_settled",
+    facts: { differs: ["capture_time"], immich_taken: "2026-03-03T17:22:00+00:00", intended_taken: "2026-03-03T18:22:00+00:00" },
+    receipt: { id: 4812, state: "bytes_verified", upload_outcome: "created", send_attempts: 1, send_lease_until: null, bytes_verified_at: NOW - 93_540, metadata_verified_at: null, committed_at: null, updated_at: NOW - 7200 },
+    decisions: [decision()], enrichment_gap: null, reads: { done: 3, of: 5 },
+  },
+  step: { last_step: "hold resolutions", outcome: "unchanged", tries: 3, last_try_at: NOW - 60, next_try_at: NOW + 420, tick_started_at: NOW - 300, step_started_at: NOW - 70 },
+  events: [],
+};
+const held: Detail = {
+  ...checking, type: "unknown_offset", state: "needs_you", next: null, retried: false, actions: ["offset", "skip"], since: NOW - 3600,
+  wrong: "The photo says what time it was on the clock, but not which time zone.",
+  hold: { ...checking.hold!, hold: "unknown_offset", facts: { wall_clock: "2026-09-12T14:03:22", google_utc: null, place_known: false }, decisions: [], reads: null,
+    receipt: { ...checking.hold!.receipt, state: "prepared", upload_outcome: null, send_attempts: 0, bytes_verified_at: null } },
+  step: { last_step: null, outcome: null, tries: null, last_try_at: null, next_try_at: null, tick_started_at: null, step_started_at: null },
+};
+const skipped: Detail = {
+  ...held, type: "skipped", state: "on_it", actions: ["undo"], wrong: "You skipped this photo, so Darkroom keeps its copy and doesn't send it to Immich.",
+  next: { step: "kept", sentence: "Nothing until you undo the skip: Darkroom keeps the copy as it is.", due_at: null },
+  hold: { ...held.hold!, decisions: [decision({ hold: "unknown_offset", action: "skip", decided_at: NOW - 60 })] },
+};
+
+function show(routes: Record<string, unknown> = {}, at = "/exceptions/hold/7?state=on_it") {
+  history.replaceState(null, "", at);
+  router.sync();
+  const server = serve({ "GET /api/exceptions/hold/7": checking, "GET /api/people": { people: [jo, sam] }, "GET /api/review?status=pending": { reviews: [], pending: 0, before: 0 }, ...routes });
+  vi.stubGlobal("fetch", server.mock);
+  return { ...server, ...render(ExceptionDetail) };
+}
+
+beforeEach(() => {
+  polling.ms = 1;
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(NOW * 1000));
+  pending.count = 0;
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+  history.replaceState(null, "", "/");
+  router.sync();
+});
+
+describe("a photo's detail", () => {
+  it("shows the photo, what is wrong, what Darkroom does next and what the owner can do, its details with their codes and its timeline", async () => {
+    show();
+    expect(screen.getByRole("status")).toHaveTextContent("Loading...");
+    expect(await screen.findByRole("heading", { level: 1, name: "IMG_2207.JPG" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "← Exceptions · Darkroom is on it" })).toHaveAttribute("href", "/exceptions?state=on_it");
+    expect(screen.getByText("Checking Immich’s copy")).toBeInTheDocument();
+    expect(screen.getByText("Jo Example · Import · Takeout export #4 · Check again chosen 12 minutes ago")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "IMG_2207.JPG" })).toHaveAttribute("src", "/api/exceptions/hold/7/thumb");
+
+    const wrong = screen.getByRole("region", { name: "What is wrong" });
+    expect(within(wrong).getByText(checking.wrong)).toBeInTheDocument();
+    expect(within(wrong).getByText("What Darkroom does next, by itself")).toBeInTheDocument();
+    expect(within(wrong).getByText(checking.next!.sentence)).toBeInTheDocument();
+    expect(within(wrong).getByText(/^Tried 3 times without a change, so it now waits 8 minutes/)).toBeInTheDocument();
+    expect(within(wrong).getByRole("button", { name: "Run now" })).toBeEnabled();
+    expect(within(wrong).getByText("Reads Immich’s copy back now. The result shows here when it is done.")).toBeInTheDocument();
+    expect(within(wrong).getByText("What you can do")).toBeInTheDocument();
+    expect(within(wrong).getByText("Nothing is needed now.")).toBeInTheDocument();
+    expect(within(wrong).getByRole("button", { name: "Undo Check again" })).toBeInTheDocument();
+
+    const details = screen.getByRole("region", { name: "Details" });
+    expect(within(details).getByText("Metadata still differs")).toBeInTheDocument();
+    expect(within(details).getByText("not_settled")).toBeInTheDocument();
+    expect(within(details).getByText("#4812 · bytes_verified")).toBeInTheDocument();
+    expect(within(details).getByText("2 of 5, then back to Needs you")).toBeInTheDocument();
+
+    const timeline = screen.getByRole("region", { name: "Timeline" });
+    expect(within(timeline).getByText("Newest last")).toBeInTheDocument();
+    const entries = within(timeline).getAllByRole("listitem");
+    expect(entries.map((entry) => entry.querySelector("span:nth-child(2)")?.textContent)).toEqual([
+      "Sent to Immich; the bytes match.", "Jo Example chose Check again.", "Hold resolutions in the import tick: unchanged.", checking.next!.sentence,
+    ]);
+    expect(within(entries.at(-1)!).getByText(`Next, about ${timeOfDay(NOW + 420)}`)).toBeInTheDocument();
+    expect(entries.at(-1)!.querySelector("[data-tone]")).toHaveAttribute("data-tone", "next");
+  });
+
+  it("runs the photo's step now, polls the run until it ends, shows the result there and reads the photo again", async () => {
+    const server = show({
+      "POST /api/exceptions/hold/7/run": reply(202, { run: run() }),
+      "GET /api/exceptions/runs/50": (() => {
+        let asked = 0;
+        return () => ({ run: asked++ === 0 ? run({ state: "running", result: "Waiting for the import tick to finish with this photo." })
+          : run({ state: "done", outcome: "unchanged", finished_at: NOW, step: "hold resolutions", result: "Saved decision: Immich still differs." }) });
+      })(),
+    });
+    const button = await screen.findByRole("button", { name: "Run now" });
+    await userEvent.click(button);
+    expect(await screen.findByText(`Ran now at ${timeOfDay(NOW)}: Saved decision: Immich still differs.`)).toBeInTheDocument();
+    expect(server.sent("POST /api/exceptions/hold/7/run")).toHaveLength(1);
+    expect(server.sent("GET /api/exceptions/runs/50")).toHaveLength(2);
+    await waitFor(() => expect(server.sent("GET /api/exceptions/hold/7")).toHaveLength(2));
+    expect(screen.getByRole("button", { name: "Run now" })).toBeEnabled();
+  });
+
+  it("keeps the button off and shows the waiting line while the run waits, follows a run already open when the page opens, and shows a failure", async () => {
+    let finish = false;
+    show({
+      "GET /api/exceptions/hold/7": { ...checking, last_run: run({ state: "running", result: "Waiting for the import tick to finish with this photo." }) },
+      "GET /api/exceptions/runs/50": () => ({ run: finish ? run({ state: "failed", outcome: "failed", finished_at: NOW, result: "The run stopped with an error." }) : run({ state: "running", result: "Waiting for the import tick to finish with this photo." }) }),
+    });
+    expect(await screen.findByText("Waiting for the import tick to finish with this photo.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Run now" })).toBeDisabled();
+    finish = true;
+    expect(await screen.findByText(`Ran now at ${timeOfDay(NOW)}: The run stopped with an error.`)).toHaveAttribute("data-failed", "true");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Run now" })).toBeEnabled());
+  });
+
+  it("says why a run could not be asked for and gives the button back", async () => {
+    show({ "POST /api/exceptions/hold/7/run": reply(409, { error: "Darkroom has no step to run now for this kind of photo." }) });
+    await userEvent.click(await screen.findByRole("button", { name: "Run now" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Darkroom has no step to run now for this kind of photo.");
+    expect(screen.getByRole("button", { name: "Run now" })).toBeEnabled();
+  });
+
+  it("offers the hold's actions under What you can do when it needs the owner, and no Run now", async () => {
+    show({ "GET /api/exceptions/hold/7": held }, "/exceptions/hold/7?state=needs_you&type=unknown_offset");
+    const wrong = await screen.findByRole("region", { name: "What is wrong" });
+    expect(screen.getByRole("link", { name: "← Exceptions · Needs you" })).toHaveAttribute("href", "/exceptions?type=unknown_offset");
+    expect(screen.getByText("Missing time zone", { selector: "span" })).toBeInTheDocument();
+    expect(within(wrong).getByText("Waits for you. It never guesses a time zone.")).toBeInTheDocument();
+    expect(within(wrong).getByText("Supply the offset, or skip.")).toBeInTheDocument();
+    expect(within(wrong).getAllByRole("button").map((button) => button.textContent)).toEqual(["Supply the offset", "Skip"]);
+    expect(within(screen.getByRole("region", { name: "Timeline" })).getByText("Nothing recorded yet.")).toBeInTheDocument();
+  });
+
+  it("skips a held photo, then shows it skipped with its Undo, and Undo puts it back under Needs you", async () => {
+    let current: Detail = held;
+    const server = show({
+      "GET /api/exceptions/hold/7": () => current,
+      "POST /api/holds/7/resolve": () => {
+        current = skipped;
+        return { resolution: decision({ hold: "unknown_offset", action: "skip", decided_at: NOW - 60 }) };
+      },
+      "POST /api/holds/7/undo": () => {
+        current = held;
+        return {};
+      },
+    }, "/exceptions/hold/7");
+    await userEvent.click(await screen.findByRole("button", { name: "Skip" }));
+    expect(await screen.findByRole("button", { name: "Undo Skip" })).toBeInTheDocument();
+    expect(screen.getByText("Skipped")).toBeInTheDocument();
+    expect(screen.getByText(skipped.wrong)).toBeInTheDocument();
+    expect(screen.getByText(skipped.next!.sentence, { selector: "p" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Run now" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "← Exceptions · Darkroom is on it" })).toHaveAttribute("href", "/exceptions?state=on_it");
+    expect(server.sent("POST /api/holds/7/resolve")[0].body).toEqual({ action: "skip" });
+    await userEvent.click(screen.getByRole("button", { name: "Undo Skip" }));
+    expect(await screen.findByRole("button", { name: "Supply the offset" })).toBeInTheDocument();
+    expect(server.sent("POST /api/holds/7/undo")).toHaveLength(1);
+    expect(screen.getByRole("link", { name: "← Exceptions · Needs you" })).toHaveAttribute("href", "/exceptions");
+  });
+
+  it("shows a finished photo's outcome with no next step and nothing to do", async () => {
+    show({ "GET /api/exceptions/hold/7": { ...held, state: "finished", type: "declined", actions: [], hold: { ...held.hold!, hold: "declined", facts: { kind: "trashed" } } } }, "/exceptions/hold/7");
+    expect(await screen.findByText("In Immich’s trash", { selector: "span" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "← Exceptions" })).toHaveAttribute("href", "/exceptions");
+    expect(screen.queryByText("What Darkroom does next, by itself")).not.toBeInTheDocument();
+    expect(screen.queryByText("What you can do")).not.toBeInTheDocument();
+  });
+
+  it("says when there is no such photo, and offers to try again when it can't be read", async () => {
+    show({ "GET /api/exceptions/hold/7": reply(404, { error: "no such exception" }) });
+    expect(await screen.findByRole("heading", { level: 1, name: "Photo not found" })).toBeInTheDocument();
+    expect(screen.getByText("There is no photo at this address.")).toBeInTheDocument();
+    cleanup();
+    vi.unstubAllGlobals();
+    let fail = true;
+    const server = show({ "GET /api/exceptions/hold/7": () => (fail ? reply(500, { error: "boom" }) : checking) });
+    expect(await screen.findByRole("alert")).toHaveTextContent("boom");
+    fail = false;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "IMG_2207.JPG" })).toBeInTheDocument();
+    expect(server.sent("GET /api/exceptions/hold/7")).toHaveLength(2);
+  });
+
+  it("never lets an older answer replace a newer one when another photo is opened", async () => {
+    const other: Detail = { ...checking, id: 8, name: "IMG_3000.JPG" };
+    let release: () => void = () => {};
+    const late = new Promise<void>((done) => (release = done));
+    const server = serve({ "GET /api/exceptions/hold/7": checking, "GET /api/exceptions/hold/8": other, "GET /api/people": { people: [jo, sam] } });
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => (url === "/api/exceptions/hold/7" ? late.then(() => server.mock(url, init)) : server.mock(url, init)));
+    history.replaceState(null, "", "/exceptions/hold/7");
+    router.sync();
+    render(ExceptionDetail);
+    router.go("/exceptions/hold/8");
+    expect(await screen.findByRole("heading", { level: 1, name: "IMG_3000.JPG" })).toBeInTheDocument();
+    release();
+    await new Promise((done) => setTimeout(done, 20));
+    expect(screen.getByRole("heading", { level: 1, name: "IMG_3000.JPG" })).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "IMG_3000.JPG" })).toHaveAttribute("src", "/api/exceptions/hold/8/thumb");
+  });
+});

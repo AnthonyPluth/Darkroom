@@ -135,6 +135,10 @@ class ReportTests(ParityApiCase):
         self.assertEqual(by_code["live_partial"]["text"], managed_parity_view.CODE_TEXT["live_partial"])
         self.assertEqual(by_code["export_unfinished"]["text"], managed_parity_view.GROUP_CODE_TEXT[("backfill", "export_unfinished")])
         self.assertEqual((section["count"], found["exception_total"] >= 3), (3, True))
+        self.assertEqual(
+            {code: managed_parity_view.LINKS[code][0] for code in ("unknown_offset", "review_pending", "resolution_recorded")},
+            {"unknown_offset": "/exceptions", "review_pending": "/exceptions?type=possible_duplicate", "resolution_recorded": "/exceptions?state=on_it"},
+        )
 
 
 class CapTests(ParityApiCase):

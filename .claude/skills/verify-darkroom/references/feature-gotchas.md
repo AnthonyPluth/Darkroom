@@ -16,7 +16,10 @@ Hand-edited. `tools/user_feature_map.py` merges these into [feature-map.md](feat
 - Forms here change demo data only; `reset` puts it back. Put no real email, name or Immich key in one.
 
 ## open-people
-- Starts on Status and follows the navigation to People: the tab bar at phone width, the sidebar at desktop.
+- Starts on Status and follows Status's own link into People and devices, which opens the page directly, not the Setup list. People is no longer in the navigation: it is under Setup (`/manage`).
+
+## setup-navigation
+- The navigation is Status, Exceptions, Exports, then Setup: below a rule in the sidebar at desktop, last of four in the tab bar at phone width. A setup page marks Setup current (`a[href='/manage'][aria-current=page]`, the visible one of the two navigations) and starts with "← Setup".
 
 ## sign-out
 - Starts signed in on People, clears the session cookie and reloads, so the last screenshot is the sign-in page.
@@ -27,8 +30,8 @@ Hand-edited. `tools/user_feature_map.py` merges these into [feature-map.md](feat
 ## imports
 - With the import (make verify, `start --with-import`) the demo has two runs; a plain `start` has only the earlier one, a recorded row. The newer one is a real import of a made-up export (`tools/demo_import.py`) with 4 added, 7 skipped as duplicates, 2 sent to review and 3 missing GPS. The list of photos with no location is the three videos of the originals, whichever run it is under; filters and the paging change what the list shows, not the demo data.
 
-## review
-- The demo has one pending pair, the recorded one (IMG_0101); with the import (make verify, `start --with-import`) it has three, the other two being the likely re-encodes the import held back (IMG_0001(1) and IMG_0102(1)). Each pair is a library copy beside a slightly different held copy. Keep both, skip and undo change demo data; `reset` puts it back.
+## exceptions
+- Needs you holds the recorded pending pair (IMG_0101), the demo's held photos (IMG_1082, IMG_4101, IMG_4102, IMG_1078, IMG_1074) and Avery's backfill exceptions; with the import (make verify, `start --with-import`) it also holds the two likely re-encodes the import held back (IMG_0001(1) and IMG_0102(1)). Darkroom is on it holds the waiting entries of an unfinished export, whose 21 waiting for a sidecar collapse into one row ("Show the 21"). Compare opens the pair view at `/exceptions?compare=<pair id>`, and `/review` opens Needs you filtered to possible duplicates. Skip, the offsets, keep both and undo change demo data; `reset` puts it back.
 
 ## browser
 - A plain demo visit has no VNC address and shows the not-set-up state. `make verify PAGES="browser"` and the `browser-fullscreen` flow use a synthetic viewer served from the session's own loopback address, labelled as made-up demo data. This checks viewer sizing and full-screen controls without opening Google or a real VNC server.

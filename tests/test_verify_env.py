@@ -219,6 +219,23 @@ class CommandTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, r"http://127\.0\.0\.1:1 after 0 seconds"):
             verify.wait_ready("http://127.0.0.1:1", server, timeout=0)
 
+    def test_the_first_import_tick_is_waited_for_so_the_tick_card_reads_the_same_each_run(self):
+        server = mock.Mock(spec=REAL_POPEN)
+        server.poll.return_value = None
+        with tempfile.TemporaryDirectory() as folder:
+            log = os.path.join(folder, "server.log")
+            with open(log, "w") as out:
+                out.write('{"event": "import tick started"}\n')
+            with self.assertRaisesRegex(RuntimeError, "import tick hadn't finished after 0 seconds"):
+                verify.wait_ticked(log, server, timeout=0)
+            with open(log, "a") as out:
+                out.write('{"event": "import tick finished", "seconds": 2}\n')
+            verify.wait_ticked(log, server, timeout=5)
+            server.poll.return_value = 3
+            server.returncode = 3
+            with self.assertRaisesRegex(RuntimeError, "exited with code 3"):
+                verify.wait_ticked(os.path.join(folder, "missing.log"), server, timeout=5)
+
     def test_the_readiness_check_skips_the_system_proxy(self):
         server = mock.Mock(spec=REAL_POPEN)
         server.poll.return_value = None

@@ -30,3 +30,10 @@ export function describeEvent(e: EventView): string {
   const words = e.type.replace(/_/g, " ");
   return `${words.charAt(0).toUpperCase()}${words.slice(1)}: ${e.subject}${e.detail ? ` (${e.detail})` : ""}.`;
 }
+
+const ABOUT_A_HELD_PHOTO = ["managed_hold_resolved", "managed_hold_applied", "managed_hold_undone", "managed_hold_auto_recorded", "managed_enrichment_gap"];
+
+export function detailOfEvent(e: EventView): string | null {
+  const receipt = /^receipt (\d+)$/.exec(e.subject);
+  return receipt && ABOUT_A_HELD_PHOTO.includes(e.type) ? `/exceptions/hold/${receipt[1]}` : null;
+}

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import contextlib
-import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Final
@@ -48,18 +47,15 @@ PHRASES: Final = {
 NOTHING: Final = "Nothing to run now: no step of the import tick is waiting for this photo."
 FAILED: Final = "The run stopped with an error before it finished. Darkroom tries again on its next tick."
 WAITING_TICK: Final = "Waiting for the import tick to finish with this photo."
+WAITING_BATCH: Final = "Waiting for this person's backfill batch to finish."
+WAITING_LINES: Final = {tick_steps.RECEIPT: WAITING_TICK, backfill.PERSON: WAITING_BATCH}
 WAITING_ACCOUNT: Final = "Waiting for an import of this photo's Google account to finish."
 GAVE_UP_ACCOUNT: Final = "An import of this photo's Google account kept running for an hour, so this run did not start. Darkroom tries again on its next tick."
-STOPPED: Final = "Darkroom stopped before this run started. Ask again to run it now."
 ACCOUNT_WAIT: Final = 3600.0
-ACCOUNT_POLL: Final = 5.0
 LINE: Final = 300
 
 Ran = tuple[str, str, str]
-
-
-class Stopping(Exception):
-    pass
+Finish = tuple[str, str | None, str, str, float]
 
 
 def wall() -> float:
@@ -80,24 +76,28 @@ class Runner:
     rest: tick_steps.Rest
     tools: run.Tools = field(default_factory=run.Tools)
     clock: Callable[[], float] = wall
-    pause: Callable[[float], None] = time.sleep
     stopping: Callable[[], bool] = not_stopping
     share_problem: Callable[[Session], str | None] = never
     client: immich.Client | None = None
     backfill_tools: backfill.Tools | None = None
+    left: dict[int, Finish] = field(default_factory=dict)
     photos: Photos = field(init=False)
 
     def __post_init__(self) -> None:
         self.photos = Photos(self.settings.photos_root)
 
     def drain(self, opened: Session) -> int:
+        for left_id, finished in sorted(self.left.items()):
+            self.finished(opened, left_id, *finished)
         counts = dict.fromkeys(run_requests.OUTCOMES, 0)
         ran = 0
+        passed: set[int] = set()
         while not self.stopping():
-            request_id = run_requests.next_queued(opened)
+            request_id = run_requests.next_queued(opened, passed)
             opened.rollback()
             if request_id is None:
                 break
+            passed.add(request_id)
             outcome = self.run_one(opened, request_id)
             if outcome is not None:
                 ran += 1
@@ -107,58 +107,63 @@ class Runner:
         return ran
 
     def run_one(self, opened: Session, request_id: int) -> str | None:
-        row = run_requests.start(opened, request_id, self.clock())
-        if row is None:
+        found = run_requests.one(opened, request_id)
+        asked = None if found is None or found.state != "queued" else (found.kind, found.item_id, found.asked_at)
+        opened.rollback()
+        if asked is None:
             return None
-        kind, item_id = row.kind, row.item_id
-        with tick_steps.ITEMS.telling(lambda: run_requests.waiting(opened, request_id, WAITING_TICK)):
+        kind, item_id, asked_at = asked
+        busy = kind == run_requests.HOLD and self.account_busy(opened, item_id)
+        if busy and self.clock() - asked_at < ACCOUNT_WAIT:
+            run_requests.waiting(opened, request_id, WAITING_ACCOUNT, "queued")
+            return None
+        if run_requests.start(opened, request_id, self.clock()) is None:
+            return None
+        if busy:
+            return self.finished(opened, request_id, "done", None, "nothing", GAVE_UP_ACCOUNT, self.clock())
+        with tick_steps.ITEMS.telling(lambda lock: run_requests.waiting(opened, request_id, WAITING_LINES.get(lock, WAITING_TICK))):
             try:
-                state, step, outcome, line = self.carried_out(opened, request_id, kind, item_id)
+                state, step, outcome, line = self.carried_out(opened, kind, item_id)
             except Exception as error:
                 opened.rollback()
                 monitoring.log("run now failed", kind=kind, error=type(error).__name__)
                 state, step, outcome, line = "failed", None, "failed", FAILED
-        run_requests.finish(opened, request_id, state, step, outcome, line[:LINE], self.clock())
+        return self.finished(opened, request_id, state, step, outcome, line[:LINE], self.clock())
+
+    def finished(self, opened: Session, request_id: int, state: str, step: str | None, outcome: str, line: str, at: float) -> str:
+        try:
+            run_requests.finish(opened, request_id, state, step, outcome, line, at)
+        except Exception as error:
+            opened.rollback()
+            monitoring.log("run now result not saved", error=type(error).__name__)
+            self.left[request_id] = (state, step, outcome, line, at)
+        else:
+            self.left.pop(request_id, None)
         return outcome
 
-    def carried_out(self, opened: Session, request_id: int, kind: str, item_id: int) -> tuple[str, str | None, str, str]:
-        try:
-            ran = self.hold(opened, request_id, item_id) if kind == run_requests.HOLD else self.backfill(opened, item_id)
-        except Stopping:
-            return "failed", None, "failed", STOPPED
-        if ran is None:
-            return "failed", None, "failed", GAVE_UP_ACCOUNT
+    def carried_out(self, opened: Session, kind: str, item_id: int) -> tuple[str, str | None, str, str]:
+        ran = self.hold(opened, item_id) if kind == run_requests.HOLD else self.backfill(opened, item_id)
         if not ran:
             return "done", None, "nothing", NOTHING
         outcome = summed([summary for _, summary, _ in ran])
         return "failed" if outcome == "failed" else "done", ran[-1][0], outcome, line_of(ran)
 
-    def hold(self, opened: Session, request_id: int, receipt_id: int) -> list[Ran] | None:
-        account_id = account_of(opened, receipt_id)
-        opened.rollback()
-        if account_id is not None and not self.account_free(opened, request_id, account_id):
-            return None
+    def hold(self, opened: Session, receipt_id: int) -> list[Ran]:
         with tick_steps.ITEMS.one_at_a_time(tick_steps.RECEIPT, receipt_id):
             ran = self.hold_steps(opened, receipt_id)
         self.rest.save(opened)
         return ran
 
-    def account_free(self, opened: Session, request_id: int, account_id: int) -> bool:
-        began, told = self.clock(), False
-        while True:
-            try:
-                with run.account_lock(self.settings, account_id):
-                    return True
-            except run.Busy:
-                pass
-            if self.stopping():
-                raise Stopping
-            if self.clock() - began >= ACCOUNT_WAIT:
+    def account_busy(self, opened: Session, receipt_id: int) -> bool:
+        account_id = account_of(opened, receipt_id)
+        opened.rollback()
+        if account_id is None:
+            return False
+        try:
+            with run.account_lock(self.settings, account_id):
                 return False
-            if not told:
-                run_requests.waiting(opened, request_id, WAITING_ACCOUNT)
-                told = True
-            self.pause(ACCOUNT_POLL)
+        except run.Busy:
+            return True
 
     def hold_steps(self, opened: Session, receipt_id: int) -> list[Ran]:
         now = self.clock()

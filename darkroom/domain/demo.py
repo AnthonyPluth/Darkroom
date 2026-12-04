@@ -21,8 +21,8 @@ from darkroom.domain import (alerts, browser_jobs, events, index, managed_backfi
                              renewal, share_check, thumbs, transfer_cameras, transport, transport_status)
 from darkroom.providers import immich, syncthing
 from darkroom.storage import db
-from darkroom.storage.models import (Alert, BrowserJob, DedupeDecision, Export, ExportPart, GoogleAccount, ImportRun, ManagedAssetVersion, ManagedBackfillItem, ManagedImportIntent, ManagedImportReceipt,
-                                     MediaItem, Person, Pixel, PixelPerson, PixelTransport, ReviewItem, TakeoutEntry, Transfer, TransferCameraMove, TransferHiddenCamera, TransferItem)
+from darkroom.storage.models import (Alert, BrowserJob, DedupeDecision, Export, ExportPart, GoogleAccount, ImportRun, ManagedAssetVersion, ManagedBackfillItem, ManagedHoldResolution, ManagedImportIntent,
+                                     ManagedImportReceipt, MediaItem, Person, Pixel, PixelPerson, PixelTransport, ReviewItem, RunRequest, TakeoutEntry, Transfer, TransferCameraMove, TransferHiddenCamera, TransferItem)
 from darkroom.storage.paths import Photos, write_once
 
 register_heif_opener()
@@ -367,6 +367,7 @@ def seed_kept_in_immich(opened: Session, people: dict[str, Person], now: float) 
     opened.add(ReviewItem(decision_id=decision.id, status="kept_both", resolved_at=now - 2 * HOUR))
     seed_managed_holds(opened, export, intent, now)
     seed_released(opened, export, intent, now)
+    seed_on_it(opened, export, intent, owner, now)
 
 
 RELEASED = ("IMG_4201.JPG", "IMG_4202.JPG", "IMG_4203.JPG")
@@ -386,6 +387,27 @@ def seed_released(opened: Session, export: Export, intent: ManagedImportIntent, 
         key = f"takeout-entry:{entry.id}"
         opened.add(ManagedImportReceipt(intent_id=intent.id, resource_key=key, compound_key=key, source_sha1="0" * 40, expected_bytes=entry.bytes,
                                         expected_metadata=released_snapshot(now - 30 * DAY), updated_at=now - HOUR))
+
+
+ON_IT_DECIDED = "IMG_2210.JPG"
+ON_IT_RAN = "Saved decision: not finished in Immich yet; Darkroom tries again."
+
+
+def seed_on_it(opened: Session, export: Export, intent: ManagedImportIntent, owner: Person, now: float) -> None:
+    entry = TakeoutEntry(export_id=export.id, part_number=1, name=f"Takeout/Google Photos/{ON_IT_DECIDED}", kind="media", bytes=42, crc32=0, outcome="recorded",
+                         listed_at=now - DAY)
+    opened.add(entry)
+    opened.flush()
+    key = f"takeout-entry:{entry.id}"
+    receipt = ManagedImportReceipt(intent_id=intent.id, resource_key=key, compound_key=key, source_sha1="0" * 40, expected_bytes=entry.bytes, expected_metadata="{}",
+                                   metadata_hold="unknown_offset", hold_facts=json.dumps({"wall_clock": "2026-06-14T09:12:40", "google_utc": None, "place_known": False}),
+                                   updated_at=now - HOUR)
+    opened.add(receipt)
+    opened.flush()
+    opened.add(ManagedHoldResolution(receipt_id=receipt.id, hold="unknown_offset", action="offset", offset_minutes=-300, decided_by_person_id=owner.id,
+                                     decided_at=now - 3 * 60))
+    opened.add(RunRequest(kind="hold", item_id=receipt.id, asked_by_person_id=owner.id, asked_at=now - 120, state="done", step="hold resolutions",
+                          outcome="unchanged", result=ON_IT_RAN, started_at=now - 118, finished_at=now - 60))
 
 
 WAITING_FILES: tuple[tuple[str, str], ...] = (("IMG_0201.JPG", "a"), ("IMG_0202.JPG", "b"), ("IMG_0203.JPG", "c"))

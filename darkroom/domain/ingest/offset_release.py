@@ -300,9 +300,10 @@ def summary_of(step: tick_steps.Step | None, counts: Counter[str], outcome: str)
         step.count(summed(outcome))
 
 
-def release_attempt(opened: Session, settings: config.Settings, photos: Photos, receipt_id: int, signature: tick_steps.Signature, now: float, tools: run.Tools,
+def release_attempt(opened: Session, settings: config.Settings, photos: Photos, receipt_id: int, now: float, tools: run.Tools,
                     import_source: hold_apply.ImportSource, memory: tick_steps.Rest, step: tick_steps.Step | None = None) -> str:
     with tick_steps.ITEMS.one_at_a_time(tick_steps.RECEIPT, receipt_id):
+        signature = tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ())
         try:
             with step.item(receipt_id) if step is not None else nullcontext():
                 outcome = release_one(opened, settings, photos, receipt_id, now, tools, import_source, send=False)
@@ -321,15 +322,16 @@ def release_attempt(opened: Session, settings: config.Settings, photos: Photos, 
             opened.rollback()
             memory.unchanged(HELD_REST, receipt_id, signature, now, outcome="failed")
             raise
-    if outcome in UNCHANGED:
-        memory.unchanged(HELD_REST, receipt_id, tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ()), now)
-    memory.ended(HELD_REST, receipt_id, summed(outcome), now)
+        if outcome in UNCHANGED:
+            memory.unchanged(HELD_REST, receipt_id, tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ()), now)
+        memory.ended(HELD_REST, receipt_id, summed(outcome), now)
     return outcome
 
 
-def resume_attempt(opened: Session, settings: config.Settings, photos: Photos, receipt_id: int, signature: tick_steps.Signature, now: float, tools: run.Tools,
+def resume_attempt(opened: Session, settings: config.Settings, photos: Photos, receipt_id: int, now: float, tools: run.Tools,
                    import_source: hold_apply.ImportSource, memory: tick_steps.Rest, step: tick_steps.Step | None = None) -> str:
     with tick_steps.ITEMS.one_at_a_time(tick_steps.RECEIPT, receipt_id):
+        signature = tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ())
         try:
             with step.item(receipt_id) if step is not None else nullcontext():
                 outcome = resume_one(opened, settings, photos, receipt_id, now, tools, import_source, memory.polls(UNSENT_REST, receipt_id, signature))
@@ -348,25 +350,24 @@ def resume_attempt(opened: Session, settings: config.Settings, photos: Photos, r
             opened.rollback()
             memory.unchanged(UNSENT_REST, receipt_id, signature, now, tick_steps.HOUR, "failed")
             raise
-    if outcome in UNCHANGED:
-        memory.unchanged(UNSENT_REST, receipt_id, tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ()), now, tick_steps.HOUR)
-    else:
-        memory.forget(UNSENT_REST, receipt_id)
-    memory.ended(UNSENT_REST, receipt_id, summed(outcome), now)
+        if outcome in UNCHANGED:
+            memory.unchanged(UNSENT_REST, receipt_id, tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ()), now, tick_steps.HOUR)
+        else:
+            memory.forget(UNSENT_REST, receipt_id)
+        memory.ended(UNSENT_REST, receipt_id, summed(outcome), now)
     return outcome
 
 
 def release_now(opened: Session, settings: config.Settings, photos: Photos, receipt_id: int, now: float, tools: run.Tools, import_source: hold_apply.ImportSource,
                 rest: tick_steps.Rest) -> list[tuple[str, str]]:
     ran: list[tuple[str, str]] = []
-    if receipt_id in held_due(opened, now, receipt_id):
-        signature = tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ())
-        rest.wake(HELD_REST, receipt_id, now)
-        ran.append((HELD_REST, release_attempt(opened, settings, photos, receipt_id, signature, now, tools, import_source, rest)))
-    if receipt_id in unsent_due(opened, receipt_id):
-        signature = tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ())
-        rest.wake(UNSENT_REST, receipt_id, now)
-        ran.append((UNSENT_REST, resume_attempt(opened, settings, photos, receipt_id, signature, now, tools, import_source, rest)))
+    with tick_steps.ITEMS.one_at_a_time(tick_steps.RECEIPT, receipt_id):
+        if receipt_id in held_due(opened, now, receipt_id):
+            rest.wake(HELD_REST, receipt_id, now)
+            ran.append((HELD_REST, release_attempt(opened, settings, photos, receipt_id, now, tools, import_source, rest)))
+        if receipt_id in unsent_due(opened, receipt_id):
+            rest.wake(UNSENT_REST, receipt_id, now)
+            ran.append((UNSENT_REST, resume_attempt(opened, settings, photos, receipt_id, now, tools, import_source, rest)))
     opened.rollback()
     return ran
 
@@ -389,7 +390,7 @@ def apply(opened: Session, settings: config.Settings, photos: Photos, now: float
         tried = 0
         for receipt_id in memory.within(HELD_REST, waiting, step):
             tried += 1
-            outcome = release_attempt(opened, settings, photos, receipt_id, before.get(receipt_id, ()), now, tools, import_source, memory, step)
+            outcome = release_attempt(opened, settings, photos, receipt_id, now, tools, import_source, memory, step)
             summary_of(step, counts, outcome)
         counts["not_reached"] += len(waiting) - tried
 
@@ -406,7 +407,7 @@ def apply(opened: Session, settings: config.Settings, photos: Photos, now: float
         tried = 0
         for receipt_id in memory.within(UNSENT_REST, waiting, step):
             tried += 1
-            outcome = resume_attempt(opened, settings, photos, receipt_id, before.get(receipt_id, ()), now, tools, import_source, memory, step)
+            outcome = resume_attempt(opened, settings, photos, receipt_id, now, tools, import_source, memory, step)
             summary_of(step, counts, outcome)
         counts["not_reached"] += len(waiting) - tried
 

@@ -1,10 +1,13 @@
+import threading
+import time
 import unittest
 from unittest import mock
 
 from sqlalchemy import func, select, update
+from sqlalchemy.orm import Session
 
 from darkroom.domain import backfill, backfill_decisions, managed_backfill_command, retention_gate, run_requests, third_copies
-from darkroom.domain.ingest import run_now
+from darkroom.domain.ingest import run_now, tick_steps
 from darkroom.storage.models import DedupeDecision, Event, ManagedBackfillDecision, ManagedBackfillItem, ManagedImportIntent, ManagedImportReceipt, MediaItem, PixelCopy
 from tests.import_world import NOW
 from tests.privacy import no_leaks
@@ -73,6 +76,49 @@ class CheckAgainTests(unittest.TestCase):
         self.assertEqual(request_of(world.opened, request_id), ("done", "backfill", "unchanged"))
         self.assertEqual(result_of(world.opened, request_id), f"Backfill: {run_now.PHRASES['exception']}.")
         self.assertEqual((world.library(), world.uploads()), (before[0], []))
+
+    def test_a_check_again_asked_during_the_persons_batch_waits_for_it_refuses_leave_out_meanwhile_then_runs(self):
+        world, item, put_back = missing_photo(self)
+        put_back()
+        row_id = row_of(world, item.id).id
+        lock = tick_steps.ITEMS.one_at_a_time(backfill.PERSON, world.jo().id)
+        lock.__enter__()
+        try:
+            request_id = asked(world.opened, run_requests.BACKFILL, row_id, at=NOW + 290)
+
+            def ran():
+                with Session(world.engine, expire_on_commit=False) as opened:
+                    runner(world, at=NOW + 300, backfill_tools=NO_PAUSE).drain(opened)
+            running = threading.Thread(target=ran)
+            running.start()
+            for _ in range(300):
+                if result_of(world.opened, request_id) == run_now.WAITING_BATCH:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(result_of(world.opened, request_id), run_now.WAITING_BATCH)
+            with self.assertRaisesRegex(backfill_decisions.Conflict, "checking this photo again"):
+                backfill_decisions.leave_out(world.opened, row_id, None, NOW + 300)
+            world.opened.rollback()
+            self.assertEqual((row_of(world, item.id).outcome, row_of(world, item.id).reason), ("exception", "missing"))
+        finally:
+            lock.__exit__(None, None, None)
+        running.join(60)
+        self.assertEqual(request_of(world.opened, request_id), ("done", "backfill", "done"))
+        self.assertEqual((row_of(world, item.id).outcome, row_of(world, item.id).reason), ("mapped", None))
+        self.assertEqual(world.opened.scalar(select(func.count()).select_from(ManagedBackfillDecision)), 0)
+
+    def test_asking_twice_queues_one_run_and_a_left_out_photo_asked_again_is_not_run(self):
+        world, item, _put_back = missing_photo(self)
+        row_id = row_of(world, item.id).id
+        first = asked(world.opened, run_requests.BACKFILL, row_id, at=NOW + 290)
+        self.assertEqual(asked(world.opened, run_requests.BACKFILL, row_id, at=NOW + 291), first)
+        runner(world, at=NOW + 300, backfill_tools=NO_PAUSE).drain(world.opened)
+        backfill_decisions.leave_out(world.opened, row_id, None, NOW + 310)
+        world.opened.commit()
+        left = fields(row_of(world, item.id))
+        request_id = check_again(world, row_id, at=NOW + 400)
+        self.assertEqual(request_of(world.opened, request_id), ("done", None, "nothing"))
+        self.assertEqual((fields(row_of(world, item.id)), world.uploads()), (left, []))
 
     def test_only_the_reasons_the_design_lists_are_checked_again_and_a_mapped_photo_is_never_run_again(self):
         self.assertEqual(set(backfill.CHECK_AGAIN) & set(backfill.REVISIT), set())

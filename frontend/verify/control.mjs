@@ -68,7 +68,7 @@ export const COMMANDS = {
       viewport: { type: "string", values: VIEWPORT_NAMES, default: "phone", help: "the browser's size to start at" },
       "idle-minutes": { type: "number", default: DEFAULT_IDLE_MINUTES, help: "stop by itself after this long with no command" },
       anyway: { type: "boolean", help: "start even though the machine is busy (pages may load slowly)" },
-      "with-import": { type: "boolean", help: "also import a made-up Takeout export against a fake Immich, so Imports and the review queue hold a real run" },
+      "with-import": { type: "boolean", help: "also import a made-up Takeout export against a fake Immich, so Imports and Exceptions hold a real run" },
     },
     details: ["The demo data is `run.py demo`'s. The browser is signed in as the demo member.",
       "--with-import adds what make verify seeds on top: a second export built from the demo originals, imported through `run.py import-takeout` against a fake Immich on 127.0.0.1 (`fake-immich scans` lists the rescans it recorded). Only with it do pages look as in docs/screenshots/.",

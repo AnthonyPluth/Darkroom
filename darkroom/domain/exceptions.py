@@ -10,7 +10,7 @@ from sqlalchemy import cast as sql_cast
 from sqlalchemy.orm import Session, aliased
 
 from darkroom.domain import backfill, backfill_decisions, exports, hold_automatic, hold_resolutions, holds, immich_catalogue, managed_ingest, review, run_requests
-from darkroom.domain.ingest import hold_apply, offset_release, same_shot_apply
+from darkroom.domain.ingest import hold_apply, offset_release, same_shot_apply, tick_steps
 from darkroom.storage import db
 from darkroom.storage.models import (DedupeDecision, Event, Export, ImmichAsset, ManagedBackfillItem, ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportIntent,
                                      ManagedImportReceipt, ManagedSameShotHold, MediaItem, PixelCopy, PixelPerson, ReviewItem, TakeoutEntry,
@@ -21,15 +21,19 @@ STATES: Final = ("needs_you", "on_it")
 FINISHED: Final = "finished"
 DECISION: Final = "decision"
 READ_BACK: Final = "readback"
+SKIPPED: Final = "skipped"
+SKIP: Final = "skip"
 EVENT_LIMIT: Final = 500
 DECLINED: Final = managed_ingest.DECLINED
 DECLINED_CAUSE: Final = "Immich's copy of this photo is in its trash, so Darkroom does not send it again."
 DECISION_CAUSE: Final = "A decision was saved for this photo, and Darkroom is carrying it out."
 READ_BACK_CAUSE: Final = "A decision was saved for this photo, and Darkroom is reading Immich's copy back to check it."
+SKIPPED_CAUSE: Final = "You skipped this photo, so Darkroom keeps its copy and doesn't send it to Immich."
 STEPS: Final = {
     "apply": "Darkroom applies the decision in the import tick's hold steps.",
     "send": "Darkroom sends the photo with the decision, then reads Immich's copy back.",
     "read_back": "Darkroom reads Immich's copy back in the import tick's hold steps.",
+    "kept": "Nothing until you undo the skip: Darkroom keeps the copy as it is.",
 }
 RECEIPT_FIELDS: Final = ("state", "upload_outcome", "send_attempts", "send_lease_until", "bytes_verified_at", "metadata_verified_at", "committed_at", "updated_at")
 NO_STEP: Final = {"last_step": None, "outcome": None, "tries": None, "last_try_at": None, "next_try_at": None, "tick_started_at": None, "step_started_at": None}
@@ -49,10 +53,14 @@ class NoSuchRun(LookupError):
 
 
 def in_flight_type(action: str) -> str:
+    if action == SKIP:
+        return SKIPPED
     return READ_BACK if action in hold_resolutions.POST_UPLOAD else DECISION
 
 
 def step_of(row: ManagedHoldResolution) -> str:
+    if row.action == SKIP:
+        return "kept"
     if row.action in hold_resolutions.POST_UPLOAD:
         return "read_back"
     return "send" if row.state == "applied" else "apply"
@@ -74,7 +82,7 @@ def cause_of(hold: str, facts: dict[str, object] | None) -> str:
 def wrong_of(hold: str, facts: dict[str, object] | None, in_flight: ManagedHoldResolution | None) -> str:
     if in_flight is None:
         return cause_of(hold, facts)
-    return READ_BACK_CAUSE if in_flight_type(in_flight.action) == READ_BACK else DECISION_CAUSE
+    return wrong_for(in_flight_type(in_flight.action))
 
 
 def made_by(row: ManagedHoldResolution, automatic: set[float]) -> str:
@@ -116,6 +124,13 @@ def step_memory(opened: Session, receipt_id: int, resolution_ids: list[int]) -> 
             "tick_started_at": latest.tick_started_at, "step_started_at": latest.step_started_at}
 
 
+def reads_of(opened: Session, in_flight: ManagedHoldResolution | None) -> dict[str, int] | None:
+    if in_flight is None or in_flight.action not in hold_resolutions.POST_UPLOAD:
+        return None
+    tries = opened.scalar(select(TickAttempt.tries).where(TickAttempt.kind == hold_apply.REST, TickAttempt.number == in_flight.id))
+    return {"done": tries or 0, "of": tick_steps.POLLS_ACROSS_TICKS}
+
+
 def hold_actions(opened: Session, receipt: ManagedImportReceipt, hold: str, facts: dict[str, object] | None, now: float) -> list[str]:
     listed: list[dict[str, object]] = [{"id": receipt.id, "actions": holds.allowed(hold, facts, now)}]
     hold_resolutions.attach(opened, listed, now)
@@ -149,7 +164,8 @@ def hold_detail(opened: Session, receipt_id: int, now: float) -> dict[str, objec
             "next": next_of(in_flight), "retried": state == "on_it", "actions": actions, "last_run": run_requests.latest(opened, "hold", [receipt_id]).get(receipt_id),
             "runs": run_requests.of_item(opened, "hold", receipt_id),
             "hold": {"hold": hold, "facts": facts, "receipt": {"id": receipt.id, **{field: getattr(receipt, field) for field in RECEIPT_FIELDS}},
-                     "decisions": [decision_view(row, receipt, automatic) for row in rows], "enrichment_gap": gap_of(opened, receipt_id)},
+                     "decisions": [decision_view(row, receipt, automatic) for row in rows], "enrichment_gap": gap_of(opened, receipt_id),
+                     "reads": reads_of(opened, in_flight)},
             "step": step_memory(opened, receipt_id, [row.id for row in rows]), "events": timeline(opened, subject)}
 
 
@@ -202,7 +218,7 @@ PART_ENTRY: Final = {
                               "Darkroom imports it with the part that holds its metadata file."),
     exports.WAITING_EXPORT: ("It waits for the rest of its export before Darkroom can finish it.", "Darkroom finishes it once every part of its export is imported."),
 }
-TYPES: Final = {**dict.fromkeys(holds.ACTIONS, "hold"), DECISION: "hold", READ_BACK: "hold", POSSIBLE_DUPLICATE: "review",
+TYPES: Final = {**dict.fromkeys(holds.ACTIONS, "hold"), DECISION: "hold", READ_BACK: "hold", SKIPPED: "hold", POSSIBLE_DUPLICATE: "review",
                 **{BACKFILL + reason: "backfill" for reason in backfill.REASONS}, **{PIXEL + reason: "pixel" for reason in immich_catalogue.REFUSALS},
                 **dict.fromkeys(PART_ENTRY, "part_entry")}
 FACETS: Final = ("state", "type", "person", "source")
@@ -229,8 +245,8 @@ def hold_listed(opened_decision: ColumnElement[bool]) -> tuple[ColumnElement[boo
 
 def hold_items() -> Item:
     source = holds.source_column()
-    kind = case((OpenResolution.id.is_(None), ManagedImportReceipt.metadata_hold), (OpenResolution.action.in_(hold_resolutions.POST_UPLOAD), text(READ_BACK)),
-                else_=text(DECISION))
+    kind = case((OpenResolution.id.is_(None), ManagedImportReceipt.metadata_hold), (OpenResolution.action == SKIP, text(SKIPPED)),
+                (OpenResolution.action.in_(hold_resolutions.POST_UPLOAD), text(READ_BACK)), else_=text(DECISION))
     state = case((OpenResolution.id.is_(None), text("needs_you")), else_=text("on_it"))
     since = func.coalesce(OpenResolution.decided_at, ManagedImportReceipt.updated_at)
     return (select(text("hold").label("kind"), ManagedImportReceipt.id.label("id"), kind.label("type"), state.label("state"), ManagedImportIntent.person_id.label("person_id"),
@@ -326,8 +342,8 @@ def counted(opened: Session, items: Subquery, wanted: Wanted) -> tuple[dict[str,
 def wrong_for(kind: str) -> str:
     if kind == POSSIBLE_DUPLICATE:
         return REVIEW_CAUSE
-    if kind in (DECISION, READ_BACK):
-        return READ_BACK_CAUSE if kind == READ_BACK else DECISION_CAUSE
+    if kind in (DECISION, READ_BACK, SKIPPED):
+        return {DECISION: DECISION_CAUSE, READ_BACK: READ_BACK_CAUSE, SKIPPED: SKIPPED_CAUSE}[kind]
     if kind.startswith(BACKFILL):
         found = backfill.REASONS[kind.removeprefix(BACKFILL)]
         return f"{found[:1].upper()}{found[1:]}."
@@ -349,6 +365,8 @@ def group_next(kind: str, state: str) -> dict[str, object] | None:
         return {"step": "read_back", "sentence": STEPS["read_back"], "due_at": None}
     if kind == DECISION:
         return {"step": "hold_steps", "sentence": DECISIONS_NEXT, "due_at": None}
+    if kind == SKIPPED:
+        return {"step": "kept", "sentence": STEPS["kept"], "due_at": None}
     if kind.startswith(BACKFILL):
         return {"step": "backfill", "sentence": BACKFILL_NEXT, "due_at": None} if state == "on_it" else None
     if kind.startswith(PIXEL):
@@ -543,24 +561,20 @@ def ask_all(opened: Session, person_id: int | None, now: float) -> list[int]:
     return [run_requests.queue(opened, kind, item_id, person_id, now)[0].id for kind, item_id in on_it_in_order(opened)]
 
 
-def run_view(opened: Session, request_id: int, now: float) -> dict[str, object]:
+def run_view(opened: Session, request_id: int) -> dict[str, object]:
     row = run_requests.one(opened, request_id)
-    if row is None or not known(opened, row.kind, row.item_id, now):
+    if row is None or not ever_runnable(opened, row.kind, row.item_id):
         raise NoSuchRun(request_id)
     return run_requests.view(row)
 
 
-def known(opened: Session, kind: str, item_id: int, now: float) -> bool:
-    if listed(opened, kind, item_id):
-        return True
+def ever_runnable(opened: Session, kind: str, item_id: int) -> bool:
+    if kind == "hold":
+        found = (select(ManagedImportReceipt.id).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
+                 .where(ManagedImportReceipt.id == item_id, ManagedImportIntent.kind != "transfer", holds.source_column().is_not(None)))
+        return opened.execute(found.limit(1)).first() is not None
     if kind == "backfill":
         return opened.get(ManagedBackfillItem, item_id) is not None
-    if kind == "hold":
-        try:
-            hold_detail(opened, item_id, now)
-        except NoSuchException:
-            return False
-        return True
     return False
 
 
