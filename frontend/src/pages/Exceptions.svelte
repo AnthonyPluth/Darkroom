@@ -26,8 +26,10 @@
   let expanded = $state<Record<string, Expanded>>({});
   let opening = $state<string | null>(null);
   let groupError = $state("");
+  let loads = 0;
 
   const loader = new Loader(async () => {
+    loads += 1;
     const wanted = filtersOf(router.search);
     const unfiltered = wanted.type === null && wanted.person === null && wanted.source === null;
     const generation = unfiltered ? reservePending() : null;
@@ -64,9 +66,11 @@
     void refreshPending();
     expanded = Object.fromEntries(Object.entries(expanded).map(([key, open]) => [key, { ...open, stale: true }]));
     if (loader.current.kind !== "ready") return;
-    const found = await actGet(() => apiCall<"GET /api/exceptions">(countAddress(filters)), { onError: ignoreFailure });
-    const tabs = filters.type === null ? found : await actGet(() => apiCall<"GET /api/exceptions">(countAddress({ ...filters, type: null })), { onError: ignoreFailure });
-    if (found !== null && tabs !== null && loader.current.kind === "ready") {
+    const chosen = filtersOf(router.search);
+    const started = loads;
+    const found = await actGet(() => apiCall<"GET /api/exceptions">(countAddress(chosen)), { onError: ignoreFailure });
+    const tabs = chosen.type === null ? found : await actGet(() => apiCall<"GET /api/exceptions">(countAddress({ ...chosen, type: null })), { onError: ignoreFailure });
+    if (found !== null && tabs !== null && started === loads && loader.current.kind === "ready") {
       loader.current = { kind: "ready", data: { ...loader.current.data, tabs: tabs.counts.state, list: { ...loader.current.data.list, counts: found.counts, total: found.total } } };
     }
   }

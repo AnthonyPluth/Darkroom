@@ -268,6 +268,42 @@ describe("a held photo's saved decision", () => {
   });
 });
 
+describe("counting again after a decision", () => {
+  it("drops an answer for a selection the owner has already left", async () => {
+    const count = "/api/exceptions?state=needs_you&grouped=0&page=99999";
+    let answer: ((response: Response) => void) | null = null;
+    let resolved = false;
+    history.replaceState(null, "", "/exceptions");
+    router.sync();
+    const server = serve({
+      "GET /api/exceptions?state=needs_you": listing([pair, hold, backfill]),
+      "GET /api/exceptions?state=needs_you&type=unknown_offset": listing([hold], { counts: { ...counts, type: { unknown_offset: 1 } } }),
+      "GET /api/exceptions": listing([], { total: 3 }),
+      "GET /api/people": { people: [jo, sam] },
+      "GET /api/exceptions/hold/7": detail,
+      "POST /api/holds/7/resolve": () => {
+        resolved = true;
+        return { resolution: { id: 1, receipt_id: 7, hold: "unknown_offset", action: "skip", offset_minutes: null, taken_local: null, state: "recorded", result: null, decided_by_person_id: 1, decided_at: NOW, applied_at: null, undone_at: null, can_undo: true } };
+      },
+    });
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      if (resolved && url === count && ++counted === 2) return new Promise<Response>((resolve) => (answer = resolve));
+      return server.mock(url, init);
+    });
+    let counted = 0;
+    render(Exceptions);
+    const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
+    await userEvent.click(within(row).getByRole("button", { name: "Skip" }));
+    await waitFor(() => expect(answer).not.toBeNull());
+    await userEvent.click(within(screen.getByRole("group", { name: "Type" })).getByRole("button", { name: "Missing time zone 1" }));
+    expect(await screen.findByRole("heading", { name: "1 photo needs you" })).toBeInTheDocument();
+    answer!(new Response(JSON.stringify(listing([], { total: 9, counts: { ...counts, state: { needs_you: 9, on_it: 9 }, type: { unknown_offset: 9 } } }))));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByRole("heading", { name: "1 photo needs you" })).toBeInTheDocument();
+    expect(within(screen.getByRole("group", { name: "Type" })).getByRole("button", { name: "Missing time zone 1" })).toBeInTheDocument();
+  });
+});
+
 describe("the badge", () => {
   it("is left to the app's own count when a filtered list loads while that count is still on its way", async () => {
     const count = "/api/exceptions?state=needs_you&grouped=0&page=99999";
