@@ -266,10 +266,21 @@ def held_since(opened: Session, row: PixelCopy) -> tuple[float, str] | None:
     return float(started), str(last.detail).rpartition(": ")[2]
 
 
+def ever_held(opened: Session, pixel_ids: set[int]) -> set[tuple[int, str]]:
+    subjects = {f"pixel {pixel_id}": pixel_id for pixel_id in pixel_ids}
+    if not subjects:
+        return set()
+    rows = opened.execute(select(Event.subject, Event.detail).where(Event.subject.in_(sorted(subjects)), Event.type == "pixel_copy_source_held")).all()
+    return {(subjects[subject], str(detail).partition(": ")[0]) for subject, detail in rows}
+
+
 def alert_held(opened: Session, settings: config.Settings, now: float, notifier: alerts.Notifier | None = None) -> int:
     waiting: dict[int, list[tuple[float, str]]] = {}
-    for row in opened.execute(select(PixelCopy).where(PixelCopy.state.in_(("queued", "placed"))).order_by(PixelCopy.id)).scalars().all():
-        if pixel_source.converted(opened, row.id) and (found := held_since(opened, row)) is not None and now - found[0] >= HELD_ALERT_SECONDS:
+    rows = opened.execute(select(PixelCopy).where(PixelCopy.state.in_(("queued", "placed"))).order_by(PixelCopy.id)).scalars().all()
+    ever = ever_held(opened, {row.pixel_id for row in rows})
+    for row in rows:
+        if ((row.pixel_id, f"copy {row.id}") in ever and pixel_source.converted(opened, row.id) and (found := held_since(opened, row)) is not None
+                and now - found[0] >= HELD_ALERT_SECONDS):
             waiting.setdefault(row.person_id, []).append(found)
     opened.commit()
     opened_alerts = 0
