@@ -714,6 +714,29 @@ describe("Darkroom is on it, Run now", () => {
     expect(server.sent("POST /api/exceptions/backfill/24/run")).toHaveLength(1);
   });
 
+  it("follows the group's runs it queued when a later one is refused, and shows both", async () => {
+    const server = onIt([backfillGroup], {
+      "POST /api/exceptions/backfill/21/run": reply(202, { run: run({ id: 61, kind: "backfill", item_id: 21 }) }),
+      "GET /api/exceptions/runs/61": { run: run({ id: 61, kind: "backfill", item_id: 21, state: "done", outcome: "done", started_at: NOW - 40, finished_at: NOW - 30, result: "Backfill: Immich holds it now." }) },
+      "POST /api/exceptions/backfill/22/run": reply(409, { error: "Darkroom has no step to run now for this photo." }),
+    });
+    const group = await screen.findByRole("listitem", { name: "16 photos" });
+    await userEvent.click(within(group).getByRole("button", { name: "Run now" }));
+    expect(await within(group).findByText("just now: 1 done.")).toBeInTheDocument();
+    expect(within(group).getByRole("alert")).toHaveTextContent("Darkroom has no step to run now for this photo.");
+    expect(server.sent("GET /api/exceptions/runs/61")).toHaveLength(1);
+    expect(server.sent("POST /api/exceptions/backfill/23/run")).toHaveLength(0);
+    expect(within(group).getByRole("button", { name: "Run now" })).toBeEnabled();
+  });
+
+  it("shows only the refusal when a group's first run is refused", async () => {
+    onIt([backfillGroup], { "POST /api/exceptions/backfill/21/run": reply(409, { error: "Darkroom has no step to run now for this photo." }) });
+    const group = await screen.findByRole("listitem", { name: "16 photos" });
+    await userEvent.click(within(group).getByRole("button", { name: "Run now" }));
+    expect(await within(group).findByRole("alert")).toHaveTextContent("Darkroom has no step to run now for this photo.");
+    expect(within(group).queryByText("Last run")).not.toBeInTheDocument();
+  });
+
   it("queues everything on Run all now, keeps the buttons off until every run ends, then says how they went", async () => {
     let finish = false;
     const server = onIt([readBack, pendingItem], {

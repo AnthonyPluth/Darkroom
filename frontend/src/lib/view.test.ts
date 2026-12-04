@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { ImmichSwitchView } from "./api-types";
-import { seededStatus } from "../test/server";
 import { onDay } from "./format";
 import { downloadingExport, keptPartsExport, perPartExport, expiredExport, failedDownload, failedExport, failedItemsExport, olderFailedDownload, spentDownload, familyAccount, importedExport, joAccount, preparingExport, queuedConnect, waitingConnect } from "../test/server";
-import { backfillFacts, backfillSentence, givenUpNote, sentenceOf, switchChip, switchSentence, switchSince, switchWaiting, accountExports, alertChip, checkNowSentence, currentExport, earlierExports, exportChip, failedCaptures, failedDownloadSentence, freedSize, freedTotal, heldTotal, importedPerPart, importedTotal, importFailureWords, keptSentence, partImportState, retryDownloadSentence, retryImportNote, retryImportSentence, retryItemsNote, jobSentence, lastExportSentence, maybeRenewed, renewNow, scheduleLive, partChip, partsLabel, reviewCount, needsAttention, needsSentence, pixelSyncthing, sessionChip, syncthingCard } from "./view";
+import { backfillFacts, backfillSentence, givenUpNote, sentenceOf, switchChip, switchSentence, switchSince, switchWaiting, accountExports, alertChip, checkNowSentence, currentExport, earlierExports, exportChip, failedCaptures, failedDownloadSentence, freedSize, freedTotal, heldTotal, importedPerPart, importedTotal, importFailureWords, keptSentence, partImportState, retryDownloadSentence, retryImportNote, retryImportSentence, retryItemsNote, jobSentence, lastExportSentence, maybeRenewed, renewNow, scheduleLive, partChip, partsLabel, reviewCount, needsSentence, pixelSyncthing, sessionChip, syncthingCard } from "./view";
 
 describe("sessionChip", () => {
   it("names each session state with a tone", () => {
@@ -31,13 +30,7 @@ describe("alertChip", () => {
   });
 });
 
-describe("needsAttention and needsSentence", () => {
-  it("flags a person with an open alert or an account that needs a sign-in", () => {
-    const [jo, sam] = seededStatus.people;
-    expect(needsAttention(jo)).toBe(false);
-    expect(needsAttention(sam)).toBe(true);
-    expect(needsAttention({ ...jo, alerts: [seededStatus.alerts[0]] })).toBe(true);
-  });
+describe("needsSentence", () => {
   it("counts what needs the reader", () => {
     expect(needsSentence(0)).toBe("Nothing needs you right now.");
     expect(needsSentence(1)).toBe("One thing needs you.");

@@ -108,8 +108,11 @@ describe("signed in", () => {
   });
 
   it("shows no count and no error when the count cannot be fetched", async () => {
+    history.replaceState(null, "", "/people");
+    router.sync();
     start({ ...quiet, [COUNT]: reply(500, { error: "down" }) });
     const rail = await screen.findByRole("navigation", { name: "Main" });
+    await screen.findByRole("heading", { level: 1, name: "People and devices" });
     await screen.findByText("No one has been added yet.");
     expect(within(rail).getByRole("link", { name: "Exceptions" })).toHaveTextContent(/^Exceptions$/);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();

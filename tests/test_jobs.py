@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from unittest import mock
 
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 
 from darkroom import config
 from darkroom.domain import alerts, events
@@ -114,6 +115,9 @@ class SchedulerTests(unittest.TestCase):
         def broken(now):
             raise RuntimeError("boom")
 
+        def busy(now):
+            raise OperationalError("SELECT", {}, type("LockNotAvailable", (Exception,), {"sqlstate": "55P03"})("lock timeout"))
+
         scheduler.every(jobs.IMPORT_JOB, 60, tick)
         scheduler.run_due(1000.0)
         self.assertTrue(started.wait(5))
@@ -127,10 +131,18 @@ class SchedulerTests(unittest.TestCase):
         scheduler.jobs[jobs.IMPORT_JOB].run = broken
         scheduler.run_due(1060.0)
         scheduler.wait(5)
-        second = scheduler.import_tick()
-        self.assertFalse(second["running"])
-        self.assertGreaterEqual(second["finished_at"], 1060.0)
-        self.assertLess(second["finished_at"], 1090.0)
+        self.assertEqual(scheduler.import_tick(), first)
+        scheduler.jobs[jobs.IMPORT_JOB].run = busy
+        scheduler.run_due(1120.0)
+        scheduler.wait(5)
+        self.assertEqual(scheduler.import_tick(), first)
+        scheduler.jobs[jobs.IMPORT_JOB].run = lambda now: None
+        scheduler.run_due(1180.0)
+        scheduler.wait(5)
+        third = scheduler.import_tick()
+        self.assertFalse(third["running"])
+        self.assertGreaterEqual(third["finished_at"], 1180.0)
+        self.assertLess(third["finished_at"], 1210.0)
 
     def test_a_job_never_runs_twice_at_once(self):
         scheduler = jobs.Scheduler()

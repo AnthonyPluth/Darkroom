@@ -34,6 +34,11 @@ AUTO_GOOGLE_EVENT: Final = "managed_hold_auto_google"
 AUTO_GOOGLE_TEXT: Final = "Google's time used as the capture time"
 RELEASED_GOOGLE_TEXT: Final = "held before, Google's time used as the capture time"
 RELEASED_GOOGLE_TEXTS: Final = (RELEASED_GOOGLE_TEXT, "held with no clock before, Google's time used as UTC")
+AUTO_FILENAME_EVENT: Final = "managed_hold_auto_filename"
+AUTO_FILENAME_TEXT: Final = "no time in the file or from Google, the Pixel file name's UTC time used as the capture time"
+RELEASED_FILENAME_TEXT: Final = "held before, the Pixel file name's UTC time used as the capture time"
+AUTOMATIC_EVENTS: Final = (AUTO_GOOGLE_EVENT, AUTO_FILENAME_EVENT)
+RELEASED_AUTOMATIC_TEXTS: Final = (*RELEASED_GOOGLE_TEXTS, RELEASED_FILENAME_TEXT)
 LIVE_PARTIAL: Final = "live_partial: the Live Photo's other half is not available to keep"
 LIVE_UNREADABLE: Final = "the Live Photo's copies no longer match the export or could not be read"
 Motion = Callable[[Path], tuple[str, int] | None]
@@ -169,7 +174,7 @@ class Uploads:
             return None
         kind: managed_metadata.Kind = "VIDEO" if Path(item.name).suffix.lower() in media.VIDEO_SUFFIXES else "IMAGE"
         google = xmp.GoogleMetadata.of(item.sidecar)
-        intended = managed_metadata.intend(tags, google, kind, corrects=not item.borrowed)
+        intended = managed_metadata.intend(tags, google, kind, corrects=not item.borrowed, name=Path(item.name).name)
         db.write_lock(self.opened)
         found = receipt_of(self.opened, self.intent, key)
         if found is None:
@@ -178,7 +183,7 @@ class Uploads:
                                          updated_at=self.now)
             self.opened.add(found)
             self.opened.flush()
-            record_google_time(self.opened, found.id, intended, self.now)
+            record_automatic_time(self.opened, found.id, intended, self.now)
         receipt_id = found.id
         self.opened.commit()
         return receipt_id
@@ -473,14 +478,14 @@ def keep_for_immich(opened: Session, photos: Photos, export: Export, review: Rev
     if tags is None or "Error" in tags or size <= 0:
         raise Refused("the held copy could not be read, so it was not kept")
     kind: managed_metadata.Kind = "VIDEO" if hold.suffix.lower() in media.VIDEO_SUFFIXES else "IMAGE"
-    intended = managed_metadata.intend(tags, xmp.GoogleMetadata.of(review.sidecar_json), kind, corrects=not review.sidecar_from_still)
+    intended = managed_metadata.intend(tags, xmp.GoogleMetadata.of(review.sidecar_json), kind, corrects=not review.sidecar_from_still, name=Path(name).name)
     if intended.hold is not None:
         raise Refused(f"the photo cannot go to Immich as it is ({managed_metadata.REASONS[intended.hold]}), so the pair stays in review and its copy is kept")
     kept = ManagedImportReceipt(intent_id=intent.id, resource_key=f"{KEPT}{review.id}", compound_key=f"{KEPT}{review.id}", source_sha1=sha1,
                                 expected_bytes=size, expected_metadata=managed_metadata.snapshot(intended), updated_at=now)
     opened.add(kept)
     opened.flush()
-    record_google_time(opened, kept.id, intended, now)
+    record_automatic_time(opened, kept.id, intended, now)
 
 
 def send_one(opened: Session, settings: config.Settings, photos: Photos, receipt_id: int, now: float, client: immich.Client | None) -> bool:
@@ -651,10 +656,13 @@ def send_kept(opened: Session, settings: config.Settings, photos: Photos, now: f
     return sent
 
 
-def record_google_time(opened: Session, receipt_id: int, intended: managed_metadata.Intended, now: float, released: bool = False) -> None:
+def record_automatic_time(opened: Session, receipt_id: int, intended: managed_metadata.Intended, now: float, released: bool = False) -> None:
     if intended.taken_from == "google":
         events.record(opened, now, AUTO_GOOGLE_EVENT, f"receipt {receipt_id}", RELEASED_GOOGLE_TEXT if released else AUTO_GOOGLE_TEXT)
         monitoring.log("a photo was given Google's time", receipt=receipt_id)
+    elif intended.taken_from == managed_metadata.FILENAME:
+        events.record(opened, now, AUTO_FILENAME_EVENT, f"receipt {receipt_id}", RELEASED_FILENAME_TEXT if released else AUTO_FILENAME_TEXT)
+        monitoring.log("a photo was given its Pixel file name's time", receipt=receipt_id)
 
 
 def once(opened: Session, settings: config.Settings, key: str, subject: str, message: str, now: float, notifier: alerts.Notifier | None, about: alerts.About) -> None:
