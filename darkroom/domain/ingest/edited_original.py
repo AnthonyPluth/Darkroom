@@ -47,13 +47,13 @@ def import_keys(opened: Session, receipt: ManagedImportReceipt) -> list[str] | N
 def backfill_keys(opened: Session, receipt: ManagedImportReceipt) -> list[str] | None:
     item_id = holds.backfill_item(receipt.resource_key)
     item = None if item_id is None else opened.get(MediaItem, item_id)
-    if item is None:
+    if item is None or item.export_id is None:
         return None
     path = PurePosixPath(item.path)
     names = names_of(path)
     if not names:
         return None
-    rows = opened.execute(select(MediaItem.id, MediaItem.path).where(MediaItem.id != item.id, MediaItem.source == item.source,
+    rows = opened.execute(select(MediaItem.id, MediaItem.path).where(MediaItem.id != item.id, MediaItem.source == item.source, MediaItem.export_id == item.export_id,
                                                                      func.lower(MediaItem.path).in_(wanted(path, names)))).all()
     return [f"{prefix}{row_id}" for row_id, found in rows if same_file(PurePosixPath(found), path.parent, names)
             for prefix in (holds.BACKFILL_SINGLE, holds.BACKFILL_HALF)]

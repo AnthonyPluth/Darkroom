@@ -1036,6 +1036,10 @@ def takeout_held(opened: Session, person: Person, item: MediaItem) -> bool:
                                                  ManagedBackfillItem.motion.is_not(None), ManagedBackfillItem.outcome != COVERED)
     if opened.execute(alone.limit(1)).first() is not None:
         return False
+    conflict = select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == item.id, ManagedBackfillItem.person_id == person.id,
+                                                    ManagedBackfillItem.reason == managed_compound.CONFLICT)
+    if opened.execute(conflict.limit(1)).first() is not None:
+        return True
     single = (select(ManagedImportReceipt.id).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
               .where(ManagedImportIntent.kind == KIND, ManagedImportIntent.person_id == person.id, ManagedImportReceipt.resource_key == f"{KEY}{item.id}"))
     linked = (select(ManagedCompoundMember.id).join(ManagedCompound, ManagedCompound.id == ManagedCompoundMember.compound_id)
