@@ -39,7 +39,7 @@ class PostUploadResolutionTests(unittest.TestCase):
             world.fake.add_asset(asset)
             assets.append(asset)
         world.ingest_all(export, (1,))
-        with mock.patch.object(managed_ingest.time, "sleep"):
+        with mock.patch.object(managed_ingest.time, "sleep"), mock.patch.object(hold_automatic, "on_finding", return_value=0):
             world.finish(export)
         self.assertEqual(world.status(export), ("imported", "done"))
         return world, export, assets
@@ -101,7 +101,8 @@ class PostUploadResolutionTests(unittest.TestCase):
         receipt = self.receipt(world, asset)
         expected = receipt.expected_metadata
         first = self.record(world, receipt, "recheck")
-        self.tick(world)
+        with mock.patch.object(hold_automatic, "on_finding", return_value=0):
+            self.tick(world)
         row = self.receipt(world, asset)
         found, _ = holds.listing(world.opened, None, None, None)
         hold_resolutions.attach(world.opened, found, NOW)
@@ -247,7 +248,8 @@ class PostUploadResolutionTests(unittest.TestCase):
         data = world.data(item)
         asset = FakeAsset(str(uuid.uuid4()), OWNER, data, name=NAME, exif=extract(data, None))
         world.fake.add_asset(asset)
-        world.backfill()
+        with mock.patch.object(hold_automatic, "on_finding", return_value=0):
+            world.backfill()
         before = world.files()
         receipt = self.receipt(world, asset)
         expected = receipt.expected_metadata

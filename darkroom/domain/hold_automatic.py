@@ -79,6 +79,14 @@ def record_one(opened: Session, receipt_id: int, now: float) -> int:
     return 1
 
 
+def on_finding(opened: Session, receipt_id: int, now: float) -> int:
+    try:
+        with opened.begin_nested():
+            return record_one(opened, receipt_id, now)
+    except (hold_resolutions.Refused, hold_resolutions.Conflict, hold_resolutions.NoSuchHold):
+        return 0
+
+
 def decided(opened: Session, row: ManagedHoldResolution) -> bool:
     recorded = exists().where(Event.type == RECORDED_EVENT, Event.subject == f"receipt {row.receipt_id}", Event.time == row.decided_at)
     return row.decided_by_person_id is None and row.hold in HOLDS and row.action in DECISIONS and bool(opened.scalar(select(recorded)))

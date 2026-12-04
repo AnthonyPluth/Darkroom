@@ -8,7 +8,7 @@ from zipfile import ZipFile
 
 from sqlalchemy import select, update
 
-from darkroom.domain import backfill, backfill_live, hold_resolutions, holds, managed_ingest, managed_metadata, managed_upload, review, xmp
+from darkroom.domain import backfill, backfill_live, hold_automatic, hold_resolutions, holds, managed_ingest, managed_metadata, managed_upload, review, xmp
 from darkroom.domain.ingest import finish_export
 from darkroom.storage import db
 from darkroom.storage.models import (Event, ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution, ManagedImportIntent,
@@ -147,7 +147,8 @@ class PreUploadResolutionTests(unittest.TestCase):
     def test_a_post_upload_hold_supersedes_the_applied_resolution(self):
         world, _, receipt_id = self.imports()
         resolution_id = self.resolve(world, receipt_id)
-        with mock.patch.object(managed_ingest.time, "sleep"), mock.patch("tests.fakes.immich.extract", return_value={"dateTimeOriginal": None}):
+        with (mock.patch.object(managed_ingest.time, "sleep"), mock.patch("tests.fakes.immich.extract", return_value={"dateTimeOriginal": None}),
+              mock.patch.object(hold_automatic, "on_finding", return_value=0)):
             self.tick(world)
             receipt = world.opened.get(ManagedImportReceipt, receipt_id)
             self.assertEqual((receipt.state, receipt.metadata_hold), ("bytes_verified", "mismatch"))

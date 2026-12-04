@@ -24,6 +24,7 @@ DECLINED = "declined"
 TRASHED = "trashed"
 TRASHED_FACTS = json.dumps({"kind": TRASHED}, sort_keys=True)
 SAME_SHOT_HOLD = "same_shot"
+DECIDED_ON_FINDING = ("not_enriched", "not_settled")
 UNAVAILABLE = "Immich's asset is not an available managed original of this person"
 Outcome = Literal["verified", "unusable", "pending", "held"]
 Preflight = Literal["go", "conflict"]
@@ -60,8 +61,15 @@ def move(opened: Session, row: ManagedImportReceipt, before: tuple[str, ...], no
     hold = values.get("metadata_hold")
     if changed and isinstance(hold, str) and (hold in HOLD_ACTIONS or hold == DECLINED):
         supersede_resolution(opened, row.id)
+    if changed and hold in DECIDED_ON_FINDING:
+        decide_on_finding(opened, row.id, now)
     opened.commit()
     return changed
+
+
+def decide_on_finding(opened: Session, receipt_id: int, now: float) -> None:
+    from darkroom.domain import hold_automatic
+    hold_automatic.on_finding(opened, receipt_id, now)
 
 
 def supersede_resolution(opened: Session, receipt_id: int) -> None:

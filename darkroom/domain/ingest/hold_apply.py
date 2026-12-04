@@ -211,6 +211,7 @@ def post_upload(opened: Session, settings: config.Settings, row: ManagedHoldReso
             return False
         if result.hold is not None:
             held_again(opened, receipt, intent, person, result.hold, now)
+            hold_automatic.on_finding(opened, receipt.id, now)
             opened.commit()
             return True
         opened.commit()

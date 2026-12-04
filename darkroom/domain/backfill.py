@@ -660,6 +660,8 @@ class Backfill:
         reason = self.takeout_pair_problem(intent, pair, items, wanted)
         if reason == managed_compound.CONFLICT:
             reason = self.conflict_alone(intent, pair, items)
+            if reason is None:
+                return
         if reason == managed_compound.CONFLICT:
             members = {row.resource_key: row.id for row in managed_metadata.members(self.opened, intent.id, pair.key)}
             self.pair_exception(items, reason, {item.id: members[f"{SOURCE}{item.id}"] for item in items if f"{SOURCE}{item.id}" in members})
