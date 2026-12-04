@@ -480,10 +480,12 @@ class ManagedHoldResolution(Base):
     undone_at: Mapped[float | None] = mapped_column(Float)
 
 
-BACKFILL_OUTCOMES = ("mapped", "exception", "covered", "declined")
-BACKFILL_MAPPED = "outcome IN ('exception', 'declined') OR version_id IS NOT NULL"
-BACKFILL_REASON = "outcome IN ('mapped', 'covered', 'declined') OR reason IS NOT NULL"
+BACKFILL_OUTCOMES = ("mapped", "exception", "covered", "declined", "owner_declined")
+BACKFILL_MAPPED = "outcome IN ('exception', 'declined', 'owner_declined') OR version_id IS NOT NULL"
+BACKFILL_REASON = "outcome IN ('mapped', 'covered', 'declined', 'owner_declined') OR reason IS NOT NULL"
 BACKFILL_DECLINED = "outcome != 'declined' OR (reason IS NULL AND version_id IS NULL)"
+BACKFILL_OWNER_DECLINED = "outcome != 'owner_declined' OR (reason IS NULL AND version_id IS NULL)"
+BACKFILL_DECISION_OPEN = "undone_at IS NULL"
 
 
 class ManagedBackfillItem(Base):
@@ -496,6 +498,7 @@ class ManagedBackfillItem(Base):
         CheckConstraint("outcome != 'covered' OR (covered_by_item_id IS NOT NULL AND motion IS NOT NULL AND motion = 'covered' AND reason IS NULL)", name="ck_managed_backfill_items_covered"),
         CheckConstraint("motion IS NULL OR motion IN ('covered', 'differs', 'not_extracted')", name="ck_managed_backfill_items_motion"),
         CheckConstraint(BACKFILL_DECLINED, name="ck_managed_backfill_items_declined"),
+        CheckConstraint(BACKFILL_OWNER_DECLINED, name="ck_managed_backfill_items_owner_declined"),
         Index("ix_managed_backfill_items_person_outcome", "person_id", "outcome"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -509,6 +512,26 @@ class ManagedBackfillItem(Base):
     since: Mapped[float] = mapped_column(Float, nullable=False)
     covered_by_item_id: Mapped[int | None] = mapped_column(ForeignKey("media_items.id", ondelete="CASCADE"))
     motion: Mapped[str | None] = mapped_column(String)
+
+
+class ManagedBackfillDecision(Base):
+    __tablename__ = "managed_backfill_decisions"
+    __table_args__ = (
+        one_of("action", ("leave_out",), "ck_managed_backfill_decisions_action"),
+        CheckConstraint("undone_at IS NOT NULL OR undone_by_person_id IS NULL", name="ck_managed_backfill_decisions_undone"),
+        Index("ix_managed_backfill_decisions_item", "backfill_item_id", "id"),
+        Index("uq_managed_backfill_decisions_open", "backfill_item_id", unique=True, sqlite_where=text(BACKFILL_DECISION_OPEN),
+              postgresql_where=text(BACKFILL_DECISION_OPEN)),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    backfill_item_id: Mapped[int] = mapped_column(ForeignKey("managed_backfill_items.id", ondelete="CASCADE"), nullable=False)
+    action: Mapped[str] = mapped_column(String, nullable=False)
+    prior_reason: Mapped[str] = mapped_column(String, nullable=False)
+    prior_since: Mapped[float] = mapped_column(Float, nullable=False)
+    decided_by_person_id: Mapped[int | None] = mapped_column(ForeignKey("people.id", ondelete="SET NULL"))
+    decided_at: Mapped[float] = mapped_column(Float, nullable=False)
+    undone_at: Mapped[float | None] = mapped_column(Float)
+    undone_by_person_id: Mapped[int | None] = mapped_column(ForeignKey("people.id", ondelete="SET NULL"))
 
 
 class ManagedEnrichmentGap(Base):
