@@ -337,7 +337,7 @@ class Backfill:
             if refused and note(self.opened, self.person, item.id, refused, self.now, version_id, receipt_id):
                 self.report.exceptions[refused] += 1
 
-    def pair_exception(self, items: tuple[MediaItem, MediaItem], reason: str) -> None:
+    def pair_exception(self, items: tuple[MediaItem, MediaItem], reason: str, receipts: dict[int, int] | None = None) -> None:
         self.opened.commit()
         db.write_lock(self.opened)
         counted = 0
@@ -346,7 +346,7 @@ class Backfill:
             mapped = self.opened.scalar(select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == item_id,
                                                                              ManagedBackfillItem.outcome == "mapped"))
             if current is not None and current.person_id == self.person.id and mapped is None:
-                record(self.opened, self.person, item_id, reason, self.now, None, None)
+                record(self.opened, self.person, item_id, reason, self.now, None, None if receipts is None else receipts.get(item_id))
                 counted += 1
         self.opened.commit()
         if counted:
@@ -639,7 +639,7 @@ class Backfill:
             self.motion_pair(items, motion)
             return
         if not frozen and any(copied(self.opened, item.id) for item in items):
-            self.alone(items, [item for item in items if not copied(self.opened, item.id)])
+            self.alone(items, items)
             return
         intent = self.intent(export)
 
@@ -660,6 +660,10 @@ class Backfill:
         reason = self.takeout_pair_problem(intent, pair, items, wanted)
         if reason == managed_compound.CONFLICT:
             reason = self.conflict_alone(intent, pair, items)
+        if reason == managed_compound.CONFLICT:
+            members = {row.resource_key: row.id for row in managed_metadata.members(self.opened, intent.id, pair.key)}
+            self.pair_exception(items, reason, {item.id: members[f"{SOURCE}{item.id}"] for item in items if f"{SOURCE}{item.id}" in members})
+            return
         if reason is not None:
             if reason != MOVED:
                 self.pair_exception(items, reason)
@@ -702,7 +706,7 @@ class Backfill:
             self.borrowed[video.id] = still.sidecar_json
         for item in items:
             row = self.row_of(item.id)
-            if row is None or row.outcome != "mapped":
+            if row is None or row.outcome not in SETTLED:
                 self.takeout(item)
 
     def conflict_alone(self, intent: ManagedImportIntent, pair: backfill_live.Pair, items: tuple[MediaItem, MediaItem]) -> str | None:
@@ -935,7 +939,7 @@ class Backfill:
         self.convert_deferred()
         row = ManagedBackfillItem
         mine = and_(row.item_id == MediaItem.id, row.person_id == self.person.id)
-        retried = exists(select(row.id).where(mine, row.reason.in_(REVISIT)))
+        retried = exists(select(row.id).where(mine, or_(row.reason.in_(REVISIT), recheck_conflict())))
         checked = func.coalesce(select(row.checked_at).where(mine).scalar_subquery(), 0.0)
         waiting = self.opened.execute(select(MediaItem).where(*left_to_do(self.person)).order_by(retried, checked, MediaItem.id).limit(limit)).scalars().all()
         pending = [item for item in waiting if item.source == "takeout"]
@@ -976,6 +980,10 @@ class Backfill:
         return self.report
 
 
+def recheck_conflict() -> ColumnElement[bool]:
+    return and_(ManagedBackfillItem.reason == managed_compound.CONFLICT, ManagedBackfillItem.receipt_id.is_(None))
+
+
 def left_to_do(person: Person) -> tuple[ColumnElement[bool], ...]:
     row = ManagedBackfillItem
     mine = and_(row.item_id == MediaItem.id, row.person_id == person.id)
@@ -983,7 +991,7 @@ def left_to_do(person: Person) -> tuple[ColumnElement[bool], ...]:
     undecided = and_(row.receipt_id.is_not(None), ~released)
     ended = exists(select(Export.id).where(Export.id == MediaItem.export_id, Export.status.in_(ENDED)).correlate(MediaItem))
     still_ended = and_(row.reason == "export_unfinished", MediaItem.source == "takeout", ended)
-    unsettled = ~exists(select(row.id).where(mine, or_(row.reason.is_(None), row.reason.not_in(REVISIT), still_ended),
+    unsettled = ~exists(select(row.id).where(mine, or_(row.reason.is_(None), and_(row.reason.not_in(REVISIT), ~recheck_conflict()), still_ended),
                                              or_(row.reason.is_(None), row.reason != "same_shot", undecided)))
     finished = ~exists(select(Export.id).where(Export.id == MediaItem.export_id, Export.status.not_in((IMPORTED, *ENDED))))
     phones = and_(MediaItem.source == "phone", MediaItem.path.startswith(f"{person.slug}/originals/{IMMICH_FOLDER}/"))
