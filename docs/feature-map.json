@@ -827,7 +827,9 @@
       "route": "POST /api/exceptions/backfill/{id}/leave-out",
       "auth": "session",
       "handler": "darkroom.server.api.exceptions.leave_out",
-      "frontend": [],
+      "frontend": [
+        "frontend/src/components/BackfillActions.svelte"
+      ],
       "tests": [
         "tests/test_every_route.py"
       ]
@@ -836,7 +838,9 @@
       "route": "POST /api/exceptions/backfill/{id}/undo",
       "auth": "session",
       "handler": "darkroom.server.api.exceptions.undo_leave_out",
-      "frontend": [],
+      "frontend": [
+        "frontend/src/components/BackfillActions.svelte"
+      ],
       "tests": [
         "tests/test_every_route.py"
       ]
