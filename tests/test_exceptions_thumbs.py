@@ -86,6 +86,21 @@ class ExceptionThumbTests(ExceptionsOfEveryKindWorld):
         status, _, body = self.picture("backfill", 10)
         self.assertNotEqual(body, thumbs.placeholder())
 
+    def test_every_row_the_list_shows_in_either_state_has_a_thumbnail(self):
+        with Session(self.engine) as opened:
+            for number in (20, 21):
+                opened.add(MediaItem(id=number, person_id=1, source="phone", path=f"jo/originals/generated-backfill-canary-{number}.jpg", sha1=SHA1, bytes=5, indexed_at=1.0))
+            opened.add(ManagedAssetVersion(id=1, person_id=1, owner_id=OWNER, asset_id=ASSET, sha1=SHA1, bytes=5, kind="IMAGE", metadata_snapshot="{}", seen_at=1.0))
+            opened.flush()
+            opened.add_all([ManagedBackfillItem(id=10, person_id=1, item_id=20, outcome="mapped", reason="no_source_account", version_id=1, checked_at=39.0, since=39.0),
+                            ManagedBackfillItem(id=11, person_id=1, item_id=21, outcome="mapped", reason="pixel_refused", version_id=1, checked_at=40.0, since=40.0)])
+            opened.commit()
+        rows = [(row["kind"], row["id"]) for state in ("needs_you", "on_it") for row in self.listed(f"?state={state}&grouped=0")["rows"]]
+        self.assertEqual({kind for kind, _ in rows}, {"hold", "review", "backfill", "pixel", "part_entry"})
+        for kind, number in rows:
+            with self.subTest(kind=kind, number=number):
+                self.assertEqual(self.picture(kind, number)[0], 200)
+
     def test_an_unknown_kind_or_item_is_not_found_without_naming_any_photo(self):
         with no_leaks(self, ENTRY_NAME, BACKFILL_NAME, str(self.root.root), replies=self.replies):
             for kind, number in (("hold", 999), ("hold", "x"), ("review", 999), ("backfill", 999), ("pixel", 999), ("part_entry", 999), ("other", 1),
