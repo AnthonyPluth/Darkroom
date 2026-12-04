@@ -56,6 +56,29 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(request_of(world.world.opened, first.id), ("queued", None, None))
         self.assertEqual(world.receipt(receipt_id).metadata_hold, "unknown_offset")
 
+    def test_an_ask_that_loses_the_race_for_the_open_request_answers_it_and_keeps_the_rest_of_its_transaction(self):
+        world = TickWorld(self)
+        receipt_id, other_id = world.receipts[0], 77
+        first, _ = run_requests.queue(world.world.opened, run_requests.HOLD, receipt_id, None, NOW + 90)
+        world.world.opened.commit()
+        real, raced = run_requests.open_one, []
+
+        def missed(opened, kind, item_id):
+            if (kind, item_id) == (run_requests.HOLD, receipt_id) and not raced:
+                raced.append(1)
+                return None
+            return real(opened, kind, item_id)
+        with Session(world.world.engine, expire_on_commit=False) as opened, mock.patch.object(run_requests, "open_one", missed):
+            again, created = run_requests.queue(opened, run_requests.HOLD, receipt_id, None, NOW + 91)
+            other, other_created = run_requests.queue(opened, run_requests.BACKFILL, other_id, None, NOW + 91)
+            opened.commit()
+            self.assertEqual((again.id, created, other_created), (first.id, False, True))
+            other_number = other.id
+        self.assertEqual(raced, [1])
+        world.world.opened.expire_all()
+        rows = world.world.opened.execute(select(RunRequest.id, RunRequest.item_id, RunRequest.state).order_by(RunRequest.id)).all()
+        self.assertEqual(rows, [(first.id, receipt_id, "queued"), (other_number, other_id, "queued")])
+
     def test_a_finished_request_lets_a_new_one_be_queued(self):
         world = TickWorld(self)
         receipt_id = world.receipts[0]
