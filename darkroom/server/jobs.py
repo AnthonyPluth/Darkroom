@@ -480,7 +480,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
 
     def remove_third_copies(at: float) -> None:
         current = live()
-        if current.demo or not current.third_copy_removal:
+        if current.demo:
             return
         with db.session(engine) as opened:
             refused = share.problem(opened)

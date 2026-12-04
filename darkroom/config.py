@@ -25,6 +25,15 @@ def whole_number(raw: str) -> int:
     return int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 9 else 0
 
 
+UNREADABLE = -1
+
+
+def whole_number_or(raw: str, default: int) -> int:
+    if not raw:
+        return default
+    return int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 9 else UNREADABLE
+
+
 def env_flag(name: str) -> bool:
     return env(name) == "1"
 
@@ -234,8 +243,8 @@ def load() -> Settings:
         alerts_off=env_list("DARKROOM_ALERTS_OFF"),
         build=read_build(),
         third_copy_removal=env_flag("DARKROOM_THIRD_COPY_REMOVAL"),
-        third_copy_min_age_days=whole_number(env("DARKROOM_THIRD_COPY_MIN_AGE_DAYS", str(THIRD_COPY_MIN_AGE_DEFAULT))),
-        third_copy_per_run=whole_number(env("DARKROOM_THIRD_COPY_PER_RUN", str(THIRD_COPY_PER_RUN_DEFAULT))),
+        third_copy_min_age_days=whole_number_or(env("DARKROOM_THIRD_COPY_MIN_AGE_DAYS"), THIRD_COPY_MIN_AGE_DEFAULT),
+        third_copy_per_run=whole_number_or(env("DARKROOM_THIRD_COPY_PER_RUN"), THIRD_COPY_PER_RUN_DEFAULT),
     )
 
 
@@ -563,6 +572,8 @@ THIRD_COPY_PER_RUN_MOST = 200
 
 
 def third_copy_min_age_days(settings: Settings) -> int:
+    if settings.third_copy_min_age_days == UNREADABLE:
+        return THIRD_COPY_MIN_AGE_DEFAULT
     return min(max(settings.third_copy_min_age_days, THIRD_COPY_MIN_AGE_LEAST), THIRD_COPY_MIN_AGE_MOST)
 
 
@@ -572,7 +583,10 @@ def third_copy_per_run(settings: Settings) -> int:
 
 def third_copy_problems(settings: Settings) -> list[str]:
     found = []
-    if not THIRD_COPY_MIN_AGE_LEAST <= settings.third_copy_min_age_days <= THIRD_COPY_MIN_AGE_MOST:
+    if settings.third_copy_min_age_days == UNREADABLE:
+        found.append(f"DARKROOM_THIRD_COPY_MIN_AGE_DAYS is not a whole number of days from {THIRD_COPY_MIN_AGE_LEAST} to {THIRD_COPY_MIN_AGE_MOST}; "
+                     f"Darkroom uses the default, {THIRD_COPY_MIN_AGE_DEFAULT}, meanwhile")
+    elif not THIRD_COPY_MIN_AGE_LEAST <= settings.third_copy_min_age_days <= THIRD_COPY_MIN_AGE_MOST:
         found.append(f"DARKROOM_THIRD_COPY_MIN_AGE_DAYS must be a whole number of days from {THIRD_COPY_MIN_AGE_LEAST} to {THIRD_COPY_MIN_AGE_MOST} "
                      f"(the default is {THIRD_COPY_MIN_AGE_DEFAULT}); Darkroom uses the nearest of those meanwhile")
     if not THIRD_COPY_PER_RUN_LEAST <= settings.third_copy_per_run <= THIRD_COPY_PER_RUN_MOST:

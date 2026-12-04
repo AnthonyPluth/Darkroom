@@ -1668,7 +1668,7 @@ class NotAThirdCopy(ValueError):
     pass
 
 
-THIRD_COPY_FOLDERS = (("google-only",), ("originals", "immich"), ("originals", "legacy"))
+THIRD_COPY_FOLDERS = (("google-only",), ("originals", "immich"))
 THIRD = ".third-"
 
 

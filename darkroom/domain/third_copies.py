@@ -23,7 +23,7 @@ from darkroom.storage.models import (DedupeDecision, DuplicateRemoval, Export, E
 from darkroom.storage.paths import Photos
 
 DAY: Final = 86400.0
-FOLDERS: Final = ("google-only", "originals/immich", "originals/legacy")
+FOLDERS: Final = ("google-only", "originals/immich")
 GROUP_MOST: Final = 4
 CHECKS_PER_REMOVAL: Final = 10
 LIVE_SECONDS: Final = backfill.LIVE_SECONDS
@@ -549,6 +549,22 @@ def resume(opened: Session, settings: config.Settings, photos: Photos, person: P
     remove(opened, settings, photos, person, reader, present, group, now, report)
 
 
+def put_back(opened: Session, photos: Photos, person: Person, now: float, report: Report) -> None:
+    pending = opened.scalars(select(ThirdCopyRemoval).where(ThirdCopyRemoval.person_id == person.id, ThirdCopyRemoval.state == "pending")
+                             .order_by(ThirdCopyRemoval.id))
+    held = []
+    for row in list(pending):
+        try:
+            at_name, claimed = paths.third_copy_state(photos, person.slug, row.path, row.sha1)
+        except (paths.NotAThirdCopy, paths.OutsideRoot, OSError):
+            report.refused["folder_unavailable"] += 1
+            continue
+        if at_name or claimed:
+            held.append(row)
+    if held:
+        refuse_rows(opened, photos, person, held, "removal_off", now, report)
+
+
 def reader_for(settings: config.Settings) -> Readers:
     def build(person: Person) -> immich.ManagedReader:
         key = immich_reconcile.person_key(settings, person)
@@ -579,6 +595,7 @@ def run_person(opened: Session, settings: config.Settings, photos: Photos, perso
     report = Report()
     if not dry_run and not settings.third_copy_removal:
         report.refused["removal_off"] += len(candidates(opened, person))
+        put_back(opened, photos, person, now, report)
         return report
     budget = budget or budget_for(settings, dry_run, checks)
     reader = person_reader(settings, person, readers)
@@ -648,8 +665,6 @@ def count(report: Report, group: list[MediaItem], refused: Refused) -> None:
 def run_all(opened: Session, settings: config.Settings, photos: Photos, now: float, readers: Readers | None = None, dry_run: bool = False,
             slug: str | None = None, checks: int | None = None) -> Report:
     report = Report()
-    if not dry_run and not settings.third_copy_removal:
-        return report
     readers = readers or reader_for(settings)
     budget = budget_for(settings, dry_run, checks)
     query = select(Person).order_by(Person.id)
