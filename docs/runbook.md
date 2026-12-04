@@ -428,11 +428,11 @@ What the result means for the build:
 ### V3, re-upload while the old item is in Trash
 
 1. Upload `trash` to the browser as in V1 (charged, downloaded and compared), then stage it on the Pixel as in V2 and run `sync-check` until it passes.
-2. Turn off backup on any other device signed in to the test account.
+2. Turn off backup in Google Photos on the Pixel and on every other device signed in to the test account, as the design's Trash-first order does. Check the Pixel shows backup is off.
 3. In the browser, move only the `trash` item to Trash. Never use Empty trash.
 4. On the Pixel, check the staged file is still there: `sync-check` again and copy it back to `compare`. Note whether Google Photos removed it.
 5. In the browser's Trash, check the item is listed with Restore available, and note the expiry it shows.
-6. On the Pixel, back up only this video as in V2. If nothing happens, make the smallest backup setting change that uploads it (for example, turn backup off and on), and note exactly what you changed.
+6. On the Pixel, with backup still off, back up only this video as in V2. If nothing happens, turn backup back on, which is the smallest change that can upload it, and note exactly what you changed. Then run `sync-check` and `compare` again: Google's help says resuming backup can remove the local copy, so record separately whether the file survived the Trash move (step 4) and whether it survived resuming backup.
 7. In the browser, look for a distinct new item: info panel, download and `compare`.
 8. Separately, upload `restore` in the browser, add it to a new test album, move it to Trash, then Restore it. Note whether it comes back to the library and the album, and what happened on the Pixel.
 
