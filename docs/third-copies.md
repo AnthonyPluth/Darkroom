@@ -28,4 +28,4 @@ It lists what would be removed (item id, Immich asset id, folder and Google tier
 
 ## Turning it on
 
-Set `DARKROOM_THIRD_COPY_REMOVAL=1` and restart. Once a day, an hour after cleanup, Darkroom removes at most 20 files (`DARKROOM_THIRD_COPY_PER_RUN`, up to 200). Each removal is recorded in the database before the file goes, and the activity list shows a `third_copy_removed` event for it. Set it back to `0`, or remove it, to stop.
+Set `DARKROOM_THIRD_COPY_REMOVAL=1` and restart. Once a day, an hour after cleanup, Darkroom removes at most 20 files in all (`DARKROOM_THIRD_COPY_PER_RUN`, up to 200), trying first the photos it looked at least recently. Each removal is recorded in the database before the file goes, and the activity list shows a `third_copy_removed` event for it. Set it back to `0`, or remove it, to stop.

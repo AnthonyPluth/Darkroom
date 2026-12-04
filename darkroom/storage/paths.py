@@ -1748,35 +1748,29 @@ def third_copy_sidecar(photos: Photos, person: str, relative: str) -> bool:
 
 def third_copy_state(photos: Photos, person: str, relative: str, sha1: str) -> tuple[bool, bool]:
     parts = third_copy_parts(photos, person, relative)
-    try:
-        with third_copy_folder(photos, parts) as folder:
-            at_name = entry_at(parts[-1], folder) is not None
-            try:
-                private = os.open(third_claim_name(sha1, parts[-1]), NO_FOLLOW_FOLDER, dir_fd=folder)
-            except FileNotFoundError:
-                return at_name, False
-            except OSError:
-                return at_name, True
-            try:
-                return at_name, bool(os.listdir(private))
-            finally:
-                os.close(private)
-    except FileNotFoundError:
-        return False, False
+    with third_copy_folder(photos, parts) as folder:
+        at_name = entry_at(parts[-1], folder) is not None
+        try:
+            private = os.open(third_claim_name(sha1, parts[-1]), NO_FOLLOW_FOLDER, dir_fd=folder)
+        except FileNotFoundError:
+            return at_name, False
+        except OSError:
+            return at_name, True
+        try:
+            return at_name, bool(os.listdir(private))
+        finally:
+            os.close(private)
 
 
 def restore_third_copy(photos: Photos, person: str, relative: str, sha1: str) -> bool:
     parts = third_copy_parts(photos, person, relative)
-    try:
-        with third_copy_folder(photos, parts) as folder, private_folder(folder, third_claim_name(sha1, parts[-1]), create=False) as private:
-            if private is None:
-                return False
-            for claim, name in ((CLAIMED, parts[-1]), (CLAIMED_SIDECAR, parts[-1] + SIDECAR_SUFFIX)):
-                if entry_at(claim, private) is not None and entry_at(name, folder) is None:
-                    put_claim_back(private, claim, folder, name)
-            return entry_at(CLAIMED, private) is None and entry_at(CLAIMED_SIDECAR, private) is None
-    except (FileNotFoundError, NotALosingCopy):
-        return False
+    with third_copy_folder(photos, parts) as folder, private_folder(folder, third_claim_name(sha1, parts[-1]), create=False) as private:
+        if private is None:
+            return True
+        for claim, name in ((CLAIMED, parts[-1]), (CLAIMED_SIDECAR, parts[-1] + SIDECAR_SUFFIX)):
+            if entry_at(claim, private) is not None and entry_at(name, folder) is None:
+                put_claim_back(private, claim, folder, name)
+        return entry_at(CLAIMED, private) is None and entry_at(CLAIMED_SIDECAR, private) is None
 
 
 def claim_third_copy(photos: Photos, person: str, relative: str, sha1: str, size: int) -> os.stat_result | None:

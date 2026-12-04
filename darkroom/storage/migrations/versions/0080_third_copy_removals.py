@@ -53,6 +53,17 @@ def upgrade() -> None:
     )
     op.create_index("ix_third_copy_removals_person_state", "third_copy_removals", ["person_id", "state"])
     op.create_index("ix_third_copy_removals_item", "third_copy_removals", ["item_id"])
+    op.create_table(
+        "third_copy_checks",
+        sa.Column("item_id", sa.Integer(), autoincrement=False, nullable=False),
+        sa.Column("person_id", sa.Integer(), nullable=False),
+        sa.Column("checked_at", sa.Float(), nullable=False),
+        sa.Column("reason", sa.String(), nullable=True),
+        sa.PrimaryKeyConstraint("item_id"),
+        sa.ForeignKeyConstraint(["item_id"], ["media_items.id"], ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(["person_id"], ["people.id"], ondelete="CASCADE"),
+    )
+    op.create_index("ix_third_copy_checks_person_checked", "third_copy_checks", ["person_id", "checked_at"])
 
 
 def downgrade() -> None:
@@ -62,6 +73,8 @@ def downgrade() -> None:
         return
     if connection.execute(sa.select(sa.table("third_copy_removals", sa.column("id")).c.id).limit(1)).first() is not None:
         raise RuntimeError("third copy removals are the record of files Darkroom deleted; roll the schema forward instead of downgrading past 0080")
+    op.drop_index("ix_third_copy_checks_person_checked", table_name="third_copy_checks")
+    op.drop_table("third_copy_checks")
     op.drop_index("ix_third_copy_removals_item", table_name="third_copy_removals")
     op.drop_index("ix_third_copy_removals_person_state", table_name="third_copy_removals")
     op.drop_table("third_copy_removals")

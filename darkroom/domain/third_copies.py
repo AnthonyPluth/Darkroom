@@ -19,14 +19,13 @@ from darkroom.providers import immich
 from darkroom.storage import db, paths
 from darkroom.storage.models import (DedupeDecision, DuplicateRemoval, Export, ExportPart, ImmichAsset, ManagedAssetVersion, ManagedBackfillItem, ManagedEnrichmentGap,
                                      ManagedHoldResolution, ManagedImportReceipt, ManagedPixelSource, ManagedSameShotHold, MediaItem, Person, PixelCopy, ReviewItem,
-                                     ThirdCopyRemoval, TransferItem, known_contents, on_unraid)
+                                     ThirdCopyCheck, ThirdCopyRemoval, TransferItem, known_contents, on_unraid)
 from darkroom.storage.paths import Photos
 
 DAY: Final = 86400.0
 FOLDERS: Final = ("google-only", "originals/immich", "originals/legacy")
 GROUP_MOST: Final = 4
 CHECKS_PER_REMOVAL: Final = 10
-DRY_RUN_CHECKS: Final = 200
 LIVE_SECONDS: Final = backfill.LIVE_SECONDS
 ON: Final = "on"
 IMPORTED: Final = "imported"
@@ -71,6 +70,8 @@ REASONS: Final[dict[str, str]] = {
     "file_not_plain": "the file is a link, a folder, hard-linked or not a plain file, or a link is on the way",
     "file_changed": "the file on disk no longer has the SHA-1 and size that were proved",
     "not_checked": "not checked in this run (the run's limit was reached)",
+    "folder_unavailable": "the folder could not be opened, so a recorded removal stays pending until it can be",
+    "claim_kept": "a file set aside for a recorded removal could not be put back, so the removal stays pending",
 }
 Readers = Callable[[Person], immich.ManagedReader]
 
@@ -131,8 +132,9 @@ def library() -> Any:
 def candidates(opened: Session, person: Person) -> list[int]:
     done = select(ThirdCopyRemoval.id).where(ThirdCopyRemoval.item_id == MediaItem.id, ThirdCopyRemoval.state.in_(("pending", "removed"))).exists()
     mapped = select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == MediaItem.id, ManagedBackfillItem.person_id == person.id).exists()
-    found = opened.execute(select(MediaItem.id, MediaItem.path).where(MediaItem.person_id == person.id, known_contents(), on_unraid(), library(), mapped, ~done)
-                           .order_by(MediaItem.id)).all()
+    found = opened.execute(select(MediaItem.id, MediaItem.path).outerjoin(ThirdCopyCheck, ThirdCopyCheck.item_id == MediaItem.id)
+                           .where(MediaItem.person_id == person.id, known_contents(), on_unraid(), library(), mapped, ~done)
+                           .order_by(ThirdCopyCheck.checked_at.is_not(None), ThirdCopyCheck.checked_at, MediaItem.id)).all()
     return [item_id for item_id, path in found if any(path.startswith(f"{person.slug}/{folder}/") for folder in FOLDERS)]
 
 
@@ -343,13 +345,6 @@ def check(opened: Session, settings: config.Settings, photos: Photos, person: Pe
     return members
 
 
-def proved(opened: Session, settings: config.Settings, person: Person, reader: immich.ManagedReader, group: list[MediaItem], now: float) -> list[Member]:
-    lock(opened, person)
-    members = database_refusal(opened, person, settings, group, now)
-    immich_refusal(reader, members)
-    return members
-
-
 def google_evidence(member: Member) -> str:
     decision = member.google
     return json.dumps({"decision_id": decision.id, "export_id": decision.export_id, "account_id": decision.account_id, "tier": decision.tier,
@@ -377,35 +372,87 @@ def lock(opened: Session, person: Person) -> None:
     opened.execute(update(Person).where(Person.id == person.id).values(id=Person.id))
 
 
-def refuse_rows(opened: Session, photos: Photos, person: Person, rows: list[ThirdCopyRemoval], reason: str, now: float, report: Report) -> None:
+def still_proved(members: list[Member], rows: list[ThirdCopyRemoval]) -> bool:
+    found = {member.item.id: member for member in members}
     for row in rows:
-        with contextlib.suppress(paths.NotAThirdCopy, paths.OutsideRoot, OSError):
-            paths.restore_third_copy(photos, person.slug, row.path, row.sha1)
-        row.state, row.reason = "refused", reason
-        report.refused[reason] += 1
-    events.record(opened, now, "third_copy_refused", person.slug, f"{len(rows)} file(s): {reason}")
+        member = found.get(row.item_id) if row.item_id is not None else None
+        if (member is None or (member.item.path, member.item.sha1, member.item.bytes) != (row.path, row.sha1, row.bytes)
+                or (member.version.id, member.version.asset_id) != (row.version_id, row.asset_id) or member.google.id != row.google_decision_id):
+            return False
+    return True
+
+
+def note_checked(opened: Session, person: Person, group: list[MediaItem], reason: str | None, now: float) -> None:
+    for item in group:
+        found = opened.get(ThirdCopyCheck, item.id)
+        if found is None:
+            opened.add(ThirdCopyCheck(item_id=item.id, person_id=person.id, checked_at=now, reason=reason))
+        else:
+            found.checked_at, found.reason = now, reason
     opened.commit()
 
 
-def drop(opened: Session, photos: Photos, person: Person, rows: list[ThirdCopyRemoval], now: float, report: Report) -> None:
-    claimed: list[tuple[ThirdCopyRemoval, os.stat_result | None]] = []
+def restored(photos: Photos, person: Person, row: ThirdCopyRemoval) -> bool:
+    try:
+        return paths.restore_third_copy(photos, person.slug, row.path, row.sha1)
+    except (paths.NotAThirdCopy, paths.OutsideRoot, OSError):
+        return False
+
+
+def refuse_rows(opened: Session, photos: Photos, person: Person, rows: list[ThirdCopyRemoval], reason: str, now: float, report: Report) -> None:
+    refused = 0
+    for row in rows:
+        if not restored(photos, person, row):
+            report.refused["claim_kept"] += 1
+            continue
+        row.state, row.reason = "refused", reason
+        report.refused[reason] += 1
+        refused += 1
+    if refused:
+        events.record(opened, now, "third_copy_refused", person.slug, f"{refused} file(s): {reason}")
+    opened.commit()
+
+
+def claim(opened: Session, photos: Photos, person: Person, rows: list[ThirdCopyRemoval], now: float,
+          report: Report) -> list[tuple[ThirdCopyRemoval, os.stat_result]] | None:
+    claimed: list[tuple[ThirdCopyRemoval, os.stat_result]] = []
     try:
         for row in rows:
-            claimed.append((row, paths.claim_third_copy(photos, person.slug, row.path, row.sha1, row.bytes)))
+            found = paths.claim_third_copy(photos, person.slug, row.path, row.sha1, row.bytes)
+            if found is None:
+                refuse_rows(opened, photos, person, rows, "file_missing", now, report)
+                return None
+            claimed.append((row, found))
     except (paths.NotAThirdCopy, paths.OutsideRoot):
         refuse_rows(opened, photos, person, rows, "file_changed", now, report)
-        return
+        return None
     except OSError as error:
-        for row, _ in claimed:
-            with contextlib.suppress(paths.NotAThirdCopy, paths.OutsideRoot, OSError):
-                paths.restore_third_copy(photos, person.slug, row.path, row.sha1)
-        report.failed += 1
+        for row in rows:
+            restored(photos, person, row)
+        report.failed += len(rows)
         events.record(opened, now, "third_copy_failed", person.slug, f"{len(rows)} file(s): {type(error).__name__}")
         opened.commit()
+        return None
+    return claimed
+
+
+def remove(opened: Session, settings: config.Settings, photos: Photos, person: Person, reader: immich.ManagedReader, rows: list[ThirdCopyRemoval],
+           group: list[MediaItem], now: float, report: Report) -> None:
+    claimed = claim(opened, photos, person, rows, now, report)
+    if claimed is None:
         return
-    if any(found is None for _, found in claimed):
-        refuse_rows(opened, photos, person, rows, "file_missing", now, report)
+    try:
+        immich_refusal(reader, database_refusal(opened, person, settings, group, now))
+        lock(opened, person)
+        if not still_proved(database_refusal(opened, person, settings, group, now), rows):
+            raise Refused("file_changed")
+        if any(opened.get(ThirdCopyRemoval, row.id, populate_existing=True) is None or row.state != "pending" for row in rows):
+            raise Refused("file_changed")
+    except Refused as refused:
+        opened.rollback()
+        refuse_rows(opened, photos, person, rows, refused.reason, now, report)
         return
+    removed = []
     for row, found in claimed:
         item = None if row.item_id is None else opened.get(MediaItem, row.item_id)
         try:
@@ -413,12 +460,13 @@ def drop(opened: Session, photos: Photos, person: Person, rows: list[ThirdCopyRe
         except (paths.NotAThirdCopy, paths.OutsideRoot, OSError) as error:
             report.failed += 1
             events.record(opened, now, "third_copy_failed", person.slug, f"one file: {type(error).__name__}")
-            opened.commit()
             continue
         row.state, row.removed_at = "removed", now
         report.removed += 1
+        removed.append(row)
         events.record(opened, now, "third_copy_removed", person.slug, f"{folder_kind(row.path)} copy, Google tier {row.google_tier}")
-        opened.commit()
+    opened.commit()
+    for row in removed:
         monitoring.log("third copy removed", removal=row.id, tier=row.google_tier)
 
 
@@ -427,28 +475,52 @@ def folder_kind(path: str) -> str:
     return "google-only" if parts[1:2] == ["google-only"] else "/".join(parts[1:3])
 
 
+@dataclass
+class Budget:
+    removals: int | None
+    checks: int | None
+
+    def spend(self, removed: int) -> None:
+        if self.removals is not None:
+            self.removals -= removed
+
+    def can_check(self) -> bool:
+        return (self.checks is None or self.checks > 0) and (self.removals is None or self.removals > 0)
+
+    def check(self) -> None:
+        if self.checks is not None:
+            self.checks -= 1
+
+
 def finish_pending(opened: Session, settings: config.Settings, photos: Photos, person: Person, reader: immich.ManagedReader | None, now: float,
-                   report: Report) -> None:
+                   report: Report, budget: Budget) -> None:
     pending = list(opened.scalars(select(ThirdCopyRemoval).where(ThirdCopyRemoval.person_id == person.id, ThirdCopyRemoval.state == "pending")
                                   .order_by(ThirdCopyRemoval.id)))
     groups: dict[str, list[ThirdCopyRemoval]] = {}
     for row in pending:
         groups.setdefault(row.group_key, []).append(row)
     for rows in groups.values():
+        if budget.removals is not None and len(rows) > budget.removals:
+            report.refused["not_checked"] += len(rows)
+            continue
+        before = report.removed
         report.resumed += len(rows)
         resume(opened, settings, photos, person, reader, rows, now, report)
+        budget.spend(report.removed - before)
 
 
 def resume(opened: Session, settings: config.Settings, photos: Photos, person: Person, reader: immich.ManagedReader | None, rows: list[ThirdCopyRemoval],
            now: float, report: Report) -> None:
-    present = []
+    states = []
     for row in rows:
         try:
-            at_name, claimed = paths.third_copy_state(photos, person.slug, row.path, row.sha1)
+            states.append(paths.third_copy_state(photos, person.slug, row.path, row.sha1))
         except (paths.NotAThirdCopy, paths.OutsideRoot, OSError):
-            at_name, claimed = True, True
+            report.refused["folder_unavailable"] += len(rows)
+            return
+    present = [row for row, (at_name, claimed) in zip(rows, states, strict=True) if at_name or claimed]
+    for row, (at_name, claimed) in zip(rows, states, strict=True):
         if at_name or claimed:
-            present.append(row)
             continue
         item = None if row.item_id is None else opened.get(MediaItem, row.item_id)
         with contextlib.suppress(paths.NotAThirdCopy, paths.OutsideRoot, OSError):
@@ -459,9 +531,9 @@ def resume(opened: Session, settings: config.Settings, photos: Photos, person: P
     opened.commit()
     if not present:
         return
-    for row in present:
-        with contextlib.suppress(paths.NotAThirdCopy, paths.OutsideRoot, OSError):
-            paths.restore_third_copy(photos, person.slug, row.path, row.sha1)
+    if not all(restored(photos, person, row) for row in present):
+        report.refused["claim_kept"] += len(present)
+        return
     items = [opened.get(MediaItem, row.item_id) for row in rows if row.item_id is not None]
     group = [item for item in items if item is not None]
     if reader is None or len(group) != len(rows):
@@ -469,17 +541,12 @@ def resume(opened: Session, settings: config.Settings, photos: Photos, person: P
         return
     try:
         members = check(opened, settings, photos, person, reader, group, now, {row.item_id for row in present if row.item_id is not None})
-        fresh = proved(opened, settings, person, reader, group, now)
-        if [(m.item.id, m.item.path, m.item.sha1, m.version.asset_id) for m in members] != [(r.item_id, r.path, r.sha1, r.asset_id) for r in rows]:
-            raise Refused("file_changed")
-        if [(m.item.id, m.version.id, m.google.id) for m in fresh] != [(m.item.id, m.version.id, m.google.id) for m in members]:
+        if not still_proved(members, rows):
             raise Refused("file_changed")
     except Refused as refused:
-        opened.rollback()
         refuse_rows(opened, photos, person, present, refused.reason, now, report)
         return
-    opened.commit()
-    drop(opened, photos, person, present, now, report)
+    remove(opened, settings, photos, person, reader, present, group, now, report)
 
 
 def reader_for(settings: config.Settings) -> Readers:
@@ -500,15 +567,23 @@ def person_reader(settings: config.Settings, person: Person, readers: Readers) -
     return reader
 
 
+def budget_for(settings: config.Settings, dry_run: bool, checks: int | None) -> Budget:
+    if dry_run:
+        return Budget(None, checks)
+    cap = config.third_copy_per_run(settings)
+    return Budget(cap, cap * CHECKS_PER_REMOVAL if checks is None else checks)
+
+
 def run_person(opened: Session, settings: config.Settings, photos: Photos, person: Person, now: float, readers: Readers, dry_run: bool,
-               checks: int | None = None) -> Report:
+               checks: int | None = None, budget: Budget | None = None) -> Report:
     report = Report()
     if not dry_run and not settings.third_copy_removal:
         report.refused["removal_off"] += len(candidates(opened, person))
         return report
+    budget = budget or budget_for(settings, dry_run, checks)
     reader = person_reader(settings, person, readers)
     if not dry_run:
-        finish_pending(opened, settings, photos, person, reader, now, report)
+        finish_pending(opened, settings, photos, person, reader, now, report, budget)
     waiting = candidates(opened, person)
     report.candidates = len(waiting)
     if person.managed_imports != ON:
@@ -517,22 +592,20 @@ def run_person(opened: Session, settings: config.Settings, photos: Photos, perso
     if reader is None:
         report.refused["no_immich_key"] += len(waiting)
         return report
-    cap = config.third_copy_per_run(settings)
-    budget = (DRY_RUN_CHECKS if dry_run else cap * CHECKS_PER_REMOVAL) if checks is None else checks
     seen: set[int] = set()
-    used = 0
     for position, item_id in enumerate(waiting):
         if item_id in seen:
             continue
-        if used >= budget or (not dry_run and report.removed >= cap):
+        if not budget.can_check():
             report.refused["not_checked"] += sum(1 for left in waiting[position:] if left not in seen)
             break
         item = opened.get(MediaItem, item_id)
         if item is None:
             continue
-        used += 1
-        outcome = attempt(opened, settings, photos, person, reader, item, now, dry_run, report, None if dry_run else cap - report.removed)
-        seen.update(outcome)
+        budget.check()
+        before = report.removed
+        seen.update(attempt(opened, settings, photos, person, reader, item, now, dry_run, report, budget.removals))
+        budget.spend(report.removed - before)
     opened.rollback()
     return report
 
@@ -543,6 +616,8 @@ def attempt(opened: Session, settings: config.Settings, photos: Photos, person: 
         group = group_of(opened, person, item)
     except Refused as refused:
         report.refused[refused.reason] += 1
+        if not dry_run:
+            note_checked(opened, person, [item], refused.reason, now)
         return {item.id}
     ids = {member.id for member in group}
     if room is not None and len(group) > room:
@@ -552,21 +627,16 @@ def attempt(opened: Session, settings: config.Settings, photos: Photos, person: 
         members = check(opened, settings, photos, person, reader, group, now)
     except Refused as refused:
         count(report, group, refused)
+        if not dry_run:
+            opened.rollback()
+            note_checked(opened, person, group, refused.reason, now)
         return ids
     if dry_run:
         report.planned += [Planned(member.item.id, member.version.asset_id, folder_kind(member.item.path), member.google.tier) for member in members]
         return ids
-    try:
-        fresh = proved(opened, settings, person, reader, group, now)
-        if [(m.item.id, m.version.id, m.google.id) for m in fresh] != [(m.item.id, m.version.id, m.google.id) for m in members]:
-            raise Refused("file_changed", item.id)
-        rows = record(opened, person, fresh, now)
-        opened.commit()
-    except Refused as refused:
-        opened.rollback()
-        count(report, group, refused)
-        return ids
-    drop(opened, photos, person, rows, now, report)
+    rows = record(opened, person, members, now)
+    note_checked(opened, person, group, None, now)
+    remove(opened, settings, photos, person, reader, rows, group, now, report)
     return ids
 
 
@@ -581,11 +651,12 @@ def run_all(opened: Session, settings: config.Settings, photos: Photos, now: flo
     if not dry_run and not settings.third_copy_removal:
         return report
     readers = readers or reader_for(settings)
+    budget = budget_for(settings, dry_run, checks)
     query = select(Person).order_by(Person.id)
     if slug is not None:
         query = query.where(Person.slug == slug)
     for person in list(opened.scalars(query)):
-        report.add(run_person(opened, settings, photos, person, now, readers, dry_run, checks))
+        report.add(run_person(opened, settings, photos, person, now, readers, dry_run, budget=budget))
     return report
 
 

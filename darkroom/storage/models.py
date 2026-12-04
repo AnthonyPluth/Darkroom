@@ -895,6 +895,15 @@ class ThirdCopyRemoval(Base):
     removed_at: Mapped[float | None] = mapped_column(Float)
 
 
+class ThirdCopyCheck(Base):
+    __tablename__ = "third_copy_checks"
+    __table_args__ = (Index("ix_third_copy_checks_person_checked", "person_id", "checked_at"),)
+    item_id: Mapped[int] = mapped_column(ForeignKey("media_items.id", ondelete="CASCADE"), primary_key=True, autoincrement=False)
+    person_id: Mapped[int] = mapped_column(ForeignKey("people.id", ondelete="CASCADE"), nullable=False)
+    checked_at: Mapped[float] = mapped_column(Float, nullable=False)
+    reason: Mapped[str | None] = mapped_column(String)
+
+
 class ReviewItem(Base):
     __tablename__ = "review_items"
     __table_args__ = (one_of("status", ("pending", "kept_both", "skipped", "undone"), "ck_review_items_status"),)

@@ -2,17 +2,18 @@ import dataclasses
 import hashlib
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from darkroom import config
 from darkroom.domain import third_copies, takeout_copies
-from darkroom.storage import paths, secretbox
+from darkroom.storage import db, paths, secretbox
 from darkroom.storage.models import (
     DedupeDecision, DuplicateRemoval, Event, Export, ExportPart, GoogleAccount, ManagedAssetVersion, ManagedBackfillItem, ManagedEnrichmentGap, ManagedImportIntent,
     ManagedHoldResolution, ManagedImportReceipt, ManagedPixelSource, ManagedSameShotHold, MediaItem, Person, Pixel, PixelCopy, ReviewItem, ThirdCopyRemoval,
@@ -76,37 +77,53 @@ class World(unittest.TestCase):
         self.opened.flush()
         return export
 
-    def photo(self, name="IMG_0001.JPG", data=None, folder=FOLDER, source="phone", kind="IMAGE", live=None, mapped=True, google=True, captured=1_600_000_000.0, **fields):
+    def photo(self, name="IMG_0001.JPG", data=None, folder=FOLDER, source="phone", kind="IMAGE", live=None, mapped=True, google=True, captured=1_600_000_000.0,
+              person=None, **fields):
+        person = person or self.jo
         self.counter += 1
         data = data if data is not None else f"generated third copy bytes {self.counter}".encode()
         relative = f"{folder}/{name}"
         path = self.root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-        item = MediaItem(person_id=self.jo.id, source=source, path=relative, sha1=sha1(data), bytes=len(data), indexed_at=1.0, captured_utc=captured, **fields)
+        item = MediaItem(person_id=person.id, source=source, path=relative, sha1=sha1(data), bytes=len(data), indexed_at=1.0, captured_utc=captured, **fields)
         self.opened.add(item)
         self.opened.flush()
         asset = uuid(self.counter)
         if mapped:
-            version = ManagedAssetVersion(person_id=self.jo.id, owner_id=OWNER, asset_id=asset, sha1=item.sha1, bytes=item.bytes, kind=kind, state="bytes_verified",
+            version = ManagedAssetVersion(person_id=person.id, owner_id=person.immich_user_id, asset_id=asset, sha1=item.sha1, bytes=item.bytes, kind=kind, state="bytes_verified",
                                           linked_video_asset_id=live, metadata_snapshot="{}", seen_at=OLD, bytes_verified_at=OLD)
             self.opened.add(version)
             self.opened.flush()
-            self.opened.add(ManagedBackfillItem(person_id=self.jo.id, item_id=item.id, outcome="mapped", version_id=version.id, checked_at=OLD, since=OLD))
-            self.fake.add_asset(FakeAsset(asset, OWNER, data, kind=kind, live_video_id=live))
+            self.opened.add(ManagedBackfillItem(person_id=person.id, item_id=item.id, outcome="mapped", version_id=version.id, checked_at=OLD, since=OLD))
+            self.fake.add_asset(FakeAsset(asset, person.immich_user_id, data, kind=kind, live_video_id=live))
         if google:
-            self.decide(item)
+            self.decide(item, person=person)
         self.opened.commit()
         return item
 
-    def decide(self, item, tier=1, export=None, decided_at=OLD, **fields):
-        export = export or self.second
+    def decide(self, item, tier=1, export=None, decided_at=OLD, person=None, **fields):
+        person = person or self.jo
+        export = export or (self.second if person is self.jo else self.sam_export)
         self.decisions = getattr(self, "decisions", 0) + 1
-        decision = DedupeDecision(export_id=export.id, account_id=self.account.id, source_path=f"takeout/{item.id}/{self.decisions}", person_id=self.jo.id,
+        decision = DedupeDecision(export_id=export.id, account_id=export.account_id, source_path=f"takeout/{item.id}/{self.decisions}", person_id=person.id,
                                   matched_item_id=item.id, tier=tier, reason="generated", decided_by="auto", decided_at=decided_at, **fields)
         self.opened.add(decision)
         self.opened.flush()
         return decision
+
+    def add_sam(self):
+        self.sam = self.opened.get(Person, add_person(self.opened, "sam"))
+        self.sam.immich_user_id, self.sam.immich_api_key_sealed, self.sam.managed_imports = OTHER, secretbox.seal("third-copy-other-key", SECRET), "on"
+        account = GoogleAccount(email="other@x.test", default_person_id=self.sam.id, created=1.0)
+        self.opened.add(account)
+        self.opened.flush()
+        self.sam_export = Export(account_id=account.id, kind="initial", google_id="g-sam", created_at=1.0, status="imported", owner_person_id=self.sam.id)
+        self.opened.add(self.sam_export)
+        self.opened.flush()
+        self.opened.add(ExportPart(export_id=self.sam_export.id, number=1, free_state="freed"))
+        self.opened.commit()
+        return self.sam
 
     def version(self, item):
         return self.opened.scalars(select(ManagedAssetVersion).join(ManagedBackfillItem, ManagedBackfillItem.version_id == ManagedAssetVersion.id)
@@ -464,7 +481,7 @@ class Refusals(World):
 class CrashResume(World):
     def test_a_removal_recorded_but_not_done_is_finished_after_rechecking(self):
         item = self.photo()
-        with mock.patch.object(third_copies, "drop", side_effect=KeyboardInterrupt):
+        with mock.patch.object(third_copies, "remove", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 self.remove()
         self.opened.rollback()
@@ -573,11 +590,11 @@ class MoreRefusals(World):
 
     def test_a_proof_that_fails_under_the_lock_removes_nothing(self):
         item = self.photo()
-        with mock.patch.object(third_copies, "proved", side_effect=third_copies.Refused("google_unproven", item.id)):
+        with mock.patch.object(third_copies, "still_proved", return_value=False):
             report = self.remove()
-        self.assertEqual((report.removed, report.refused["google_unproven"]), (0, 1))
+        self.assertEqual((report.removed, report.refused["file_changed"]), (0, 1))
         self.assertTrue(self.on_disk(item))
-        self.assertEqual(self.removals(), [])
+        self.assertEqual([(row.state, row.reason) for row in self.removals()], [("refused", "file_changed")])
 
     def test_a_pair_larger_than_the_room_left_waits(self):
         video = self.photo(name="IMG_0002.MOV", kind="VIDEO")
@@ -622,3 +639,147 @@ class ClaimAndDrop(World):
             paths.claim_third_copy(self.photos, "jo", item.path, "0" * 40, item.bytes)
         self.assertTrue(self.on_disk(item))
         self.assertEqual(os.listdir(self.root / FOLDER), [Path(item.path).name])
+
+
+class LockedRemoval(World):
+    def write_blocked(self):
+        if self.engine.dialect.name == "postgresql":
+            with self.engine.connect() as connection:
+                taken = connection.execute(select(func.pg_try_advisory_xact_lock(db.WRITE_LOCK_KEY))).scalar_one()
+                connection.rollback()
+            return not taken
+        other = sqlite3.connect(self.engine.url.database, timeout=0)
+        try:
+            other.execute("BEGIN IMMEDIATE")
+            other.rollback()
+            return False
+        except sqlite3.OperationalError:
+            return True
+        finally:
+            other.close()
+
+    def after_claim(self, change):
+        real = paths.claim_third_copy
+
+        def claim_then_change(*args, **kwargs):
+            found = real(*args, **kwargs)
+            with Session(self.engine) as other, other.begin():
+                change(other)
+            return found
+
+        return mock.patch.object(paths, "claim_third_copy", side_effect=claim_then_change)
+
+    def test_a_reversal_after_the_intent_is_recorded_keeps_the_file(self):
+        item = self.photo()
+        with self.after_claim(lambda other: other.execute(update(DedupeDecision).values(reversed_at=NOW))):
+            report = self.remove()
+        self.assertEqual((report.removed, report.refused["google_unproven"]), (0, 1))
+        self.assertTrue(self.on_disk(item))
+        self.assertEqual([(row.state, row.reason) for row in self.removals()], [("refused", "google_unproven")])
+
+    def test_a_pixel_copy_queued_after_the_intent_is_recorded_keeps_the_file(self):
+        item = self.photo()
+
+        def queue(other):
+            pixel = Pixel(name="Generated Pixel", google_account_id=self.account.id, created=1.0)
+            other.add(pixel)
+            other.flush()
+            other.add(PixelCopy(pixel_id=pixel.id, item_id=item.id, person_id=self.jo.id, state="queued", bytes=item.bytes, sha1=item.sha1, queued_at=NOW))
+
+        with self.after_claim(queue):
+            report = self.remove()
+        self.assertEqual((report.removed, report.refused["pixel_copy_unplaced"]), (0, 1))
+        self.assertTrue(self.on_disk(item))
+
+    def test_the_unlink_happens_under_the_write_lock_and_the_slow_work_outside_it(self):
+        self.photo()
+        unlinking, slow = [], []
+        real_drop, real_claim = paths.drop_third_copy, paths.claim_third_copy
+
+        def drop(*args, **kwargs):
+            unlinking.append(self.write_blocked())
+            return real_drop(*args, **kwargs)
+
+        def claim(*args, **kwargs):
+            slow.append(self.write_blocked())
+            return real_claim(*args, **kwargs)
+
+        def watch(method, path, slug):
+            slow.append(self.write_blocked())
+
+        self.fake.state.intercept = watch
+        with mock.patch.object(paths, "drop_third_copy", side_effect=drop), mock.patch.object(paths, "claim_third_copy", side_effect=claim):
+            self.assertEqual(self.remove().removed, 1)
+        self.assertEqual(unlinking, [True])
+        self.assertTrue(slow)
+        self.assertNotIn(True, slow)
+
+
+class Budgets(World):
+    def test_the_cap_is_shared_across_people(self):
+        sam = self.add_sam()
+        mine = [self.photo(name=f"IMG_{n}.JPG", captured=1_600_000_000.0 + 100 * n) for n in range(2)]
+        theirs = [self.photo(name=f"IMG_{n}.JPG", folder="sam/originals/immich/2024", person=sam, captured=1_600_000_000.0 + 100 * n) for n in range(2)]
+        report = self.remove(third_copy_per_run=3)
+        self.assertEqual(report.removed, 3)
+        self.assertEqual(sum(not self.on_disk(item) for item in mine + theirs), 3)
+
+    def test_finishing_pending_removals_counts_against_the_cap(self):
+        items = [self.photo(name=f"IMG_{n}.JPG", captured=1_600_000_000.0 + 100 * n) for n in range(3)]
+        with mock.patch.object(paths, "claim_third_copy", side_effect=OSError("generated")):
+            self.remove()
+        self.assertEqual([row.state for row in self.removals()], ["pending"] * 3)
+        self.assertTrue(all(self.on_disk(item) for item in items))
+        report = self.remove(third_copy_per_run=2)
+        self.assertEqual(report.removed, 2)
+        self.assertEqual(sorted(row.state for row in self.removals()), ["pending", "removed", "removed"])
+        self.assertEqual(self.remove(third_copy_per_run=2).removed, 1)
+
+    def test_refused_candidates_do_not_starve_later_ones(self):
+        for n in range(3):
+            self.photo(name=f"IMG_{n}.JPG", google=False, captured=1_600_000_000.0 + 100 * n)
+        eligible = self.photo(name="IMG_9.JPG", captured=1_600_900_000.0)
+        settings = dataclasses.replace(self.settings, third_copy_per_run=1)
+        for _ in range(3):
+            third_copies.run_all(self.opened, settings, self.photos, NOW, checks=2)
+        self.assertFalse(self.on_disk(eligible))
+
+    def test_a_dry_run_checks_every_candidate(self):
+        for n in range(3):
+            self.photo(name=f"IMG_{n}.JPG", google=False, captured=1_600_000_000.0 + 100 * n)
+        self.photo(name="IMG_9.JPG", captured=1_600_900_000.0)
+        report = third_copies.run_all(self.opened, self.settings, self.photos, NOW, dry_run=True)
+        self.assertEqual((len(report.planned), report.refused["google_unproven"], report.refused["not_checked"]), (1, 3, 0))
+
+
+class Recovery(World):
+    def test_a_missing_folder_keeps_the_removal_pending(self):
+        item = self.photo()
+        with mock.patch.object(paths, "drop_third_copy", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.remove()
+        self.opened.rollback()
+        self.assertEqual([row.state for row in self.removals()], ["pending"])
+        away = self.root / "away"
+        (self.root / FOLDER).rename(away)
+        report = self.remove()
+        self.assertEqual(report.removed, 0)
+        self.assertEqual([row.state for row in self.removals()], ["pending"])
+        away.rename(self.root / FOLDER)
+        report = self.remove()
+        self.assertEqual(report.removed, 1)
+        self.assertEqual([row.state for row in self.removals()], ["removed"])
+        self.assertFalse(self.on_disk(item))
+        self.assertEqual(os.listdir(self.root / FOLDER), [])
+
+    def test_a_missing_folder_before_the_claim_keeps_the_removal_pending(self):
+        item = self.photo()
+        with mock.patch.object(paths, "claim_third_copy", side_effect=OSError("generated")):
+            self.remove()
+        away = self.root / "away"
+        (self.root / FOLDER).rename(away)
+        self.remove()
+        self.assertEqual([row.state for row in self.removals()], ["pending"])
+        away.rename(self.root / FOLDER)
+        self.assertEqual(self.remove().removed, 1)
+        self.assertFalse(self.on_disk(item))

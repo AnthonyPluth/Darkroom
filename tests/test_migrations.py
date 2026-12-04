@@ -1325,6 +1325,7 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
             self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
             connection.exec_driver_sql(row.format(**good))
+            connection.exec_driver_sql("INSERT INTO third_copy_checks (item_id, person_id, checked_at, reason) VALUES (1, 1, 1.0, 'google_unproven')")
             connection.exec_driver_sql(row.format(**good | {"state": "pending", "removed": "NULL"}))
             connection.exec_driver_sql(row.format(**good | {"state": "refused", "removed": "NULL", "reason": "'file_changed'"}))
         for label, change in (("short sha1", {"sha1": "ab"}), ("no bytes", {"size": 0}), ("weak tier", {"tier": 3}), ("invented state", {"state": "invented"}),
@@ -1341,6 +1342,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0078")
             self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
         self.assertNotIn("third_copy_removals", inspect(self.engine).get_table_names())
+        self.assertNotIn("third_copy_checks", inspect(self.engine).get_table_names())
         db.migrate(self.engine)
 
     def test_0054_retention_attestations_hold_one_active_record_of_each_kind_in_its_shape_and_keep_them_on_undo(self):
