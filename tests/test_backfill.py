@@ -411,6 +411,28 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual((world.library(), world.count(ManagedCompound)), (before, 0))
         self.assertEqual([method for method, _ in world.fake.requests() if method in ("DELETE", "PUT", "PATCH")], [])
 
+    def test_a_live_photo_half_sent_before_as_a_single_and_then_trashed_keeps_its_partner_held_and_is_not_checked_again(self):
+        world = BackfillWorld.ran(self, live_only, 1)[0]
+
+        def still_alone(run, pair, items, frozen):
+            run.handled.update(pair.items)
+            run.takeout(items[0])
+
+        with mock.patch.object(backfill.Backfill, "takeout_pair", still_alone):
+            world.backfill()
+        still = next(found for found in world.fake.state.assets if found.name == "IMG_3001.HEIC")
+        still.trashed = True
+        uploads, before = len(world.uploads()), world.library()
+        world.backfill(at=NOW + 400)
+        self.assertEqual((world.report(), len(world.uploads())), ({"compound_conflict": ["IMG_3001.MOV"]}, uploads))
+        self.assertEqual(managed_backfill_command.progress(world.opened, world.jo()).left, 0)
+        checks = self.bulk_checks(world)
+        world.backfill(at=NOW + 500)
+        self.assertEqual((self.bulk_checks(world), len(world.uploads()), world.report()), (checks, uploads, {"compound_conflict": ["IMG_3001.MOV"]}))
+        self.assertEqual([found.name for found in world.fake.state.assets], ["IMG_3001.HEIC"])
+        self.assertEqual((still.trashed, world.library(), world.count(ManagedCompound)), (True, before, 0))
+        self.assertEqual([method for method, _ in world.fake.requests() if method in ("DELETE", "PUT", "PATCH")], [])
+
     def test_a_live_photo_half_whose_single_upload_is_unfinished_is_resumed_beside_its_partner(self):
         world = BackfillWorld.ran(self, live_only, 1)[0]
 
