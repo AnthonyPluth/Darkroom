@@ -66,6 +66,7 @@ REASONS: Final[dict[str, str]] = {
     "immich_external": "Immich's asset is in an external library",
     "immich_other_owner": "Immich's asset belongs to someone else",
     "immich_missing": "Immich's asset is gone or cannot be read",
+    "immich_user_changed": "the person's Immich user changed while the removal was under way",
     "file_missing": "the file is not at its name",
     "file_not_plain": "the file is a link, a folder, hard-linked or not a plain file, or a link is on the way",
     "file_changed": "the file on disk no longer has the SHA-1 and size that were proved",
@@ -381,6 +382,7 @@ def lock(opened: Session, person: Person) -> None:
     opened.commit()
     db.write_lock(opened)
     opened.execute(update(Person).where(Person.id == person.id).values(id=Person.id))
+    opened.refresh(person)
 
 
 def still_proved(members: list[Member], rows: list[ThirdCopyRemoval]) -> bool:
@@ -455,6 +457,8 @@ def remove(opened: Session, settings: config.Settings, photos: Photos, person: P
     try:
         immich_refusal(reader, database_refusal(opened, person, settings, group, now))
         lock(opened, person)
+        if person.immich_user_id != reader.owner_id:
+            raise Refused("immich_user_changed")
         members = database_refusal(opened, person, settings, group, now)
         if not still_proved(members, rows):
             raise Refused("file_changed")
