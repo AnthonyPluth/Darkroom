@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from datetime import UTC, datetime
 from typing import Final
 
-from sqlalchemy import ColumnElement, exists, func, or_, select
+from sqlalchemy import ColumnElement, case, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from darkroom import dates
@@ -115,32 +116,62 @@ def allowed(hold: str, facts: dict[str, object] | None, now: float | None = None
 OPEN_RESOLUTION_STATES: Final = hold_states.OPEN_RESOLUTION_STATES
 
 
-def held(person_id: int | None, source: str | None) -> list[ColumnElement[bool]]:
+SOURCE_PREFIXES: Final = {"import": ("takeout-entry:",), "kept": (managed_ingest.KEPT,), "backfill": (BACKFILL_SINGLE, BACKFILL_HALF)}
+
+
+def source_column() -> ColumnElement[str | None]:
+    key = ManagedImportReceipt.resource_key
+    return case(*((or_(*(key.startswith(prefix) for prefix in prefixes)), source) for source, prefixes in SOURCE_PREFIXES.items()), else_=None)
+
+
+def held(person_id: int | None, source: str | None, hold: str | None = None) -> list[ColumnElement[bool]]:
     where: list[ColumnElement[bool]] = [ManagedImportReceipt.metadata_hold.in_(tuple(ACTIONS)), ManagedImportReceipt.state != "committed", ManagedImportIntent.kind != "transfer",
                                   ~exists().where(ManagedHoldResolution.receipt_id == ManagedImportReceipt.id, ManagedHoldResolution.state.in_(OPEN_RESOLUTION_STATES),
                                                   ManagedHoldResolution.action.in_(HOLD_RESOLUTION_OFFSET_ACTIONS))]
     if person_id is not None:
         where.append(ManagedImportIntent.person_id == person_id)
     if source is not None:
-        prefixes = {"import": ("takeout-entry:",), "kept": (managed_ingest.KEPT,), "backfill": (BACKFILL_SINGLE, BACKFILL_HALF)}[source]
-        where.append(or_(*(ManagedImportReceipt.resource_key.startswith(prefix) for prefix in prefixes)))
+        where.append(or_(*(ManagedImportReceipt.resource_key.startswith(prefix) for prefix in SOURCE_PREFIXES[source])))
+    if hold is not None:
+        where.append(ManagedImportReceipt.metadata_hold == hold)
     return where
 
 
-def listing(opened: Session, person_id: int | None, source: str | None, after: int | None, now: float | None = None) -> tuple[list[dict[str, object]], int]:
+def listing(opened: Session, person_id: int | None, source: str | None, after: int | None, now: float | None = None,
+            hold: str | None = None) -> tuple[list[dict[str, object]], int]:
     base = select(ManagedImportReceipt, ManagedImportIntent).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
-    where = held(person_id, source)
+    where = held(person_id, source, hold)
     total = int(opened.execute(select(func.count(ManagedImportReceipt.id)).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
                                .where(*where)).scalar_one())
     if after is not None:
         where.append(ManagedImportReceipt.id < after)
     found = []
     for receipt, intent in opened.execute(base.where(*where).order_by(ManagedImportReceipt.id.desc()).limit(LIST_LIMIT)).all():
-        kind, hold = source_of(receipt.resource_key), str(receipt.metadata_hold)
-        if kind is None or hold not in ACTIONS:
+        kind, found_hold = source_of(receipt.resource_key), str(receipt.metadata_hold)
+        if kind is None or found_hold not in ACTIONS:
             continue
         facts = facts_of(receipt.hold_facts)
         found.append({"id": receipt.id, "source": kind, "person_id": intent.person_id, "export_id": intent.export_id,
-                      "name": name_of(opened, kind, receipt.resource_key), "hold": hold, "reason": NO_CLOCK_CAUSE if no_clock(hold, facts) else CAUSES[hold], "facts": facts,
-                      "actions": allowed(hold, facts, now), "bytes_verified_at": receipt.bytes_verified_at, "updated_at": receipt.updated_at})
+                      "name": name_of(opened, kind, receipt.resource_key), "hold": found_hold, "reason": NO_CLOCK_CAUSE if no_clock(found_hold, facts) else CAUSES[found_hold],
+                      "facts": facts, "actions": allowed(found_hold, facts, now), "bytes_verified_at": receipt.bytes_verified_at, "updated_at": receipt.updated_at})
     return found, total
+
+
+def counts(opened: Session, person_id: int | None, source: str | None, hold: str | None) -> dict[str, dict[str, int]]:
+    source_of_row = source_column()
+    rows = (select(ManagedImportReceipt.metadata_hold.label("hold"), ManagedImportIntent.person_id.label("person_id"), source_of_row.label("source"))
+            .join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id).where(*held(None, None), source_of_row.is_not(None)).subquery("held"))
+    query = select(rows.c.hold, rows.c.person_id, rows.c.source, func.count()).group_by(rows.c.hold, rows.c.person_id, rows.c.source)
+    wanted = {"hold": hold, "person": None if person_id is None else str(person_id), "source": source}
+    found = [({"hold": str(found_hold), "person": str(found_person), "source": str(found_source)}, int(number))
+             for found_hold, found_person, found_source, number in opened.execute(query).all()]
+    return faceted(found, wanted)
+
+
+def faceted(found: list[tuple[dict[str, str], int]], wanted: dict[str, str | None]) -> dict[str, dict[str, int]]:
+    tallies: dict[str, Counter[str]] = {facet: Counter() for facet in wanted}
+    for values, number in found:
+        for facet in wanted:
+            if all(wanted[other] is None or values[other] == wanted[other] for other in wanted if other != facet):
+                tallies[facet][values[facet]] += number
+    return {facet: dict(sorted(tally.items())) for facet, tally in tallies.items()}

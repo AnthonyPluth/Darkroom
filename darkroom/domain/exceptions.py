@@ -1,0 +1,462 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Final, cast
+
+from sqlalchemy import ColumnElement, RowMapping, Select, String, Subquery, and_, case, exists, func, literal, or_, select, union_all
+from sqlalchemy import cast as sql_cast
+from sqlalchemy.orm import Session, aliased
+
+from darkroom.domain import backfill, exports, hold_automatic, hold_resolutions, holds, immich_catalogue, managed_ingest, review
+from darkroom.storage.models import (DedupeDecision, Event, Export, ImmichAsset, ManagedBackfillItem, ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportIntent,
+                                     ManagedImportReceipt, ManagedSameShotHold, MediaItem, PixelCopy, PixelPerson, ReviewItem, TakeoutEntry)
+
+KINDS: Final = ("hold", "review", "backfill", "pixel", "part_entry")
+STATES: Final = ("needs_you", "on_it")
+FINISHED: Final = "finished"
+DECISION: Final = "decision"
+READ_BACK: Final = "readback"
+EVENT_LIMIT: Final = 500
+DECLINED: Final = managed_ingest.DECLINED
+DECLINED_CAUSE: Final = "Immich's copy of this photo is in its trash, so Darkroom does not send it again."
+DECISION_CAUSE: Final = "A decision was saved for this photo, and Darkroom is carrying it out."
+READ_BACK_CAUSE: Final = "A decision was saved for this photo, and Darkroom is reading Immich's copy back to check it."
+STEPS: Final = {
+    "apply": "Darkroom applies the decision in the import tick's hold steps.",
+    "send": "Darkroom sends the photo with the decision, then reads Immich's copy back.",
+    "read_back": "Darkroom reads Immich's copy back in the import tick's hold steps.",
+}
+RECEIPT_FIELDS: Final = ("state", "upload_outcome", "send_attempts", "send_lease_until", "bytes_verified_at", "metadata_verified_at", "committed_at", "updated_at")
+NO_STEP: Final = {"last_step": None, "outcome": None, "tries": None, "last_try_at": None, "next_try_at": None}
+
+
+class NoSuchException(LookupError):
+    pass
+
+
+def in_flight_type(action: str) -> str:
+    return READ_BACK if action in hold_resolutions.POST_UPLOAD else DECISION
+
+
+def step_of(row: ManagedHoldResolution) -> str:
+    if row.action in hold_resolutions.POST_UPLOAD:
+        return "read_back"
+    return "send" if row.state == "applied" else "apply"
+
+
+def next_of(row: ManagedHoldResolution | None) -> dict[str, object] | None:
+    if row is None:
+        return None
+    step = step_of(row)
+    return {"step": step, "sentence": STEPS[step], "due_at": None}
+
+
+def cause_of(hold: str, facts: dict[str, object] | None) -> str:
+    if hold == DECLINED:
+        return DECLINED_CAUSE
+    return holds.NO_CLOCK_CAUSE if holds.no_clock(hold, facts) else holds.CAUSES.get(hold, holds.CAUSES["unusable"])
+
+
+def wrong_of(hold: str, facts: dict[str, object] | None, in_flight: ManagedHoldResolution | None) -> str:
+    if in_flight is None:
+        return cause_of(hold, facts)
+    return READ_BACK_CAUSE if in_flight_type(in_flight.action) == READ_BACK else DECISION_CAUSE
+
+
+def made_by(row: ManagedHoldResolution, automatic: set[float]) -> str:
+    if row.decided_by_person_id is not None:
+        return "person"
+    return "darkroom" if row.hold == hold_automatic.HOLD and row.action in hold_automatic.DECISIONS and row.decided_at in automatic else "unknown"
+
+
+def decision_view(row: ManagedHoldResolution, receipt: ManagedImportReceipt, automatic: set[float]) -> dict[str, object]:
+    return {**hold_resolutions.view(row, receipt), "made_by": made_by(row, automatic)}
+
+
+def timeline(opened: Session, subject: str) -> list[dict[str, object]]:
+    newest = opened.execute(select(Event.id, Event.time, Event.type, Event.detail).where(Event.subject == subject)
+                            .order_by(Event.time.desc(), Event.id.desc()).limit(EVENT_LIMIT)).all()
+    return [{"id": number, "time": time, "type": kind, "detail": detail} for number, time, kind, detail in reversed(newest)]
+
+
+def gap_of(opened: Session, receipt_id: int) -> dict[str, object] | None:
+    gap = opened.execute(select(ManagedEnrichmentGap).where(ManagedEnrichmentGap.receipt_id == receipt_id)).scalar_one_or_none()
+    if gap is None:
+        return None
+    try:
+        found = json.loads(gap.differs)
+    except ValueError:
+        found = None
+    fields = [field for field in found if isinstance(field, str) and field in hold_resolutions.ENRICHABLE] if isinstance(found, list) else []
+    return {"differs": fields, "recorded_at": gap.recorded_at, "filled_at": gap.filled_at}
+
+
+def hold_actions(opened: Session, receipt: ManagedImportReceipt, hold: str, facts: dict[str, object] | None, now: float) -> list[str]:
+    listed: list[dict[str, object]] = [{"id": receipt.id, "actions": holds.allowed(hold, facts, now)}]
+    hold_resolutions.attach(opened, listed, now)
+    return [str(action) for action in cast(list[str], listed[0]["actions"])]
+
+
+def hold_detail(opened: Session, receipt_id: int, now: float) -> dict[str, object]:
+    found = opened.execute(select(ManagedImportReceipt, ManagedImportIntent).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
+                           .where(ManagedImportReceipt.id == receipt_id, ManagedImportIntent.kind != "transfer")).first()
+    if found is None:
+        raise NoSuchException(receipt_id)
+    receipt, intent = found
+    source = holds.source_of(receipt.resource_key)
+    rows = list(opened.scalars(select(ManagedHoldResolution).where(ManagedHoldResolution.receipt_id == receipt_id).order_by(ManagedHoldResolution.id)))
+    current = receipt.metadata_hold
+    if source is None or (current not in holds.ACTIONS and current != DECLINED and not rows):
+        raise NoSuchException(receipt_id)
+    subject = f"receipt {receipt_id}"
+    automatic = set(opened.scalars(select(Event.time).where(Event.subject == subject, Event.type == hold_automatic.RECORDED_EVENT)))
+    unfinished = receipt.state != "committed"
+    in_flight = next((row for row in rows if row.state in hold_resolutions.OPEN), None) if unfinished else None
+    state = "on_it" if in_flight is not None else "needs_you" if unfinished and current in holds.ACTIONS else FINISHED
+    hold = str(current) if current in holds.ACTIONS or current == DECLINED or not rows else rows[-1].hold
+    facts = holds.facts_of(receipt.hold_facts)
+    actions = hold_actions(opened, receipt, hold, facts, now) if state == "needs_you" else []
+    if in_flight is not None and hold_resolutions.undoable(receipt, in_flight):
+        actions = ["undo"]
+    return {"kind": "hold", "id": receipt_id, "type": hold if in_flight is None else in_flight_type(in_flight.action), "state": state, "person_id": intent.person_id,
+            "source": source, "export_id": intent.export_id, "name": holds.name_of(opened, source, receipt.resource_key),
+            "since": receipt.updated_at if in_flight is None else in_flight.decided_at, "wrong": wrong_of(hold, facts, in_flight),
+            "next": next_of(in_flight), "retried": state == "on_it", "actions": actions, "last_run": None,
+            "hold": {"hold": hold, "facts": facts, "receipt": {"id": receipt.id, **{field: getattr(receipt, field) for field in RECEIPT_FIELDS}},
+                     "decisions": [decision_view(row, receipt, automatic) for row in rows], "enrichment_gap": gap_of(opened, receipt_id)},
+            "step": dict(NO_STEP), "events": timeline(opened, subject)}
+
+
+def detail(opened: Session, kind: str, item_id: int, now: float) -> dict[str, object]:
+    if kind != "hold":
+        raise NoSuchException(item_id)
+    return hold_detail(opened, item_id, now)
+
+
+OpenResolution = aliased(ManagedHoldResolution, name="open_resolution")
+GROUP_SIZE: Final = 3
+GROUP_IDS: Final = 100
+PAGE_SIZE: Final = 100
+SOURCES: Final = ("import", "kept", "backfill", "pixel")
+POSSIBLE_DUPLICATE: Final = "possible_duplicate"
+REVIEW_CAUSE: Final = "It looks like a photo already in the library, so both files are kept aside. Nothing is removed until you decide."
+DECISIONS_NEXT: Final = "Darkroom carries out the saved decisions in the import tick's hold steps."
+BACKFILL: Final = "backfill_"
+PIXEL: Final = "pixel_"
+UNFINISHED_EXPORT: Final = "export_unfinished"
+SAME_SHOT: Final = "same_shot"
+BACKFILL_NEXT: Final = "Darkroom tries it again on the next backfill run."
+PIXEL_NEXT: Final = "Darkroom tries again on the next sweep of the Pixel backlog."
+PIXEL_LATER: Final = "Darkroom reads it from Immich again a day after the last try."
+PIXEL_CAUSES: Final = {
+    "transferred": "This photo was moved to another person, so it is not copied to this person's Pixels.",
+    "not_an_original": "Immich's photo is no longer matched to an original Darkroom keeps, so it is not copied to the Pixels.",
+    "other_bytes": "Immich's photo has other bytes than the original Darkroom keeps, so it is not copied to the Pixels.",
+    "not_custody": "Immich's photo is not this person's own, or Immich would not show it, so it is not copied to the Pixels.",
+    "changed": "Immich's copy no longer matches its checksum, so it is not copied to the Pixels.",
+    "immich_unavailable": "Immich could not be reached when Darkroom tried to copy this photo to the Pixels.",
+    "version_unusable": "The Immich version recorded for this photo can't be used for the Pixels yet.",
+    "removal_pending": "A duplicate of this photo is being removed, so it waits before going to the Pixels.",
+    "not_managed": "This photo has no Immich version Darkroom manages yet, so it can't be copied to the Pixels.",
+    "pixel_skipped": "One of this person's Pixels did not take a copy of this photo.",
+}
+PART_ENTRY: Final = {
+    exports.WAITING_SIDECAR: ("Its Google metadata file is in a part of the export that hasn't been imported yet.",
+                              "Darkroom imports it with the part that holds its metadata file."),
+    exports.WAITING_EXPORT: ("It waits for the rest of its export before Darkroom can finish it.", "Darkroom finishes it once every part of its export is imported."),
+}
+TYPES: Final = {**dict.fromkeys(holds.ACTIONS, "hold"), DECISION: "hold", READ_BACK: "hold", POSSIBLE_DUPLICATE: "review",
+                **{BACKFILL + reason: "backfill" for reason in backfill.REASONS}, **{PIXEL + reason: "pixel" for reason in immich_catalogue.REFUSALS},
+                **dict.fromkeys(PART_ENTRY, "part_entry")}
+FACETS: Final = ("state", "type", "person", "source")
+Item = Select[str, int, str, str, int | None, str, float]
+
+
+@dataclass(frozen=True)
+class Wanted:
+    state: str
+    type: str | None = None
+    person: int | None = None
+    unmatched: bool = False
+    source: str | None = None
+
+
+def text(value: str) -> ColumnElement[str]:
+    return literal(value, String)
+
+
+def hold_listed(opened_decision: ColumnElement[bool]) -> tuple[ColumnElement[bool], ...]:
+    return (ManagedImportReceipt.state != "committed", ManagedImportIntent.kind != "transfer", holds.source_column().is_not(None),
+            or_(opened_decision, ManagedImportReceipt.metadata_hold.in_(tuple(holds.ACTIONS))))
+
+
+def hold_items() -> Item:
+    source = holds.source_column()
+    kind = case((OpenResolution.id.is_(None), ManagedImportReceipt.metadata_hold), (OpenResolution.action.in_(hold_resolutions.POST_UPLOAD), text(READ_BACK)),
+                else_=text(DECISION))
+    state = case((OpenResolution.id.is_(None), text("needs_you")), else_=text("on_it"))
+    since = func.coalesce(OpenResolution.decided_at, ManagedImportReceipt.updated_at)
+    return (select(text("hold").label("kind"), ManagedImportReceipt.id.label("id"), kind.label("type"), state.label("state"), ManagedImportIntent.person_id.label("person_id"),
+                   source.label("source"), since.label("since"))
+            .select_from(ManagedImportReceipt).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
+            .outerjoin(OpenResolution, and_(OpenResolution.receipt_id == ManagedImportReceipt.id, OpenResolution.state.in_(hold_resolutions.OPEN)))
+            .where(*hold_listed(OpenResolution.id.is_not(None))))
+
+
+def review_items() -> Item:
+    return (select(text("review").label("kind"), ReviewItem.id.label("id"), text(POSSIBLE_DUPLICATE).label("type"), text("needs_you").label("state"),
+                   DedupeDecision.person_id.label("person_id"), text("import").label("source"), DedupeDecision.decided_at.label("since"))
+            .select_from(ReviewItem).join(DedupeDecision, DedupeDecision.id == ReviewItem.decision_id).where(ReviewItem.status == "pending"))
+
+
+def backfill_retried() -> ColumnElement[bool]:
+    row = ManagedBackfillItem
+    still_ended = and_(row.reason == UNFINISHED_EXPORT, MediaItem.source == "takeout", Export.status.in_(backfill.ENDED))
+    released = exists().where(ManagedSameShotHold.receipt_id == row.receipt_id, ManagedSameShotHold.status.in_(backfill.DECIDED))
+    return or_(and_(row.reason.in_(backfill.REVISIT), ~still_ended), and_(row.reason == SAME_SHOT, or_(row.receipt_id.is_(None), released)))
+
+
+def backfill_state() -> ColumnElement[str]:
+    return case((backfill_retried(), text("on_it")), else_=text("needs_you"))
+
+
+def backfill_items() -> Item:
+    row = ManagedBackfillItem
+    item_id = sql_cast(row.item_id, String)
+    opened_decision = exists().where(ManagedHoldResolution.receipt_id == ManagedImportReceipt.id, ManagedHoldResolution.state.in_(hold_resolutions.OPEN))
+    shown_as_hold = exists().where(ManagedImportIntent.id == ManagedImportReceipt.intent_id,
+                                   or_(ManagedImportReceipt.id == row.receipt_id,
+                                       ManagedImportReceipt.resource_key.in_((text(holds.BACKFILL_SINGLE) + item_id, text(holds.BACKFILL_HALF) + item_id))),
+                                   *hold_listed(opened_decision))
+    return (select(text("backfill").label("kind"), row.id.label("id"), (text(BACKFILL) + row.reason).label("type"), backfill_state().label("state"),
+                   row.person_id.label("person_id"), text("backfill").label("source"), row.since.label("since"))
+            .select_from(row).join(MediaItem, MediaItem.id == row.item_id).outerjoin(Export, Export.id == MediaItem.export_id)
+            .where(row.reason.is_not(None), ~shown_as_hold))
+
+
+def not_on_every_pixel() -> ColumnElement[bool]:
+    copy = select(PixelCopy.id).where(PixelCopy.pixel_id == PixelPerson.pixel_id, PixelCopy.item_id == ImmichAsset.original_item_id).correlate(PixelPerson, ImmichAsset)
+    return select(PixelPerson.pixel_id).where(PixelPerson.person_id == ImmichAsset.person_id, ~copy.exists()).correlate(ImmichAsset).exists()
+
+
+def pixel_items() -> Item:
+    asset = ImmichAsset
+    return (select(text("pixel").label("kind"), asset.id.label("id"), (text(PIXEL) + asset.pixel_refusal).label("type"), text("on_it").label("state"),
+                   asset.person_id.label("person_id"), text("pixel").label("source"), func.coalesce(asset.pixel_checked_at, asset.seen_at).label("since"))
+            .select_from(asset).where(asset.pixel_refusal.is_not(None), asset.status.in_((immich_catalogue.CATALOGED, "stored")), asset.original_item_id.is_not(None),
+                                      not_on_every_pixel()))
+
+
+def part_entry_items() -> Item:
+    entry = TakeoutEntry
+    return (select(text("part_entry").label("kind"), entry.id.label("id"), entry.outcome.label("type"), text("on_it").label("state"),
+                   Export.owner_person_id.label("person_id"), text("import").label("source"), entry.listed_at.label("since"))
+            .select_from(entry).join(Export, Export.id == entry.export_id)
+            .where(entry.kind == "media", entry.outcome.in_(tuple(PART_ENTRY)), Export.status.not_in(backfill.ENDED)))
+
+
+def everything() -> Subquery:
+    return union_all(*(items() for items in ITEMS)).subquery("exception_items")
+
+
+def filters(items: Subquery, wanted: Wanted) -> list[ColumnElement[bool]]:
+    found: list[ColumnElement[bool]] = [items.c.state == wanted.state]
+    if wanted.type is not None:
+        found.append(items.c.type == wanted.type)
+    if wanted.unmatched:
+        found.append(items.c.person_id.is_(None))
+    if wanted.person is not None:
+        found.append(items.c.person_id == wanted.person)
+    if wanted.source is not None:
+        found.append(items.c.source == wanted.source)
+    return found
+
+
+def person_key(person_id: int | None) -> str:
+    return "none" if person_id is None else str(person_id)
+
+
+def counted(opened: Session, items: Subquery, wanted: Wanted) -> tuple[dict[str, dict[str, int]], int]:
+    groups = opened.execute(select(items.c.state, items.c.type, items.c.person_id, items.c.source, func.count())
+                            .group_by(items.c.state, items.c.type, items.c.person_id, items.c.source)).all()
+    found = [({"state": str(state), "type": str(kind), "person": person_key(person), "source": str(source)}, int(number)) for state, kind, person, source, number in groups]
+    chosen = {"state": wanted.state, "type": wanted.type, "person": "none" if wanted.unmatched else None if wanted.person is None else str(wanted.person),
+              "source": wanted.source}
+    total = sum(number for values, number in found if all(chosen[facet] is None or values[facet] == chosen[facet] for facet in FACETS))
+    return holds.faceted(found, chosen), total
+
+
+def wrong_for(kind: str) -> str:
+    if kind == POSSIBLE_DUPLICATE:
+        return REVIEW_CAUSE
+    if kind in (DECISION, READ_BACK):
+        return READ_BACK_CAUSE if kind == READ_BACK else DECISION_CAUSE
+    if kind.startswith(BACKFILL):
+        found = backfill.REASONS[kind.removeprefix(BACKFILL)]
+        return f"{found[:1].upper()}{found[1:]}."
+    if kind.startswith(PIXEL):
+        return PIXEL_CAUSES[kind.removeprefix(PIXEL)]
+    if kind in PART_ENTRY:
+        return PART_ENTRY[kind][0]
+    return holds.CAUSES[kind]
+
+
+def pixel_next(refusal: str, checked_at: float | None) -> dict[str, object]:
+    later = refusal in immich_catalogue.READ_AGAIN_LATER
+    return {"step": "pixel_sweep", "sentence": PIXEL_LATER if later else PIXEL_NEXT,
+            "due_at": checked_at + immich_catalogue.RECHECK_SECONDS if later and checked_at is not None else None}
+
+
+def group_next(kind: str, state: str) -> dict[str, object] | None:
+    if kind == READ_BACK:
+        return {"step": "read_back", "sentence": STEPS["read_back"], "due_at": None}
+    if kind == DECISION:
+        return {"step": "hold_steps", "sentence": DECISIONS_NEXT, "due_at": None}
+    if kind.startswith(BACKFILL):
+        return {"step": "backfill", "sentence": BACKFILL_NEXT, "due_at": None} if state == "on_it" else None
+    if kind.startswith(PIXEL):
+        return pixel_next(kind.removeprefix(PIXEL), None)
+    return {"step": "part_ingest", "sentence": PART_ENTRY[kind][1], "due_at": None} if kind in PART_ENTRY else None
+
+
+def group_row(kind: str, members: list[RowMapping]) -> dict[str, object]:
+    first = members[0]
+    state = str(first["state"])
+    return {"kind": str(first["kind"]), "id": None, "type": kind, "state": state, "person_id": first["person_id"], "source": str(first["source"]),
+            "export_id": None, "name": None, "since": float(first["first"]), "wrong": wrong_for(kind), "next": group_next(kind, state), "retried": state == "on_it",
+            "actions": [], "last_run": None, "count": int(first["size"]), "ids": [int(row["id"]) for row in members]}
+
+
+def plain_row(kind: str, number: int, found: str, state: str, person_id: int | None, source: str, export_id: int | None, path: str | None, since: float,
+              then: dict[str, object] | None) -> dict[str, object]:
+    return {"kind": kind, "id": number, "type": found, "state": state, "person_id": person_id, "source": source, "export_id": export_id, "name": review.name_of(path),
+            "since": since, "wrong": wrong_for(found), "next": then, "retried": state == "on_it", "actions": [], "last_run": None, "count": 1, "ids": [number]}
+
+
+def names_of_holds(opened: Session, receipts: list[ManagedImportReceipt]) -> dict[int, str | None]:
+    prefixes = {"import": "takeout-entry:", "kept": managed_ingest.KEPT}
+    numbers: dict[str, dict[int, int]] = {"import": {}, "kept": {}, "backfill": {}}
+    for receipt in receipts:
+        source = holds.source_of(receipt.resource_key)
+        number = None if source is None else holds.backfill_item(receipt.resource_key) if source == "backfill" else holds.number_after(receipt.resource_key, prefixes[source])
+        if source is not None and number is not None:
+            numbers[source][receipt.id] = number
+    queries = {"import": select(TakeoutEntry.id, TakeoutEntry.name).where(TakeoutEntry.id.in_(set(numbers["import"].values()))),
+               "kept": select(ReviewItem.id, DedupeDecision.source_path).join(DedupeDecision, DedupeDecision.id == ReviewItem.decision_id)
+               .where(ReviewItem.id.in_(set(numbers["kept"].values()))),
+               "backfill": select(MediaItem.id, MediaItem.path).where(MediaItem.id.in_(set(numbers["backfill"].values())))}
+    paths: dict[str, dict[int, str | None]] = {source: dict(opened.execute(query).all()) if numbers[source] else {} for source, query in queries.items()}
+    return {receipt_id: review.name_of(paths[source].get(number)) for source, found in numbers.items() for receipt_id, number in found.items()}
+
+
+def hold_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict[str, object]]:
+    found = opened.execute(select(ManagedImportReceipt, ManagedImportIntent, OpenResolution)
+                           .join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
+                           .outerjoin(OpenResolution, and_(OpenResolution.receipt_id == ManagedImportReceipt.id, OpenResolution.state.in_(hold_resolutions.OPEN)))
+                           .where(ManagedImportReceipt.id.in_(ids))).all()
+    names = names_of_holds(opened, [receipt for receipt, _, _ in found])
+    waiting: list[dict[str, object]] = [{"id": receipt.id, "actions": holds.allowed(str(receipt.metadata_hold), holds.facts_of(receipt.hold_facts), now)}
+                                        for receipt, _, in_flight in found if in_flight is None]
+    hold_resolutions.attach(opened, waiting, now)
+    offered = {int(str(row["id"])): [str(action) for action in cast(list[str], row["actions"])] for row in waiting}
+    rows: dict[int, dict[str, object]] = {}
+    for receipt, intent, in_flight in found:
+        hold = str(receipt.metadata_hold) if in_flight is None else in_flight.hold
+        actions = offered.get(receipt.id, []) if in_flight is None else ["undo"] if hold_resolutions.undoable(receipt, in_flight) else []
+        rows[receipt.id] = {"kind": "hold", "id": receipt.id, "type": hold if in_flight is None else in_flight_type(in_flight.action),
+                            "state": "needs_you" if in_flight is None else "on_it", "person_id": intent.person_id, "source": holds.source_of(receipt.resource_key),
+                            "export_id": intent.export_id, "name": names.get(receipt.id), "since": receipt.updated_at if in_flight is None else in_flight.decided_at,
+                            "wrong": wrong_of(hold, holds.facts_of(receipt.hold_facts), in_flight), "next": next_of(in_flight), "retried": in_flight is not None,
+                            "actions": actions, "last_run": None, "count": 1, "ids": [receipt.id]}
+    return rows
+
+
+def review_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict[str, object]]:
+    found = opened.execute(select(ReviewItem.id, DedupeDecision.person_id, DedupeDecision.export_id, DedupeDecision.source_path, DedupeDecision.decided_at)
+                           .join(DedupeDecision, DedupeDecision.id == ReviewItem.decision_id).where(ReviewItem.id.in_(ids))).all()
+    return {number: {"kind": "review", "id": number, "type": POSSIBLE_DUPLICATE, "state": "needs_you", "person_id": person_id, "source": "import", "export_id": export_id,
+                     "name": review.name_of(path), "since": since, "wrong": REVIEW_CAUSE, "next": None, "retried": False, "actions": list(review.ACTIONS),
+                     "last_run": None, "count": 1, "ids": [number]}
+            for number, person_id, export_id, path, since in found}
+
+
+def backfill_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict[str, object]]:
+    row = ManagedBackfillItem
+    found = opened.execute(select(row.id, row.reason, backfill_state(), row.person_id, MediaItem.export_id, MediaItem.path, row.since)
+                           .join(MediaItem, MediaItem.id == row.item_id).outerjoin(Export, Export.id == MediaItem.export_id).where(row.id.in_(ids))).all()
+    return {number: plain_row("backfill", number, BACKFILL + str(reason), str(state), person_id, "backfill", export_id, path, since,
+                              group_next(BACKFILL + str(reason), str(state)))
+            for number, reason, state, person_id, export_id, path, since in found}
+
+
+def pixel_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict[str, object]]:
+    asset = ImmichAsset
+    found = opened.execute(select(asset.id, asset.pixel_refusal, asset.person_id, MediaItem.export_id, MediaItem.path, asset.pixel_checked_at, asset.seen_at)
+                           .join(MediaItem, MediaItem.id == asset.original_item_id).where(asset.id.in_(ids))).all()
+    return {number: plain_row("pixel", number, PIXEL + str(refusal), "on_it", person_id, "pixel", export_id, path, seen_at if checked_at is None else checked_at,
+                              pixel_next(str(refusal), checked_at))
+            for number, refusal, person_id, export_id, path, checked_at, seen_at in found}
+
+
+def part_entry_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict[str, object]]:
+    entry = TakeoutEntry
+    found = opened.execute(select(entry.id, entry.outcome, Export.owner_person_id, entry.export_id, entry.name, entry.listed_at)
+                           .join(Export, Export.id == entry.export_id).where(entry.id.in_(ids))).all()
+    return {number: plain_row("part_entry", number, outcome, "on_it", person_id, "import", export_id, name, since, group_next(outcome, "on_it"))
+            for number, outcome, person_id, export_id, name, since in found}
+
+
+ITEMS_OF: Final[dict[str, Callable[[], Item]]] = {"hold": hold_items, "review": review_items, "backfill": backfill_items, "pixel": pixel_items,
+                                                   "part_entry": part_entry_items}
+ITEMS: Final = tuple(ITEMS_OF.values())
+ROWS: Final[dict[str, Callable[[Session, list[int], float], dict[int, dict[str, object]]]]] = {
+    "hold": hold_rows, "review": review_rows, "backfill": backfill_rows, "pixel": pixel_rows, "part_entry": part_entry_rows}
+
+
+def rows_of(opened: Session, wanted: list[tuple[str, int]], now: float) -> list[dict[str, object]]:
+    built: dict[tuple[str, int], dict[str, object]] = {}
+    for kind, build in ROWS.items():
+        ids = [number for found, number in wanted if found == kind]
+        if ids:
+            built.update({(kind, number): row for number, row in build(opened, ids, now).items()})
+    return [built[key] for key in wanted if key in built]
+
+
+def page_of(opened: Session, chosen: Subquery, page: int, now: float) -> list[dict[str, object]]:
+    found = opened.execute(select(chosen.c.kind, chosen.c.id).order_by(chosen.c.since, chosen.c.kind, chosen.c.id).limit(PAGE_SIZE).offset(page * PAGE_SIZE)).all()
+    return rows_of(opened, [(str(kind), int(number)) for kind, number in found], now)
+
+
+def grouped_rows(opened: Session, chosen: Subquery, now: float) -> list[dict[str, object]]:
+    partition = (chosen.c.type, chosen.c.person_id, chosen.c.source)
+    ranked = select(chosen, func.row_number().over(partition_by=partition, order_by=(chosen.c.since, chosen.c.kind, chosen.c.id)).label("rank"),
+                    func.count().over(partition_by=partition).label("size"), func.min(chosen.c.since).over(partition_by=partition).label("first")).subquery("ranked")
+    found = opened.execute(select(ranked).where(ranked.c.rank <= GROUP_IDS)
+                           .order_by(ranked.c.first, ranked.c.type, ranked.c.person_id.nulls_first(), ranked.c.source, ranked.c.rank)).mappings().all()
+    groups: dict[tuple[object, ...], list[RowMapping]] = {}
+    for row in found:
+        groups.setdefault((row["type"], row["person_id"], row["source"]), []).append(row)
+    single = [(str(row["kind"]), int(row["id"])) for members in groups.values() if int(members[0]["size"]) <= GROUP_SIZE for row in members]
+    built = {(str(row["kind"]), cast(int, row["id"])): row for row in rows_of(opened, single, now)}
+    rows: list[dict[str, object]] = []
+    for (kind, _, _), members in groups.items():
+        if int(members[0]["size"]) > GROUP_SIZE:
+            rows.append(group_row(str(kind), members))
+            continue
+        rows.extend(built[key] for key in ((str(row["kind"]), int(row["id"])) for row in members) if key in built)
+    return rows
+
+
+def listing(opened: Session, wanted: Wanted, grouped: bool, page: int, now: float) -> dict[str, object]:
+    items = everything()
+    counts, total = counted(opened, items, wanted)
+    chosen = select(items).where(*filters(items, wanted)).subquery("chosen")
+    rows = grouped_rows(opened, chosen, now) if grouped else page_of(opened, chosen, page, now)
+    return {"state": wanted.state, "rows": rows, "counts": counts, "total": total, "grouped": grouped, "page": page, "page_size": PAGE_SIZE}
+
+
+def listed(opened: Session, kind: str, item_id: int) -> bool:
+    found = ITEMS_OF[kind]().subquery("listed")
+    return opened.execute(select(found.c.id).where(found.c.id == item_id).limit(1)).first() is not None

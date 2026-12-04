@@ -163,6 +163,12 @@ export interface EnqueueBody {
   kind: string;
 }
 
+export interface EnrichmentGap {
+  differs: string[];
+  recorded_at: number;
+  filled_at: number | null;
+}
+
 export interface EventView {
   id: number;
   time: number;
@@ -173,6 +179,120 @@ export interface EventView {
 
 export interface Events {
   events: EventView[];
+}
+
+export interface ExceptionCounts {
+  state: Record<string, number>;
+  type: Record<string, number>;
+  person: Record<string, number>;
+  source: Record<string, number>;
+}
+
+export interface ExceptionDecision {
+  id: number;
+  receipt_id: number;
+  hold: "unknown_offset" | "no_instant" | "unwritable" | "not_enriched" | "not_settled" | "unusable";
+  action: "offset" | "use_google" | "capture_time" | "drop_description" | "accept" | "record_offset" | "recheck" | "skip";
+  offset_minutes: number | null;
+  taken_local: string | null;
+  state: "recorded" | "applied" | "undone" | "superseded";
+  result: string | null;
+  decided_by_person_id: number | null;
+  decided_at: number;
+  applied_at: number | null;
+  undone_at: number | null;
+  can_undo: boolean;
+  made_by: "person" | "darkroom" | "unknown";
+}
+
+export interface ExceptionDetail {
+  kind: "hold" | "review" | "backfill" | "pixel" | "part_entry";
+  id: number;
+  type: string;
+  state: "needs_you" | "on_it" | "finished";
+  person_id: number | null;
+  source: "import" | "kept" | "backfill" | "pixel";
+  export_id: number | null;
+  name: string | null;
+  since: number;
+  wrong: string;
+  next: ExceptionNext | null;
+  retried: boolean;
+  actions: string[];
+  last_run: null;
+  hold?: ExceptionHold;
+  step: ExceptionStep;
+  events: ExceptionEvent[];
+}
+
+export interface ExceptionEvent {
+  id: number;
+  time: number;
+  type: string;
+  detail: string | null;
+}
+
+export interface ExceptionHold {
+  hold: "unknown_offset" | "no_instant" | "unwritable" | "not_enriched" | "not_settled" | "unusable" | "declined";
+  facts: HoldFacts | null;
+  receipt: ExceptionReceipt;
+  decisions: ExceptionDecision[];
+  enrichment_gap: EnrichmentGap | null;
+}
+
+export interface ExceptionNext {
+  step: string;
+  sentence: string;
+  due_at: number | null;
+}
+
+export interface ExceptionReceipt {
+  id: number;
+  state: "prepared" | "outcome_unknown" | "returned" | "bytes_verified" | "metadata_verified" | "committed";
+  upload_outcome: "created" | "duplicate" | null;
+  send_attempts: number;
+  send_lease_until: number | null;
+  bytes_verified_at: number | null;
+  metadata_verified_at: number | null;
+  committed_at: number | null;
+  updated_at: number;
+}
+
+export interface ExceptionRow {
+  kind: "hold" | "review" | "backfill" | "pixel" | "part_entry";
+  id: number | null;
+  type: string;
+  state: "needs_you" | "on_it";
+  person_id: number | null;
+  source: "import" | "kept" | "backfill" | "pixel";
+  export_id: number | null;
+  name: string | null;
+  since: number;
+  wrong: string;
+  next: ExceptionNext | null;
+  retried: boolean;
+  actions: string[];
+  last_run: null;
+  count: number;
+  ids: number[];
+}
+
+export interface ExceptionStep {
+  last_step: string | null;
+  outcome: "done" | "unchanged" | "failed" | "not_reached" | null;
+  tries: number | null;
+  last_try_at: number | null;
+  next_try_at: number | null;
+}
+
+export interface Exceptions {
+  state: "needs_you" | "on_it";
+  rows: ExceptionRow[];
+  counts: ExceptionCounts;
+  total: number;
+  grouped: boolean;
+  page: number;
+  page_size: number;
 }
 
 export interface ExportPartDetail {
@@ -274,6 +394,12 @@ export interface Health {
 
 export type HeartbeatBody = Record<string, never>;
 
+export interface HoldCounts {
+  hold: Record<string, number>;
+  person: Record<string, number>;
+  source: Record<string, number>;
+}
+
 export interface HoldFacts {
   wall_clock?: string | null;
   file_utc?: number | null;
@@ -333,6 +459,7 @@ export interface HoldView {
 export interface Holds {
   holds: HoldView[];
   total: number;
+  counts: HoldCounts;
 }
 
 export interface ImmichBackfillView {
@@ -1095,6 +1222,8 @@ export interface Endpoints {
   "GET /api/holds": { body: never; reply: Holds };
   "POST /api/holds/{id}/resolve": { body: HoldResolveBody; reply: HoldReply };
   "POST /api/holds/{id}/undo": { body: never; reply: HoldReply };
+  "GET /api/exceptions": { body: never; reply: Exceptions };
+  "GET /api/exceptions/{kind}/{id}": { body: never; reply: ExceptionDetail };
   "GET /api/parity": { body: never; reply: ParityReport };
   "GET /api/transfer/cameras": { body: never; reply: TransferCameras };
   "GET /api/transfer/cameras/{camera}/photos": { body: never; reply: TransferPhotos };

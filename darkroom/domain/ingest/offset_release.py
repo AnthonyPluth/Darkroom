@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from darkroom import config, dates, monitoring
 from darkroom.domain import alerts, backfill, events, hold_resolutions, holds, managed_ingest, managed_metadata, xmp
-from darkroom.domain.ingest import hold_apply, run, tick_steps
+from darkroom.domain.ingest import edited_original, hold_apply, run, tick_steps
 from darkroom.providers import immich
 from darkroom.storage import db
 from darkroom.storage.models import Alert, Event, Export, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, ManagedSameShotHold, Person
@@ -18,6 +18,8 @@ from darkroom.storage.paths import Photos
 HOLD: Final = "unknown_offset"
 RELEASED_EVENT: Final = "managed_hold_released"
 RELEASED_TEXT: Final = "unknown_offset derived from Google's time"
+ORIGINAL_TEXT: Final = "capture time and offset taken from the original of this edited copy"
+HOLDS: Final = (HOLD, "no_instant")
 IMPORTED: Final = "imported"
 WAITING_DAY: Final = 24 * 3600.0
 UNREADABLE_EVENT: Final = "managed_release_unreadable"
@@ -43,12 +45,20 @@ def google_derivable(raw: str | None, snapshot: str, now: float) -> bool:
 def held_due(opened: Session, now: float | None = None) -> list[int]:
     at = dates.utc_now().timestamp() if now is None else now
     receipt = ManagedImportReceipt
-    query = (select(receipt.id, receipt.hold_facts, receipt.expected_metadata).where(receipt.metadata_hold == HOLD, receipt.state == "prepared", receipt.send_attempts == 0,
+    query = (select(receipt.id, receipt.hold_facts, receipt.expected_metadata, receipt.metadata_hold).where(receipt.metadata_hold.in_(HOLDS), receipt.state == "prepared", receipt.send_attempts == 0,
                                                           receipt.send_lease_until.is_(None), receipt.resource_key == receipt.compound_key,
                                                           ~exists().where(ManagedHoldResolution.receipt_id == receipt.id,
                                                                           ManagedHoldResolution.state.in_(hold_resolutions.OPEN)))
              .order_by(receipt.id))
-    return [receipt_id for receipt_id, facts, snapshot in opened.execute(query).all() if derivable(facts) or google_derivable(facts, snapshot, at)]
+    rows = opened.execute(query).all()
+    return [receipt_id for receipt_id, facts, snapshot, hold in rows
+            if (hold == HOLD and (derivable(facts) or google_derivable(facts, snapshot, at))) or from_original(opened, receipt_id, snapshot)]
+
+
+def from_original(opened: Session, receipt_id: int, snapshot: str) -> bool:
+    intended = managed_metadata.intended_of(snapshot)
+    receipt = None if intended is None or intended.role != "single" else opened.get(ManagedImportReceipt, receipt_id)
+    return receipt is not None and edited_original.time_of(opened, receipt) is not None
 
 
 PENDING_PREFIX: Final = "managed:release-pending:"
@@ -81,7 +91,8 @@ def close_alerts(opened: Session, now: float) -> int:
 def derived_unsent(raw: str, released_google: bool = False) -> bool:
     intended = managed_metadata.intended_of(raw)
     return (intended is not None and intended.role == "single"
-            and ((intended.taken_from == "google" and released_google) or (intended.taken_from == "sidecar_offset" and intended.latitude is None)))
+            and ((intended.taken_from == "google" and released_google) or (intended.taken_from == "sidecar_offset" and intended.latitude is None)
+                 or intended.taken_from == edited_original.SOURCE))
 
 
 def unsent_due(opened: Session) -> list[int]:
@@ -102,10 +113,13 @@ def unsent_due(opened: Session) -> list[int]:
 def clear(opened: Session, receipt: ManagedImportReceipt, intent: ManagedImportIntent, person: Person, intended: managed_metadata.Intended,
           tags: dict[str, object], google: xmp.GoogleMetadata, now: float) -> bool:
     db.write_lock(opened)
+    if intended.taken_from == edited_original.SOURCE and edited_original.time_of(opened, receipt) != (intended.taken_utc, intended.offset):
+        opened.rollback()
+        return False
     table = ManagedImportReceipt
     query = (update(table).where(table.id == receipt.id, table.state == "prepared", table.send_attempts == 0, table.send_lease_until.is_(None),
-                                 table.updated_at == receipt.updated_at, table.metadata_hold == HOLD, table.expected_metadata == receipt.expected_metadata,
-                                 table.hold_facts == receipt.hold_facts,
+                                 table.updated_at == receipt.updated_at, table.metadata_hold == receipt.metadata_hold, table.metadata_hold.in_(HOLDS),
+                                 table.expected_metadata == receipt.expected_metadata, table.hold_facts == receipt.hold_facts,
                                  ~exists().where(ManagedHoldResolution.receipt_id == table.id, ManagedHoldResolution.state.in_(hold_resolutions.OPEN)),
                                  hold_apply.owner_binding(receipt, intent, person))
              .values(expected_metadata=managed_metadata.snapshot(intended), metadata_hold=None, hold_facts=managed_metadata.held_facts(tags, google, intended),
@@ -116,7 +130,7 @@ def clear(opened: Session, receipt: ManagedImportReceipt, intent: ManagedImportI
     if intended.taken_from == "google":
         managed_ingest.record_google_time(opened, receipt.id, intended, now, released=True)
     else:
-        events.record(opened, now, RELEASED_EVENT, f"receipt {receipt.id}", RELEASED_TEXT)
+        events.record(opened, now, RELEASED_EVENT, f"receipt {receipt.id}", ORIGINAL_TEXT if intended.taken_from == edited_original.SOURCE else RELEASED_TEXT)
     hold_apply.revisit(opened, receipt, intent, person, None, now)
     opened.commit()
     return True
@@ -143,8 +157,8 @@ def rehold(opened: Session, receipt: ManagedImportReceipt, intent: ManagedImport
     db.write_lock(opened)
     table = ManagedImportReceipt
     query = (update(table).where(table.id == receipt.id, table.state == "prepared", table.send_attempts == 0, table.send_lease_until.is_(None),
-                                 table.updated_at == receipt.updated_at, table.metadata_hold == HOLD, table.expected_metadata == receipt.expected_metadata,
-                                 table.hold_facts == receipt.hold_facts,
+                                 table.updated_at == receipt.updated_at, table.metadata_hold == receipt.metadata_hold, table.metadata_hold.in_(HOLDS),
+                                 table.expected_metadata == receipt.expected_metadata, table.hold_facts == receipt.hold_facts,
                                  ~exists().where(ManagedHoldResolution.receipt_id == table.id, ManagedHoldResolution.state.in_(hold_resolutions.OPEN)),
                                  hold_apply.owner_binding(receipt, intent, person))
              .values(expected_metadata=managed_metadata.snapshot(intended), metadata_hold=intended.hold, hold_facts=facts, updated_at=now))
@@ -170,7 +184,7 @@ def release_one(opened: Session, settings: config.Settings, photos: Photos, rece
         return "not_bound"
     receipt, intent, person = found
     before = managed_metadata.intended_of(receipt.expected_metadata)
-    if before is None or before.role != "single" or before.hold != HOLD or receipt.metadata_hold != HOLD:
+    if before is None or before.role != "single" or before.hold not in HOLDS or receipt.metadata_hold != before.hold:
         opened.rollback()
         return "not_held"
     with ExitStack() as stack:
@@ -178,7 +192,9 @@ def release_one(opened: Session, settings: config.Settings, photos: Photos, rece
         tags = hold_apply.tags_of(source, receipt, tools.read)
         google = xmp.GoogleMetadata.of(source.sidecar)
         intended = managed_metadata.intend(tags, google, before.kind)
-        if intended.hold == HOLD:
+        if intended.hold in edited_original.HOLDS and (original := edited_original.time_of(opened, receipt)) is not None:
+            intended = edited_original.intended(tags, google, before.kind, original)
+        if intended.hold == HOLD and receipt.metadata_hold == HOLD:
             refresh(opened, receipt, intent, person, managed_metadata.held_facts(tags, google, intended))
             return "still_held"
         if intended.hold == "unwritable" and intended.taken_utc is not None:

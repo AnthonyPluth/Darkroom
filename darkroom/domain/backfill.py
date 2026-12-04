@@ -22,7 +22,8 @@ from darkroom.domain.ingest import pairing
 from darkroom.domain.managed_upload import Report
 from darkroom.providers import exiftool, immich
 from darkroom.storage import db, paths
-from darkroom.storage.models import (HOLD_ACTIONS, DedupeDecision, Export, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem, ManagedImportIntent,
+from darkroom.storage.models import (HOLD_ACTIONS, DedupeDecision, Export, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem, ManagedCompound,
+                                     ManagedCompoundMember, ManagedImportIntent,
                                      ManagedImportReceipt, ManagedPixelSource, ManagedSameShotHold, MediaItem, Person, PixelCopy, TakeoutEntry, known_contents)
 from darkroom.storage.paths import Photos
 
@@ -265,6 +266,7 @@ class Backfill:
         self.held_receipt: int | None = None
         self.awaiting: dict[int, int] = {}
         self.motions: dict[int, tuple[int, str, tuple[tuple[str, int], tuple[str, int]]]] = {}
+        self.borrowed: dict[int, str] = {}
         self.base, self.began = now, tools.clock()
 
     def mapped(self, item: MediaItem, version: ManagedAssetVersion, reason: str | None, receipt_id: int | None, queue: bool) -> None:
@@ -335,7 +337,7 @@ class Backfill:
             if refused and note(self.opened, self.person, item.id, refused, self.now, version_id, receipt_id):
                 self.report.exceptions[refused] += 1
 
-    def pair_exception(self, items: tuple[MediaItem, MediaItem], reason: str) -> None:
+    def pair_exception(self, items: tuple[MediaItem, MediaItem], reason: str, receipts: dict[int, int] | None = None) -> None:
         self.opened.commit()
         db.write_lock(self.opened)
         counted = 0
@@ -344,7 +346,7 @@ class Backfill:
             mapped = self.opened.scalar(select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == item_id,
                                                                              ManagedBackfillItem.outcome == "mapped"))
             if current is not None and current.person_id == self.person.id and mapped is None:
-                record(self.opened, self.person, item_id, reason, self.now, None, None)
+                record(self.opened, self.person, item_id, reason, self.now, None, None if receipts is None else receipts.get(item_id))
                 counted += 1
         self.opened.commit()
         if counted:
@@ -461,8 +463,9 @@ class Backfill:
         if tags is None or "Error" in tags:
             return None
         kind: managed_metadata.Kind = "VIDEO" if PurePosixPath(item.path).suffix.lower() in media.VIDEO_SUFFIXES else "IMAGE"
-        google = xmp.GoogleMetadata.of(item.sidecar_json)
-        intended = managed_metadata.intend(tags, google, kind, corrects=not item.sidecar_from_still)
+        borrowed = self.borrowed.get(item.id) if item.sidecar_json is None else None
+        google = xmp.GoogleMetadata.of(item.sidecar_json if borrowed is None else borrowed)
+        intended = managed_metadata.intend(tags, google, kind, corrects=not item.sidecar_from_still and borrowed is None)
         db.write_lock(self.opened)
         found = self.opened.execute(query).scalar_one_or_none()
         current = self.opened.get(MediaItem, item.id, populate_existing=True)
@@ -636,7 +639,7 @@ class Backfill:
             self.motion_pair(items, motion)
             return
         if not frozen and any(copied(self.opened, item.id) for item in items):
-            self.pair_exception(items, "compound_conflict")
+            self.copied_pair(items)
             return
         intent = self.intent(export)
 
@@ -655,6 +658,12 @@ class Backfill:
             return check.pairs.get(pair.still) == pair
 
         reason = self.takeout_pair_problem(intent, pair, items, wanted)
+        if reason == managed_compound.CONFLICT:
+            reason = self.conflict_alone(intent, pair, items)
+        if reason == managed_compound.CONFLICT:
+            members = {row.resource_key: row.id for row in managed_metadata.members(self.opened, intent.id, pair.key)}
+            self.pair_exception(items, reason, {item.id: members[f"{SOURCE}{item.id}"] for item in items if f"{SOURCE}{item.id}" in members})
+            return
         if reason is not None:
             if reason != MOVED:
                 self.pair_exception(items, reason)
@@ -688,6 +697,51 @@ class Backfill:
             except (exiftool.Missing, exiftool.Unreadable, OSError):
                 return "pending"
         return managed_compound.motion(embedded, (video.sha1, video.bytes))
+
+    def alone(self, pair: tuple[MediaItem, MediaItem], items: Sequence[MediaItem]) -> None:
+        still, video = pair
+        if video.sidecar_json is None and still.sidecar_json is not None:
+            self.borrowed[video.id] = still.sidecar_json
+        for item in items:
+            row = self.row_of(item.id)
+            if row is None or row.outcome not in SETTLED:
+                self.takeout(item)
+
+    def copied_pair(self, items: tuple[MediaItem, MediaItem]) -> None:
+        try:
+            trashed = managed_upload.any_trashed(self.reader, [item.sha1 for item in items])
+        except immich.ImmichFailed:
+            self.opened.rollback()
+            self.pair_exception(items, "pending")
+            return
+        if not trashed:
+            self.alone(items, items)
+            return
+        sent = [receipt for item in items if (receipt := self.single_receipt(item)) is not None]
+        self.pair_exception(items, managed_compound.CONFLICT, {item.id: sent[0] for item in items} if sent else None)
+
+    def single_receipt(self, item: MediaItem) -> int | None:
+        row = self.row_of(item.id)
+        if row is not None and row.receipt_id is not None:
+            return row.receipt_id
+        query = (select(ManagedImportReceipt.id).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
+                 .where(ManagedImportIntent.kind == KIND, ManagedImportIntent.person_id == self.person.id, ManagedImportReceipt.resource_key == f"{KEY}{item.id}")
+                 .order_by(ManagedImportReceipt.id).limit(1))
+        return self.opened.execute(query).scalar_one_or_none()
+
+    def conflict_alone(self, intent: ManagedImportIntent, pair: backfill_live.Pair, items: tuple[MediaItem, MediaItem]) -> str | None:
+        members = managed_metadata.members(self.opened, intent.id, pair.key)
+        self.opened.commit()
+        if len(members) != 2 or any(row.state != "prepared" or row.send_attempts or row.asset_id is not None for row in members):
+            return managed_compound.CONFLICT
+        try:
+            trashed = managed_upload.any_trashed(self.reader, [row.source_sha1 for row in members])
+        except immich.ImmichFailed:
+            return "pending"
+        if trashed:
+            return managed_compound.CONFLICT
+        self.alone(items, items)
+        return None
 
     def motion_pair(self, items: tuple[MediaItem, MediaItem], motion: str) -> None:
         if motion not in MOTIONS:
@@ -905,7 +959,7 @@ class Backfill:
         self.convert_deferred()
         row = ManagedBackfillItem
         mine = and_(row.item_id == MediaItem.id, row.person_id == self.person.id)
-        retried = exists(select(row.id).where(mine, row.reason.in_(REVISIT)))
+        retried = exists(select(row.id).where(mine, or_(row.reason.in_(REVISIT), recheck_conflict())))
         checked = func.coalesce(select(row.checked_at).where(mine).scalar_subquery(), 0.0)
         waiting = self.opened.execute(select(MediaItem).where(*left_to_do(self.person)).order_by(retried, checked, MediaItem.id).limit(limit)).scalars().all()
         pending = [item for item in waiting if item.source == "takeout"]
@@ -946,6 +1000,10 @@ class Backfill:
         return self.report
 
 
+def recheck_conflict() -> ColumnElement[bool]:
+    return and_(ManagedBackfillItem.reason == managed_compound.CONFLICT, ManagedBackfillItem.receipt_id.is_(None))
+
+
 def left_to_do(person: Person) -> tuple[ColumnElement[bool], ...]:
     row = ManagedBackfillItem
     mine = and_(row.item_id == MediaItem.id, row.person_id == person.id)
@@ -953,7 +1011,7 @@ def left_to_do(person: Person) -> tuple[ColumnElement[bool], ...]:
     undecided = and_(row.receipt_id.is_not(None), ~released)
     ended = exists(select(Export.id).where(Export.id == MediaItem.export_id, Export.status.in_(ENDED)).correlate(MediaItem))
     still_ended = and_(row.reason == "export_unfinished", MediaItem.source == "takeout", ended)
-    unsettled = ~exists(select(row.id).where(mine, or_(row.reason.is_(None), row.reason.not_in(REVISIT), still_ended),
+    unsettled = ~exists(select(row.id).where(mine, or_(row.reason.is_(None), and_(row.reason.not_in(REVISIT), ~recheck_conflict()), still_ended),
                                              or_(row.reason.is_(None), row.reason != "same_shot", undecided)))
     finished = ~exists(select(Export.id).where(Export.id == MediaItem.export_id, Export.status.not_in((IMPORTED, *ENDED))))
     phones = and_(MediaItem.source == "phone", MediaItem.path.startswith(f"{person.slug}/originals/{IMMICH_FOLDER}/"))
@@ -977,6 +1035,16 @@ def takeout_held(opened: Session, person: Person, item: MediaItem) -> bool:
     alone = select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == item.id, ManagedBackfillItem.person_id == person.id,
                                                  ManagedBackfillItem.motion.is_not(None), ManagedBackfillItem.outcome != COVERED)
     if opened.execute(alone.limit(1)).first() is not None:
+        return False
+    conflict = select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == item.id, ManagedBackfillItem.person_id == person.id,
+                                                    ManagedBackfillItem.reason == managed_compound.CONFLICT)
+    if opened.execute(conflict.limit(1)).first() is not None:
+        return True
+    single = (select(ManagedImportReceipt.id).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
+              .where(ManagedImportIntent.kind == KIND, ManagedImportIntent.person_id == person.id, ManagedImportReceipt.resource_key == f"{KEY}{item.id}"))
+    linked = (select(ManagedCompoundMember.id).join(ManagedCompound, ManagedCompound.id == ManagedCompoundMember.compound_id)
+              .where(ManagedCompoundMember.resource_key == f"{SOURCE}{item.id}", or_(ManagedCompound.hold.is_(None), ManagedCompound.hold != managed_compound.CONFLICT)))
+    if opened.execute(single.limit(1)).first() is not None and opened.execute(linked.limit(1)).first() is None:
         return False
     beside = opened.scalars(select(MediaItem).where(*own, MediaItem.path.startswith(f"{folder}/", autoescape=True)).order_by(MediaItem.id)).all()
     if item.id in live_halves(opened, person, [source for source in beside if str(PurePosixPath(source.path).parent) == folder], [item]):

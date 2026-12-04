@@ -1,0 +1,66 @@
+from __future__ import annotations
+
+from typing import Annotated
+
+from darkroom.domain import exception_thumbs, exceptions
+from darkroom.server import contract
+from darkroom.server.api.review import THUMB_HEADERS, BadQuery, photos_of, whole
+from darkroom.server.common import Request, Response, engine_of, error_response, first_query, json_response, now, path_id
+from darkroom.storage import db
+
+NO_EXCEPTION = "no such exception"
+MAX_PAGE = 100_000
+
+
+def one_of(request: Request, name: str, choices: tuple[str, ...] | list[str]) -> str | None:
+    raw = first_query(request, name) or None
+    if raw is not None and raw not in choices:
+        raise BadQuery(f"{name} is one of {', '.join(choices)}")
+    return raw
+
+
+def wanted_of(request: Request) -> tuple[exceptions.Wanted, bool, int]:
+    state = one_of(request, "state", exceptions.STATES) or "needs_you"
+    kind = one_of(request, "type", list(exceptions.TYPES))
+    source = one_of(request, "source", exceptions.SOURCES)
+    unmatched = first_query(request, "person") == "none"
+    person = None if unmatched else whole(request, "person")
+    grouped = one_of(request, "grouped", ("0", "1")) != "0"
+    page = whole(request, "page", MAX_PAGE)
+    if grouped and page is not None:
+        raise BadQuery("page is only for grouped=0")
+    return exceptions.Wanted(state, kind, person, unmatched, source), grouped, page or 0
+
+
+def list_exceptions(request: Request) -> Annotated[Response, contract.Exceptions]:
+    try:
+        wanted, grouped, page = wanted_of(request)
+    except BadQuery as error:
+        return error_response(str(error), 400)
+    with db.session(engine_of(request)) as opened:
+        reply = exceptions.listing(opened, wanted, grouped, page, now())
+    return json_response(reply)
+
+
+def exception_one(request: Request) -> Annotated[Response, contract.ExceptionDetail]:
+    wanted, kind = path_id(request), request.params.get("kind", "")
+    if wanted is None or kind not in exceptions.KINDS:
+        return error_response(NO_EXCEPTION, 404)
+    try:
+        with db.session(engine_of(request)) as opened:
+            reply = exceptions.detail(opened, kind, wanted, now())
+    except exceptions.NoSuchException:
+        return error_response(NO_EXCEPTION, 404)
+    return json_response(reply)
+
+
+def exception_thumb(request: Request) -> Response:
+    wanted, kind = path_id(request), request.params.get("kind", "")
+    if wanted is None or kind not in exceptions.KINDS:
+        return error_response(NO_EXCEPTION, 404)
+    try:
+        with db.session(engine_of(request)) as opened:
+            data = exception_thumbs.thumb(opened, photos_of(request), kind, wanted)
+    except exceptions.NoSuchException:
+        return error_response(NO_EXCEPTION, 404)
+    return Response(200, data, "image/jpeg", THUMB_HEADERS)

@@ -1198,6 +1198,35 @@ class MigrationTests(unittest.TestCase):
         self.assertNotIn("pixel_refusal", {column["name"] for column in inspect(self.engine).get_columns("immich_assets")})
         db.migrate(self.engine)
 
+    def test_0079_events_gain_an_index_by_subject_and_time_and_keep_their_rows_both_ways(self):
+        self.start_at("0078")
+        config = db.alembic_config(self.engine)
+        with self.engine.begin() as connection:
+            for number, (subject, kind) in enumerate((("receipt 1", "managed_hold_resolved"), ("receipt 12", "managed_hold_applied"), ("review 1", "review_resolved")), 1):
+                connection.execute(text("INSERT INTO events (id, time, type, subject, detail) VALUES (:id, :time, :kind, :subject, NULL)"),
+                                   {"id": number, "time": float(number), "kind": kind, "subject": subject})
+            before = snapshot(connection, ("events",), " ORDER BY id")
+        self.assertNotIn("ix_events_subject", {index["name"] for index in inspect(self.engine).get_indexes("events")})
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+            explain = "EXPLAIN QUERY PLAN"
+            if self.engine.dialect.name == "postgresql":
+                for off in ("seqscan", "bitmapscan", "sort"):
+                    connection.exec_driver_sql(f"SET LOCAL enable_{off} = off")
+                explain = "EXPLAIN"
+            plan = " ".join(str(row[-1]) for row in connection.exec_driver_sql(f"{explain} SELECT id FROM events WHERE subject = 'receipt 1' ORDER BY time, id"))
+            self.assertRegex(plan, r"\bix_events_subject\b(?!_)")
+        indexes = {index["name"]: index["column_names"] for index in inspect(self.engine).get_indexes("events")}
+        self.assertEqual(indexes["ix_events_subject"], ["subject", "time"])
+        with self.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0078")
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+        self.assertEqual({index["name"] for index in inspect(self.engine).get_indexes("events")}, {"ix_events_time", "ix_events_subject_type"})
+        db.migrate(self.engine)
+
     def test_0075_a_receipt_in_immichs_trash_is_declined_old_unusable_backfill_rows_are_checked_again_and_gaps_and_declines_are_kept_on_undo(self):
         self.start_at("0074")
         config = db.alembic_config(self.engine)
@@ -1310,7 +1339,7 @@ class MigrationTests(unittest.TestCase):
         db.migrate(self.engine)
 
     def test_0080_third_copy_removals_record_each_deleted_file_in_its_shape_and_are_kept_on_undo(self):
-        self.start_at("0078")
+        self.start_at("0079")
         config = db.alembic_config(self.engine)
         with self.engine.begin() as connection:
             connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
@@ -1335,11 +1364,11 @@ class MigrationTests(unittest.TestCase):
                 connection.exec_driver_sql(row.format(**good | change))
         with self.assertRaisesRegex(RuntimeError, "record of files Darkroom deleted"), self.engine.begin() as connection:
             config.attributes["connection"] = connection
-            command.downgrade(config, "0078")
+            command.downgrade(config, "0079")
         with self.engine.begin() as connection:
             connection.exec_driver_sql("DELETE FROM third_copy_removals")
             config.attributes["connection"] = connection
-            command.downgrade(config, "0078")
+            command.downgrade(config, "0079")
             self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
         self.assertNotIn("third_copy_removals", inspect(self.engine).get_table_names())
         self.assertNotIn("third_copy_checks", inspect(self.engine).get_table_names())

@@ -180,11 +180,56 @@ class HoldsApiTests(HoldsWorld):
         self.assertEqual((kept["total"], [row["id"] for row in kept["holds"]]), (1, [3]))
         imported = self.listed("?source=import&person=1")
         self.assertEqual((imported["total"], [row["id"] for row in imported["holds"]]), (2, [2, 1]))
-        self.assertEqual(self.listed("?person=9"), {"holds": [], "total": 0})
+        self.assertEqual(self.listed("?person=9"), {"holds": [], "total": 0, "counts": {"hold": {}, "person": {"1": 4, "2": 1}, "source": {}}})
+
+    def test_the_list_filters_by_hold_and_counts_each_facet_under_the_other_filters(self):
+        everything = self.listed()
+        self.assertEqual(everything["counts"], {"hold": {"not_enriched": 1, "not_settled": 1, "unknown_offset": 1, "unusable": 2}, "person": {"1": 4, "2": 1},
+                                                "source": {"backfill": 1, "import": 3, "kept": 1}})
+        unusable = self.listed("?hold=unusable")
+        self.assertEqual((unusable["total"], [row["id"] for row in unusable["holds"]]), (2, [5, 3]))
+        self.assertEqual(unusable["counts"], {"hold": {"not_enriched": 1, "not_settled": 1, "unknown_offset": 1, "unusable": 2}, "person": {"1": 1, "2": 1},
+                                              "source": {"import": 1, "kept": 1}})
+        narrow = self.listed("?hold=unusable&person=1&source=import")
+        self.assertEqual((narrow["total"], narrow["holds"]), (0, []))
+        self.assertEqual(narrow["counts"], {"hold": {"not_enriched": 1, "unknown_offset": 1}, "person": {"2": 1}, "source": {"kept": 1}})
+
+    def test_counts_leave_out_committed_in_flight_offsets_and_unknown_sources_like_the_list(self):
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("UPDATE managed_import_receipts SET resource_key = 'part/other', compound_key = 'part/other' WHERE id = 5")
+            connection.exec_driver_sql("INSERT INTO managed_hold_resolutions (receipt_id, hold, action, offset_minutes, state, decided_at) "
+                                       "VALUES (1, 'unknown_offset', 'offset', 60, 'recorded', 9.0)")
+        body = self.listed()
+        self.assertEqual(([row["id"] for row in body["holds"]], body["counts"]),
+                         ([4, 3, 2], {"hold": {"not_enriched": 1, "not_settled": 1, "unusable": 1}, "person": {"1": 3}, "source": {"backfill": 1, "import": 1, "kept": 1}}))
+
+    def test_the_counts_are_one_query_however_many_photos_are_held(self):
+        from sqlalchemy import event
+
+        def counted():
+            seen = []
+
+            def listener(connection, cursor, statement, *rest):
+                if "GROUP BY" in statement:
+                    seen.append(statement)
+
+            event.listen(self.engine, "before_cursor_execute", listener)
+            try:
+                self.listed("?source=import")
+            finally:
+                event.remove(self.engine, "before_cursor_execute", listener)
+            return len(seen)
+
+        few = counted()
+        with Session(self.engine) as opened:
+            for number in range(10, 60):
+                self.receipt(opened, number, 1 + number % 3, f"takeout-entry:{number}", ("unknown_offset", "unusable")[number % 2], CLOCK, "prepared")
+            opened.commit()
+        self.assertEqual((few, counted()), (1, 1))
 
     def test_the_list_pages_on_from_the_last_hold_seen(self):
         self.assertEqual([row["id"] for row in self.listed("?after=3")["holds"]], [2, 1])
-        self.assertEqual(self.listed("?after=1"), {"holds": [], "total": 5})
+        self.assertEqual({key: value for key, value in self.listed("?after=1").items() if key != "counts"}, {"holds": [], "total": 5})
         with mock.patch.object(holds, "LIST_LIMIT", 2):
             first = self.listed()
             second = self.listed(f"?after={first['holds'][-1]['id']}")
@@ -194,7 +239,9 @@ class HoldsApiTests(HoldsWorld):
         replies = []
         with no_leaks(self, "generated-hold-name-canary", COORDINATE, replies=replies):
             for query, message in (("source=other", "source is one of import, kept, backfill"), ("person=x", "person must be a whole number"),
-                                   ("after=-1", "after must be a whole number"), ("person=99999999999999", "person must be a whole number")):
+                                   ("after=-1", "after must be a whole number"), ("person=99999999999999", "person must be a whole number"),
+                                   ("hold=other", "hold is one of unknown_offset, no_instant, unwritable, not_enriched, not_settled, unusable"),
+                                   ("hold=mismatch", "hold is one of unknown_offset, no_instant, unwritable, not_enriched, not_settled, unusable")):
                 with self.subTest(query=query):
                     status, body = self.call("GET", f"/api/holds?{query}")
                     replies.append(json.dumps(body).encode())
