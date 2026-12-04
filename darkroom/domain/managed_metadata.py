@@ -26,14 +26,14 @@ from darkroom.storage.models import ManagedCompound, ManagedCompoundMember, Mana
 
 Role = Literal["single", "live_still", "live_video"]
 Kind = Literal["IMAGE", "VIDEO"]
-Source = Literal["media", "sidecar", "sidecar_offset", "owner", "google"]
+Source = Literal["media", "sidecar", "sidecar_offset", "owner", "google", "original"]
 Hold = Literal["unknown_offset", "no_instant", "unwritable", "mismatch", "not_enriched", "not_linked"]
 SCHEMA = 1
 NOT_A_CAPTURE_DATE = "DateCreated"
 ROLES = ("single", "live_still", "live_video")
 KINDS = ("IMAGE", "VIDEO")
 FILE_OR_GOOGLE_SOURCES = (None, "media", "sidecar", "sidecar_offset")
-SOURCES = (*FILE_OR_GOOGLE_SOURCES, "owner", "google")
+SOURCES = (*FILE_OR_GOOGLE_SOURCES, "owner", "google", "original")
 HELD_BEFORE_UPLOAD = ("unknown_offset", "no_instant", "unwritable")
 KEYS = {"schema", "role", "kind", "taken_utc", "offset", "taken_from", "latitude", "longitude", "place_from", "description", "description_from", "sidecar", "hold"}
 POLLS = managed_upload.POLLS
@@ -231,7 +231,7 @@ def intend(tags: dict[str, object], google: xmp.GoogleMetadata, kind: Kind, role
     if xmp.DESCRIPTION in fields:
         description, description_from = fields[xmp.DESCRIPTION], "sidecar"
     taken, offset, taken_from, hold = owner_time(own, fields, google, (lat, lon), owner) or taken_of(own, fields, (lat, lon), google, corrects)
-    if google_clock and role == "single" and owner.offset is None:
+    if google_clock and owner.offset is None:
         taken, offset, taken_from, hold = google_time(own, fields, google, (lat, lon), corrects, (taken, offset, taken_from, hold)) or (taken, offset, taken_from, hold)
     try:
         xmp.upload_sidecar(fields)

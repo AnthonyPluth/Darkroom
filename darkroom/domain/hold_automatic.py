@@ -10,14 +10,22 @@ from darkroom.storage import db
 from darkroom.storage.models import Event, ManagedHoldResolution, ManagedImportReceipt
 
 HOLD: Final = "not_enriched"
+SETTLED_LATE: Final = "not_settled"
+HOLDS: Final = (HOLD, SETTLED_LATE)
+TIME_ONLY: Final = frozenset({"capture_time", "offset"})
 DECISIONS: Final = ("accept", "record_offset")
 RECORDED_EVENT: Final = "managed_hold_auto_recorded"
 RECORDED_TEXT: Final = "Immich already had this photo, so its copy was accepted as it is and what it lacks was kept for enrichment, without the owner"
+SETTLED_TEXT: Final = "Immich showed another capture time than Google's for a day, so its copy was accepted as it is and Google's time was kept for enrichment, without the owner"
 
 
-def decision_of(facts: dict[str, object] | None) -> tuple[str, int | None] | None:
+def decision_of(facts: dict[str, object] | None, hold: str | None = HOLD) -> tuple[str, int | None] | None:
     differs = None if facts is None else facts.get("differs")
     if facts is None or not isinstance(differs, list) or not differs or not set(differs) <= hold_resolutions.ENRICHABLE:
+        return None
+    if hold == SETTLED_LATE:
+        return ("accept", None) if set(differs) <= TIME_ONLY else None
+    if hold != HOLD:
         return None
     offset = facts.get("intended_offset")
     if ("offset" in differs and type(offset) is int and hold_resolutions.WESTMOST <= offset <= hold_resolutions.EASTMOST
@@ -29,17 +37,17 @@ def decision_of(facts: dict[str, object] | None) -> tuple[str, int | None] | Non
 def due(opened: Session, only: int | None = None) -> list[int]:
     receipt, resolution = ManagedImportReceipt, ManagedHoldResolution
     decided = exists().where(resolution.receipt_id == receipt.id, or_(resolution.state.in_(hold_resolutions.OPEN),
-                                                                     (resolution.hold == HOLD) & resolution.action.in_(DECISIONS)))
-    query = (select(receipt.id, receipt.resource_key, receipt.compound_key, receipt.hold_facts, receipt.expected_metadata)
-             .where(receipt.metadata_hold == HOLD, receipt.state.in_(hold_resolutions.POST_UPLOAD_STATES), receipt.asset_id.is_not(None),
+                                                                     resolution.hold.in_(HOLDS) & resolution.action.in_(DECISIONS)))
+    query = (select(receipt.id, receipt.resource_key, receipt.compound_key, receipt.hold_facts, receipt.expected_metadata, receipt.metadata_hold)
+             .where(receipt.metadata_hold.in_(HOLDS), receipt.state.in_(hold_resolutions.POST_UPLOAD_STATES), receipt.asset_id.is_not(None),
                     ~decided, *(() if only is None else (receipt.id == only,)))
              .order_by(receipt.id))
     found = []
-    for receipt_id, resource_key, compound_key, facts, snapshot in opened.execute(query).all():
+    for receipt_id, resource_key, compound_key, facts, snapshot, hold in opened.execute(query).all():
         intended = managed_metadata.intended_of(snapshot)
         single = intended is not None and intended.role == "single" and resource_key == compound_key
         half = intended is not None and intended.role in hold_resolutions.LIVE_ROLES and resource_key != compound_key
-        if holds.source_of(resource_key) is not None and (single or half) and decision_of(holds.facts_of(facts)) is not None:
+        if holds.source_of(resource_key) is not None and (single or half) and decision_of(holds.facts_of(facts), hold) is not None:
             found.append(receipt_id)
     return found
 
@@ -62,14 +70,15 @@ def record_one(opened: Session, receipt_id: int, now: float) -> int:
     if not due(opened, receipt_id):
         return 0
     receipt = opened.get(ManagedImportReceipt, receipt_id, populate_existing=True)
-    decision = None if receipt is None else decision_of(holds.facts_of(receipt.hold_facts))
+    hold = None if receipt is None else receipt.metadata_hold
+    decision = None if receipt is None or hold is None else decision_of(holds.facts_of(receipt.hold_facts), hold)
     if decision is None:
         return 0
     hold_resolutions.resolve(opened, receipt_id, decision[0], decision[1], None, None, now)
-    events.record(opened, now, RECORDED_EVENT, f"receipt {receipt_id}", RECORDED_TEXT)
+    events.record(opened, now, RECORDED_EVENT, f"receipt {receipt_id}", SETTLED_TEXT if hold == SETTLED_LATE else RECORDED_TEXT)
     return 1
 
 
 def decided(opened: Session, row: ManagedHoldResolution) -> bool:
     recorded = exists().where(Event.type == RECORDED_EVENT, Event.subject == f"receipt {row.receipt_id}", Event.time == row.decided_at)
-    return row.decided_by_person_id is None and row.hold == HOLD and row.action in DECISIONS and bool(opened.scalar(select(recorded)))
+    return row.decided_by_person_id is None and row.hold in HOLDS and row.action in DECISIONS and bool(opened.scalar(select(recorded)))

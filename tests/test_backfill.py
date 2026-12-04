@@ -10,7 +10,7 @@ from unittest import mock
 from sqlalchemy import delete, func, select, update
 
 from darkroom.domain import backfill, dedupe, hold_automatic, holds, managed_backfill_command, managed_metadata, managed_upload, pixel_folder, review, same_shot, xmp
-from darkroom.domain.ingest import finish_export, hold_readback, place
+from darkroom.domain.ingest import finish_export, hold_apply, hold_readback, offset_release, place
 from darkroom.providers import exiftool, immich
 from darkroom.server import jobs
 from darkroom.storage.models import (Alert, DedupeDecision, DuplicateRemoval, Event, Export, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem,
@@ -150,7 +150,7 @@ class BackfillTests(unittest.TestCase):
         receipt = world.opened.execute(select(ManagedImportReceipt).where(ManagedImportReceipt.source_sha1 == held.sha1)).scalar_one()
         self.assertEqual((receipt.upload_outcome, receipt.state), ("duplicate", "committed"))
         self.assertEqual(len([asset for asset in world.fake.state.assets if sha1(asset.data) == held.sha1]), 1)
-        self.assertEqual(len(world.uploads()), 4)
+        self.assertEqual(len(world.uploads()), 6)
         lines = managed_backfill_command.status_lines(world.opened, world.jo(), NOW + 200)
         self.assertIn("  of them already in Immich with the same bytes (not uploaded again): 1", lines)
 
@@ -207,11 +207,15 @@ class BackfillTests(unittest.TestCase):
         with no_leaks(self, KEY, SECRET, "IMG_5001", "IMG_7001", world.fake.url):
             summary = world.backfill()
         self.assertEqual(world.library(), before)
-        self.assertEqual(world.report(), {"unknown_offset": ["IMG_3001.HEIC", "IMG_3001.MOV"], "no_instant": ["IMG_5005.JPG"],
-                                          "no_source_account": ["IMG_5003.JPG"]})
-        self.assertEqual(summary.mapped, 6)
+        self.assertEqual(world.report(), {"no_instant": ["IMG_5005.JPG"], "no_source_account": ["IMG_5003.JPG"]})
+        self.assertEqual(summary.mapped, 8)
+        live = {name: world.opened.get(ManagedImportReceipt, row.receipt_id) for row in world.opened.execute(select(ManagedBackfillItem)).scalars()
+                if row.outcome == "mapped" and row.receipt_id is not None for name in world.names([row.item_id]) if name.startswith("IMG_3001")}
+        self.assertEqual({name: (row.state, row.upload_outcome) for name, row in live.items()},
+                         {"IMG_3001.HEIC": ("committed", "created"), "IMG_3001.MOV": ("committed", "created")})
+        self.assertEqual({name: json.loads(row.expected_metadata)["taken_from"] for name, row in live.items()}, {"IMG_3001.HEIC": "sidecar", "IMG_3001.MOV": "google"})
         mapped = {name: world.opened.get(ManagedImportReceipt, row.receipt_id) for row in world.opened.execute(select(ManagedBackfillItem)).scalars()
-                  if row.outcome == "mapped" and row.receipt_id is not None for name in world.names([row.item_id])}
+                  if row.outcome == "mapped" and row.receipt_id is not None for name in world.names([row.item_id]) if not name.startswith("IMG_3001")}
         self.assertEqual(sorted(mapped), ["IMG_5001.JPG", "IMG_5002.JPG", "IMG_5003.JPG", "IMG_5004.JPG", "IMG_6001.JPG"])
         self.assertEqual({name: row.upload_outcome for name, row in mapped.items()},
                          {"IMG_5001.JPG": "created", "IMG_5002.JPG": "duplicate", "IMG_5003.JPG": "created", "IMG_5004.JPG": "created", "IMG_6001.JPG": "created"})
@@ -225,7 +229,7 @@ class BackfillTests(unittest.TestCase):
                 self.assertEqual((version.state, version.sha1, version.bytes, version.library_id), ("bytes_verified", item.sha1, item.bytes, None))
         external = [asset for asset in world.fake.state.assets if sha1(asset.data) == world.google_only_item("IMG_5004.JPG").sha1]
         self.assertEqual(sorted(asset.library_id is None for asset in external), [False, True])
-        self.assertEqual(len(world.uploads()), 4)
+        self.assertEqual(len(world.uploads()), 6)
         intents = world.opened.execute(select(ManagedImportIntent.kind, ManagedImportIntent.export_id).order_by(ManagedImportIntent.id)).all()
         self.assertEqual(sorted(intents, key=str), sorted([("backfill", export.id), ("backfill", None)], key=str))
         self.assertFalse(place.managed_import(world.opened, world.opened.get(Export, export.id)))
@@ -239,7 +243,7 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual(references, [(phone.id, copy_id)])
         self.assertEqual(world.opened.execute(select(PixelCopy.item_id)).scalars().all(), [phone.id])
         alert = world.opened.execute(select(Alert).where(Alert.key.startswith("managed:backfill:"))).scalar_one()
-        self.assertIn("4 photos of jo need a look", alert.message)
+        self.assertIn("2 photos of jo need a look", alert.message)
         held = world.opened.execute(select(ManagedImportReceipt.hold_facts).where(ManagedImportReceipt.metadata_hold == "no_instant")).scalar_one()
         self.assertEqual(json.loads(held), {"wall_clock": None, "file_utc": None, "google_utc": None, "place_known": False,
                                             "description_length": None, "description_unwritable": False})
@@ -365,13 +369,188 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual((world.uploads(), world.library(), still.live_video_id, video.visibility, len(world.fake.state.assets)), ([], before, video.id, "hidden", 2))
         self.assertEqual([method for method, _ in world.fake.requests() if method in ("DELETE", "PUT", "PATCH")], [])
 
-    def test_a_standalone_duplicate_video_is_held_without_being_linked_or_hidden(self):
+    def test_a_standalone_duplicate_video_is_mapped_as_it_is_and_its_still_is_sent_alone_without_linking_or_hiding(self):
         world = BackfillWorld.ran(self, live_only, 1)[0]
         video = world.google_only_item("IMG_3001.MOV")
         asset = FakeAsset(str(uuid.uuid4()), OWNER, world.data(video), kind="VIDEO")
         world.fake.add_asset(asset)
-        self.assertEqual(world.backfill().mapped, 0)
-        self.assertEqual((world.report(), world.uploads(), asset.visibility), ({"compound_conflict": ["IMG_3001.HEIC", "IMG_3001.MOV"]}, [], "timeline"))
+        before = world.library()
+        with no_leaks(self, KEY, SECRET, world.fake.url):
+            summary = world.backfill()
+            self.assertEqual(world.report(), {"not_enriched": ["IMG_3001.MOV"]})
+            with mock.patch.object(hold_readback.time, "sleep"):
+                finish_export.finish_ready(world.opened, world.settings, NOW + 300, world.tools)
+            again = world.backfill(at=NOW + 400)
+        self.assertEqual((summary.mapped + again.mapped, world.report()), (2, {}))
+        self.assertEqual(world.opened.scalars(select(ManagedCompound.hold)).all(), ["compound_conflict"])
+        uploaded = [found for found in world.fake.state.assets if found.id != asset.id]
+        self.assertEqual([(found.name, found.kind, found.live_video_id, found.visibility) for found in uploaded], [("IMG_3001.HEIC", "IMAGE", None, "timeline")])
+        self.assertEqual((asset.visibility, asset.trashed, len(world.fake.state.assets), world.library()), ("timeline", False, 2, before))
+        world.opened.expire_all()
+        singles = world.opened.execute(select(ManagedImportReceipt.resource_key, ManagedImportReceipt.state, ManagedImportReceipt.upload_outcome)
+                                       .where(ManagedImportReceipt.resource_key.startswith(backfill.KEY))).all()
+        self.assertEqual(sorted((state, outcome) for _, state, outcome in singles), [("committed", "created"), ("committed", "duplicate")])
+        self.assertEqual([method for method, _ in world.fake.requests() if method in ("DELETE", "PUT", "PATCH")], [])
+
+    def test_a_live_photo_half_sent_before_as_a_single_lets_its_partner_go_alone(self):
+        world = BackfillWorld.ran(self, live_only, 1)[0]
+
+        def still_alone(run, pair, items, frozen):
+            run.handled.update(pair.items)
+            run.takeout(items[0])
+
+        with mock.patch.object(backfill.Backfill, "takeout_pair", still_alone):
+            world.backfill()
+        self.assertEqual([(found.name, found.live_video_id) for found in world.fake.state.assets], [("IMG_3001.HEIC", None)])
+        before = world.library()
+        with no_leaks(self, KEY, SECRET, world.fake.url):
+            world.backfill(at=NOW + 400)
+        self.assertEqual(world.report(), {})
+        self.assertEqual([(found.name, found.kind, found.live_video_id, found.visibility) for found in world.fake.state.assets],
+                         [("IMG_3001.HEIC", "IMAGE", None, "timeline"), ("IMG_3001.MOV", "VIDEO", None, "timeline")])
+        self.assertEqual((world.library(), world.count(ManagedCompound)), (before, 0))
+        self.assertEqual([method for method, _ in world.fake.requests() if method in ("DELETE", "PUT", "PATCH")], [])
+
+    def test_a_live_photo_half_sent_before_as_a_single_and_then_trashed_keeps_its_partner_held_and_is_not_checked_again(self):
+        world = BackfillWorld.ran(self, live_only, 1)[0]
+
+        def still_alone(run, pair, items, frozen):
+            run.handled.update(pair.items)
+            run.takeout(items[0])
+
+        with mock.patch.object(backfill.Backfill, "takeout_pair", still_alone):
+            world.backfill()
+        still = next(found for found in world.fake.state.assets if found.name == "IMG_3001.HEIC")
+        still.trashed = True
+        uploads, before = len(world.uploads()), world.library()
+        world.backfill(at=NOW + 400)
+        self.assertEqual((world.report(), len(world.uploads())), ({"compound_conflict": ["IMG_3001.MOV"]}, uploads))
+        self.assertEqual(managed_backfill_command.progress(world.opened, world.jo()).left, 0)
+        checks = self.bulk_checks(world)
+        world.backfill(at=NOW + 500)
+        self.assertEqual((self.bulk_checks(world), len(world.uploads()), world.report()), (checks, uploads, {"compound_conflict": ["IMG_3001.MOV"]}))
+        self.assertEqual([found.name for found in world.fake.state.assets], ["IMG_3001.HEIC"])
+        self.assertEqual((still.trashed, world.library(), world.count(ManagedCompound)), (True, before, 0))
+        self.assertEqual([method for method, _ in world.fake.requests() if method in ("DELETE", "PUT", "PATCH")], [])
+
+    def test_an_unfinished_single_whose_partner_was_then_trashed_is_not_resumed_by_the_release_tick(self):
+        world = BackfillWorld.ran(self, live_only, 1)[0]
+
+        def still_alone(run, pair, items, frozen):
+            run.handled.update(pair.items)
+            run.takeout(items[0])
+
+        with mock.patch.object(backfill.Backfill, "takeout_pair", still_alone):
+            world.backfill()
+        world.fake.state.extraction_delay = 10 ** 9
+        world.backfill(at=NOW + 400)
+        video = world.google_only_item("IMG_3001.MOV")
+        receipt = world.opened.scalars(select(ManagedImportReceipt).where(ManagedImportReceipt.resource_key == f"{backfill.KEY}{video.id}")).one()
+        self.assertEqual((receipt.state, world.report()), ("returned", {"pending": ["IMG_3001.MOV"]}))
+        world.fake.state.extraction_delay = 0
+        for found in world.fake.state.assets:
+            found.ready_at = 0.0
+            found.trashed = found.name == "IMG_3001.HEIC"
+        world.backfill(at=NOW + 500)
+        self.assertEqual(world.report(), {"compound_conflict": ["IMG_3001.MOV"]})
+        before, requests = world.library(), len(world.fake.requests())
+
+        def no_import(*args):
+            raise AssertionError("a backfill receipt never reads an import")
+
+        with self.assertRaises(hold_apply.UnreadableSource):
+            offset_release.resume_one(world.opened, world.settings, world.photos, receipt.id, NOW + 600, world.tools, no_import)
+        world.opened.rollback()
+        world.opened.expire_all()
+        self.assertEqual((world.opened.get(ManagedImportReceipt, receipt.id).state, world.report()), ("returned", {"compound_conflict": ["IMG_3001.MOV"]}))
+        self.assertEqual((len(world.fake.requests()), world.library()), (requests, before))
+
+    def test_a_live_photo_half_whose_single_upload_is_unfinished_is_resumed_beside_its_partner(self):
+        world = BackfillWorld.ran(self, live_only, 1)[0]
+
+        def still_alone(run, pair, items, frozen):
+            run.handled.update(pair.items)
+            run.takeout(items[0])
+
+        world.fake.state.extraction_delay = 10 ** 9
+        with mock.patch.object(backfill.Backfill, "takeout_pair", still_alone):
+            world.backfill()
+        world.opened.expire_all()
+        still = world.google_only_item("IMG_3001.HEIC")
+        receipt = world.opened.scalars(select(ManagedImportReceipt).where(ManagedImportReceipt.resource_key == f"{backfill.KEY}{still.id}")).one()
+        self.assertEqual((receipt.state, backfill.copied(world.opened, still.id), world.report()), ("returned", True, {"pending": ["IMG_3001.HEIC"]}))
+        world.fake.state.extraction_delay = 0
+        for found in world.fake.state.assets:
+            found.ready_at = 0.0
+        before = world.library()
+        with no_leaks(self, KEY, SECRET, world.fake.url):
+            world.backfill(at=NOW + 400)
+            world.backfill(at=NOW + 500)
+        world.opened.expire_all()
+        outcomes = sorted(world.opened.execute(select(ManagedBackfillItem.outcome, ManagedBackfillItem.reason)).all())
+        self.assertEqual((world.report(), outcomes), ({}, [("mapped", None), ("mapped", None)]))
+        self.assertEqual(world.opened.get(ManagedImportReceipt, receipt.id).state, "committed")
+        self.assertEqual(sorted((found.name, found.live_video_id, found.visibility) for found in world.fake.state.assets),
+                         [("IMG_3001.HEIC", None, "timeline"), ("IMG_3001.MOV", None, "timeline")])
+        self.assertEqual((world.library(), world.count(ManagedCompound)), (before, 0))
+        self.assertEqual([method for method, _ in world.fake.requests() if method in ("DELETE", "PUT", "PATCH")], [])
+
+    def recorded_before(self, world):
+        world.opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.reason == "compound_conflict").values(receipt_id=None))
+        world.opened.commit()
+
+    def bulk_checks(self, world):
+        return len([request for request in world.fake.requests() if request == ("POST", "/api/assets/bulk-upload-check")])
+
+    def test_a_conflict_recorded_by_an_earlier_version_is_checked_once_more_and_sent_as_singles(self):
+        world = BackfillWorld.ran(self, live_only, 1)[0]
+        video = world.google_only_item("IMG_3001.MOV")
+        asset = FakeAsset(str(uuid.uuid4()), OWNER, world.data(video), kind="VIDEO")
+        world.fake.add_asset(asset)
+        with mock.patch.object(backfill.Backfill, "conflict_alone", return_value="compound_conflict"):
+            world.backfill()
+        self.recorded_before(world)
+        self.assertEqual((world.report(), world.uploads()), ({"compound_conflict": ["IMG_3001.HEIC", "IMG_3001.MOV"]}, []))
+        self.assertEqual(managed_backfill_command.progress(world.opened, world.jo()).left, 2)
+        before = world.library()
+        with no_leaks(self, KEY, SECRET, world.fake.url):
+            world.backfill(at=NOW + 400)
+            with mock.patch.object(hold_readback.time, "sleep"):
+                finish_export.finish_ready(world.opened, world.settings, NOW + 500, world.tools)
+            world.backfill(at=NOW + 600)
+        self.assertEqual(world.report(), {})
+        uploaded = [found for found in world.fake.state.assets if found.id != asset.id]
+        self.assertEqual([(found.name, found.live_video_id) for found in uploaded], [("IMG_3001.HEIC", None)])
+        self.assertEqual((asset.visibility, asset.trashed, world.library()), ("timeline", False, before))
+        self.assertEqual([method for method, _ in world.fake.requests() if method in ("DELETE", "PUT", "PATCH")], [])
+
+    def test_a_conflict_recorded_by_an_earlier_version_that_stays_held_is_checked_once_and_not_again(self):
+        world = BackfillWorld.ran(self, live_only, 1)[0]
+        video = world.google_only_item("IMG_3001.MOV")
+        asset = FakeAsset(str(uuid.uuid4()), OWNER, world.data(video), kind="VIDEO", trashed=True)
+        world.fake.add_asset(asset)
+        world.backfill()
+        self.recorded_before(world)
+        self.assertEqual(managed_backfill_command.progress(world.opened, world.jo()).left, 2)
+        checks = self.bulk_checks(world)
+        world.backfill(at=NOW + 400)
+        self.assertGreater(self.bulk_checks(world), checks)
+        self.assertEqual((world.report(), managed_backfill_command.progress(world.opened, world.jo()).left), ({"compound_conflict": ["IMG_3001.HEIC", "IMG_3001.MOV"]}, 0))
+        checks = self.bulk_checks(world)
+        world.backfill(at=NOW + 500)
+        self.assertEqual((self.bulk_checks(world), world.uploads(), asset.trashed), (checks, [], True))
+        self.assertEqual([method for method, _ in world.fake.requests() if method in ("DELETE", "PUT", "PATCH")], [])
+
+    def test_a_live_photo_whose_half_is_in_immichs_trash_stays_held_and_nothing_is_sent(self):
+        world = BackfillWorld.ran(self, live_only, 1)[0]
+        video = world.google_only_item("IMG_3001.MOV")
+        asset = FakeAsset(str(uuid.uuid4()), OWNER, world.data(video), kind="VIDEO", trashed=True)
+        world.fake.add_asset(asset)
+        before = world.library()
+        world.backfill()
+        world.backfill(at=NOW + 400)
+        self.assertEqual((world.report(), world.uploads(), asset.trashed, world.library()), ({"compound_conflict": ["IMG_3001.HEIC", "IMG_3001.MOV"]}, [], True, before))
+        self.assertEqual([method for method, _ in world.fake.requests() if method in ("DELETE", "PUT", "PATCH")], [])
 
     def test_a_changed_live_photo_half_blocks_both_uploads(self):
         world = BackfillWorld.ran(self, live_only, 1)[0]
@@ -624,7 +803,9 @@ class BackfillTests(unittest.TestCase):
         world.ingest(export, 2)
         world.finish(export)
         world.backfill(at=NOW + 200)
-        self.assertEqual((world.report(), world.uploads()), ({"unknown_offset": ["IMG_3005.JPG", "IMG_3005.MOV"]}, []))
+        self.assertEqual((world.report(), len(world.uploads())), ({}, 2))
+        video, still = world.fake.state.assets
+        self.assertEqual((still.name, still.live_video_id, video.visibility), ("IMG_3005.JPG", video.id, "hidden"))
 
     def test_retries_rotate_so_every_waiting_photo_is_tried_again(self):
         world = BackfillWorld(self)

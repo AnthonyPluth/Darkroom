@@ -21,6 +21,8 @@ PRE_UPLOAD: Final = ("offset", "use_google", "capture_time", "drop_description")
 POST_UPLOAD: Final = ("accept", "record_offset", "recheck")
 POST_UPLOAD_STATES: Final = ("returned", "bytes_verified", "metadata_verified")
 ENRICHABLE: Final = frozenset({"capture_time", "offset", "place", "description"})
+TIME_ONLY: Final = frozenset({"capture_time", "offset"})
+SETTLED_LATE: Final = "not_settled"
 LIVE_ROLES: Final = ("live_still", "live_video")
 POST_UPLOAD_FAILURES: Final = ("still_differs", "still_unusable")
 EASTMOST: Final = media.EASTMOST_OFFSET_MINUTES
@@ -260,8 +262,8 @@ def pending(opened: Session, resolution_id: int) -> tuple[ManagedHoldResolution,
 
 def plan(row: ManagedHoldResolution, before: managed_metadata.Intended, tags: dict[str, object], google: xmp.GoogleMetadata) -> managed_metadata.Intended:
     wall = local_of(row.taken_local) if row.action == "capture_time" else None
-    offset = row.offset_minutes if row.action != "drop_description" else (before.offset if before.taken_from == "owner" else None)
-    instant = before.taken_utc if row.action == "drop_description" and before.taken_from == "owner" else None
+    offset = row.offset_minutes if row.action != "drop_description" else (before.offset if before.taken_from in ("owner", "original") else None)
+    instant = before.taken_utc if row.action == "drop_description" and before.taken_from in ("owner", "original") else None
     if row.action == "use_google":
         offset, instant = GOOGLE_OFFSET, google.taken_utc
     owner = managed_metadata.OwnerValues(offset, wall, instant, row.action == "drop_description")
