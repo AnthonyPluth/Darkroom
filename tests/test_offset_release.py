@@ -14,8 +14,8 @@ from darkroom.domain import backfill, hold_resolutions, holds, managed_metadata,
 from darkroom.domain import managed_ingest, xmp
 from darkroom.domain.ingest import edited_original, finish_export, hold_apply, offset_release
 from darkroom.providers import immich
-from darkroom.storage.models import (Alert, Event, Export, ManagedBackfillItem, ManagedHoldResolution, ManagedImportReceipt, ManagedSameShotHold, Person, ReviewItem,
-                                     TakeoutEntry)
+from darkroom.storage.models import (Alert, Event, Export, ManagedBackfillItem, ManagedHoldResolution, ManagedImportReceipt, ManagedSameShotHold, MediaItem, Person,
+                                     ReviewItem, TakeoutEntry)
 from tests.fakes.immich import FakeAsset
 from tests.fixtures import media as fixtures
 from tests.import_world import NOW
@@ -749,6 +749,25 @@ class EditedOriginalTests(unittest.TestCase):
                 self.assertEqual((world.report(), next(iter(found), None)), expected)
                 self.assertEqual(world.library(), before)
                 self.assertFalse(any(asset.trashed for asset in world.fake.state.assets))
+
+    def test_a_backfilled_edited_copy_never_takes_the_time_of_a_same_named_photo_from_another_export(self):
+        world = BackfillWorld(self)
+        world.run_managed(edit_of((NAME,)), parts=1)
+        world.backfill()
+        self.assertEqual(world.report(), {"unknown_offset": [EDITED]})
+        original = world.google_only_item(NAME)
+        world.opened.execute(update(MediaItem).where(MediaItem.id == original.id).values(export_id=None))
+        world.opened.commit()
+        before = world.library()
+        with no_leaks(self, EDITED, KEY, SECRET, world.fake.url):
+            finish_export.finish_ready(world.opened, world.settings, NOW + 150, world.tools)
+            world.backfill(at=NOW + 200)
+        world.opened.expire_all()
+        edited = world.google_only_item(EDITED)
+        receipt = world.opened.scalars(select(ManagedImportReceipt).where(ManagedImportReceipt.resource_key == f"{holds.BACKFILL_SINGLE}{edited.id}")).one()
+        self.assertEqual((receipt.state, receipt.metadata_hold, managed_metadata.intended_of(receipt.expected_metadata).taken_from), ("prepared", "unknown_offset", None))
+        self.assertNotIn(EDITED, [asset.name for asset in world.fake.state.assets])
+        self.assertEqual((world.library(), any(asset.trashed for asset in world.fake.state.assets)), (before, False))
 
     def test_an_original_held_again_while_its_edited_copy_is_released_leaves_the_copy_held(self):
         world = ManagedWorld(self)
