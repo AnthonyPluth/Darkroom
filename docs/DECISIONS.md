@@ -1073,7 +1073,7 @@ This builds slice 4 of the signed-off Exceptions design's build order (`docs/des
 | Differences from the images | None in layout or copy. The mock-ups show no setup page itself, so the "← Setup" link takes the "← Exceptions" link's look from the detail mock-up. Status's "Open People" links keep their text |
 | Held by | `frontend/src/lib/nav.test.ts`, `frontend/src/App.svelte.test.ts` (the Setup list, each setup page with Setup current and the link back, every old address, the wizard's Browser, Status's links), `tests/test_static.py`, `tests/test_user_feature_map.py`; make verify's page `manage` and its flow `setup-navigation` |
 
-## Status consolidated: tiles, slimmer person cards and one Syncthing line (#747, this PR, 2026-12-04)
+## Status consolidated: tiles, slimmer person cards and one Syncthing line (#747, #764, 2026-12-04)
 
 **Owner sign-off, already recorded for #747** ("Exceptions page", 2026-12-04, above, and section 5 of `docs/design/proposals/exceptions/README.md`): the design, "design looks great", and decision 7, dropping the Pixel and Google rows from Status's person cards and the backfill card's "need a look", "yes". This is build pull request 17 of that README's section 4, against section 2.6 and the `status-consolidated` mock-up. No new owner words were asked for or given; every row marked **for the owner to confirm** is this pull request's choice where the design is silent.
 
