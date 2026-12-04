@@ -1,4 +1,4 @@
-export const ROUTES = { "sign-in": "/", status: "/", people: "/people", exports: "/exports", imports: "/imports", exceptions: "/exceptions", browser: "/browser", transfer: "/transfer", "immich-check": "/immich-check",
+export const ROUTES = { "sign-in": "/", status: "/", people: "/people", exports: "/exports", imports: "/imports", exceptions: "/exceptions", "exceptions-on-it": "/exceptions?state=on_it", browser: "/browser", transfer: "/transfer", "immich-check": "/immich-check",
   "setup-welcome": "/setup", "setup-address": "/setup", "setup-sign-in": "/setup", "setup-immich": "/setup", "setup-immich-refused": "/setup", "setup-people": "/setup",
   "setup-accounts": "/setup", "setup-pixels": "/setup", "setup-alerts": "/setup", "setup-done": "/setup", "setup-closed": "/setup" };
 export const SIGNED_OUT_PAGES = ["sign-in"];

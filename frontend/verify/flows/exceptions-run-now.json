@@ -1,0 +1,16 @@
+{
+  "name": "exceptions-run-now",
+  "page": "exceptions-on-it",
+  "steps": [
+    { "expect_text": { "selector": "nav[aria-label='Exception state'] a[aria-current=page]", "text": "Darkroom is on it" } },
+    { "expect_text": { "selector": "section[aria-labelledby=tick-heading]", "text": "its hold steps first" } },
+    { "expect_text": { "selector": "li:has-text('IMG_2210.JPG') [role=status]", "text": "Ran now, 1 minute ago: Saved decision: not finished in Immich yet; Darkroom tries again." } },
+    { "click": "li:has-text('IMG_2210.JPG') button:has-text('Run now')" },
+    { "expect_text": { "selector": "li:has-text('IMG_2210.JPG') [role=status]", "text": "Ran now, just now: Saved decision:" } },
+    { "wait_for": "li:has-text('IMG_2210.JPG') button:has-text('Run now'):not([disabled])" },
+    { "screenshot": "ran" },
+    { "click": "section[aria-labelledby=tick-heading] button:has-text('Run all now')" },
+    { "expect_text": { "selector": "section[aria-labelledby=tick-heading] [role=status]", "text": "Ran now, just now: 1 unchanged." } },
+    { "screenshot": "ran-all" }
+  ]
+}
