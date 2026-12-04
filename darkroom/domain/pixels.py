@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import re
+
 from sqlalchemy import delete as sql_delete
-from sqlalchemy import func, or_, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy import update as sql_update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
@@ -9,7 +11,9 @@ from sqlalchemy.orm import Session
 from darkroom.domain import accounts, dedupe, events, pixel_folder, pixel_source
 from darkroom.providers import syncthing
 from darkroom.storage import db
-from darkroom.storage.models import GoogleAccount, Person, Pixel, PixelCopy, PixelPerson
+from darkroom.storage.models import Event, GoogleAccount, ImmichAsset, ManagedPixelSource, Person, Pixel, PixelCopy, PixelPerson
+
+COPY_DETAIL = re.compile(r"copy (\d+)(?::|$)")
 
 
 class NoSuchPixel(LookupError):
@@ -74,6 +78,35 @@ def people_of(opened: Session, pixel_id: int) -> list[int]:
     return sorted(opened.execute(select(PixelPerson.person_id).where(PixelPerson.pixel_id == pixel_id)).scalars())
 
 
+def held_copies(opened: Session, pixel_id: int, sending: dict[int, float | None]) -> int:
+    latest: dict[int, tuple[str, float]] = {}
+    rows = opened.execute(select(Event.type, Event.detail, Event.time).where(Event.subject == f"pixel {pixel_id}", Event.detail.startswith("copy ")).order_by(Event.id))
+    for kind, detail, at in rows:
+        found = COPY_DETAIL.match(str(detail))
+        if found is not None:
+            latest[int(found.group(1))] = (str(kind), float(at))
+    held = 0
+    for copy_id, placed_at in sending.items():
+        kind, at = latest.get(copy_id, ("", 0.0))
+        if kind == "pixel_copy_source_held" and (placed_at is None or at > placed_at):
+            held += 1
+    return held
+
+
+def queue_counts(opened: Session, pixel_id: int) -> dict[str, object]:
+    states = dict(opened.execute(select(PixelCopy.state, func.count(PixelCopy.id)).where(PixelCopy.pixel_id == pixel_id).group_by(PixelCopy.state)).all())
+    sending = {copy_id: placed_at for copy_id, placed_at in opened.execute(
+        select(PixelCopy.id, PixelCopy.placed_at).join(ManagedPixelSource, ManagedPixelSource.copy_id == PixelCopy.id)
+        .where(PixelCopy.pixel_id == pixel_id, PixelCopy.state.in_(("queued", "placed")))).all()}
+    served = select(PixelPerson.person_id).where(PixelPerson.pixel_id == pixel_id)
+    without_copy = ~exists().where(PixelCopy.pixel_id == pixel_id, PixelCopy.item_id == ImmichAsset.original_item_id)
+    refused = opened.execute(select(ImmichAsset.pixel_refusal, func.count(ImmichAsset.id)).where(
+        ImmichAsset.person_id.in_(served), ImmichAsset.status.in_(("cataloged", "stored")), ImmichAsset.original_item_id.is_not(None),
+        ImmichAsset.pixel_refusal.is_not(None), without_copy).group_by(ImmichAsset.pixel_refusal).order_by(ImmichAsset.pixel_refusal)).all()
+    return {"queued": int(states.get("queued", 0)), "placed": int(states.get("placed", 0)), "held": held_copies(opened, pixel_id, sending),
+            "not_queueable": {str(reason): int(count) for reason, count in refused}}
+
+
 def as_dict(opened: Session, pixel: Pixel) -> dict[str, object]:
     return {
         "id": pixel.id,
@@ -83,6 +116,7 @@ def as_dict(opened: Session, pixel: Pixel) -> dict[str, object]:
         "people_ids": people_of(opened, pixel.id),
         "last_sync": pixel.last_sync,
         "created": pixel.created,
+        "queue": queue_counts(opened, pixel.id),
     }
 
 

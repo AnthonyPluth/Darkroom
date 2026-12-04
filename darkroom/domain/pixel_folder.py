@@ -163,7 +163,7 @@ def queue(opened: Session, item: MediaItem, now: float, always_send: bool = Fals
     return queued
 
 
-def queue_managed(opened: Session, item: MediaItem, version_id: int, now: float, existing_only: bool = False) -> int:
+def queue_managed(opened: Session, item: MediaItem, version_id: int, now: float, existing_only: bool = False, always_send: bool | None = None) -> int:
     db.write_lock(opened)
     if transfer_ledger.transferred(opened, item.person_id, item.sha1):
         return 0
@@ -172,7 +172,8 @@ def queue_managed(opened: Session, item: MediaItem, version_id: int, now: float,
         raise pixel_source.NotManaged("only a verified Immich-managed original of the person goes to a Pixel")
     if opened.execute(select(DuplicateRemoval.id).where(DuplicateRemoval.removed_item_id == item.id, DuplicateRemoval.state == "pending").limit(1)).first():
         raise pixel_source.NotManaged("a photo whose duplicate removal is pending does not go to a Pixel")
-    always_send = pixel_source.phone_origin(opened, version.id)
+    if always_send is None:
+        always_send = pixel_source.phone_origin(opened, version.id)
     queued = 0
     for pixel in pixels_serving(opened, item.person_id):
         existing = copy_of(opened, pixel, item)
