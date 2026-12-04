@@ -31,7 +31,7 @@ function listing(rows: ExceptionRow[], extra: Partial<ExceptionList> = {}): Exce
 }
 
 const detail: ExceptionDetail = {
-  ...hold, id: 7, state: "needs_you", step: { last_step: null, outcome: null, tries: null, last_try_at: null, next_try_at: null }, events: [],
+  ...hold, id: 7, state: "needs_you", step: { last_step: null, outcome: null, tries: null, last_try_at: null, next_try_at: null, tick_started_at: null, step_started_at: null }, events: [],
   hold: {
     hold: "unknown_offset", facts: { wall_clock: "2026-09-12T14:03:22", google_utc: null, place_known: false }, decisions: [], enrichment_gap: null,
     receipt: { id: 7, state: "prepared", upload_outcome: null, send_attempts: 0, send_lease_until: null, bytes_verified_at: null, metadata_verified_at: null, committed_at: null, updated_at: NOW },
@@ -223,6 +223,29 @@ describe("a held photo's saved decision", () => {
     await waitFor(() => expect(server.sent("POST /api/holds/7/undo")).toHaveLength(1));
     expect(await within(row).findByRole("button", { name: "Supply the offset" })).toBeInTheDocument();
     expect(within(row).queryByRole("button", { name: "Undo" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the actions Undo gave back when an older details answer arrives after the newer one", async () => {
+    const onIt: ExceptionDetail = { ...detail, type: "skipped", state: "on_it", actions: ["undo"], hold: { ...detail.hold!, decisions: [decision()] } };
+    const server = show({ "POST /api/holds/7/resolve": { resolution: decision() }, "POST /api/holds/7/undo": { resolution: decision({ state: "undone", can_undo: false }) } });
+    const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
+    await waitFor(() => expect(server.sent("GET /api/exceptions/hold/7")).toHaveLength(1));
+    let late: (answer: Response) => void = () => undefined;
+    const held = new Promise<Response>((resolve) => { late = resolve; });
+    let asked = 0;
+    const plain = server.mock.getMockImplementation()!;
+    server.mock.mockImplementation((url: string, init: RequestInit = {}) => {
+      if (url !== "/api/exceptions/hold/7") return plain(url, init);
+      asked += 1;
+      return asked === 1 ? held : plain(url, init);
+    });
+    await userEvent.click(within(row).getByRole("button", { name: "Skip" }));
+    await userEvent.click(await within(row).findByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(asked).toBe(2));
+    expect(await within(row).findByRole("button", { name: "Supply the offset" })).toBeInTheDocument();
+    late(new Response(JSON.stringify(onIt), { status: 200 }));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(within(row).getByRole("button", { name: "Supply the offset" })).toBeInTheDocument();
   });
 
   it("offers Undo on an on-it hold even when its details can't be loaded", async () => {

@@ -33,13 +33,18 @@
   const you = $derived(youLine(row));
   const labelId = $derived(`exception-${row.kind}-${row.id ?? `group-${row.type}-${row.person_id ?? "none"}-${row.source}`}`);
 
+  let turns = 0;
+
   async function load(): Promise<void> {
     if (!single || row.id === null) return;
+    const turn = ++turns;
     try {
-      detail = await apiCall<"GET /api/exceptions/{kind}/{id}">(`/api/exceptions/hold/${row.id}`);
+      const found = await apiCall<"GET /api/exceptions/{kind}/{id}">(`/api/exceptions/hold/${row.id}`);
+      if (turn !== turns) return;
+      detail = found;
       detailFailed = false;
     } catch {
-      detailFailed = true;
+      if (turn === turns) detailFailed = true;
     }
   }
 
