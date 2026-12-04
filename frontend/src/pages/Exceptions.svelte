@@ -1,15 +1,17 @@
 <script lang="ts">
-  import type { ExceptionRow, Exceptions } from "$lib/api-types";
+  import { onDestroy } from "svelte";
+  import type { ExceptionRow, ExceptionRun, Exceptions } from "$lib/api-types";
   import { actGet, ignoreFailure } from "$lib/act";
   import { apiCall } from "$lib/contract";
   import {
     PAST_THE_LAST_PAGE, addressOf, BASE, compareAddress, countAddress, emptyLine, filtersOf, groupAddress, groupKey, heading, listAddress, PAST_DECISIONS, personOptions, SHOWN_AT_FIRST, sourceOptions, stateLabels, STATES, sum, typeOptions,
     type ExceptionState, type Filters,
   } from "$lib/exceptions";
-  import { nowSeconds } from "$lib/format";
+  import { ago, nowSeconds } from "$lib/format";
   import { Loader } from "$lib/loader.svelte";
   import { followLink, router } from "$lib/nav.svelte";
   import { refreshPending, releasePending, reservePending, showPending } from "$lib/pending.svelte";
+  import { RUN_FAILED, RunWatch, finishedAt, isOpen, runKey, runnable, tally, tickLine, type RunView } from "$lib/runs.svelte";
   import Chip from "../components/Chip.svelte";
   import ComparePair from "../components/ComparePair.svelte";
   import ExceptionItem from "../components/ExceptionItem.svelte";
@@ -28,19 +30,31 @@
   let groupError = $state("");
   let loads = 0;
 
+  type Batch = { open: boolean; error: string; ended: ExceptionRun[] | null };
+  const ALL = "all";
+  const watch = new RunWatch();
+  let batches = $state<Record<string, Batch>>({});
+  let gone = false;
+
+  onDestroy(() => {
+    gone = true;
+    watch.stop();
+  });
+
   const loader = new Loader(async () => {
     loads += 1;
     const wanted = filtersOf(router.search);
     const unfiltered = wanted.type === null && wanted.person === null && wanted.source === null;
     const generation = unfiltered ? reservePending() : null;
     try {
-      const [list, people, tabs] = await Promise.all([
+      const [list, people, tabs, tick] = await Promise.all([
         apiCall<"GET /api/exceptions">(listAddress(wanted), { failed: "Couldn't load the exceptions" }),
         apiCall<"GET /api/people">("/api/people", { failed: "Couldn't load the people" }),
         wanted.type === null ? null : apiCall<"GET /api/exceptions">(countAddress({ ...wanted, type: null }), { failed: "Couldn't load the exceptions" }),
+        wanted.state === "on_it" ? apiCall<"GET /api/imports/tick">("/api/imports/tick", { failed: "Couldn't read the import tick" }) : null,
       ]);
       if (generation !== null) showPending(generation, list.counts.state.needs_you ?? 0);
-      return { list, tabs: (tabs ?? list).counts.state, people: people.people, now: nowSeconds() };
+      return { list, tabs: (tabs ?? list).counts.state, people: people.people, tick, now: nowSeconds() };
     } catch (failure) {
       if (generation !== null) releasePending(generation);
       throw failure;
@@ -112,6 +126,59 @@
     expanded = { ...expanded, [key]: { rows, page, more: (page + 1) * last.page_size < last.total, stale: false, total: last.total } };
   }
 
+  async function runBatch(key: string, ask: () => Promise<number[]>, group: ExceptionRow | null): Promise<void> {
+    if (batches[key]?.open) return;
+    batches = { ...batches, [key]: { open: true, error: "", ended: null } };
+    let message = "";
+    const ended = await actGet(async () => watch.follow(await ask()), { onError: (m) => (message = m) });
+    if (gone) return;
+    batches = { ...batches, [key]: { open: false, error: message, ended } };
+    if (ended !== null) void recount(group);
+  }
+
+  async function ask(row: ExceptionRow, id: number): Promise<number> {
+    const { run } = await apiCall<"POST /api/exceptions/{kind}/{id}/run">(`/api/exceptions/${row.kind}/${id}/run`, { method: "POST", failed: RUN_FAILED });
+    watch.note(run);
+    return run.id;
+  }
+
+  function batchKey(row: ExceptionRow): string {
+    return row.id === null ? `group-${groupKey(row)}` : `item-${runKey(row.kind, row.id)}`;
+  }
+
+  function runRow(row: ExceptionRow, group: ExceptionRow | null): Promise<void> {
+    const id = row.id;
+    if (id === null) {
+      return runBatch(batchKey(row), async () => {
+        const ids: number[] = [];
+        for (const member of row.ids) ids.push(await ask(row, member));
+        return ids;
+      }, row);
+    }
+    return runBatch(batchKey(row), async () => [await ask(row, id)], group);
+  }
+
+  function resume(row: ExceptionRow, group: ExceptionRow | null): Promise<void> {
+    const last = row.id === null ? null : watch.latest(row.kind, row.id, row.last_run);
+    if (last === null || !isOpen(last)) return Promise.resolve();
+    return runBatch(batchKey(row), async () => [last.id], group);
+  }
+
+  function runAll(): void {
+    void runBatch(ALL, async () => (await apiCall<"POST /api/exceptions/run-all">("/api/exceptions/run-all", { method: "POST", failed: RUN_FAILED })).ids, null);
+  }
+
+  function runOf(row: ExceptionRow, group: ExceptionRow | null, now: number): RunView | null {
+    if (!runnable(row)) return null;
+    const batch = batches[batchKey(row)];
+    const latest = row.id === null ? null : watch.latest(row.kind, row.id, row.last_run);
+    const ended = row.id === null ? (batch?.ended ?? null) : null;
+    return {
+      latest, busy: (batch?.open ?? false) || (batches[ALL]?.open ?? false), error: batch?.error ?? "",
+      last: ended === null ? null : `${ago(finishedAt(ended, now), now)}: ${tally(ended)}.`, start: () => runRow(row, group), resume: () => resume(row, group),
+    };
+  }
+
   type Shown = { row: ExceptionRow; group: ExceptionRow | null };
 
   function rowsOf(list: Exceptions): Shown[] {
@@ -163,6 +230,22 @@
       {@const sources = sourceOptions(list.counts.source, filters.source)}
       {@const shown = rowsOf(list)}
       {@const visible = showAll ? shown : shown.slice(0, SHOWN_AT_FIRST)}
+      {#if data.tick}
+        {@const all = batches[ALL]}
+        <section class="card md:p-5" aria-labelledby="tick-heading">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex min-w-0 flex-col gap-0.5">
+              <h2 id="tick-heading" class="font-semibold">Import tick</h2>
+              <p class="text-ink-muted">{tickLine(data.tick)}</p>
+            </div>
+            <button type="button" class="btn flex-none" disabled={all?.open} onclick={runAll}>Run all now</button>
+          </div>
+          {#if all?.ended}
+            <p role="status" class="border-l-3 border-ok pl-2.5 text-sm">Ran now, {ago(finishedAt(all.ended, data.now), data.now)}: {tally(all.ended)}.</p>
+          {/if}
+          <FormError message={all?.error ?? ""} />
+        </section>
+      {/if}
       <section class="flex flex-col gap-3" aria-label="Filters">
         <div class="flex flex-col gap-1.5">
           <span class="label" id="type-filter">Type</span>
@@ -210,7 +293,7 @@
           <ul class="flex flex-col">
             {#each visible as entry (keyOf(entry.row))}
               <ExceptionItem row={entry.row} people={data.people} now={data.now} compare={(id) => router.go(compareAddress(id))}
-                expand={(row) => expand(row)} changed={() => recount(entry.group)} expanding={opening === groupKey(entry.row)} />
+                expand={(row) => expand(row)} changed={() => recount(entry.group)} expanding={opening === groupKey(entry.row)} run={runOf(entry.row, entry.group, data.now)} />
             {/each}
           </ul>
           {#each list.rows.filter((row) => row.id === null && expanded[groupKey(row)]?.more) as group (groupKey(group))}
