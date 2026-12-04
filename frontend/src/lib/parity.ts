@@ -2,7 +2,8 @@ import type { ParityReport } from "./api-types";
 import { count } from "./format";
 
 export const TITLE = "Immich check";
-export const INTRO = "Compares the photos Darkroom recorded as sent to Immich with what Immich holds right now. This page only reads: nothing on it changes anything.";
+export const SUMMARY = "Compares the photos Darkroom recorded as sent to Immich with what Immich holds right now.";
+export const INTRO = `${SUMMARY} This page only reads: nothing on it changes anything.`;
 export const LOADING_NOTE = "Asking Immich about your photos. This can take a few seconds.";
 export const FAILED = "Couldn't run the Immich check";
 export const NOTHING_TO_COMPARE = "Nothing to compare yet";

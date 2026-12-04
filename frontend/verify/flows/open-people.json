@@ -4,7 +4,7 @@
   "steps": [
     { "expect_text": { "selector": "h1", "text": "Status" } },
     { "click": "a[href='/people'] >> visible=true" },
-    { "expect_text": { "selector": "h1", "text": "People" } },
+    { "expect_text": { "selector": "h1", "text": "People and devices" } },
     { "screenshot": "people" }
   ]
 }
