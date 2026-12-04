@@ -97,11 +97,14 @@
     return addressOf({ state, type: null, person: filters.person, source: filters.source });
   }
 
-  async function recount(group: ExceptionRow | null = null): Promise<void> {
+  async function recount(group: ExceptionRow | null = null, every = false): Promise<void> {
     void refreshPending();
-    const key = group === null ? null : groupKey(group);
-    if (key !== null && expanded[key]) expanded = { ...expanded, [key]: { ...expanded[key], stale: true } };
     if (loader.current.kind !== "ready") return;
+    const groups = every ? loader.current.data.list.rows.filter((row) => row.id === null && expanded[groupKey(row)]) : group === null ? [] : [group];
+    for (const each of groups) {
+      const key = groupKey(each);
+      if (expanded[key]) expanded = { ...expanded, [key]: { ...expanded[key], stale: true } };
+    }
     const chosen = filtersOf(router.search);
     const started = loads;
     const found = await actGet(() => apiCall<"GET /api/exceptions">(countAddress(chosen)), { onError: ignoreFailure });
@@ -109,7 +112,12 @@
     if (found !== null && tabs !== null && started === loads && loader.current.kind === "ready") {
       loader.current = { kind: "ready", data: { ...loader.current.data, tabs: tabs.counts.state, list: { ...loader.current.data.list, counts: found.counts, total: found.total } } };
     }
-    if (group === null || key === null || !expanded[key]) return;
+    await Promise.all(groups.map((each) => resize(each, started)));
+  }
+
+  async function resize(group: ExceptionRow, started: number): Promise<void> {
+    const key = groupKey(group);
+    if (!expanded[key]) return;
     const sized = await actGet(() => apiCall<"GET /api/exceptions">(groupAddress(group, PAST_THE_LAST_PAGE)), { onError: ignoreFailure });
     const open = expanded[key];
     if (sized !== null && open && started === loads) {
@@ -154,7 +162,7 @@
     }, { onError: fail });
     if (gone) return;
     batches = { ...batches, [key]: { open: false, error: message, ended } };
-    if (ended !== null) void recount(group);
+    if (ended !== null) void recount(group, key === ALL);
     void readTick();
   }
 
@@ -263,7 +271,7 @@
           <div class="flex items-center justify-between gap-3">
             <div class="flex min-w-0 flex-col gap-0.5">
               <h2 id="tick-heading" class="font-semibold">Import tick</h2>
-              <p class="text-ink-muted">{tickLine(ticked)}</p>
+              <p class="text-ink-muted">{tickLine(ticked, data.now)}</p>
             </div>
             <button type="button" class="btn flex-none" disabled={all?.open} onclick={runAll}>Run all now</button>
           </div>

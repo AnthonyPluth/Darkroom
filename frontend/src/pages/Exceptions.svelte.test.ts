@@ -434,6 +434,32 @@ describe("a large group of held photos", () => {
     expect(screen.getAllByRole("listitem", { name: /^IMG_\d+\.HEIC$/ })).toHaveLength(101);
   });
 
+  it("still reaches the 101st photo of a group of 101 through Show more after Run all now took one off the list", async () => {
+    const all = Array.from({ length: 101 }, (_, index) => ({ ...hold, id: index + 1, type: "readback", state: "on_it" as const, actions: [], name: `IMG_${index + 1}.HEIC`, ids: [index + 1] }));
+    let left = all;
+    const group = { ...all[0], id: null, name: null, count: 101, ids: [1, 2, 3, 4, 5] };
+    const address = "/api/exceptions?state=on_it&type=readback&person=1&source=import&grouped=0";
+    show({
+      "GET /api/exceptions?state=on_it": listing([group], { state: "on_it" }),
+      [`GET ${address}&page=0`]: () => listing(left.slice(0, 100), { state: "on_it", grouped: false, total: left.length }),
+      [`GET ${address}&page=1`]: () => listing(left.slice(100, 200), { state: "on_it", grouped: false, page: 1, total: left.length }),
+      [`GET ${address}&page=99999`]: () => listing([], { state: "on_it", grouped: false, page: 99999, total: left.length }),
+      "POST /api/exceptions/run-all": reply(202, { ids: [500] }),
+      "GET /api/exceptions/runs/500": () => {
+        left = all.slice(1);
+        return { run: { id: 500, kind: "hold", item_id: 1, state: "done", asked_by: 1, asked_at: NOW, started_at: NOW, finished_at: NOW, step: "hold resolutions", outcome: "done", result: "Saved decision: Immich's copy was read back and matches." } };
+      },
+    }, "/exceptions?state=on_it");
+    await userEvent.click(await screen.findByRole("button", { name: "Show the 101" }));
+    await screen.findByRole("listitem", { name: "IMG_1.HEIC" });
+    const card = screen.getByRole("region", { name: "Import tick" });
+    await userEvent.click(within(card).getByRole("button", { name: "Run all now" }));
+    expect(await within(card).findByText("Ran now, just now: 1 done.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Show 95 more" }));
+    await userEvent.click(await screen.findByRole("button", { name: /^Show more of the 10[01]$/ }));
+    expect(await screen.findByRole("listitem", { name: "IMG_101.HEIC" })).toBeInTheDocument();
+  });
+
   it("counts the group again after a photo in it was decided", async () => {
     const all = Array.from({ length: 150 }, (_, index) => ({ ...hold, id: index + 1, name: `IMG_${index + 1}.HEIC`, ids: [index + 1] }));
     let left = all;

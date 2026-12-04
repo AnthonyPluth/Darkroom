@@ -1,6 +1,6 @@
 import type { ExceptionRow, ExceptionRun, ImportTick } from "./api-types";
 import { apiCall } from "./contract";
-import { ago, lasted, timeOfDay } from "./format";
+import { ago, lasted, timeOfDay, when } from "./format";
 
 export const RUNNABLE: readonly string[] = ["hold", "backfill"];
 export const polling = { ms: 2000 };
@@ -68,8 +68,14 @@ export function nextTry(due: number | null | undefined, now: number): string | n
   return left < 60 ? "Next try in under a minute." : `Next try in about ${lasted(left)}.`;
 }
 
-export function tickLine(tick: ImportTick): string {
-  const last = tick.finished_at === null ? null : `Last tick finished at ${timeOfDay(tick.finished_at)}, its hold steps first.`;
+function finishedOn(then: number, now: number): string {
+  const day = when(then, now);
+  if (day.startsWith("Today ")) return `at ${timeOfDay(then)}`;
+  return day.startsWith("Yesterday ") ? `yesterday ${timeOfDay(then)}` : day;
+}
+
+export function tickLine(tick: ImportTick, now: number): string {
+  const last = tick.finished_at === null ? null : `Last tick finished ${finishedOn(tick.finished_at, now)}, its hold steps first.`;
   if (tick.running) return last === null ? "A tick is running now, its hold steps first." : `${last} A tick is running now.`;
   return last === null ? "Next tick in under a minute." : `${last} Next tick in under a minute.`;
 }
