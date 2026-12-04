@@ -2,7 +2,6 @@ import { apiCall } from "./contract";
 import { ignoreFailure } from "./act";
 import { countAddress } from "./exceptions";
 
-
 class Pending {
   count = $state(0);
   generation = 0;

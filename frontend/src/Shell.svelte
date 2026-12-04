@@ -11,7 +11,7 @@
   import Exports from "./pages/Exports.svelte";
   import People from "./pages/People.svelte";
   import Placeholder from "./pages/Placeholder.svelte";
-    import Status from "./pages/Status.svelte";
+  import Status from "./pages/Status.svelte";
   import Transfer from "./pages/Transfer.svelte";
 
   let { me }: { me: Me } = $props();
