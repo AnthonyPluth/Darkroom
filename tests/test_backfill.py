@@ -392,6 +392,26 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual(sorted((state, outcome) for _, state, outcome in singles), [("committed", "created"), ("committed", "duplicate")])
         self.assertEqual([method for method, _ in world.fake.requests() if method in ("DELETE", "PUT", "PATCH")], [])
 
+    def test_a_conflicting_pair_sent_as_singles_keeps_a_halfs_unusable_exception_instead_of_pending(self):
+        world = BackfillWorld.ran(self, live_only, 1)[0]
+        video = world.google_only_item("IMG_3001.MOV")
+        asset = FakeAsset(str(uuid.uuid4()), OWNER, world.data(video), kind="VIDEO", offline=True)
+        world.fake.add_asset(asset)
+        before = world.library()
+        with no_leaks(self, KEY, SECRET, world.fake.url):
+            world.backfill()
+        world.opened.expire_all()
+        row = world.opened.execute(select(ManagedBackfillItem).where(ManagedBackfillItem.item_id == video.id)).scalar_one()
+        receipt = world.opened.execute(select(ManagedImportReceipt).where(ManagedImportReceipt.resource_key == f"{backfill.KEY}{video.id}")).scalar_one()
+        self.assertEqual((row.outcome, row.reason), ("exception", "unusable"))
+        self.assertEqual((receipt.metadata_hold, json.loads(str(receipt.hold_facts))), ("unusable", {"kind": "offline"}))
+        self.assertEqual(world.report().get("unusable"), ["IMG_3001.MOV"])
+        self.assertNotIn("IMG_3001.MOV", world.report().get("pending", []))
+        world.backfill(at=NOW + 400)
+        self.assertEqual((world.report().get("unusable"), world.opened.get(ManagedImportReceipt, receipt.id).send_attempts), (["IMG_3001.MOV"], receipt.send_attempts))
+        self.assertEqual((asset.offline, asset.trashed, asset.visibility, world.library()), (True, False, "timeline", before))
+        self.assertEqual([method for method, _ in world.fake.requests() if method in ("DELETE", "PUT", "PATCH")], [])
+
     def test_a_live_photo_half_sent_before_as_a_single_lets_its_partner_go_alone(self):
         world = BackfillWorld.ran(self, live_only, 1)[0]
 
