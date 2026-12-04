@@ -126,6 +126,24 @@ class Heartbeat:
         return found
 
 
+class Doing:
+    def __init__(self) -> None:
+        self.guard = threading.Lock()
+        self.name: str | None = None
+        self.person: int | None = None
+
+    def step(self, name: str | None, person: int | None = None) -> None:
+        with self.guard:
+            self.name, self.person = name, person
+
+    def fields(self) -> dict[str, int | str | bool]:
+        with self.guard:
+            found: dict[str, int | str | bool] = {"step": self.name or "none"}
+            if self.person is not None:
+                found["person"] = self.person
+            return found
+
+
 def quiet() -> Heartbeat:
     return Heartbeat()
 

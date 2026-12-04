@@ -4,7 +4,7 @@ import json
 from datetime import UTC, datetime
 from typing import Final
 
-from sqlalchemy import ColumnElement, exists, func, select
+from sqlalchemy import ColumnElement, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from darkroom import dates
@@ -29,12 +29,23 @@ NO_CLOCK_CAUSE: Final = "The photo has no clock of its own, and Google's time fo
 ACTIONS: Final = HOLD_ACTIONS
 
 
+BACKFILL_SINGLE: Final = "backfill:media-item:"
+BACKFILL_HALF: Final = "media-item:"
+
+
 def source_of(resource_key: str) -> str | None:
     if resource_key.startswith("takeout-entry:"):
         return "import"
     if resource_key.startswith(managed_ingest.KEPT):
         return "kept"
-    return "backfill" if resource_key.startswith("backfill:media-item:") else None
+    return "backfill" if resource_key.startswith((BACKFILL_SINGLE, BACKFILL_HALF)) else None
+
+
+def backfill_item(resource_key: str) -> int | None:
+    for prefix in (BACKFILL_SINGLE, BACKFILL_HALF):
+        if resource_key.startswith(prefix):
+            return number_after(resource_key, prefix)
+    return None
 
 
 def facts_of(raw: str | None) -> dict[str, object] | None:
@@ -68,7 +79,7 @@ def name_of(opened: Session, source: str, resource_key: str) -> str | None:
         item = None if review_id is None else opened.get(ReviewItem, review_id)
         decision = None if item is None else opened.get(DedupeDecision, item.decision_id)
         return None if decision is None else review.name_of(decision.source_path)
-    item_id = number_after(resource_key, "backfill:media-item:")
+    item_id = backfill_item(resource_key)
     media_item = None if item_id is None else opened.get(MediaItem, item_id)
     return None if media_item is None else review.name_of(media_item.path)
 
@@ -111,7 +122,8 @@ def held(person_id: int | None, source: str | None) -> list[ColumnElement[bool]]
     if person_id is not None:
         where.append(ManagedImportIntent.person_id == person_id)
     if source is not None:
-        where.append(ManagedImportReceipt.resource_key.startswith({"import": "takeout-entry:", "kept": managed_ingest.KEPT, "backfill": "backfill:media-item:"}[source]))
+        prefixes = {"import": ("takeout-entry:",), "kept": (managed_ingest.KEPT,), "backfill": (BACKFILL_SINGLE, BACKFILL_HALF)}[source]
+        where.append(or_(*(ManagedImportReceipt.resource_key.startswith(prefix) for prefix in prefixes)))
     return where
 
 

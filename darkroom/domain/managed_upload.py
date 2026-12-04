@@ -20,6 +20,9 @@ MAX_SENDS = 3
 LEASE_SECONDS = 3600.0
 VERIFIED = ("bytes_verified", "metadata_verified", "committed")
 UNUSABLE = "unusable"
+DECLINED = "declined"
+TRASHED = "trashed"
+TRASHED_FACTS = json.dumps({"kind": TRASHED}, sort_keys=True)
 SAME_SHOT_HOLD = "same_shot"
 UNAVAILABLE = "Immich's asset is not an available managed original of this person"
 Outcome = Literal["verified", "unusable", "pending", "held"]
@@ -55,7 +58,7 @@ def move(opened: Session, row: ManagedImportReceipt, before: tuple[str, ...], no
         where.append(ManagedImportReceipt.asset_id == row.asset_id)
     changed = opened.connection().execute(update(ManagedImportReceipt).where(*where).values(updated_at=now, **values)).rowcount == 1
     hold = values.get("metadata_hold")
-    if changed and isinstance(hold, str) and hold in HOLD_ACTIONS:
+    if changed and isinstance(hold, str) and (hold in HOLD_ACTIONS or hold == DECLINED):
         supersede_resolution(opened, row.id)
     opened.commit()
     return changed
@@ -66,8 +69,12 @@ def supersede_resolution(opened: Session, receipt_id: int) -> None:
                                                        ManagedHoldResolution.result.in_(("cleared", "rechecked"))).values(state="superseded"))
 
 
+def unusable_hold(kind: str) -> str:
+    return DECLINED if kind == TRASHED else UNUSABLE
+
+
 def hold_unusable(opened: Session, row: ManagedImportReceipt, before: tuple[str, ...], now: float, kind: str, reason: str = UNAVAILABLE) -> Report:
-    move(opened, row, before, now, metadata_hold=UNUSABLE, hold_facts=json.dumps({"kind": kind}, sort_keys=True))
+    move(opened, row, before, now, metadata_hold=unusable_hold(kind), hold_facts=json.dumps({"kind": kind}, sort_keys=True))
     return Report("unusable", reason)
 
 
