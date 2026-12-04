@@ -265,6 +265,7 @@ class Uploads:
             self.pending += 1
 
     def motion_of(self, still: Item, video: Item, source: Path) -> str | None:
+        self.opened.commit()
         try:
             with paths.open_inbox_file(self.photos, source) as handle:
                 digest, identity = paths.fingerprint(handle)
