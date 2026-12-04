@@ -36,10 +36,10 @@ describe("the In progress cards' wording", () => {
     expect(importProgress({ ...imported, part: null, finishing: { phase: "count", done: null, total: null } })).toEqual({ title: "Finishing: Counting the results", detail: null, percent: null });
   });
 
-  it("counts a backfill's done of all, then what is left and, only when there are some, what needs a look", () => {
-    expect(backfillProgress(backfill)).toEqual({ title: "8,700 of 10,004 done", detail: "1,300 left, 4 need a look", percent: 86 });
-    expect(backfillProgress({ ...backfill, exceptions: 1 }).detail).toBe("1,300 left, 1 needs a look");
-    expect(backfillProgress({ ...backfill, exceptions: 0 }).detail).toBe("1,300 left");
+  it("counts a backfill's done of done and left, then what is left, and leaves its exceptions to Exceptions", () => {
+    expect(backfillProgress(backfill)).toEqual({ title: "8,700 of 10,000 done", detail: "1,300 left", percent: 87 });
+    expect(backfillProgress({ ...backfill, exceptions: 0 })).toEqual(backfillProgress(backfill));
+    expect(backfillProgress({ ...backfill, done: 1, left: 16, exceptions: 3 })).toEqual({ title: "1 of 17 done", detail: "16 left", percent: 5 });
   });
 
   it("names the part being downloaded with the gigabytes, and leaves them out when the server has no sizes", () => {
