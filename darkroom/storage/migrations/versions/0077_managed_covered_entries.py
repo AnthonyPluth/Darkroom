@@ -47,6 +47,6 @@ def downgrade() -> None:
     begin_sqlite_ddl(connection)
     if TABLE not in sa.inspect(connection).get_table_names():
         return
-    if connection.execute(sa.text(f"SELECT id FROM {TABLE} LIMIT 1")).first() is not None:
-        raise RuntimeError("motion videos a managed import covered are kept; roll the schema forward instead of downgrading past 0076")
+    if connection.execute(sa.select(sa.table(TABLE, sa.column("id")).c.id).limit(1)).first() is not None:
+        raise RuntimeError("motion videos a managed import covered are kept; roll the schema forward instead of downgrading past 0077")
     op.drop_table(TABLE)
