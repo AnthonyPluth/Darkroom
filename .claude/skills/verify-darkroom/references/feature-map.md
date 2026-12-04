@@ -201,6 +201,14 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 ### Flows on Exceptions
 
+#### `exception-detail-skip`
+
+- **Starts at:** `exceptions`.
+- **Widths:** phone, desktop.
+- **Touches:** `[role=group][aria-labelledby=type-filter] button:has-text('Missing time zone')`, `li:has-text('IMG_1082.HEIC') button:has-text('Skip')`, `li:has-text('IMG_1082.HEIC') a:has-text('Details')`, `section[aria-labelledby=wrong-heading] button:has-text('Undo Skip')`, `a:has-text('← Exceptions')`.
+- **Expects to see:** `Skipped. Darkroom is keeping the copy.`, `IMG_1082.HEIC`, `Needs you`.
+- **Drive it:** `tools/control flow exception-detail-skip`; or `poetry run python tools/verify.py run --flow exception-detail-skip`.
+
 #### `exceptions-compare`
 
 - **Starts at:** `exceptions`.
@@ -224,13 +232,26 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 ### Flows on exceptions-on-it
 
+#### `exception-detail`
+
+- **Starts at:** `exceptions-on-it`.
+- **Widths:** phone, desktop.
+- **Touches:** `li:has-text('IMG_2210.JPG') a:has-text('Details')`, `section[aria-labelledby=wrong-heading] button:has-text('Run now')`, `a:has-text('← Exceptions')`.
+- **Expects to see:** `IMG_2210.JPG`, `The result shows here when it is done.`, `unknown_offset`, `Newest last`, `Ran now at `, `Saved decision: its person or Immich account changed, so nothing was sent.`, `Darkroom is on it`.
+- **Drive it:** `tools/control flow exception-detail`; or `poetry run python tools/verify.py run --flow exception-detail`.
+
 #### `exceptions-run-now`
 
 - **Starts at:** `exceptions-on-it`.
 - **Widths:** phone, desktop.
 - **Touches:** `li:has-text('IMG_2210.JPG') button:has-text('Run now')`, `section[aria-labelledby=tick-heading] button:has-text('Run all now')`.
-- **Expects to see:** `Darkroom is on it`, `its hold steps first`, `Ran now, 1 minute ago: Saved decision: not finished in Immich yet; Darkroom tries again.`, `Ran now, just now: Saved decision:`, `Ran now, just now: 1 unchanged.`.
+- **Expects to see:** `Darkroom is on it`, `its hold steps first`, `Ran now, `, `Ran now, just now: Saved decision: its person or Immich account changed, so nothing was sent.`, `Ran now, just now: 1 unchanged.`.
 - **Drive it:** `tools/control flow exceptions-run-now`; or `poetry run python tools/verify.py run --flow exceptions-run-now`.
+
+## exception-detail (`exception-detail`)
+
+- **Reach it:** `/exceptions/hold/9`; control `tools/control goto exception-detail`.
+- **Drive it:** `tools/control goto exception-detail`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="exception-detail"`.
 
 ## Browser (`browser`)
 

@@ -1,0 +1,19 @@
+{
+  "name": "exception-detail-skip",
+  "page": "exceptions",
+  "steps": [
+    { "click": "[role=group][aria-labelledby=type-filter] button:has-text('Missing time zone')" },
+    { "wait_for": "[role=group][aria-labelledby=type-filter] button[aria-pressed=true]:has-text('Missing time zone')" },
+    { "click": "li:has-text('IMG_1082.HEIC') button:has-text('Skip')" },
+    { "expect_text": { "selector": "li:has-text('IMG_1082.HEIC') [role=status]", "text": "Skipped. Darkroom is keeping the copy." } },
+    { "click": "li:has-text('IMG_1082.HEIC') a:has-text('Details')" },
+    { "expect_text": { "selector": "h1", "text": "IMG_1082.HEIC" } },
+    { "wait_for": "section[aria-labelledby=wrong-heading] button:has-text('Undo Skip')" },
+    { "screenshot": "skipped" },
+    { "click": "section[aria-labelledby=wrong-heading] button:has-text('Undo Skip')" },
+    { "wait_for": "section[aria-labelledby=wrong-heading] button:has-text('Supply the offset')" },
+    { "click": "a:has-text('← Exceptions')" },
+    { "expect_text": { "selector": "nav[aria-label='Exception state'] a[aria-current=page]", "text": "Needs you" } },
+    { "wait_for": "li:has-text('IMG_1082.HEIC') button:has-text('Skip')" }
+  ]
+}
