@@ -112,7 +112,7 @@ class CataloguingTests(CatalogueCase):
         self.run_it()
         self.assertEqual(self.jo.immich_reconciled_until, NOW - reconcile.MARGIN_SECONDS)
         detail = self.world.opened.execute(select(Event.detail).where(Event.type == "immich_reconciled")).scalar_one()
-        self.assertEqual(detail, "1 listed, 1 cataloged, 0 already stored, 0 ignored, 0 waiting, 0 failed, 1 queued for the Pixels")
+        self.assertEqual(detail, "1 listed, 1 cataloged, 0 already stored, 0 ignored, 0 waiting, 0 failed, 1 queued for the Pixels, 0 not queueable")
 
     def test_a_second_run_changes_nothing(self):
         self.asset()
@@ -175,7 +175,8 @@ class CataloguingTests(CatalogueCase):
         (target / "earlier.jpg").write_bytes(data)
         self.world.index_all()
         report = self.run_it()
-        self.assertEqual((report.cataloged, report.stored, report.already_there, self.cataloged(), self.versions()), (0, 1, 1, [], []))
+        self.assertEqual((report.cataloged, report.stored, report.already_there, self.cataloged()), (0, 1, 1, []))
+        self.assertEqual([(version.asset_id, version.state) for version in self.versions()], [(asset.id, "bytes_verified")])
         self.assertEqual(self.rows()[asset.id].status, "stored")
 
     def test_the_catalogue_is_not_a_phone_original_for_the_pixel_folders_own_queue(self):
