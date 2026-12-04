@@ -236,8 +236,8 @@ class Rest:
                 key = (row.kind, row.number)
                 if key in self.dirty:
                     continue
-                if row.signature is not None and row.last_try_at is not None and row.next_try_at is not None:
-                    self.seen[key] = Rested(row.signature, row.tries, row.last_try_at, row.next_try_at)
+                if row.signature is not None and row.waited_from is not None and row.next_try_at is not None:
+                    self.seen[key] = Rested(row.signature, row.tries, row.waited_from, row.next_try_at)
                 self.told[key] = Told(row.step, row.outcome, row.last_try_at, row.tick_started_at, row.step_started_at)
 
     def read(self, opened: Session) -> list[TickAttempt]:
@@ -275,8 +275,9 @@ class Rest:
             rested, told = self.seen.get(key), self.told.get(key)
         if told is not None:
             row.step, row.outcome, row.tick_started_at, row.step_started_at = told.step, told.outcome, told.tick_started_at, told.step_started_at
-        row.last_try_at = rested.last if rested is not None else None if told is None else told.tried_at
-        row.signature, row.tries, row.next_try_at = (rested.signature, rested.tries, rested.following) if rested is not None else (None, 0, None)
+        row.last_try_at = told.tried_at if told is not None and told.tried_at is not None else None if rested is None else rested.last
+        found = (rested.signature, rested.tries, rested.last, rested.following) if rested is not None else (None, 0, None, None)
+        row.signature, row.tries, row.waited_from, row.next_try_at = found
 
 
 class Items:

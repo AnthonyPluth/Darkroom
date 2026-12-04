@@ -72,6 +72,31 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(result_of(world.world.opened, request_id), run_requests.RESTARTED)
 
 
+class WakeTests(unittest.TestCase):
+    def test_clearing_a_wait_keeps_the_tries_and_a_valid_saved_row_through_a_restart(self):
+        world = TickWorld(self)
+        opened = world.world.opened
+        rest = tick_steps.Rest()
+        rest.load(opened)
+        for at in (NOW, NOW + 200, NOW + 600):
+            rest.unchanged(offset_release.HELD_REST, 7, ("same",), at)
+        rest.save(opened)
+        self.assertTrue(rest.resting(offset_release.HELD_REST, 7, ("same",), NOW + 700))
+        rest.beside().wake(offset_release.HELD_REST, 7, NOW + 700)
+        self.assertFalse(rest.resting(offset_release.HELD_REST, 7, ("same",), NOW + 700))
+        rest.save(opened)
+        opened.expire_all()
+        saved = opened.scalars(select(TickAttempt).where(TickAttempt.kind == offset_release.HELD_REST, TickAttempt.number == 7)).one()
+        self.assertEqual((saved.tries, saved.waited_from, saved.next_try_at), (3, NOW + 600, NOW + 700))
+        again = tick_steps.Rest()
+        again.load(opened)
+        self.assertEqual(again.tries(offset_release.HELD_REST, 7, ("same",)), 3)
+        self.assertFalse(again.resting(offset_release.HELD_REST, 7, ("same",), NOW + 700))
+        self.assertEqual(again.polls(offset_release.HELD_REST, 7, ("same",)), (1, False))
+        again.unchanged(offset_release.HELD_REST, 7, ("same",), NOW + 700)
+        self.assertEqual(again.polls(offset_release.HELD_REST, 7, ("same",)), (1, True))
+
+
 class HoldRunTests(unittest.TestCase):
     def test_a_saved_resolution_is_applied_and_sent_at_once_with_a_plain_result(self):
         world = TickWorld(self)
