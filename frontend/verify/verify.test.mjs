@@ -84,7 +84,7 @@ describe("flowProblems", () => {
   });
 
   it("has the app's pages, each with a route", () => {
-    expect(PAGES.slice(0, 9)).toEqual(["sign-in", "status", "people", "exports", "imports", "review", "browser", "transfer", "immich-check"]);
+    expect(PAGES.slice(0, 9)).toEqual(["sign-in", "status", "people", "exports", "imports", "exceptions", "browser", "transfer", "immich-check"]);
     expect(PAGES.slice(9).every((name) => name.startsWith("setup-"))).toBe(true);
     expect(Object.keys(ROUTES)).toEqual(PAGES);
     expect(routeOf("setup-done")).toBe("/setup");
@@ -203,7 +203,7 @@ describe("readFlows", () => {
   it("reads every flow of the repository", () => {
     const { flows, error } = readFlows(join(import.meta.dirname, "flows"));
     expect(error).toBeUndefined();
-    expect(flows.map((f) => f.name)).toEqual(["browser-fullscreen", "exports-download", "exports-part-import", "exports-renewal", "exports-retry-items", "exports", "immich-check", "import-progress", "open-immich-check", "open-people", "people-immich", "people-share-again", "pixel-pairing", "pixel-unpair", "review-held-photos", "review-item", "sign-out", "status-in-progress", "status-retention", "status-syncthing", "transfer-camera-grid", "transfer-hide", "transfer-key", "transfer-move", "transfer-progress", "transfer-unfinished"]);
+    expect(flows.map((f) => f.name)).toEqual(["browser-fullscreen", "exceptions-compare", "exceptions-needs-you", "exports-download", "exports-part-import", "exports-renewal", "exports-retry-items", "exports", "immich-check", "import-progress", "open-immich-check", "open-people", "people-immich", "people-share-again", "pixel-pairing", "pixel-unpair", "sign-out", "status-in-progress", "status-retention", "status-syncthing", "transfer-camera-grid", "transfer-hide", "transfer-key", "transfer-move", "transfer-progress", "transfer-unfinished"]);
   });
 
   it("says which file is not JSON or not a flow, instead of ending the process", () => {
