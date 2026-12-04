@@ -389,7 +389,7 @@ class BuildTests(unittest.TestCase):
         world = TickWorld(self)
         receipt_id = world.receipts[0]
         opened = world.world.opened
-        left, _ = run_requests.queue(opened, run_requests.HOLD, world.receipts[-1], None, NOW)
+        left, _ = run_requests.queue(opened, run_requests.HOLD, receipt_id + 1000, None, NOW)
         opened.commit()
         run_requests.start(opened, left.id, NOW)
         hold_resolutions.resolve(opened, receipt_id, "offset", -300, None, None, NOW + 50)
@@ -403,7 +403,7 @@ class BuildTests(unittest.TestCase):
         opened.expire_all()
         self.assertEqual([(row.id, row.state) for row in opened.scalars(select(RunRequest).order_by(RunRequest.id))], [(left.id, "failed"), (asked.id, "done")])
         self.assertEqual(opened.get(ManagedImportReceipt, receipt_id).state, "committed")
-        again, _ = run_requests.queue(opened, run_requests.HOLD, world.receipts[-1], None, NOW + 200)
+        again, _ = run_requests.queue(opened, run_requests.HOLD, receipt_id + 1000, None, NOW + 200)
         opened.commit()
         run_requests.start(opened, again.id, NOW + 200)
         scheduler.run_one("exceptions.run_now", NOW + 300)

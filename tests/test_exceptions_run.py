@@ -110,7 +110,7 @@ class ExceptionRunTests(HoldsWorld):
                             ManagedHoldResolution(id=3, receipt_id=1, hold="unknown_offset", action="offset", offset_minutes=60, state="recorded", decided_at=7.0),
                             ManagedBackfillItem(id=4, person_id=1, item_id=2, outcome="exception", reason="pending", checked_at=8.0, since=8.0),
                             TickAttempt(kind="resolution", number=1, step="hold resolutions", outcome="unchanged", signature="a" * 64, tries=1, last_try_at=9.0,
-                                        next_try_at=69.0)])
+                                        waited_from=9.0, next_try_at=69.0)])
             opened.commit()
         on_it = {(row["kind"], row["id"]) for row in self.call("GET", "/api/exceptions?state=on_it&grouped=0")[1]["rows"]}
         self.assertEqual(on_it, {("hold", 1), ("hold", 2), ("hold", 6), ("backfill", 4)})

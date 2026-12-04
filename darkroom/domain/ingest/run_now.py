@@ -138,7 +138,7 @@ class Runner:
         opened.rollback()
         if account_id is not None and not self.account_free(opened, request_id, account_id):
             return None
-        with tick_steps.ITEMS.holding(tick_steps.RECEIPT, receipt_id):
+        with tick_steps.ITEMS.one_at_a_time(tick_steps.RECEIPT, receipt_id):
             ran = self.hold_steps(opened, receipt_id)
         self.rest.save(opened)
         return ran

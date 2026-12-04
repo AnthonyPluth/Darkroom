@@ -323,7 +323,7 @@ def receipt_of(opened: Session, resolution_id: int) -> int | None:
 def attempt(opened: Session, settings: config.Settings, photos: Photos, resolution_id: int, signature: tick_steps.Signature, now: float, tools: run.Tools,
             import_source: ImportSource, resting: tick_steps.Rest, step: tick_steps.Step | None = None) -> tuple[str, str]:
     receipt_id = receipt_of(opened, resolution_id)
-    with tick_steps.ITEMS.holding(tick_steps.RECEIPT, receipt_id) if receipt_id is not None else nullcontext():
+    with tick_steps.ITEMS.one_at_a_time(tick_steps.RECEIPT, receipt_id) if receipt_id is not None else nullcontext():
         try:
             with step.item(resolution_id) if step is not None else nullcontext():
                 outcome, action = apply_resolution(opened, settings, photos, resolution_id, now, tools, import_source, resting.polls(REST, resolution_id, signature))

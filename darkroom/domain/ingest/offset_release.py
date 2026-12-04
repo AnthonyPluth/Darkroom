@@ -302,7 +302,7 @@ def summary_of(step: tick_steps.Step | None, counts: Counter[str], outcome: str)
 
 def release_attempt(opened: Session, settings: config.Settings, photos: Photos, receipt_id: int, signature: tick_steps.Signature, now: float, tools: run.Tools,
                     import_source: hold_apply.ImportSource, memory: tick_steps.Rest, step: tick_steps.Step | None = None) -> str:
-    with tick_steps.ITEMS.holding(tick_steps.RECEIPT, receipt_id):
+    with tick_steps.ITEMS.one_at_a_time(tick_steps.RECEIPT, receipt_id):
         try:
             with step.item(receipt_id) if step is not None else nullcontext():
                 outcome = release_one(opened, settings, photos, receipt_id, now, tools, import_source, send=False)
@@ -329,7 +329,7 @@ def release_attempt(opened: Session, settings: config.Settings, photos: Photos, 
 
 def resume_attempt(opened: Session, settings: config.Settings, photos: Photos, receipt_id: int, signature: tick_steps.Signature, now: float, tools: run.Tools,
                    import_source: hold_apply.ImportSource, memory: tick_steps.Rest, step: tick_steps.Step | None = None) -> str:
-    with tick_steps.ITEMS.holding(tick_steps.RECEIPT, receipt_id):
+    with tick_steps.ITEMS.one_at_a_time(tick_steps.RECEIPT, receipt_id):
         try:
             with step.item(receipt_id) if step is not None else nullcontext():
                 outcome = resume_one(opened, settings, photos, receipt_id, now, tools, import_source, memory.polls(UNSENT_REST, receipt_id, signature))

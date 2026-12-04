@@ -37,7 +37,7 @@ class ExceptionDetailTests(HoldsWorld):
         self.assertEqual(self.detail("hold", 1), {
             "kind": "hold", "id": 1, "type": "unknown_offset", "state": "needs_you", "person_id": 1, "source": "import", "export_id": 1,
             "name": "generated-hold-name-canary-one.jpg", "since": 1.0, "wrong": holds.CAUSES["unknown_offset"], "next": None, "retried": False,
-            "actions": ["offset", "skip"], "last_run": None,
+            "actions": ["offset", "skip"], "last_run": None, "runs": [],
             "hold": {"hold": "unknown_offset", "facts": CLOCK, "receipt": RECEIPT_ONE, "decisions": [], "enrichment_gap": None},
             "step": NO_STEP, "events": []})
         backfill = self.detail("hold", 4)

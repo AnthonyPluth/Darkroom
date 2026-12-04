@@ -287,7 +287,7 @@ class Items:
         self.local = threading.local()
 
     @contextlib.contextmanager
-    def holding(self, kind: str, number: int) -> Iterator[None]:
+    def one_at_a_time(self, kind: str, number: int) -> Iterator[None]:
         key, me = (kind, number), threading.get_ident()
         with self.guard:
             owner = self.busy.get(key)

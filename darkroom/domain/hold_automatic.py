@@ -63,7 +63,7 @@ def record(opened: Session, now: float) -> int:
 
 
 def record_held(opened: Session, receipt_id: int, now: float) -> int:
-    with tick_steps.ITEMS.holding(tick_steps.RECEIPT, receipt_id):
+    with tick_steps.ITEMS.one_at_a_time(tick_steps.RECEIPT, receipt_id):
         try:
             recorded = record_one(opened, receipt_id, now)
             opened.commit()

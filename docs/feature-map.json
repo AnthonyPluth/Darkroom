@@ -757,7 +757,27 @@
         "tests/test_every_route.py",
         "tests/test_exceptions_detail.py",
         "tests/test_exceptions_list.py",
+        "tests/test_exceptions_run.py",
         "tests/test_exceptions_thumbs.py"
+      ]
+    },
+    {
+      "route": "POST /api/exceptions/run-all",
+      "auth": "session",
+      "handler": "darkroom.server.api.exceptions.run_all",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_exceptions_run.py"
+      ]
+    },
+    {
+      "route": "GET /api/exceptions/runs/{id}",
+      "auth": "session",
+      "handler": "darkroom.server.api.exceptions.run_one",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py"
       ]
     },
     {
@@ -768,6 +788,15 @@
       "tests": [
         "tests/test_every_route.py",
         "tests/test_exceptions_thumbs.py"
+      ]
+    },
+    {
+      "route": "POST /api/exceptions/{kind}/{id}/run",
+      "auth": "session",
+      "handler": "darkroom.server.api.exceptions.run_exception",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py"
       ]
     },
     {

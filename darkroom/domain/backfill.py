@@ -1194,7 +1194,7 @@ def run_person(opened: Session, settings: config.Settings, photos: Photos, perso
                tools: Tools | None = None, limit: int = BATCH, notifier: alerts.Notifier | None = None, only: int | None = None) -> Summary:
     if person.managed_backfill != ON or not immich.is_canonical_id(person.immich_user_id):
         return Summary()
-    with tick_steps.ITEMS.holding(PERSON, person.id):
+    with tick_steps.ITEMS.one_at_a_time(PERSON, person.id):
         return run_held(opened, settings, photos, person, now, client, tools, limit, notifier, only)
 
 

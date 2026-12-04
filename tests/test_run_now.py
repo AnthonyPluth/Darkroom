@@ -26,7 +26,7 @@ def runner(world, rest=None, at=NOW + 100, **given):
 
 
 def asked(opened, kind, item_id, at=NOW + 90):
-    row, created = run_requests.queue(opened, kind, item_id, None, at)
+    row, _created = run_requests.queue(opened, kind, item_id, None, at)
     opened.commit()
     return row.id
 
@@ -259,7 +259,7 @@ class ReadBackTests(Duplicates, unittest.TestCase):
         return request_of(world.opened, request_id)
 
     def test_an_automatic_decision_is_recorded_and_read_back_by_one_run(self):
-        world, _export, asset, receipt = self.held()
+        world, _export, _asset, receipt = self.held()
         request_id = asked(world.opened, run_requests.HOLD, receipt.id)
         self.assertEqual(self.ran(world, request_id)[0::2], ("done", "done"))
         self.assertEqual((self.receipt(world).state, self.rows(world)), ("committed", [("not_enriched", "record_offset", -300, "applied", "cleared", None)]))
@@ -325,7 +325,7 @@ class BackfillRunTests(unittest.TestCase):
         jo = world.jo()
         jo.managed_backfill = backfill.ON
         world.opened.commit()
-        lock = tick_steps.ITEMS.holding(backfill.PERSON, jo.id)
+        lock = tick_steps.ITEMS.one_at_a_time(backfill.PERSON, jo.id)
         lock.__enter__()
         request_id = None
         try:

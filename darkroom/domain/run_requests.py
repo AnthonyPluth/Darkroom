@@ -65,7 +65,7 @@ def next_queued(opened: Session) -> int | None:
 
 def start(opened: Session, request_id: int, now: float) -> RunRequest | None:
     db.write_lock(opened)
-    changed = opened.execute(update(RunRequest).where(RunRequest.id == request_id, RunRequest.state == "queued").values(state="running", started_at=now))
+    changed = opened.connection().execute(update(RunRequest).where(RunRequest.id == request_id, RunRequest.state == "queued").values(state="running", started_at=now))
     if changed.rowcount != 1:
         opened.rollback()
         return None
@@ -88,7 +88,7 @@ def finish(opened: Session, request_id: int, state: str, step: str | None, outco
 
 def recover(opened: Session, now: float) -> int:
     db.write_lock(opened)
-    changed = opened.execute(update(RunRequest).where(RunRequest.state == "running")
+    changed = opened.connection().execute(update(RunRequest).where(RunRequest.state == "running")
                              .values(state="failed", outcome="failed", result=RESTARTED, finished_at=now))
     opened.commit()
     return int(changed.rowcount or 0)

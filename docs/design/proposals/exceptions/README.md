@@ -132,6 +132,8 @@ Run now runs the photo's step immediately (decision 4), not in the next tick. It
 
 "Run all now" on the in-progress tab queues every in-progress photo the same way, in the order the tick would take them.
 
+The backend of this section is built (slice 9; `docs/DECISIONS.md`, "Exceptions: Run now runs a photo's step at once"). The waiting lines name no person ("Waiting for an import of this photo's Google account to finish."), and a run also waits for the tick to finish with the same photo.
+
 ### 2.4 Accepted on finding, and the hold steps first (decision 5)
 
 - A `not_enriched` hold that `hold_automatic.decision_of` can decide is accepted (or its offset recorded) in the same transaction that records the hold, wherever the hold is recorded (the import's send, the kept-photo send, the backfill, the read-back). The read-back that clears it is queued as a Run now request at once, so it does not wait for a tick either. The tick's "automatic hold resolutions" step stays as a safety net for holds recorded before this change.
