@@ -104,6 +104,40 @@ class ConfigTests(unittest.TestCase):
                 self.assertEqual(config.problems(config.load()), [])
 
 
+class ThirdCopySettingsTests(unittest.TestCase):
+    def loaded(self, **values):
+        with mock.patch.dict(os.environ, values, clear=True):
+            return config.load()
+
+    def test_removal_is_on_only_for_exactly_1(self):
+        self.assertFalse(self.loaded().third_copy_removal)
+        for raw, on in (("1", True), (" 1 ", True), ("0", False), ("", False), ("true", False), ("yes", False), ("on", False), ("2", False)):
+            with self.subTest(raw):
+                self.assertEqual(self.loaded(DARKROOM_THIRD_COPY_REMOVAL=raw).third_copy_removal, on)
+
+    def test_the_minimum_age_uses_the_default_when_it_cannot_be_read_and_the_nearest_bound_when_out_of_range(self):
+        for raw, used, problem in (("", 30, False), ("30", 30, False), ("7", 7, False), ("45", 45, False), ("3650", 3650, False), ("30d", 30, True),
+                                   ("4 weeks", 30, True), ("-5", 30, True), ("1.5", 30, True), ("3", 7, True), ("0", 7, True), ("99999", 3650, True)):
+            with self.subTest(raw):
+                settings = self.loaded(DARKROOM_THIRD_COPY_MIN_AGE_DAYS=raw)
+                self.assertEqual(config.third_copy_min_age_days(settings), used)
+                self.assertEqual(any("DARKROOM_THIRD_COPY_MIN_AGE_DAYS" in line for line in config.third_copy_problems(settings)), problem)
+        self.assertEqual(config.third_copy_min_age_days(self.loaded()), config.THIRD_COPY_MIN_AGE_DEFAULT)
+
+    def test_the_per_run_cap_uses_the_nearest_bound_and_never_more(self):
+        for raw, used, problem in (("", 20, False), ("1", 1, False), ("5", 5, False), ("200", 200, False), ("0", 1, True), ("500", 200, True), ("x", 1, True)):
+            with self.subTest(raw):
+                settings = self.loaded(DARKROOM_THIRD_COPY_PER_RUN=raw)
+                self.assertEqual(config.third_copy_per_run(settings), used)
+                self.assertEqual(any("DARKROOM_THIRD_COPY_PER_RUN" in line for line in config.third_copy_problems(settings)), problem)
+        self.assertEqual(config.third_copy_per_run(self.loaded()), config.THIRD_COPY_PER_RUN_DEFAULT)
+
+    def test_check_config_reports_an_unreadable_minimum_age(self):
+        _, out, err = check_config(self, {"DARKROOM_THIRD_COPY_MIN_AGE_DAYS": "30d"})
+        self.assertIn("DARKROOM_THIRD_COPY_MIN_AGE_DAYS is not a whole number of days", out + err)
+        self.assertIn("uses the default, 30, meanwhile", out + err)
+
+
 class LocalHostTests(unittest.TestCase):
     def test_local_addresses(self):
         for host in ("localhost", "127.0.0.1", "::1", "[::1]", "192.168.1.50", "10.0.0.9", "100.101.102.103", "nas.local", "homeserver", "box.tail1234.ts.net", "LOCALHOST"):

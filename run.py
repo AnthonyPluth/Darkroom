@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from darkroom import config, monitoring, oidc
 from darkroom.providers import exiftool, immich, resend
 from darkroom.dates import utc_now
-from darkroom.domain import demo, immich_reconcile, index, legacy, managed_backfill_command, managed_parity_command, managed_switch, retention_gate, reupload_candidates, share_bind, share_check, video_times
+from darkroom.domain import demo, immich_reconcile, index, legacy, managed_backfill_command, managed_parity_command, managed_switch, retention_gate, reupload_candidates, share_bind, share_check, third_copies, video_times
 from darkroom.domain.managed_switch_command import Result
 from darkroom.domain.ingest import run as ingest_run
 from darkroom.domain.ingest import unpack
@@ -604,6 +604,42 @@ def retention(argv: list[str]) -> int:
     return 0
 
 
+def third_copies_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="run.py third-copies")
+    parser.add_argument("action", choices=["status", "dry-run"])
+    parser.add_argument("--person")
+    return parser
+
+
+THIRD_COPIES_NOT_MIGRATED = "third-copies: the database is not migrated yet; run `python run.py migrate` (or start the service once), then run this again"
+
+
+def run_third_copies(argv: list[str]) -> int:
+    args = third_copies_parser().parse_args(argv)
+    from_environment = config.load()
+    engine = db.make_engine(db.database_url(from_environment))
+    try:
+        if "third_copy_removals" not in set(inspect(engine).get_table_names()):
+            print(THIRD_COPIES_NOT_MIGRATED, file=sys.stderr)
+            return 1
+        settings = with_stored(from_environment, engine)
+        if settings is None:
+            return 1
+        with db.session(engine) as opened:
+            if args.person and opened.query(Person).filter(Person.slug == args.person).one_or_none() is None:
+                print(f"no person called {args.person}", file=sys.stderr)
+                return 1
+            lines = third_copies.status_lines(opened, settings)
+            if args.action == "dry-run":
+                report = third_copies.run_all(opened, settings, Photos(settings.photos_root), utc_now().timestamp(), dry_run=True, slug=args.person)
+                lines += third_copies.report_lines(report, dry_run=True)
+            opened.rollback()
+    finally:
+        engine.dispose()
+    print("\n".join(lines))
+    return 0
+
+
 def demo_settings(folder: str) -> config.Settings:
     root = Path(folder)
     return dataclasses.replace(config.load(), data_dir=root / "data", photos_root=root / "photos", database_url="", demo=True)
@@ -747,7 +783,7 @@ def serve() -> int:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="run.py")
     parser.add_argument("command", choices=["serve", "check-config", "migrate", "jobs", "index", "import-takeout", "import-legacy", "reconcile-immich", "reread-video-times", "legacy-report", "revoke-sessions", "demo", "seal-secret", "bind-share", "reopen-setup", "retention", 
-                                            "copy-browser-state", "managed-backfill", "managed-parity", "reupload-candidates"])
+                                            "copy-browser-state", "managed-backfill", "managed-parity", "reupload-candidates", "third-copies"])
     parser.add_argument("name", nargs="?")
     parser.add_argument("--person")
     parser.add_argument("--dir")
@@ -764,6 +800,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--after")
     if argv[:1] == ["retention"]:
         return retention(argv[1:])
+    if argv[:1] == ["third-copies"]:
+        return run_third_copies(argv[1:])
     args = parser.parse_args(argv)
     if args.command == "demo":
         return run_demo(args.data)

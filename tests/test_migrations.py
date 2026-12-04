@@ -805,7 +805,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0062")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0079")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0080")
             for table, _, point, _ in columns:
                 self.assertIsNone(connection.exec_driver_sql(f"SELECT {point} FROM {table}").scalar_one())
             config.attributes["connection"] = connection
@@ -852,7 +852,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0063")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0079")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0080")
             config.attributes["connection"] = connection
             command.downgrade(config, "0063")
             self.assertEqual(connection.exec_driver_sql("SELECT status, hold_path FROM review_items").one(), ("pending", "_inbox/jo/review/export-1/a.jpg"))
@@ -1336,6 +1336,42 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0076")
             self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
         self.assertNotIn("managed_covered_entries", inspect(self.engine).get_table_names())
+        db.migrate(self.engine)
+
+    def test_0080_third_copy_removals_record_each_deleted_file_in_its_shape_and_are_kept_on_undo(self):
+        self.start_at("0079")
+        config = db.alembic_config(self.engine)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
+            connection.exec_driver_sql("INSERT INTO media_items (id, person_id, source, path, sha1, bytes, indexed_at) VALUES (1, 1, 'phone', 'jo/originals/immich/a.jpg', 'ab', 7, 1.0)")
+            before = snapshot(connection, ("people", "media_items"), " ORDER BY id")
+        db.migrate(self.engine)
+        row = ("INSERT INTO third_copy_removals (person_id, item_id, group_key, path, sha1, bytes, owner_id, asset_id, immich_evidence, google_tier, google_evidence, "
+               "state, reason, created_at, removed_at) VALUES (1, 1, '1', 'jo/originals/immich/a.jpg', '{sha1}', {size}, 'owner', 'asset', '{{}}', {tier}, '{{}}', "
+               "'{state}', {reason}, 1.0, {removed})")
+        good = {"sha1": "a" * 40, "size": 7, "tier": 1, "state": "removed", "reason": "NULL", "removed": "2.0"}
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+            connection.exec_driver_sql(row.format(**good))
+            connection.exec_driver_sql("INSERT INTO third_copy_checks (item_id, person_id, checked_at, reason) VALUES (1, 1, 1.0, 'google_unproven')")
+            connection.exec_driver_sql(row.format(**good | {"state": "pending", "removed": "NULL"}))
+            connection.exec_driver_sql(row.format(**good | {"state": "refused", "removed": "NULL", "reason": "'file_changed'"}))
+        for label, change in (("short sha1", {"sha1": "ab"}), ("no bytes", {"size": 0}), ("weak tier", {"tier": 3}), ("invented state", {"state": "invented"}),
+                              ("removed without a time", {"removed": "NULL"}), ("pending with a time", {"state": "pending"}),
+                              ("refused without a reason", {"state": "refused", "removed": "NULL"})):
+            with self.subTest(label), self.assertRaises(IntegrityError), self.engine.begin() as connection:
+                connection.exec_driver_sql(row.format(**good | change))
+        with self.assertRaisesRegex(RuntimeError, "record of files Darkroom deleted"), self.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0079")
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("DELETE FROM third_copy_removals")
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0079")
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+        self.assertNotIn("third_copy_removals", inspect(self.engine).get_table_names())
+        self.assertNotIn("third_copy_checks", inspect(self.engine).get_table_names())
         db.migrate(self.engine)
 
     def test_0054_retention_attestations_hold_one_active_record_of_each_kind_in_its_shape_and_keep_them_on_undo(self):
