@@ -7,8 +7,9 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from darkroom import monitoring
-from darkroom.domain import backfill, hold_resolutions, managed_ingest, managed_metadata, managed_upload, run_requests
+from darkroom.domain import backfill, exceptions, hold_resolutions, immich_reconcile, managed_ingest, managed_metadata, managed_upload, run_requests
 from darkroom.domain.ingest import finish_export, hold_apply, hold_readback, offset_release, run, run_now, same_shot_apply, tick_steps
+from darkroom.providers import immich
 from darkroom.storage.models import ManagedBackfillItem, ManagedImportReceipt, ManagedSameShotHold, MediaItem, RunRequest, TickAttempt
 from tests.import_world import NOW
 from tests.privacy import no_leaks
@@ -22,7 +23,8 @@ from tests.test_same_shot import World as SameShotWorld
 
 
 def runner(world, rest=None, at=NOW + 100, **given):
-    return run_now.Runner(world.settings, rest or tick_steps.Rest(), tools=world.tools, clock=lambda: at, pause=lambda seconds: None, **given)
+    given.setdefault("clock", lambda: at)
+    return run_now.Runner(world.settings, rest or tick_steps.Rest(), tools=world.tools, **given)
 
 
 def asked(opened, kind, item_id, at=NOW + 90):
@@ -203,78 +205,103 @@ class HoldRunTests(unittest.TestCase):
         rest = tick_steps.Rest()
         self.assertEqual(len(PollTests.polls_over(self, world, rest, [NOW + 200, NOW + 400, NOW + 800])), 3)
         request_id = asked(world.world.opened, run_requests.HOLD, receipt_id, NOW + 1590)
-        entered, release, polled = threading.Event(), threading.Event(), []
-        real_unchanged = tick_steps.Rest.unchanged
-        running = threading.Thread(target=lambda: None)
+        polled, waiting = [], threading.Event()
+        real_unchanged, real_waiting = tick_steps.Rest.unchanged, run_requests.waiting
 
         def pending(*args, polls=managed_metadata.POLLS, last=True, **kwargs):
             polled.append((threading.current_thread().name, polls, last))
-            if threading.current_thread().name == "tick":
-                entered.set()
-                release.wait(30)
             return managed_upload.Report("pending", managed_upload.NOT_EXTRACTED)
 
+        def told(opened, number, line, *args, **kwargs):
+            real_waiting(opened, number, line, *args, **kwargs)
+            if line == run_now.WAITING_TICK:
+                waiting.set()
+
+        def ran():
+            with Session(world.world.engine, expire_on_commit=False) as opened:
+                runner(world.world, rest.beside(), NOW + 1605).drain(opened)
+        running = threading.Thread(target=ran, name="run")
+
         def unchanged(memory, kind, number, *args, **kwargs):
-            held = tick_steps.ITEMS.busy.get((tick_steps.RECEIPT, number))
-            if threading.current_thread().name == "tick" and kind == offset_release.UNSENT_REST and (held is None or held[0] != threading.get_ident()):
-                running.join(30)
+            if threading.current_thread().name == "tick" and kind == offset_release.UNSENT_REST and not running.is_alive() and not waiting.is_set():
+                running.start()
+                for _ in range(600):
+                    if waiting.is_set() or not running.is_alive():
+                        break
+                    time.sleep(0.05)
             return real_unchanged(memory, kind, number, *args, **kwargs)
 
         def tick():
             with Session(world.world.engine, expire_on_commit=False) as opened:
                 finish_export.finish_ready(opened, world.world.settings, NOW + 1600, world.world.tools, rest=rest)
-
-        def ran():
-            with Session(world.world.engine, expire_on_commit=False) as opened:
-                runner(world.world, rest.beside(), NOW + 1605).drain(opened)
-        with mock.patch.object(managed_metadata, "complete_receipt", pending), mock.patch.object(tick_steps.Rest, "unchanged", unchanged):
+        with (mock.patch.object(managed_metadata, "complete_receipt", pending), mock.patch.object(tick_steps.Rest, "unchanged", unchanged),
+              mock.patch.object(run_requests, "waiting", told)):
             ticking = threading.Thread(target=tick, name="tick")
             ticking.start()
-            self.assertTrue(entered.wait(30))
-            running = threading.Thread(target=ran, name="run")
-            running.start()
-            for _ in range(300):
-                if result_of(world.world.opened, request_id) in (run_now.WAITING_ACCOUNT, run_now.WAITING_TICK):
-                    break
-                time.sleep(0.05)
-            self.assertIn(result_of(world.world.opened, request_id), (run_now.WAITING_ACCOUNT, run_now.WAITING_TICK))
-            release.set()
             ticking.join(60)
             running.join(60)
+        self.assertTrue(waiting.is_set())
+        self.assertEqual(request_of(world.world.opened, request_id)[:2], ("done", "offset releases"))
         self.assertEqual(polled, [("tick", 1, False), ("run", 1, True)])
         world.world.opened.expire_all()
         saved = world.world.opened.scalars(select(TickAttempt).where(TickAttempt.kind == offset_release.UNSENT_REST, TickAttempt.number == receipt_id)).one()
         self.assertEqual((saved.tries, saved.step, saved.tick_started_at), (5, "offset releases", None))
 
-    def test_a_run_waits_while_an_import_holds_the_photos_account_and_never_skips_that_lock(self):
+    def test_a_busy_account_leaves_its_request_queued_and_the_next_request_runs_at_once(self):
         world = TickWorld(self)
         receipt_id = world.receipts[0]
         hold_resolutions.resolve(world.world.opened, receipt_id, "offset", -300, None, None, NOW + 50)
         world.world.opened.commit()
         request_id = asked(world.world.opened, run_requests.HOLD, receipt_id)
-        account_id = world.export.account_id
-        held, released = threading.Event(), threading.Event()
-
-        def importing():
-            with run.account_lock(world.world.settings, account_id):
-                held.set()
-                released.wait(30)
-        pauses = []
-
-        def pause(seconds):
-            pauses.append(seconds)
-            if len(pauses) == 2:
-                self.assertEqual(result_of(world.world.opened, request_id), run_now.WAITING_ACCOUNT)
-                released.set()
-                worker.join(30)
-        worker = threading.Thread(target=importing)
-        worker.start()
-        self.assertTrue(held.wait(30))
+        other_id = asked(world.world.opened, run_requests.HOLD, 424242)
+        ticks = iter(range(10000))
+        with OLD_RULE, run.account_lock(world.world.settings, world.export.account_id):
+            runner(world.world, clock=lambda: NOW + 100 + 1000 * next(ticks)).drain(world.world.opened)
+            self.assertEqual(request_of(world.world.opened, request_id), ("queued", None, None))
+            self.assertEqual(result_of(world.world.opened, request_id), run_now.WAITING_ACCOUNT)
+            self.assertEqual(request_of(world.world.opened, other_id), ("done", None, "nothing"))
+            self.assertEqual(world.receipt(receipt_id).state, "prepared")
         with OLD_RULE:
-            run_now.Runner(world.world.settings, tick_steps.Rest(), tools=world.world.tools, clock=lambda: NOW + 100, pause=pause).drain(world.world.opened)
-        self.assertEqual(len(pauses), 2)
+            runner(world.world).drain(world.world.opened)
         self.assertEqual(world.receipt(receipt_id).state, "committed")
         self.assertEqual(request_of(world.world.opened, request_id)[0::2], ("done", "done"))
+
+    def test_a_request_whose_account_stays_busy_for_an_hour_did_not_start_and_says_so(self):
+        world = TickWorld(self)
+        receipt_id = world.receipts[0]
+        hold_resolutions.resolve(world.world.opened, receipt_id, "offset", -300, None, None, NOW + 50)
+        world.world.opened.commit()
+        request_id = asked(world.world.opened, run_requests.HOLD, receipt_id, NOW + 90)
+        with OLD_RULE, run.account_lock(world.world.settings, world.export.account_id):
+            runner(world.world, at=NOW + 90 + run_now.ACCOUNT_WAIT).drain(world.world.opened)
+        self.assertEqual(request_of(world.world.opened, request_id), ("done", None, "nothing"))
+        self.assertEqual(result_of(world.world.opened, request_id), run_now.GAVE_UP_ACCOUNT)
+        self.assertEqual(world.receipt(receipt_id).state, "prepared")
+
+    def test_a_stopping_scheduler_starts_no_request(self):
+        world = TickWorld(self)
+        request_id = asked(world.world.opened, run_requests.HOLD, world.receipts[0])
+        self.assertEqual(runner(world.world, stopping=lambda: True).drain(world.world.opened), 0)
+        self.assertEqual(request_of(world.world.opened, request_id), ("queued", None, None))
+        self.assertIsNone(result_of(world.world.opened, request_id))
+
+    def test_a_final_write_that_fails_is_finished_by_the_next_drain(self):
+        world = TickWorld(self)
+        request_id = asked(world.world.opened, run_requests.HOLD, world.receipts[0])
+        real, calls, left = run_requests.finish, [], {}
+
+        def flaky(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                raise OSError("database is locked")
+            return real(*args, **kwargs)
+        with mock.patch.object(offset_release, "held_due", return_value=[]), mock.patch.object(run_requests, "finish", flaky):
+            runner(world.world, left=left).drain(world.world.opened)
+            self.assertEqual(request_of(world.world.opened, request_id)[0], "running")
+            runner(world.world, left=left).drain(world.world.opened)
+        self.assertEqual(request_of(world.world.opened, request_id), ("done", None, "nothing"))
+        self.assertEqual(result_of(world.world.opened, request_id), run_now.NOTHING)
+        self.assertEqual(left, {})
 
     def test_a_photo_that_waits_for_its_owner_is_left_as_it_is(self):
         world = TickWorld(self)
@@ -389,14 +416,67 @@ class BackfillRunTests(unittest.TestCase):
             running = threading.Thread(target=ran)
             running.start()
             for _ in range(300):
-                if result_of(world.opened, request_id) == run_now.WAITING_TICK:
+                if result_of(world.opened, request_id) == run_now.WAITING_BATCH:
                     break
                 time.sleep(0.05)
-            self.assertEqual(result_of(world.opened, request_id), run_now.WAITING_TICK)
+            self.assertEqual(result_of(world.opened, request_id), run_now.WAITING_BATCH)
         finally:
             lock.__exit__(None, None, None)
         running.join(60)
         self.assertEqual(request_of(world.opened, request_id)[0], "done")
+
+
+    def backfilled(self):
+        world = BackfillWorld.seeded_world(self)
+        without = world.google_only_item("IMG_5001.JPG")
+        world.opened.execute(update(MediaItem).where(MediaItem.id == without.id).values(lat=None, lon=None))
+        backfill.note(world.opened, world.jo(), without.id, "no_gps", NOW + 50)
+        world.jo().managed_backfill = backfill.ON
+        world.opened.commit()
+        row_id = world.opened.scalar(select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == without.id))
+        return world, row_id, asked(world.opened, run_requests.BACKFILL, row_id)
+
+    def test_a_failing_share_check_tries_nothing_and_says_so(self):
+        world, row_id, request_id = self.backfilled()
+        before = world.fake.requests()
+        with mock.patch.object(backfill, "run_item", wraps=backfill.run_item) as tried:
+            runner(world, backfill_tools=NO_PAUSE, share_problem=lambda opened: "moved").drain(world.opened)
+        tried.assert_not_called()
+        world.opened.expire_all()
+        self.assertEqual(world.opened.execute(select(ManagedBackfillItem.outcome, ManagedBackfillItem.reason).where(ManagedBackfillItem.id == row_id)).one(), ("exception", "no_gps"))
+        self.assertEqual(world.fake.requests(), before)
+        self.assertEqual(world.opened.scalars(select(ManagedImportReceipt)).all(), [])
+        self.assertEqual(request_of(world.opened, request_id), ("done", "backfill", "unchanged"))
+        self.assertEqual(result_of(world.opened, request_id), "Backfill: the share check failed, so nothing was tried.")
+
+    def test_a_backfill_run_that_cannot_reach_immich_is_postponed(self):
+        for error in (immich.ImmichFailed("down"), immich.NotConfigured("none"), immich_reconcile.NotReady("not yet"), OSError("disk")):
+            with self.subTest(error=type(error).__name__):
+                world, row_id, request_id = self.backfilled()
+                with mock.patch.object(backfill, "run_item", side_effect=error):
+                    runner(world, backfill_tools=NO_PAUSE).drain(world.opened)
+                world.opened.expire_all()
+                self.assertEqual(world.opened.execute(select(ManagedBackfillItem.reason).where(ManagedBackfillItem.id == row_id)).scalar_one(), "no_gps")
+                self.assertEqual(request_of(world.opened, request_id), ("failed", "backfill", "failed"))
+                self.assertEqual(result_of(world.opened, request_id), "Backfill: Immich could not be reached; Darkroom tries again on the next backfill run.")
+
+    def test_a_backfill_run_that_mapped_its_item_is_read_back_by_its_id(self):
+        world, _row_id, request_id = self.backfilled()
+        runner(world, backfill_tools=NO_PAUSE).drain(world.opened)
+        seen = exceptions.run_view(world.opened, request_id)
+        self.assertEqual((seen["state"], seen["outcome"], seen["result"]), ("done", "done", "Backfill: Immich holds it now."))
+
+
+class ReadAfterSuccessTests(unittest.TestCase):
+    def test_an_offset_release_that_worked_is_read_back_by_its_id(self):
+        world = TickWorld(self)
+        receipt_id = world.receipts[0]
+        request_id = asked(world.world.opened, run_requests.HOLD, receipt_id)
+        runner(world.world).drain(world.world.opened)
+        self.assertEqual(world.receipt(receipt_id).state, "committed")
+        seen = exceptions.run_view(world.world.opened, request_id)
+        self.assertEqual((seen["state"], seen["outcome"]), ("done", "done"))
+        self.assertIn("Offset release", seen["result"])
 
 
 class SameShotSendTests(unittest.TestCase):

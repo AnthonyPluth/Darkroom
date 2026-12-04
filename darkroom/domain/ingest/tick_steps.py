@@ -298,7 +298,7 @@ class Items:
                 waits = owner is not None
         if waits is not None:
             if waits:
-                self.told_to_wait()
+                self.told_to_wait(kind)
             with self.guard:
                 while key in self.busy:
                     self.guard.wait()
@@ -314,13 +314,13 @@ class Items:
                     del self.busy[key]
                     self.guard.notify_all()
 
-    def told_to_wait(self) -> None:
-        waiting: Callable[[], None] | None = getattr(self.local, "waiting", None)
+    def told_to_wait(self, kind: str) -> None:
+        waiting: Callable[[str], None] | None = getattr(self.local, "waiting", None)
         if waiting is not None:
-            waiting()
+            waiting(kind)
 
     @contextlib.contextmanager
-    def telling(self, waiting: Callable[[], None]) -> Iterator[None]:
+    def telling(self, waiting: Callable[[str], None]) -> Iterator[None]:
         self.local.waiting = waiting
         try:
             yield

@@ -522,20 +522,18 @@ def ask_all(opened: Session, person_id: int | None, now: float) -> list[int]:
     return [run_requests.queue(opened, kind, item_id, person_id, now)[0].id for kind, item_id in on_it_in_order(opened)]
 
 
-def run_view(opened: Session, request_id: int, now: float) -> dict[str, object]:
+def run_view(opened: Session, request_id: int) -> dict[str, object]:
     row = run_requests.one(opened, request_id)
-    if row is None or not known(opened, row.kind, row.item_id, now):
+    if row is None or not ever_runnable(opened, row.kind, row.item_id):
         raise NoSuchRun(request_id)
     return run_requests.view(row)
 
 
-def known(opened: Session, kind: str, item_id: int, now: float) -> bool:
-    if listed(opened, kind, item_id):
-        return True
+def ever_runnable(opened: Session, kind: str, item_id: int) -> bool:
     if kind == "hold":
-        try:
-            hold_detail(opened, item_id, now)
-        except NoSuchException:
-            return False
-        return True
+        found = (select(ManagedImportReceipt.id).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
+                 .where(ManagedImportReceipt.id == item_id, ManagedImportIntent.kind != "transfer", holds.source_column().is_not(None)))
+        return opened.execute(found.limit(1)).first() is not None
+    if kind == "backfill":
+        return opened.get(ManagedBackfillItem, item_id) is not None
     return False

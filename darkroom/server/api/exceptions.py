@@ -101,7 +101,7 @@ def run_one(request: Request) -> Annotated[Response, contract.ExceptionRunReply]
         return error_response(NO_RUN, 404)
     try:
         with db.session(engine_of(request)) as opened:
-            reply = exceptions.run_view(opened, wanted, now())
+            reply = exceptions.run_view(opened, wanted)
     except exceptions.NoSuchRun:
         return error_response(NO_RUN, 404)
     return json_response({"run": reply})

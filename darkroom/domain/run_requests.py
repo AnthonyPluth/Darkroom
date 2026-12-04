@@ -59,8 +59,10 @@ def latest(opened: Session, kind: str, item_ids: Iterable[int]) -> dict[int, dic
     return {row.item_id: view(row) for row in rows}
 
 
-def next_queued(opened: Session) -> int | None:
-    return opened.scalar(select(RunRequest.id).where(RunRequest.state == "queued").order_by(RunRequest.id).limit(1))
+def next_queued(opened: Session, passed: Iterable[int] = ()) -> int | None:
+    skipped = sorted(set(passed))
+    found = select(RunRequest.id).where(RunRequest.state == "queued", *([RunRequest.id.not_in(skipped)] if skipped else []))
+    return opened.scalar(found.order_by(RunRequest.id).limit(1))
 
 
 def start(opened: Session, request_id: int, now: float) -> RunRequest | None:
@@ -73,9 +75,9 @@ def start(opened: Session, request_id: int, now: float) -> RunRequest | None:
     return opened.get(RunRequest, request_id, populate_existing=True)
 
 
-def waiting(opened: Session, request_id: int, line: str) -> None:
+def waiting(opened: Session, request_id: int, line: str, state: str = "running") -> None:
     db.write_lock(opened)
-    opened.execute(update(RunRequest).where(RunRequest.id == request_id, RunRequest.state == "running").values(result=line))
+    opened.execute(update(RunRequest).where(RunRequest.id == request_id, RunRequest.state == state).values(result=line))
     opened.commit()
 
 

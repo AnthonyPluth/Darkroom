@@ -407,6 +407,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
             monitoring.log("zips freed", parts=freed.parts, held=freed.held, holds=freed.holds, kept=freed.kept, failed=freed.failed, bytes=freed.bytes)
 
     run_now_rest = finish_rest.beside()
+    run_now_left: dict[int, run_now.Finish] = {}
     recovered = threading.Event()
 
     def run_now_requests(at: float) -> None:
@@ -421,7 +422,8 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
                 client: immich.Client | None = immich.Client.at(current)
             except immich.NotConfigured:
                 client = None
-            run_now.Runner(current, run_now_rest, tools=run.Tools(), stopping=scheduler.stopping.is_set, share_problem=share.problem, client=client).drain(opened)
+            run_now.Runner(current, run_now_rest, tools=run.Tools(), stopping=scheduler.stopping.is_set, share_problem=share.problem, client=client,
+                          left=run_now_left).drain(opened)
 
     def watch_imports(at: float) -> None:
         current = live()
