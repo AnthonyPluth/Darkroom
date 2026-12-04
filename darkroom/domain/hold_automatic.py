@@ -12,12 +12,12 @@ from darkroom.storage.models import Event, ManagedHoldResolution, ManagedImportR
 HOLD: Final = "not_enriched"
 DECISIONS: Final = ("accept", "record_offset")
 RECORDED_EVENT: Final = "managed_hold_auto_recorded"
-RECORDED_TEXT: Final = "only the capture time or its offset differs in Immich, so the intended values were recorded without the owner"
+RECORDED_TEXT: Final = "Immich already had this photo, so its copy was accepted as it is and what it lacks was kept for enrichment, without the owner"
 
 
 def decision_of(facts: dict[str, object] | None) -> tuple[str, int | None] | None:
     differs = None if facts is None else facts.get("differs")
-    if facts is None or not isinstance(differs, list) or not differs or not set(differs) <= hold_resolutions.TIME_ONLY:
+    if facts is None or not isinstance(differs, list) or not differs or not set(differs) <= hold_resolutions.ENRICHABLE:
         return None
     offset = facts.get("intended_offset")
     if ("offset" in differs and type(offset) is int and hold_resolutions.WESTMOST <= offset <= hold_resolutions.EASTMOST
@@ -30,15 +30,16 @@ def due(opened: Session, only: int | None = None) -> list[int]:
     receipt, resolution = ManagedImportReceipt, ManagedHoldResolution
     decided = exists().where(resolution.receipt_id == receipt.id, or_(resolution.state.in_(hold_resolutions.OPEN),
                                                                      (resolution.hold == HOLD) & resolution.action.in_(DECISIONS)))
-    query = (select(receipt.id, receipt.resource_key, receipt.hold_facts, receipt.expected_metadata)
+    query = (select(receipt.id, receipt.resource_key, receipt.compound_key, receipt.hold_facts, receipt.expected_metadata)
              .where(receipt.metadata_hold == HOLD, receipt.state.in_(hold_resolutions.POST_UPLOAD_STATES), receipt.asset_id.is_not(None),
-                    receipt.resource_key == receipt.compound_key, ~decided, *(() if only is None else (receipt.id == only,)))
+                    ~decided, *(() if only is None else (receipt.id == only,)))
              .order_by(receipt.id))
     found = []
-    for receipt_id, resource_key, facts, snapshot in opened.execute(query).all():
+    for receipt_id, resource_key, compound_key, facts, snapshot in opened.execute(query).all():
         intended = managed_metadata.intended_of(snapshot)
-        if (holds.source_of(resource_key) is not None and intended is not None and intended.role == "single"
-                and decision_of(holds.facts_of(facts)) is not None):
+        single = intended is not None and intended.role == "single" and resource_key == compound_key
+        half = intended is not None and intended.role in hold_resolutions.LIVE_ROLES and resource_key != compound_key
+        if holds.source_of(resource_key) is not None and (single or half) and decision_of(holds.facts_of(facts)) is not None:
             found.append(receipt_id)
     return found
 
