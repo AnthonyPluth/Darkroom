@@ -29,7 +29,7 @@ const messy: ParityReport = {
     { code: "trashed", text: "The photo is in Immich's trash", count: 1, link: null },
   ],
   sections: [
-    { group: "held", title: "Held photos", count: 3, lines: [{ code: "unknown_offset", text: "The time zone is not known, so the photo waits for you", count: 3, link: { path: "/review", label: "Review" } }] },
+    { group: "held", title: "Held photos", count: 3, lines: [{ code: "unknown_offset", text: "The time zone is not known, so the photo waits for you", count: 3, link: { path: "/exceptions", label: "Exceptions" } }] },
   ],
 };
 
@@ -57,11 +57,20 @@ describe("the Immich check", () => {
     expect(held).toHaveTextContent("Held photos, 3");
   });
 
-  it("links a held photo to Review", async () => {
+  it("links a held photo to Exceptions", async () => {
     show(messy);
     await screen.findByLabelText("Match Immich");
+    await userEvent.click(screen.getByRole("link", { name: "Open Exceptions" }));
+    expect(router.path).toBe("/exceptions");
+  });
+
+  it("still links a line that names Review's old address, which opens Exceptions on possible duplicates", async () => {
+    const line = { code: "review_pending", text: "Waiting in Review", count: 1, link: { path: "/review", label: "Review" } };
+    show({ ...messy, sections: [{ group: "x", title: "A group", count: 1, lines: [line] }] });
+    await screen.findByLabelText("Match Immich");
     await userEvent.click(screen.getByRole("link", { name: "Open Review" }));
-    expect(router.path).toBe("/review");
+    expect(router.path).toBe("/exceptions");
+    expect(router.search).toBe("?type=possible_duplicate");
   });
 
   it("shows no link to a page that does not exist", async () => {

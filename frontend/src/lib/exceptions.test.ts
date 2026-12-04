@@ -1,0 +1,44 @@
+import { describe, expect, it } from "vitest";
+import type { ExceptionRow } from "./api-types";
+import { addressOf, darkroomLine, emptyLine, filtersOf, heading, personLabel, sinceLine, sourceOptions, typeLabel, youLine } from "./exceptions";
+
+const row: ExceptionRow = {
+  kind: "hold", id: 1, type: "no_instant", state: "needs_you", person_id: 1, source: "import", export_id: null, name: "a.jpg", since: 0,
+  wrong: "", next: null, retried: false, actions: ["capture_time", "skip"], last_run: null, count: 1, ids: [1],
+};
+
+describe("the exceptions page's words", () => {
+  it("labels every type, falling back to the code in words", () => {
+    expect(typeLabel("unknown_offset")).toBe("Missing time zone");
+    expect(typeLabel("backfill_pending")).toBe("Waiting for Immich");
+    expect(typeLabel("pixel_transferred")).toBe("Moved to another person");
+    expect(typeLabel("backfill_something_new")).toBe("Something new");
+  });
+
+  it("reads the filters from the address and ignores what it doesn't know", () => {
+    expect(filtersOf("?state=on_it&type=x&person=2&source=pixel&compare=4")).toEqual({ state: "on_it", type: "x", person: "2", source: "pixel", compare: 4 });
+    expect(filtersOf("?state=bad&person=jo&source=bad&compare=-1")).toEqual({ state: "needs_you", type: null, person: null, source: null, compare: null });
+    expect(filtersOf("?person=none").person).toBe("none");
+    expect([filtersOf("?compare").compare, filtersOf("?compare=0").compare, filtersOf("").compare]).toEqual([0, null, null]);
+    expect(addressOf({ state: "needs_you", type: null, person: null, source: null })).toBe("/exceptions");
+  });
+
+  it("says since when, what Darkroom does and what the owner can do", () => {
+    expect(sinceLine({ ...row, kind: "backfill" }, 0)).toMatch(/^Since today /);
+    expect(sinceLine(row, 86_400)).toMatch(/^Held since yesterday /);
+    expect(darkroomLine(row)).toBe("Waits for you.");
+    expect(darkroomLine({ ...row, state: "on_it" })).toBe("Darkroom finishes it by itself.");
+    expect(youLine(row)).toBe("Supply the capture time, or skip.");
+    expect(youLine({ ...row, actions: ["skip"] })).toBe("Skip.");
+    expect(youLine({ ...row, actions: [] })).toBeNull();
+    expect(youLine({ ...row, state: "on_it" })).toBeNull();
+  });
+
+  it("counts photos in the heading and says why the list is empty", () => {
+    expect(heading("needs_you", 1)).toBe("1 photo needs you");
+    expect(heading("on_it", 2)).toBe("2 photos in progress");
+    expect(emptyLine("on_it", false)).toBe("Darkroom has nothing in progress.");
+    expect(personLabel([], "9")).toBe("Unknown person");
+    expect(sourceOptions({}, "kept")).toEqual([{ value: "kept", label: "Kept from Review", count: 0 }]);
+  });
+});

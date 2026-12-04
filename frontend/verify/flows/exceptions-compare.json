@@ -1,0 +1,20 @@
+{
+  "name": "exceptions-compare",
+  "page": "exceptions",
+  "steps": [
+    { "click": "li:has-text('IMG_0101.JPG') button:has-text('Compare')" },
+    { "expect_text": { "selector": "h1", "text": "Possible duplicates" } },
+    { "expect_text": { "selector": "section[aria-label='Current pair']", "text": "Likely re-encode" } },
+    { "expect_text": { "selector": "section[aria-label='Current pair']", "text": "In library" } },
+    { "expect_text": { "selector": "section[aria-label='Current pair']", "text": "From export" } },
+    { "wait_for": "img[alt='The photo already in the library']" },
+    { "wait_for": "img[alt='The photo from the export']" },
+    { "wait_for": "section[aria-label='Past decisions']" },
+    { "screenshot": "pair" },
+    { "click": "a:has-text('← Exceptions')" },
+    { "wait_for": "[role=group][aria-labelledby=type-filter] button[aria-pressed=true]:has-text('Possible duplicate')" },
+    { "click": "a:has-text('Past decisions')" },
+    { "wait_for": "section[aria-label='Past decisions']" },
+    { "expect_text": { "selector": "h1", "text": "Possible duplicates" } }
+  ]
+}

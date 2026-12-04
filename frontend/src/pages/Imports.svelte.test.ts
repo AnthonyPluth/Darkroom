@@ -63,7 +63,8 @@ describe("import runs", () => {
     expect(rows[0]).toHaveTextContent("37");
     expect(rows[0]).toHaveTextContent("Jo Example 2");
     await userEvent.click(within(rows[0]).getByRole("link", { name: "4" }));
-    expect(router.path).toBe("/review");
+    expect(router.path).toBe("/exceptions");
+    expect(router.search).toBe("?type=possible_duplicate");
   });
 
   it("says a run that stopped early is not counted yet, never 0", async () => {

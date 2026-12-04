@@ -2,11 +2,11 @@
 import { render, screen, waitFor, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { HoldView, ReviewDetail, ReviewSummary } from "$lib/api-types";
+import type { ReviewDetail, ReviewSummary } from "$lib/api-types";
 import { pending as waiting } from "$lib/pending.svelte";
 import { viewport } from "$lib/viewport.svelte";
 import { jo, reply, sam, serve } from "../test/server";
-import Review from "./Review.svelte";
+import ComparePair from "./ComparePair.svelte";
 
 const NOW = 1_000_000;
 
@@ -37,7 +37,6 @@ function routes(extra: Record<string, unknown> = {}) {
     "GET /api/review?status=pending": { reviews: [pending], pending: 1, before: 0 },
     "GET /api/review?status=kept_both": { reviews: [old, kept], pending: 1, before: 0 },
     "GET /api/people": { people: [jo, sam] },
-    "GET /api/holds": { holds: [], total: 0 },
     "GET /api/review/7": detail,
     ...extra,
   };
@@ -46,21 +45,22 @@ function routes(extra: Record<string, unknown> = {}) {
 function show(extra: Record<string, unknown> = {}) {
   const server = serve(routes(extra));
   vi.stubGlobal("fetch", server.mock);
-  render(Review);
+  render(ComparePair, { start: 1 });
   return server;
 }
 
-it("links to held photos without adding them to the pending-pair badge", async () => {
-  const held: HoldView = {
-    id: 6, source: "backfill", person_id: jo.id, export_id: null, name: "Held.jpg", hold: "no_instant",
-    reason: "Nothing in the photo says when it was taken.", actions: ["capture_time", "skip"],
-    facts: null, bytes_verified_at: null, updated_at: NOW, resolution: null,
-  };
-  show({ "GET /api/review?status=pending": { reviews: [], pending: 0, before: 0 }, "GET /api/holds": { holds: [held], total: 1 } });
-  expect(await screen.findByRole("link", { name: "1 held photo" })).toHaveAttribute("href", "#held-photos");
-  expect(within(screen.getByRole("region", { name: "Held photos" })).getByText("Held.jpg")).toBeInTheDocument();
-  expect(screen.queryByRole("region", { name: "Current pair" })).not.toBeInTheDocument();
-  await waitFor(() => expect(waiting.count).toBe(0));
+it("starts at the pair it was opened for and counts its place in the queue", async () => {
+  const first: ReviewSummary = { ...pending, id: 3, name: "IMG_1000.jpg" };
+  const server = serve(routes({
+    "GET /api/review?status=pending": { reviews: [first, pending], pending: 2, before: 0 },
+    "GET /api/review?status=pending&after=6": { reviews: [pending], pending: 2, before: 1 },
+  }));
+  vi.stubGlobal("fetch", server.mock);
+  render(ComparePair, { start: 7 });
+  const card = await screen.findByRole("region", { name: "Current pair" });
+  expect(within(card).getByRole("heading", { name: "Pair 2 of 2" })).toBeInTheDocument();
+  expect(server.sent("GET /api/review?status=pending")).toEqual([]);
+  expect(screen.getByRole("heading", { level: 1, name: "Possible duplicates" })).toBeInTheDocument();
 });
 
 describe("the current pair", () => {
@@ -203,15 +203,14 @@ describe("the current pair", () => {
 });
 
 describe("the count in the navigation", () => {
-  it("follows the queue this page loaded", async () => {
+  it("asks again how many photos need the owner, not how many pairs this page loaded", async () => {
     waiting.count = 0;
-    show({ "GET /api/review?status=pending": { reviews: [pending], pending: 3, before: 0 } });
+    show({ "GET /api/review?status=pending": { reviews: [pending], pending: 3, before: 0 }, "GET /api/exceptions": { total: 9 } });
     await screen.findByRole("heading", { name: "Pair 1 of 3" });
-    expect(waiting.count).toBe(3);
+    await waitFor(() => expect(waiting.count).toBe(9));
   });
 
   it("keeps the later reload's count and pair when an earlier reload finishes last", async () => {
-    waiting.count = 0;
     const counts = [3, 2, 4];
     const server = serve(routes({
       "GET /api/review?status=pending": () => ({ reviews: [pending], pending: counts.shift(), before: 0 }),
@@ -229,20 +228,18 @@ describe("the count in the navigation", () => {
       }
       return server.mock(url, init);
     });
-    render(Review);
+    render(ComparePair, { start: 1 });
     await screen.findByRole("heading", { name: "Pair 1 of 3" });
     await userEvent.click(screen.getByRole("button", { name: "Keep both" }));
     await waitFor(() => expect(details).toBe(2));
     await userEvent.click(within(await screen.findByRole("status")).getByRole("button", { name: "Undo" }));
     expect(await screen.findByRole("heading", { name: "Pair 1 of 4" })).toBeInTheDocument();
-    expect(waiting.count).toBe(4);
     release();
     await earlier;
     await new Promise((resolve) => setTimeout(resolve, 0));
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(screen.getByRole("heading", { name: "Pair 1 of 4" })).toBeInTheDocument();
     expect(screen.getByText("4 pairs look like the same photo saved twice. Nothing is removed until you decide.")).toBeInTheDocument();
-    expect(waiting.count).toBe(4);
   });
 });
 
@@ -273,7 +270,7 @@ describe("overlapping reloads", () => {
       const answer = () => new Response(body, { status: 200 });
       return pages.length === 2 ? held.then(answer) : Promise.resolve(answer());
     });
-    render(Review);
+    render(ComparePair, { start: 1 });
     await screen.findByRole("heading", { name: "Pair 1 of 3" });
     await userEvent.click(screen.getByRole("button", { name: "Skip" }));
     await waitFor(() => expect(pages).toHaveLength(2));

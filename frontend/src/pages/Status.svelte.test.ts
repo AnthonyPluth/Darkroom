@@ -309,7 +309,7 @@ describe("the Status page's In progress section", () => {
       "Moving photos to Blair Example", "Finding photos for a move to Casey Example", "Import of the export of 4 Jan 1970", "Backfill to Immich for Avery Example",
       "Held photos waiting to upload", "Downloading the export of 8 Jan 1970",
     ]);
-    expect(cards.map((card) => within(card).getByRole("link").textContent)).toEqual(["Open Move photos", "Open Move photos", "Open Exports", "Open People", "Open Review", "Open Exports"]);
+    expect(cards.map((card) => within(card).getByRole("link").textContent)).toEqual(["Open Move photos", "Open Move photos", "Open Exports", "Open People", "Open Exceptions", "Open Exports"]);
     expect(within(cards[0]).getByText("4,200 of 10,000 moved")).toBeInTheDocument();
     expect(within(cards[0]).getByText("12 failed")).toBeInTheDocument();
     expect(within(cards[0]).getByRole("progressbar")).toHaveAttribute("aria-valuenow", "42");

@@ -201,8 +201,9 @@
       "auth": "session",
       "handler": "darkroom.server.api.people.list_people",
       "frontend": [
+        "frontend/src/components/ComparePair.svelte",
+        "frontend/src/pages/Exceptions.svelte",
         "frontend/src/pages/Imports.svelte",
-        "frontend/src/pages/Review.svelte",
         "frontend/src/people/family.ts"
       ],
       "tests": [
@@ -649,8 +650,7 @@
       "auth": "session",
       "handler": "darkroom.server.api.review.list_reviews",
       "frontend": [
-        "frontend/src/lib/pending.svelte.ts",
-        "frontend/src/pages/Review.svelte"
+        "frontend/src/components/ComparePair.svelte"
       ],
       "tests": [
         "tests/test_demo.py",
@@ -667,7 +667,7 @@
       "auth": "session",
       "handler": "darkroom.server.api.review.review_one",
       "frontend": [
-        "frontend/src/pages/Review.svelte"
+        "frontend/src/components/ComparePair.svelte"
       ],
       "tests": [
         "tests/test_every_route.py",
@@ -689,7 +689,7 @@
       "auth": "session",
       "handler": "darkroom.server.api.review.resolve",
       "frontend": [
-        "frontend/src/pages/Review.svelte"
+        "frontend/src/components/ComparePair.svelte"
       ],
       "tests": [
         "tests/test_every_route.py",
@@ -701,7 +701,7 @@
       "auth": "session",
       "handler": "darkroom.server.api.review.undo",
       "frontend": [
-        "frontend/src/pages/Review.svelte"
+        "frontend/src/components/ComparePair.svelte"
       ],
       "tests": [
         "tests/test_every_route.py",
@@ -712,9 +712,7 @@
       "route": "GET /api/holds",
       "auth": "session",
       "handler": "darkroom.server.api.holds.list_holds",
-      "frontend": [
-        "frontend/src/components/HeldPhotos.svelte"
-      ],
+      "frontend": [],
       "tests": [
         "tests/test_every_route.py",
         "tests/test_exceptions_detail.py",
@@ -728,7 +726,7 @@
       "auth": "session",
       "handler": "darkroom.server.api.holds.resolve_hold",
       "frontend": [
-        "frontend/src/components/HeldPhoto.svelte"
+        "frontend/src/components/HoldActions.svelte"
       ],
       "tests": [
         "tests/test_every_route.py",
@@ -740,8 +738,7 @@
       "auth": "session",
       "handler": "darkroom.server.api.holds.undo_hold",
       "frontend": [
-        "frontend/src/components/HeldPhoto.svelte",
-        "frontend/src/components/HeldPhotos.svelte"
+        "frontend/src/components/HoldActions.svelte"
       ],
       "tests": [
         "tests/test_every_route.py",
@@ -752,7 +749,10 @@
       "route": "GET /api/exceptions",
       "auth": "session",
       "handler": "darkroom.server.api.exceptions.list_exceptions",
-      "frontend": [],
+      "frontend": [
+        "frontend/src/lib/pending.svelte.ts",
+        "frontend/src/pages/Exceptions.svelte"
+      ],
       "tests": [
         "tests/test_every_route.py",
         "tests/test_exceptions_detail.py",
@@ -764,7 +764,9 @@
       "route": "GET /api/exceptions/{kind}/{id}",
       "auth": "session",
       "handler": "darkroom.server.api.exceptions.exception_one",
-      "frontend": [],
+      "frontend": [
+        "frontend/src/components/ExceptionItem.svelte"
+      ],
       "tests": [
         "tests/test_every_route.py",
         "tests/test_exceptions_thumbs.py"
@@ -969,7 +971,7 @@
       "auth": "session",
       "handler": "darkroom.server.api.review.reassign",
       "frontend": [
-        "frontend/src/pages/Review.svelte"
+        "frontend/src/components/ComparePair.svelte"
       ],
       "tests": [
         "tests/test_every_route.py",
