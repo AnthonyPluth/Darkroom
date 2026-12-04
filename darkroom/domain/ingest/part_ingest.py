@@ -418,9 +418,6 @@ class Ingest:
         self.measured.clear()
         self.used.clear()
 
-    def in_batches(self, entries: list[TakeoutEntry]) -> Iterator[list[TakeoutEntry]]:
-        return part_reader.batches_of(entries, part_reader.BATCH_FILES, part_reader.BATCH_BYTES)
-
     def weighed_batches[Row: Weighed](self, rows: Sequence[Row]) -> Iterator[list[Row]]:
         return part_reader.batches_of(rows, part_reader.BATCH_FILES, part_reader.BATCH_BYTES)
 

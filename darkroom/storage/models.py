@@ -310,6 +310,25 @@ class ManagedCompoundMember(Base):
     expected_bytes: Mapped[int] = mapped_column(Bytes, nullable=False)
 
 
+class ManagedCoveredEntry(Base):
+    __tablename__ = "managed_covered_entries"
+    __table_args__ = (
+        UniqueConstraint("intent_id", "resource_key", name="uq_managed_covered_entries_resource"),
+        CheckConstraint("length(resource_key) > 0", name="ck_managed_covered_entries_resource"),
+        CheckConstraint("length(source_sha1) = 40", name="ck_managed_covered_entries_source_sha1"),
+        CheckConstraint("expected_bytes > 0", name="ck_managed_covered_entries_bytes"),
+        one_of("motion", ("covered",), "ck_managed_covered_entries_motion"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    intent_id: Mapped[int] = mapped_column(ForeignKey("managed_import_intents.id", ondelete="RESTRICT"), nullable=False)
+    resource_key: Mapped[str] = mapped_column(String, nullable=False)
+    source_sha1: Mapped[str] = mapped_column(String, nullable=False)
+    expected_bytes: Mapped[int] = mapped_column(Bytes, nullable=False)
+    still_receipt_id: Mapped[int] = mapped_column(ForeignKey("managed_import_receipts.id", ondelete="RESTRICT"), nullable=False)
+    motion: Mapped[str] = mapped_column(String, nullable=False)
+    covered_at: Mapped[float] = mapped_column(Float, nullable=False)
+
+
 class ManagedAssetVersion(Base):
     __tablename__ = "managed_asset_versions"
     __table_args__ = (
@@ -738,6 +757,8 @@ class DedupeDecision(Base):
         CheckConstraint("tier BETWEEN 1 AND 5", name="ck_dedupe_decisions_tier"),
         one_of("decided_by", ("auto", "owner"), "ck_dedupe_decisions_decided_by"),
         UniqueConstraint("export_id", "source_path", name="uq_dedupe_decisions_export_source"),
+        Index("ix_dedupe_decisions_takeout_item", "takeout_item_id"),
+        Index("ix_dedupe_decisions_matched_item", "matched_item_id"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     export_id: Mapped[int] = mapped_column(ForeignKey("exports.id", ondelete="CASCADE"), nullable=False)
@@ -758,6 +779,7 @@ class PixelCopy(Base):
     __table_args__ = (
         UniqueConstraint("pixel_id", "item_id", name="uq_pixel_copies_pixel_item"),
         Index("ix_pixel_copies_pixel_state", "pixel_id", "state"),
+        Index("ix_pixel_copies_item", "item_id"),
         Index("ix_pixel_copies_source_binding", "id", "pixel_id", "item_id", "person_id", unique=True),
         one_of("state", ("queued", "placed", "pruned"), "ck_pixel_copies_state"),
     )
@@ -927,7 +949,7 @@ class Event(Base):
     type: Mapped[str] = mapped_column(String, nullable=False)
     subject: Mapped[str] = mapped_column(String, nullable=False)
     detail: Mapped[str | None] = mapped_column(Text)
-    __table_args__ = (Index("ix_events_time", "time"),)
+    __table_args__ = (Index("ix_events_time", "time"), Index("ix_events_subject_type", "subject", "type"))
 
 
 class AuthPending(Base):

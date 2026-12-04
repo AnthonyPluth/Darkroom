@@ -103,7 +103,7 @@ def same_device(pixels: list[Pixel]) -> dict[int, tuple[str, ...]]:
             for pixel in pixels if devices[pixel.id] is not None}
 
 
-def unusable(pixel: Pixel, row: PixelTransport | None, others: tuple[str, ...], released: bool) -> PixelView | None:
+def unusable(row: PixelTransport | None, others: tuple[str, ...], released: bool) -> PixelView | None:
     error = None if row is None else row.error
     if error == transport.INVALID_DEVICE:
         return PixelView("device_id_invalid")
@@ -122,7 +122,7 @@ def pixel_view(pixel: Pixel, row: PixelTransport | None, running: bool, copies: 
         return PixelView("not_syncing")
     if not pixel.syncthing_device_id:
         return PixelView("not_paired")
-    found = unusable(pixel, row, others, released)
+    found = unusable(row, others, released)
     if found is not None:
         return found
     if row is not None and row.error == transport.HELD and (copies or files):
