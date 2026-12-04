@@ -14,7 +14,9 @@ from darkroom.storage.models import Person
 WEB_LIMIT: Final = 200
 TTL_SECONDS: Final = 60.0
 UNKNOWN: Final = "Held for a reason this version of Darkroom does not know"
-REVIEW_PAGE: Final = ("/review", "Review")
+REVIEW_PAGE: Final = ("/exceptions?type=possible_duplicate", "Exceptions")
+EXCEPTIONS_PAGE: Final = ("/exceptions", "Exceptions")
+IN_PROGRESS_PAGE: Final = ("/exceptions?state=on_it", "Exceptions")
 EXPORTS_PAGE: Final = ("/exports", "Exports")
 
 MISMATCH_TEXT: Final[dict[str, str]] = {
@@ -91,11 +93,11 @@ GROUP_CODE_TEXT: Final[dict[tuple[str, str], str]] = {
     ("backfill", "same_shot"): "Held by an earlier version as a same shot; the next run uploads it like any other photo",
 }
 LINKS: Final[dict[str, tuple[str, str]]] = {
-    "resolution_recorded": REVIEW_PAGE,
+    "resolution_recorded": IN_PROGRESS_PAGE,
     "review_pending": REVIEW_PAGE,
     "export_unfinished": EXPORTS_PAGE,
     "entry_unsettled": EXPORTS_PAGE,
-    **{code: REVIEW_PAGE for code in ("unknown_offset", "no_instant", "unwritable", "not_enriched", "pending_enrichment", "not_settled", "unusable")},
+    **{code: EXCEPTIONS_PAGE for code in ("unknown_offset", "no_instant", "unwritable", "not_enriched", "pending_enrichment", "not_settled", "unusable")},
 }
 
 

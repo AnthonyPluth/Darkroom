@@ -83,7 +83,7 @@ Options:
   --viewport <phone|desktop|laptop|wide>  the browser's size to start at (default phone)
   --idle-minutes <number>  stop by itself after this long with no command (default 30)
   --anyway  start even though the machine is busy (pages may load slowly)
-  --with-import  also import a made-up Takeout export against a fake Immich, so Imports and the review queue hold a real run
+  --with-import  also import a made-up Takeout export against a fake Immich, so Imports and Exceptions hold a real run
 
 Examples:
   tools/control start

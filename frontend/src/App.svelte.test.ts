@@ -8,8 +8,10 @@ import { session } from "$lib/session.svelte";
 import { devVersion, emptyStatus, joAccount, me, reply, serve } from "./test/server";
 import App from "./App.svelte";
 
-const LABELS = ["Status", "People", "Exports", "Imports", "Review", "Browser", "Move photos"];
-const quiet = { "GET /api/me": me, "GET /api/status": emptyStatus, "GET /api/version": devVersion, "GET /api/events": { events: [] }, "GET /api/people": { people: [] }, "GET /api/accounts": { accounts: [joAccount] }, "GET /api/pixels": { pixels: [], syncthing: [] }, "GET /api/pairing/device": { device_id: "DRKROOM-AAAAAAA" } };
+const LABELS = ["Status", "People", "Exports", "Imports", "Exceptions", "Browser", "Move photos"];
+const COUNT = "GET /api/exceptions?state=needs_you&grouped=0&page=99999";
+const noExceptions = { state: "needs_you", rows: [], counts: { state: {}, type: {}, person: {}, source: {} }, total: 0, grouped: true, page: 0, page_size: 100 };
+const quiet = { "GET /api/me": me, "GET /api/status": emptyStatus, "GET /api/version": devVersion, "GET /api/events": { events: [] }, "GET /api/people": { people: [] }, "GET /api/accounts": { accounts: [joAccount] }, "GET /api/pixels": { pixels: [], syncthing: [] }, "GET /api/pairing/device": { device_id: "DRKROOM-AAAAAAA" }, "GET /api/exceptions": noExceptions };
 
 function start(routes: Parameters<typeof serve>[0]) {
   const server = serve(routes);
@@ -77,26 +79,25 @@ describe("signed in", () => {
     expect(form?.querySelector("button")).toHaveTextContent("Sign out");
   });
 
-  it("shows the number of pairs waiting for review on the Review item of both navigations, and nothing when none wait", async () => {
+  it("shows the number of photos that need the owner on the Exceptions item of both navigations, and nothing when none wait", async () => {
     let waiting = 4;
-    const count = "GET /api/review?status=pending&after=2147483647";
-    start({ ...quiet, [count]: () => ({ reviews: [], pending: waiting, before: waiting }) });
+    start({ ...quiet, [COUNT]: () => ({ ...noExceptions, total: waiting }) });
     const rail = await screen.findByRole("navigation", { name: "Main" });
     const tabs = screen.getByRole("navigation", { name: "Main tabs" });
     for (const nav of [rail, tabs]) {
       expect(await within(nav).findByLabelText("4 waiting")).toHaveTextContent("4");
-      expect(within(nav).getByRole("link", { name: /^Review/ })).toHaveTextContent("Review4");
+      expect(within(nav).getByRole("link", { name: /^Exceptions/ })).toHaveTextContent("Exceptions4");
       expect(within(nav).getByRole("link", { name: "Status" })).toHaveTextContent(/^Status$/);
     }
     waiting = 0;
     await userEvent.click(within(rail).getByRole("link", { name: "People" }));
     await waitFor(() => expect(screen.queryByLabelText(/waiting/)).not.toBeInTheDocument());
-    expect(within(rail).getByRole("link", { name: "Review" })).toHaveTextContent(/^Review$/);
+    expect(within(rail).getByRole("link", { name: "Exceptions" })).toHaveTextContent(/^Exceptions$/);
   });
 
   it("hides the count again when a later refresh fails", async () => {
-    let answer: unknown = { reviews: [], pending: 4, before: 4 };
-    start({ ...quiet, "GET /api/review?status=pending&after=2147483647": () => answer });
+    let answer: unknown = { ...noExceptions, total: 4 };
+    start({ ...quiet, [COUNT]: () => answer });
     const rail = await screen.findByRole("navigation", { name: "Main" });
     expect(await within(rail).findByLabelText("4 waiting")).toBeInTheDocument();
     answer = reply(500, { error: "down" });
@@ -105,10 +106,10 @@ describe("signed in", () => {
   });
 
   it("shows no count and no error when the count cannot be fetched", async () => {
-    start(quiet);
+    start({ ...quiet, [COUNT]: reply(500, { error: "down" }) });
     const rail = await screen.findByRole("navigation", { name: "Main" });
     await screen.findByText("No one has been added yet.");
-    expect(within(rail).getByRole("link", { name: "Review" })).toHaveTextContent(/^Review$/);
+    expect(within(rail).getByRole("link", { name: "Exceptions" })).toHaveTextContent(/^Exceptions$/);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
@@ -116,7 +117,7 @@ describe("signed in", () => {
     const server = start(quiet);
     const nav = await screen.findByRole("navigation", { name: "Main" });
     await screen.findByText("No one has been added yet.");
-    for (const label of ["People", "Exports", "Imports", "Review", "Browser", "Status"]) {
+    for (const label of ["People", "Exports", "Imports", "Exceptions", "Browser", "Status"]) {
       await userEvent.click(within(nav).getByRole("link", { name: label }));
       expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(label === "Browser" ? "Remote browser" : label);
       expect(within(nav).getByRole("link", { name: label })).toHaveAttribute("aria-current", "page");
@@ -125,6 +126,16 @@ describe("signed in", () => {
     await userEvent.click(screen.getAllByRole("link", { name: "Darkroom" })[0]);
     expect(location.pathname).toBe("/");
     expect(server.sent("GET /api/me")).toHaveLength(1);
+  });
+
+  it("opens Exceptions on possible duplicates at Review's old address, marked current in the navigation", async () => {
+    history.replaceState(null, "", "/review");
+    router.sync();
+    start(quiet);
+    expect(await screen.findByRole("heading", { level: 1, name: "Exceptions" })).toBeInTheDocument();
+    expect(`${location.pathname}${location.search}`).toBe("/exceptions?type=possible_duplicate");
+    const rail = screen.getByRole("navigation", { name: "Main" });
+    expect(within(rail).getByRole("link", { name: "Exceptions" })).toHaveAttribute("aria-current", "page");
   });
 
   it("goes home from the brand on the phone bar too", async () => {

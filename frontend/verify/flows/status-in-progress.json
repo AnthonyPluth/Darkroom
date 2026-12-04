@@ -16,7 +16,8 @@
     { "expect_text": { "selector": "section[aria-label='In progress']", "text": "15.2 of 16.0 GB" } },
     { "screenshot": "section" },
     { "click": "article[aria-label='Held photos waiting to upload'] a >> visible=true" },
-    { "expect_text": { "selector": "h1", "text": "Review queue" } },
-    { "screenshot": "review" }
+    { "expect_text": { "selector": "h1", "text": "Exceptions" } },
+    { "expect_text": { "selector": "nav[aria-label='Exception state'] a[aria-current=page]", "text": "Darkroom is on it" } },
+    { "screenshot": "exceptions" }
   ]
 }

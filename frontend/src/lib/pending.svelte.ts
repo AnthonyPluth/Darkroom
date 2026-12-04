@@ -1,7 +1,6 @@
 import { apiCall } from "./contract";
 import { ignoreFailure } from "./act";
-
-const PAST_THE_LAST_PAIR = 2_147_483_647;
+import { countAddress } from "./exceptions";
 
 class Pending {
   count = $state(0);
@@ -20,11 +19,15 @@ export function showPending(generation: number, count: number): void {
   }
 }
 
+export function releasePending(generation: number): void {
+  if (generation === pending.generation) void refreshPending();
+}
+
 export async function refreshPending(): Promise<void> {
   const generation = reservePending();
   let count = 0;
   try {
-    count = (await apiCall<"GET /api/review">(`/api/review?status=pending&after=${PAST_THE_LAST_PAIR}`)).pending;
+    count = (await apiCall<"GET /api/exceptions">(countAddress({ state: "needs_you", type: null, person: null, source: null }))).total;
   } catch {
     ignoreFailure();
   }
