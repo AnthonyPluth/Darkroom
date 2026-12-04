@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO, Final
 
-from sqlalchemy import ColumnElement, exists, or_, select
+from sqlalchemy import ColumnElement, String, and_, cast, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
@@ -16,7 +16,7 @@ from darkroom.domain import alerts, backfill, events, hold_automatic, hold_resol
 from darkroom.domain.ingest import hold_readback, run, tick_steps, unpack
 from darkroom.providers import exiftool, immich
 from darkroom.storage import db, paths
-from darkroom.storage.models import (DedupeDecision, Export, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt,
+from darkroom.storage.models import (Alert, DedupeDecision, Export, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt,
                                      MediaItem, Person, ReviewItem, TakeoutEntry)
 from darkroom.storage.paths import Photos
 
@@ -107,7 +107,7 @@ def send(opened: Session, reader: immich.ManagedReader, source: Source, receipt:
 
 
 def revisit(opened: Session, receipt: ManagedImportReceipt, intent: ManagedImportIntent, person: Person, hold: str | None, now: float) -> None:
-    item_id = holds.number_after(receipt.resource_key, backfill.KEY)
+    item_id = holds.backfill_item(receipt.resource_key)
     if intent.kind == backfill.KIND and item_id is not None:
         backfill.revisit_resolution(opened, person, intent, receipt, item_id, hold, now)
 
@@ -123,12 +123,13 @@ def held_again(opened: Session, receipt: ManagedImportReceipt, intent: ManagedIm
         close_held(opened, receipt, intent, now)
 
 
-def close_held(opened: Session, receipt: ManagedImportReceipt, intent: ManagedImportIntent, now: float) -> None:
+def close_held(opened: Session, receipt: ManagedImportReceipt, intent: ManagedImportIntent, now: float) -> int:
     if intent.kind != "import" or intent.export_id is None:
-        return
+        return 0
+    closed = 0
     review_id = holds.number_after(receipt.resource_key, managed_ingest.KEPT)
     if review_id is not None:
-        alerts.close(opened, f"managed:kept:{review_id}", now)
+        closed += alerts.close(opened, f"managed:kept:{review_id}", now)
     model = ManagedImportReceipt
     resolution = ManagedHoldResolution
     unfinished = exists().where(resolution.receipt_id == model.id, resolution.state == "applied", resolution.result.in_(("cleared", "rechecked")))
@@ -136,7 +137,29 @@ def close_held(opened: Session, receipt: ManagedImportReceipt, intent: ManagedIm
                                       or_(model.metadata_hold.in_(managed_ingest.HELD), unfinished)).limit(1)
     compound = select(ManagedCompound.id).where(ManagedCompound.intent_id == intent.id, ManagedCompound.hold.is_not(None)).limit(1)
     if not opened.execute(terminal).first() and not opened.execute(compound).first():
-        alerts.close(opened, f"managed:held:{intent.export_id}", now)
+        closed += alerts.close(opened, f"managed:held:{intent.export_id}", now)
+    return closed
+
+
+def close_declined(opened: Session, now: float) -> int:
+    model = ManagedImportReceipt
+    held = exists().where(Alert.key == "managed:held:" + cast(ManagedImportIntent.export_id, String), Alert.closed.is_(None))
+    kept = exists().where(Alert.key == "managed:kept:" + func.substr(model.resource_key, len(managed_ingest.KEPT) + 1), Alert.closed.is_(None))
+    query = (select(model.id, ManagedImportIntent.id).join(ManagedImportIntent, ManagedImportIntent.id == model.intent_id)
+             .where(model.metadata_hold == managed_ingest.DECLINED, model.state != "committed", ManagedImportIntent.kind == "import",
+                    ManagedImportIntent.export_id.is_not(None), or_(held, and_(model.resource_key.startswith(managed_ingest.KEPT), kept)))
+             .order_by(model.id))
+    found = opened.execute(query).all()
+    opened.rollback()
+    closed = 0
+    for receipt_id, intent_id in found:
+        db.write_lock(opened)
+        receipt = opened.get(ManagedImportReceipt, receipt_id, populate_existing=True)
+        intent = opened.get(ManagedImportIntent, intent_id, populate_existing=True)
+        if receipt is not None and intent is not None and receipt.metadata_hold == managed_ingest.DECLINED and receipt.state != "committed":
+            closed += close_held(opened, receipt, intent, now)
+        opened.commit()
+    return closed
 
 
 def linked_video(opened: Session, receipt: ManagedImportReceipt) -> str | None:
@@ -194,7 +217,7 @@ def post_upload(opened: Session, settings: config.Settings, row: ManagedHoldReso
     report = managed_metadata.commit_compound(opened, reader, intent.id, receipt.compound_key, now,
                                               current=lambda: bool(opened.scalar(select(bound))),
                                               on_commit=lambda: resolved(opened, receipt, intent, person, now))
-    if half and report.outcome == "pending" and photos is not None and send_rest(opened, settings, photos, receipt, intent, now, tools):
+    if half and report.outcome == "pending" and send_rest(opened, settings, photos, receipt, intent, person, now, tools):
         report = managed_metadata.commit_compound(opened, reader, intent.id, receipt.compound_key, now,
                                                   current=lambda: bool(opened.scalar(select(bound))),
                                                   on_commit=lambda: resolved(opened, receipt, intent, person, now))
@@ -211,9 +234,16 @@ def post_upload(opened: Session, settings: config.Settings, row: ManagedHoldReso
     return report.outcome in ("verified", "unusable")
 
 
-def send_rest(opened: Session, settings: config.Settings, photos: Photos, receipt: ManagedImportReceipt, intent: ManagedImportIntent, now: float,
-              tools: run.Tools) -> bool:
-    if intent.kind != "import" or intent.export_id is None:
+def send_rest(opened: Session, settings: config.Settings, photos: Photos | None, receipt: ManagedImportReceipt, intent: ManagedImportIntent, person: Person,
+              now: float, tools: run.Tools) -> bool:
+    if intent.kind == backfill.KIND:
+        db.write_lock(opened)
+        for member in opened.scalars(select(ManagedImportReceipt).where(ManagedImportReceipt.intent_id == intent.id,
+                                                                        ManagedImportReceipt.compound_key == receipt.compound_key)).all():
+            revisit(opened, member, intent, person, None, now)
+        opened.commit()
+        return False
+    if photos is None or intent.kind != "import" or intent.export_id is None:
         return False
     compound = opened.execute(select(ManagedCompound).where(ManagedCompound.intent_id == intent.id, ManagedCompound.compound_key == receipt.compound_key,
                                                             ManagedCompound.committed_at.is_(None), ManagedCompound.hold.is_(None))

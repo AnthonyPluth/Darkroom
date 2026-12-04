@@ -792,6 +792,7 @@ def finish_ready(opened: Session, settings: config.Settings, now: float, tools: 
 
     def closed(step: tick_steps.Step) -> None:
         step.count("done", offset_release.close_alerts(opened, now))
+        step.count("done", hold_apply.close_declined(opened, now))
 
     steps: tuple[tuple[str, Callable[[tick_steps.Step], object]], ...] = (
         ("finish exports", lambda step: done.extend(finish_exports(opened, settings, now, chosen, step, resting))),

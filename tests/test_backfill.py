@@ -9,7 +9,7 @@ from unittest import mock
 
 from sqlalchemy import delete, func, select, update
 
-from darkroom.domain import backfill, dedupe, hold_automatic, managed_backfill_command, managed_metadata, managed_upload, pixel_folder, review, same_shot, xmp
+from darkroom.domain import backfill, dedupe, hold_automatic, holds, managed_backfill_command, managed_metadata, managed_upload, pixel_folder, review, same_shot, xmp
 from darkroom.domain.ingest import finish_export, hold_readback, place
 from darkroom.providers import exiftool, immich
 from darkroom.server import jobs
@@ -325,6 +325,45 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual((world.report(), world.uploads()), ({}, []))
         rows = world.opened.execute(select(ManagedImportReceipt.asset_id, ManagedImportReceipt.upload_outcome, ManagedImportReceipt.state)).all()
         self.assertCountEqual(rows, [(still_id, "duplicate", "committed"), (video_id, "duplicate", "committed")])
+
+    def test_a_whole_existing_live_photo_that_lacks_googles_details_is_accepted_by_the_import_tick_and_mapped_by_the_next_run(self):
+        world = BackfillWorld.ran(self, live_only, 1)[0]
+        still_item, video_item = (world.google_only_item(name) for name in ("IMG_3001.HEIC", "IMG_3001.MOV"))
+        video = FakeAsset(str(uuid.uuid4()), OWNER, world.data(video_item), name="IMG_3001.MOV", kind="VIDEO", visibility="hidden",
+                          exif=extract(world.data(video_item), None))
+        still = FakeAsset(str(uuid.uuid4()), OWNER, world.data(still_item), name="IMG_3001.HEIC", live_video_id=video.id, exif=extract(world.data(still_item), None))
+        world.fake.add_asset(video)
+        world.fake.add_asset(still)
+        before = world.library()
+
+        def receipts():
+            world.opened.expire_all()
+            return dict(world.opened.execute(select(ManagedImportReceipt.resource_key, ManagedImportReceipt.metadata_hold)).all())
+
+        def tick(at):
+            with mock.patch.object(hold_readback.time, "sleep"), no_leaks(self, KEY, SECRET, "IMG_3001", world.fake.url):
+                finish_export.finish_ready(world.opened, world.settings, at, world.tools)
+
+        with mock.patch.object(hold_automatic, "record", return_value=0):
+            world.backfill()
+        video_key, still_key = f"media-item:{video_item.id}", f"media-item:{still_item.id}"
+        self.assertEqual((world.report(), receipts()), ({"not_enriched": ["IMG_3001.HEIC", "IMG_3001.MOV"]}, {video_key: "not_enriched", still_key: None}))
+        self.assertEqual(len(hold_automatic.due(world.opened)), 1)
+        self.assertEqual([row["source"] for row in holds.listing(world.opened, None, "backfill", None, NOW)[0]], ["backfill"])
+        tick(NOW + 150)
+        self.assertEqual((world.report(), receipts()[video_key]), ({"pending": ["IMG_3001.HEIC", "IMG_3001.MOV"]}, None))
+        world.backfill(at=NOW + 200)
+        self.assertEqual(receipts()[still_key], "not_enriched")
+        tick(NOW + 300)
+        summary = world.backfill(at=NOW + 400)
+        world.opened.expire_all()
+        states = dict(world.opened.execute(select(ManagedImportReceipt.asset_id, ManagedImportReceipt.state)).all())
+        self.assertEqual((summary.mapped, world.report(), states), (2, {}, {video.id: "committed", still.id: "committed"}))
+        gaps = world.opened.execute(select(ManagedEnrichmentGap.asset_id, ManagedEnrichmentGap.person_id)).all()
+        self.assertCountEqual(gaps, [(video.id, world.ids["jo"]), (still.id, world.ids["jo"])])
+        self.assertEqual(managed_backfill_command.progress(world.opened, world.jo()).left, 0)
+        self.assertEqual((world.uploads(), world.library(), still.live_video_id, video.visibility, len(world.fake.state.assets)), ([], before, video.id, "hidden", 2))
+        self.assertEqual([method for method, _ in world.fake.requests() if method in ("DELETE", "PUT", "PATCH")], [])
 
     def test_a_standalone_duplicate_video_is_held_without_being_linked_or_hidden(self):
         world = BackfillWorld.ran(self, live_only, 1)[0]

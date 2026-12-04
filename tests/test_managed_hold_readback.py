@@ -3,7 +3,7 @@ import unittest
 import uuid
 from unittest import mock
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from darkroom.domain import hold_automatic, hold_resolutions, holds, managed_ingest, managed_metadata, review
 from darkroom.domain.ingest import finish_export, hold_readback
@@ -128,6 +128,26 @@ class PostUploadResolutionTests(unittest.TestCase):
         resolution = self.record(world, receipt, "recheck")
         self.tick(world, NOW + 130)
         self.assert_committed(world, asset, resolution, "rechecked", expected)
+
+    def test_a_kept_receipt_declined_by_the_upgrade_closes_its_kept_alert_on_the_next_tick(self):
+        world = ManagedWorld.ran(self)[0]
+        pair = world.opened.scalars(select(ReviewItem)).one()
+        data = (world.root / pair.hold_path).read_bytes()
+        asset = FakeAsset(str(uuid.uuid4()), OWNER, data, name=NAME, exif=extract(data, None), offline=True)
+        world.fake.add_asset(asset)
+        review.resolve(world.opened, world.photos, pair.id, "keep_both", NOW + 5, review.FileEffects())
+        world.opened.commit()
+        finish_export.finish_ready(world.opened, world.settings, NOW + 10, world.tools)
+        receipt = self.receipt(world, asset)
+        key = f"managed:kept:{pair.id}"
+        self.assertEqual((receipt.metadata_hold, world.alert(key).closed), ("unusable", None))
+        world.opened.execute(update(ManagedImportReceipt).where(ManagedImportReceipt.id == receipt.id).values(metadata_hold="declined", hold_facts='{"kind": "trashed"}'))
+        world.opened.commit()
+        before, sent = world.files(), len(world.fake.requests())
+        finish_export.finish_ready(world.opened, world.settings, NOW + 20, world.tools)
+        world.opened.expire_all()
+        self.assertEqual((world.alert(key).closed, self.receipt(world, asset).metadata_hold, world.files()), (NOW + 20, "declined", before))
+        self.assertEqual([request for request in world.fake.requests()[sent:] if request[0] != "GET"], [])
 
     def test_a_restored_kept_receipt_resumes_from_returned_and_closes_its_alert(self):
         world = ManagedWorld.ran(self)[0]

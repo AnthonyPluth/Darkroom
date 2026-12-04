@@ -208,6 +208,26 @@ class AutomaticRecordTests(unittest.TestCase):
         world.opened.commit()
         self.assertEqual((hold_automatic.due(world.opened), hold_automatic.record(world.opened, NOW + 70)), ([], 0))
 
+    def test_a_receipt_declined_by_the_upgrade_closes_its_held_alert_on_the_next_tick_unless_another_hold_remains(self):
+        for other in (False, True):
+            with self.subTest(other=other):
+                world, export, _asset, receipt = self.held()
+                key = f"managed:held:{export.id}"
+                self.assertIsNone(world.alert(key).closed)
+                if other:
+                    columns = ("intent_id", "source_sha1", "expected_bytes", "expected_metadata", "updated_at", "asset_id", "upload_outcome")
+                    world.opened.add(ManagedImportReceipt(**{name: getattr(receipt, name) for name in columns}, resource_key="takeout-entry:999",
+                                                          compound_key="takeout-entry:999", state="returned", metadata_hold="unusable",
+                                                          hold_facts='{"kind": "offline"}'))
+                world.opened.execute(update(ManagedImportReceipt).where(ManagedImportReceipt.id == receipt.id)
+                                     .values(metadata_hold="declined", hold_facts='{"kind": "trashed"}'))
+                world.opened.commit()
+                before = world.files()
+                requests = self.tick(world)
+                self.assertEqual(world.alert(key).closed, None if other else NOW + 120)
+                self.assertEqual((world.opened.get(ManagedImportReceipt, receipt.id).metadata_hold, self.rows(world), world.files()), ("declined", [], before))
+                self.assertTrue(all(method == "GET" for method, _ in requests), requests)
+
     def test_a_hold_that_changed_between_the_list_and_the_write_lock_records_nothing(self):
         world, _, _asset, receipt = self.held()
         listed = hold_automatic.due
