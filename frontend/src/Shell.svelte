@@ -1,11 +1,12 @@
 <script lang="ts">
   import { Popover } from "bits-ui";
   import type { Me } from "$lib/api-types";
-  import { followLink, pageFor, PAGES, router } from "$lib/nav.svelte";
+  import { followLink, MANAGE_PATH, navCurrent, pageFor, PAGES, router, underSetup } from "$lib/nav.svelte";
   import { pending, refreshPending } from "$lib/pending.svelte";
   import { displayName } from "$lib/session.svelte";
   import ImmichCheck from "./pages/ImmichCheck.svelte";
   import Imports from "./pages/Imports.svelte";
+  import Manage from "./pages/Manage.svelte";
   import Browser from "./pages/Browser.svelte";
   import Exceptions from "./pages/Exceptions.svelte";
   import Exports from "./pages/Exports.svelte";
@@ -16,6 +17,8 @@
 
   let { me }: { me: Me } = $props();
   const page = $derived(pageFor(router.path));
+  const current = $derived(navCurrent(page));
+  const backToSetup = $derived(underSetup(page) && new URLSearchParams(router.search).get("from") !== "setup");
   const initial = $derived(displayName(me).split(/\s+/)[0] ?? "");
 
   $effect(() => {
@@ -38,10 +41,10 @@
     <nav aria-label="Main">
       <ul class="flex flex-col gap-0.5">
         {#each PAGES as item (item.path)}
-          <li>
+          <li class={item.path === MANAGE_PATH ? "mt-3 border-t border-line pt-3" : undefined}>
             <a
               href={item.path}
-              aria-current={page?.path === item.path ? "page" : undefined}
+              aria-current={current === item.path ? "page" : undefined}
               class="flex min-h-10 items-center justify-between rounded-md px-3 font-medium hover:bg-raised aria-[current=page]:bg-ink aria-[current=page]:text-surface"
               onclick={(event) => followLink(event, item.path)}
             >{item.label}{#if item.path === "/exceptions" && pending.count > 0}<span class="min-w-5.5 rounded-full bg-accent px-2 py-px text-center text-xs font-bold text-accent-ink" aria-label="{pending.count} waiting">{pending.count}</span>{/if}</a>
@@ -72,6 +75,9 @@
     </header>
 
     <main class="min-w-0 flex-1 px-4 pt-5 pb-24 md:px-10 md:py-8">
+      {#if backToSetup}
+        <a class="mb-6 flex min-h-11 w-fit items-center font-semibold" href={MANAGE_PATH} onclick={(event) => followLink(event, MANAGE_PATH)}>← Setup</a>
+      {/if}
       {#if page?.path === "/"}
         <Status />
       {:else if page?.path === "/people"}
@@ -88,6 +94,8 @@
         <Transfer />
       {:else if page?.path === "/immich-check"}
         <ImmichCheck />
+      {:else if page?.path === MANAGE_PATH}
+        <Manage />
       {:else if page}
         <Placeholder title={page.label} />
       {:else}
@@ -96,12 +104,12 @@
     </main>
 
     <nav aria-label="Main tabs" class="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-rail md:hidden">
-      <ul class="grid grid-cols-7">
+      <ul class="grid grid-cols-4">
         {#each PAGES as item (item.path)}
           <li>
             <a
               href={item.path}
-              aria-current={page?.path === item.path ? "page" : undefined}
+              aria-current={current === item.path ? "page" : undefined}
               class="flex min-h-14 flex-col items-center justify-center gap-px text-center text-xs leading-tight font-semibold aria-[current=page]:bg-ink aria-[current=page]:text-surface focus-visible:-outline-offset-3"
               onclick={(event) => followLink(event, item.path)}
             >{item.label}{#if item.path === "/exceptions" && pending.count > 0}<span class="rounded-full bg-accent px-1.5 text-[11px] leading-4 font-bold text-accent-ink" aria-label="{pending.count} waiting">{pending.count}</span>{/if}</a>

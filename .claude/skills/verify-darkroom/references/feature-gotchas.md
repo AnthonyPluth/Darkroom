@@ -16,7 +16,10 @@ Hand-edited. `tools/user_feature_map.py` merges these into [feature-map.md](feat
 - Forms here change demo data only; `reset` puts it back. Put no real email, name or Immich key in one.
 
 ## open-people
-- Starts on Status and follows the navigation to People: the tab bar at phone width, the sidebar at desktop.
+- Starts on Status and follows Status's own link into People and devices, which opens the page directly, not the Setup list. People is no longer in the navigation: it is under Setup (`/manage`).
+
+## setup-navigation
+- The navigation is Status, Exceptions, Exports, then Setup: below a rule in the sidebar at desktop, last of four in the tab bar at phone width. A setup page marks Setup current (`a[href='/manage'][aria-current=page]`, the visible one of the two navigations) and starts with "← Setup".
 
 ## sign-out
 - Starts signed in on People, clears the session cookie and reloads, so the last screenshot is the sign-in page.

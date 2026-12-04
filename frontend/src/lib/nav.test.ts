@@ -1,30 +1,62 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
-import { followLink, movedTo, pageFor, PAGES, router, watchHistory } from "./nav.svelte";
+import { followLink, MANAGE_PATH, movedTo, navCurrent, onSetupPage, pageFor, PAGES, router, SETUP_PAGES, underSetup, watchHistory } from "./nav.svelte";
 
 afterEach(() => { history.replaceState(null, "", "/"); router.sync(); });
 
 const click = (init: MouseEventInit = {}) => new MouseEvent("click", { button: 0, cancelable: true, ...init });
 
 describe("pages", () => {
-  it("are the shell's seven, Status first", () => {
-    expect(PAGES.map((p) => p.label)).toEqual(["Status", "People", "Exports", "Imports", "Exceptions", "Browser", "Move photos"]);
+  it("are the main three, Status first, then Setup", () => {
+    expect(PAGES.map((p) => p.label)).toEqual(["Status", "Exceptions", "Exports", "Setup"]);
+    expect(PAGES.map((p) => p.path)).toEqual(["/", "/exceptions", "/exports", MANAGE_PATH]);
+    expect(MANAGE_PATH).toBe("/manage");
   });
-  it("lead to the Move photos page from the navigation", () => {
-    expect(pageFor("/transfer")?.label).toBe("Move photos");
-    expect(PAGES.some((p) => p.path === "/transfer")).toBe(true);
+  it("put People and devices, Imports, Move photos, Browser and Immich check under Setup, each with its page's intro", () => {
+    expect(SETUP_PAGES.map((p) => [p.path, p.label])).toEqual([
+      ["/people", "People and devices"], ["/imports", "Imports"], ["/transfer", "Move photos"], ["/browser", "Browser"], ["/immich-check", "Immich check"],
+    ]);
+    expect(SETUP_PAGES.map((p) => p.intro)).toEqual([
+      "Who the family is, and which Google accounts and Pixels serve them.",
+      "What each export added to the library, and what needs a look.",
+      "Pick a camera in your Immich library, take a look at some of its photos, then choose who all of its photos go to.",
+      "A browser running inside Darkroom, used to sign in to Google.",
+      "Compares the photos Darkroom recorded as sent to Immich with what Immich holds right now.",
+    ]);
+    expect(PAGES.some((p) => SETUP_PAGES.some((s) => s.path === p.path))).toBe(false);
   });
-  it("keep the Immich check out of the seven but find it by its address", () => {
-    expect(PAGES.some((p) => p.path === "/immich-check")).toBe(false);
-    expect(pageFor("/immich-check")?.label).toBe("Immich check");
-    expect(pageFor("/immich-check/")?.label).toBe("Immich check");
+  it("open every old address at its own page", () => {
+    for (const [path, label] of [["/people", "People and devices"], ["/imports", "Imports"], ["/transfer", "Move photos"], ["/browser", "Browser"], ["/immich-check", "Immich check"], ["/review", "Exceptions"]]) {
+      expect(pageFor(path)?.label, path).toBe(label);
+      expect(pageFor(`${path}/`)?.label, `${path}/`).toBe(label);
+    }
+    expect(pageFor("/manage")?.label).toBe("Setup");
+  });
+  it("mark Setup current on a setup page and the page itself elsewhere", () => {
+    for (const page of SETUP_PAGES) {
+      expect(underSetup(pageFor(page.path))).toBe(true);
+      expect(navCurrent(pageFor(page.path))).toBe(MANAGE_PATH);
+    }
+    for (const page of PAGES) {
+      expect(underSetup(pageFor(page.path))).toBe(false);
+      expect(navCurrent(pageFor(page.path))).toBe(page.path);
+    }
+    expect(navCurrent(pageFor("/review"))).toBe("/exceptions");
+    expect(navCurrent(pageFor("/nowhere"))).toBeNull();
+    expect(underSetup(null)).toBe(false);
+  });
+  it("leave /setup to the first-run wizard, apart from the Setup page at /manage", () => {
+    expect(onSetupPage("/setup")).toBe(true);
+    expect(onSetupPage("/setup/")).toBe(true);
+    expect(onSetupPage("/manage")).toBe(false);
+    expect(pageFor("/setup")).toBeNull();
   });
   it("no longer know the removed Same-shot photos page", () => {
     expect(pageFor("/same-shot")).toBeNull();
   });
   it("are found by path, with or without a trailing slash", () => {
     expect(pageFor("/")?.label).toBe("Status");
-    expect(pageFor("/people/")?.label).toBe("People");
+    expect(pageFor("/exports/")?.label).toBe("Exports");
     expect(pageFor("/nowhere")).toBeNull();
   });
 });
