@@ -60,7 +60,7 @@ def downgrade() -> None:
     begin_sqlite_ddl(connection)
     if "third_copy_removals" not in sa.inspect(connection).get_table_names():
         return
-    if connection.execute(sa.text("SELECT id FROM third_copy_removals LIMIT 1")).first() is not None:
+    if connection.execute(sa.select(sa.table("third_copy_removals", sa.column("id")).c.id).limit(1)).first() is not None:
         raise RuntimeError("third copy removals are the record of files Darkroom deleted; roll the schema forward instead of downgrading past 0077")
     op.drop_index("ix_third_copy_removals_item", table_name="third_copy_removals")
     op.drop_index("ix_third_copy_removals_person_state", table_name="third_copy_removals")
