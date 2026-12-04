@@ -10,7 +10,7 @@ from unittest import mock
 from sqlalchemy import delete, func, select, update
 
 from darkroom.domain import backfill, dedupe, hold_automatic, holds, managed_backfill_command, managed_metadata, managed_upload, pixel_folder, review, same_shot, xmp
-from darkroom.domain.ingest import finish_export, hold_readback, place
+from darkroom.domain.ingest import finish_export, hold_apply, hold_readback, offset_release, place
 from darkroom.providers import exiftool, immich
 from darkroom.server import jobs
 from darkroom.storage.models import (Alert, DedupeDecision, DuplicateRemoval, Event, Export, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem,
@@ -432,6 +432,38 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual([found.name for found in world.fake.state.assets], ["IMG_3001.HEIC"])
         self.assertEqual((still.trashed, world.library(), world.count(ManagedCompound)), (True, before, 0))
         self.assertEqual([method for method, _ in world.fake.requests() if method in ("DELETE", "PUT", "PATCH")], [])
+
+    def test_an_unfinished_single_whose_partner_was_then_trashed_is_not_resumed_by_the_release_tick(self):
+        world = BackfillWorld.ran(self, live_only, 1)[0]
+
+        def still_alone(run, pair, items, frozen):
+            run.handled.update(pair.items)
+            run.takeout(items[0])
+
+        with mock.patch.object(backfill.Backfill, "takeout_pair", still_alone):
+            world.backfill()
+        world.fake.state.extraction_delay = 10 ** 9
+        world.backfill(at=NOW + 400)
+        video = world.google_only_item("IMG_3001.MOV")
+        receipt = world.opened.scalars(select(ManagedImportReceipt).where(ManagedImportReceipt.resource_key == f"{backfill.KEY}{video.id}")).one()
+        self.assertEqual((receipt.state, world.report()), ("returned", {"pending": ["IMG_3001.MOV"]}))
+        world.fake.state.extraction_delay = 0
+        for found in world.fake.state.assets:
+            found.ready_at = 0.0
+            found.trashed = found.name == "IMG_3001.HEIC"
+        world.backfill(at=NOW + 500)
+        self.assertEqual(world.report(), {"compound_conflict": ["IMG_3001.MOV"]})
+        before, requests = world.library(), len(world.fake.requests())
+
+        def no_import(*args):
+            raise AssertionError("a backfill receipt never reads an import")
+
+        with self.assertRaises(hold_apply.UnreadableSource):
+            offset_release.resume_one(world.opened, world.settings, world.photos, receipt.id, NOW + 600, world.tools, no_import)
+        world.opened.rollback()
+        world.opened.expire_all()
+        self.assertEqual((world.opened.get(ManagedImportReceipt, receipt.id).state, world.report()), ("returned", {"compound_conflict": ["IMG_3001.MOV"]}))
+        self.assertEqual((len(world.fake.requests()), world.library()), (requests, before))
 
     def test_a_live_photo_half_whose_single_upload_is_unfinished_is_resumed_beside_its_partner(self):
         world = BackfillWorld.ran(self, live_only, 1)[0]
