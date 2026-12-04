@@ -17,7 +17,7 @@ from sqlalchemy import MetaData, select
 import run
 from darkroom import tls
 from darkroom.dates import utc_now
-from darkroom.domain import accounts, alerts, browser_jobs, demo, downloads, events, exports, renewal, retention_gate, review, transport, transport_status
+from darkroom.domain import accounts, alerts, browser_jobs, demo, downloads, events, exceptions, exports, renewal, retention_gate, review, transport, transport_status
 from darkroom.providers import exiftool
 from darkroom.server import auth
 from darkroom.storage import db
@@ -218,6 +218,15 @@ class SeededDemo(unittest.TestCase):
             waiting = review.summary(opened, pending, opened.get(DedupeDecision, pending.decision_id))
         self.assertEqual((summary["kept_in_immich"], summary["undo_until"]), (True, None))
         self.assertEqual((waiting["kept_in_immich"], waiting["undo_until"]), (False, None))
+
+    def test_darkroom_is_on_it_with_a_saved_decision_that_ran_now_a_minute_ago(self):
+        with db.session(self.engine) as opened:
+            listed = exceptions.listing(opened, exceptions.Wanted(state="on_it", type="decision"), True, 0, NOON)
+        (row,) = listed["rows"]
+        self.assertEqual((row["kind"], row["name"]), ("hold", "IMG_2210.JPG"))
+        run = row["last_run"]
+        self.assertEqual((run["state"], run["outcome"], run["finished_at"]), ("done", "unchanged", NOON - 60))
+        self.assertEqual(run["result"], "Saved decision: not finished in Immich yet; Darkroom tries again.")
 
     def test_the_imported_export_has_its_part_downloaded(self):
         part = self.rows(ExportPart)[0]
