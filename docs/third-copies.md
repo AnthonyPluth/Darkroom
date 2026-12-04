@@ -7,7 +7,7 @@ Once Immich and Google Photos both hold a photo, Darkroom can delete its own cop
 A file in a person's `google-only/` or `originals/immich/` folder, and only when all of this holds when Darkroom looks:
 
 - Immich holds that person's own copy, not in the trash, not offline and not in an external library, with exactly the same bytes (SHA-1 and size), read again from Immich just before the removal.
-- Google Photos holds it: a Takeout that finished importing matched it automatically by its bytes or by its capture time and camera (tier 1 or 2), for an account that serves the person. For a copy that came from a Takeout, a later Takeout must have shown the same bytes again.
+- Google Photos holds it: a Takeout that finished importing matched it automatically by its bytes or by its capture time and camera (tier 1 or 2), for an account that serves the person. For a copy that came from a Takeout, a Takeout that Google created later must have shown the same bytes again (the order they were imported in does not count).
 - Nothing in Darkroom still needs the file (a Pixel copy waiting or in the Pixel's folder, a review, a held or unfinished Immich import, a hold, metadata still to be filled into Immich, a move to another person, an unfinished Takeout or one whose zips are still kept, or a sidecar that may hold Google's only metadata).
 - The file on disk still has the bytes that were proved.
 - Both proofs are at least 30 days old (`DARKROOM_THIRD_COPY_MIN_AGE_DAYS`, from 7 to 3650; a value Darkroom cannot read counts as 30, and `python run.py check-config` says so).

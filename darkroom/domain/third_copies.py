@@ -13,7 +13,7 @@ from typing import Any, Final
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
-from darkroom import config, monitoring
+from darkroom import config, dates, monitoring
 from darkroom.domain import accounts, backfill, events, immich_reconcile, same_shot, transfer_ledger
 from darkroom.providers import immich
 from darkroom.storage import db, paths
@@ -213,11 +213,19 @@ def google_proof(opened: Session, person: Person, item: MediaItem) -> tuple[Dedu
                     DedupeDecision.decided_by == "auto", DedupeDecision.tier.in_(accounts.CONFIRMING_TIERS), DedupeDecision.account_id.in_(serving),
                     Export.status == IMPORTED, Export.account_id == DedupeDecision.account_id)
              .order_by(DedupeDecision.decided_at, DedupeDecision.id).execution_options(populate_existing=True))
+    source = None if item.export_id is None else opened.get(Export, item.export_id, populate_existing=True)
     for decision, export in opened.execute(query).all():
-        if item.source == "takeout" and (decision.tier != 1 or decision.export_id == item.export_id):
+        if item.source == "takeout" and (decision.tier != 1 or decision.export_id == item.export_id or not later(export, source)):
             continue
         return decision, export
     raise Refused("google_unproven", item.id)
+
+
+def later(export: Export, source: Export | None) -> bool:
+    if source is None:
+        return False
+    confirming, placed = dates.instant_or_none(export.created_at), dates.instant_or_none(source.created_at)
+    return confirming is not None and placed is not None and confirming > placed
 
 
 def receipts_of(opened: Session, item: MediaItem) -> list[ManagedImportReceipt]:

@@ -77,7 +77,9 @@ class World(unittest.TestCase):
         self.counter = 0
 
     def export(self, google_id, status="imported"):
-        export = Export(account_id=self.account.id, kind="initial", google_id=google_id, created_at=1.0, status=status, owner_person_id=self.jo.id)
+        self.exports = getattr(self, "exports", 0) + 1
+        export = Export(account_id=self.account.id, kind="initial", google_id=google_id, created_at=OLD - 100 * DAY + self.exports * DAY, status=status,
+                        owner_person_id=self.jo.id)
         self.opened.add(export)
         self.opened.flush()
         self.opened.add(ExportPart(export_id=export.id, number=1, free_state="freed"))
@@ -335,6 +337,33 @@ class Refusals(World):
         self.decide(item, export=self.second)
         self.opened.commit()
         self.assert_kept(item, "google_unproven")
+
+    def test_a_takeout_copy_matched_in_an_older_takeout_imported_later_is_unproven(self):
+        item = self.photo(folder="jo/google-only/2024", source="takeout", google=False, export_id=self.second.id)
+        self.decide(item, export=self.first)
+        self.opened.commit()
+        self.assert_kept(item, "google_unproven")
+
+    def test_a_takeout_copy_matched_in_a_takeout_of_the_same_time_is_unproven(self):
+        item = self.photo(folder="jo/google-only/2024", source="takeout", google=False, export_id=self.first.id)
+        self.decide(item, export=self.second)
+        self.second.created_at = self.first.created_at
+        self.opened.commit()
+        self.assert_kept(item, "google_unproven")
+
+    def test_a_takeout_copy_whose_takeouts_cannot_be_ordered_is_unproven(self):
+        for label, change in (("source", lambda: setattr(self.first, "created_at", None)), ("confirming", lambda: setattr(self.second, "created_at", None))):
+            with self.subTest(label):
+                self.first.created_at, self.second.created_at = OLD - 99 * DAY, OLD - 98 * DAY
+                item = self.photo(name=f"IMG_{label}.JPG", folder="jo/google-only/2024", source="takeout", google=False, export_id=self.first.id,
+                                  captured=1_600_000_000.0 + 10_000 * self.counter)
+                self.decide(item, export=self.second)
+                change()
+                self.opened.commit()
+                report = self.remove(dry_run=True)
+                self.assertNotIn(item.id, [planned.item_id for planned in report.planned])
+                self.assertGreaterEqual(report.refused["google_unproven"], 1)
+                self.assertTrue(self.on_disk(item))
 
     def test_an_unfinished_export_does_not_prove_google(self):
         item = self.photo(google=False)
