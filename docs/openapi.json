@@ -776,6 +776,36 @@
         ],
         "type": "object"
       },
+      "EnrichmentGap": {
+        "additionalProperties": false,
+        "properties": {
+          "differs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "filled_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recorded_at": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "differs",
+          "filled_at",
+          "recorded_at"
+        ],
+        "type": "object"
+      },
       "EventView": {
         "additionalProperties": false,
         "properties": {
@@ -823,6 +853,529 @@
         },
         "required": [
           "events"
+        ],
+        "type": "object"
+      },
+      "ExceptionDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "offset",
+              "use_google",
+              "capture_time",
+              "drop_description",
+              "accept",
+              "record_offset",
+              "recheck",
+              "skip"
+            ]
+          },
+          "applied_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "can_undo": {
+            "type": "boolean"
+          },
+          "decided_at": {
+            "type": "number"
+          },
+          "decided_by_person_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hold": {
+            "enum": [
+              "unknown_offset",
+              "no_instant",
+              "unwritable",
+              "not_enriched",
+              "not_settled",
+              "unusable"
+            ]
+          },
+          "id": {
+            "type": "integer"
+          },
+          "made_by": {
+            "enum": [
+              "person",
+              "darkroom",
+              "unknown"
+            ]
+          },
+          "offset_minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "receipt_id": {
+            "type": "integer"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "enum": [
+              "recorded",
+              "applied",
+              "undone",
+              "superseded"
+            ]
+          },
+          "taken_local": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "undone_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "applied_at",
+          "can_undo",
+          "decided_at",
+          "decided_by_person_id",
+          "hold",
+          "id",
+          "made_by",
+          "offset_minutes",
+          "receipt_id",
+          "result",
+          "state",
+          "taken_local",
+          "undone_at"
+        ],
+        "type": "object"
+      },
+      "ExceptionDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/ExceptionEvent"
+            },
+            "type": "array"
+          },
+          "export_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hold": {
+            "$ref": "#/components/schemas/ExceptionHold"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "hold",
+              "review",
+              "backfill",
+              "pixel",
+              "part_entry"
+            ]
+          },
+          "last_run": {
+            "type": "null"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExceptionNext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "retried": {
+            "type": "boolean"
+          },
+          "since": {
+            "type": "number"
+          },
+          "source": {
+            "enum": [
+              "import",
+              "kept",
+              "backfill",
+              "pixel"
+            ]
+          },
+          "state": {
+            "enum": [
+              "needs_you",
+              "on_it",
+              "finished"
+            ]
+          },
+          "step": {
+            "$ref": "#/components/schemas/ExceptionStep"
+          },
+          "type": {
+            "type": "string"
+          },
+          "wrong": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "actions",
+          "events",
+          "export_id",
+          "id",
+          "kind",
+          "last_run",
+          "name",
+          "next",
+          "person_id",
+          "retried",
+          "since",
+          "source",
+          "state",
+          "step",
+          "type",
+          "wrong"
+        ],
+        "type": "object"
+      },
+      "ExceptionEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "integer"
+          },
+          "time": {
+            "type": "number"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "detail",
+          "id",
+          "time",
+          "type"
+        ],
+        "type": "object"
+      },
+      "ExceptionHold": {
+        "additionalProperties": false,
+        "properties": {
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/ExceptionDecision"
+            },
+            "type": "array"
+          },
+          "enrichment_gap": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EnrichmentGap"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "facts": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HoldFacts"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hold": {
+            "enum": [
+              "unknown_offset",
+              "no_instant",
+              "unwritable",
+              "not_enriched",
+              "not_settled",
+              "unusable",
+              "declined"
+            ]
+          },
+          "receipt": {
+            "$ref": "#/components/schemas/ExceptionReceipt"
+          }
+        },
+        "required": [
+          "decisions",
+          "enrichment_gap",
+          "facts",
+          "hold",
+          "receipt"
+        ],
+        "type": "object"
+      },
+      "ExceptionNext": {
+        "additionalProperties": false,
+        "properties": {
+          "due_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sentence": {
+            "type": "string"
+          },
+          "step": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "due_at",
+          "sentence",
+          "step"
+        ],
+        "type": "object"
+      },
+      "ExceptionReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "bytes_verified_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "committed_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "integer"
+          },
+          "metadata_verified_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "send_attempts": {
+            "type": "integer"
+          },
+          "send_lease_until": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "enum": [
+              "prepared",
+              "outcome_unknown",
+              "returned",
+              "bytes_verified",
+              "metadata_verified",
+              "committed"
+            ]
+          },
+          "updated_at": {
+            "type": "number"
+          },
+          "upload_outcome": {
+            "anyOf": [
+              {
+                "enum": [
+                  "created",
+                  "duplicate"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "bytes_verified_at",
+          "committed_at",
+          "id",
+          "metadata_verified_at",
+          "send_attempts",
+          "send_lease_until",
+          "state",
+          "updated_at",
+          "upload_outcome"
+        ],
+        "type": "object"
+      },
+      "ExceptionStep": {
+        "additionalProperties": false,
+        "properties": {
+          "last_step": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_try_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next_try_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "enum": [
+                  "done",
+                  "unchanged",
+                  "failed",
+                  "not_reached"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tries": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "last_step",
+          "last_try_at",
+          "next_try_at",
+          "outcome",
+          "tries"
         ],
         "type": "object"
       },
@@ -5736,6 +6289,27 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Events"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/exceptions/{kind}/{id}": {
+      "get": {
+        "operationId": "exception_one",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExceptionDetail"
                 }
               }
             },

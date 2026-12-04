@@ -757,6 +757,81 @@ class HoldReply(TypedDict):
     resolution: HoldResolution
 
 
+ExceptionKind = Literal["hold", "review", "backfill", "pixel", "part_entry"]
+ExceptionSource = Literal["import", "kept", "backfill", "pixel"]
+
+
+class ExceptionNext(TypedDict):
+    step: str
+    sentence: str
+    due_at: float | None
+
+
+class ExceptionStep(TypedDict):
+    last_step: str | None
+    outcome: Literal["done", "unchanged", "failed", "not_reached"] | None
+    tries: int | None
+    last_try_at: float | None
+    next_try_at: float | None
+
+
+class ExceptionEvent(TypedDict):
+    id: int
+    time: float
+    type: str
+    detail: str | None
+
+
+class ExceptionDecision(HoldResolution):
+    made_by: Literal["person", "darkroom", "unknown"]
+
+
+class ExceptionReceipt(TypedDict):
+    id: int
+    state: Literal["prepared", "outcome_unknown", "returned", "bytes_verified", "metadata_verified", "committed"]
+    upload_outcome: Literal["created", "duplicate"] | None
+    send_attempts: int
+    send_lease_until: float | None
+    bytes_verified_at: float | None
+    metadata_verified_at: float | None
+    committed_at: float | None
+    updated_at: float
+
+
+class EnrichmentGap(TypedDict):
+    differs: list[str]
+    recorded_at: float
+    filled_at: float | None
+
+
+class ExceptionHold(TypedDict):
+    hold: Literal["unknown_offset", "no_instant", "unwritable", "not_enriched", "not_settled", "unusable", "declined"]
+    facts: HoldFacts | None
+    receipt: ExceptionReceipt
+    decisions: list[ExceptionDecision]
+    enrichment_gap: EnrichmentGap | None
+
+
+class ExceptionDetail(TypedDict):
+    kind: ExceptionKind
+    id: int
+    type: str
+    state: Literal["needs_you", "on_it", "finished"]
+    person_id: int | None
+    source: ExceptionSource
+    export_id: int | None
+    name: str | None
+    since: float
+    wrong: str
+    next: ExceptionNext | None
+    retried: bool
+    actions: list[str]
+    last_run: None
+    hold: NotRequired[ExceptionHold]
+    step: ExceptionStep
+    events: list[ExceptionEvent]
+
+
 class TransferRecipient(TypedDict):
     id: int
     name: str

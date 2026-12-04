@@ -805,7 +805,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0062")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0076")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0077")
             for table, _, point, _ in columns:
                 self.assertIsNone(connection.exec_driver_sql(f"SELECT {point} FROM {table}").scalar_one())
             config.attributes["connection"] = connection
@@ -852,7 +852,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0063")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0076")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0077")
             config.attributes["connection"] = connection
             command.downgrade(config, "0063")
             self.assertEqual(connection.exec_driver_sql("SELECT status, hold_path FROM review_items").one(), ("pending", "_inbox/jo/review/export-1/a.jpg"))
@@ -1172,6 +1172,34 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0075")
             self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
         self.assertNotIn("pixel_refusal", {column["name"] for column in inspect(self.engine).get_columns("immich_assets")})
+        db.migrate(self.engine)
+
+    def test_0077_events_gain_an_index_by_subject_and_time_and_keep_their_rows_both_ways(self):
+        self.start_at("0076")
+        config = db.alembic_config(self.engine)
+        with self.engine.begin() as connection:
+            for number, (subject, kind) in enumerate((("receipt 1", "managed_hold_resolved"), ("receipt 12", "managed_hold_applied"), ("review 1", "review_resolved")), 1):
+                connection.execute(text("INSERT INTO events (id, time, type, subject, detail) VALUES (:id, :time, :kind, :subject, NULL)"),
+                                   {"id": number, "time": float(number), "kind": kind, "subject": subject})
+            before = snapshot(connection, ("events",), " ORDER BY id")
+        self.assertNotIn("ix_events_subject", {index["name"] for index in inspect(self.engine).get_indexes("events")})
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+            explain = "EXPLAIN QUERY PLAN"
+            if self.engine.dialect.name == "postgresql":
+                connection.exec_driver_sql("SET LOCAL enable_seqscan = off")
+                explain = "EXPLAIN"
+            plan = " ".join(str(row[-1]) for row in connection.exec_driver_sql(f"{explain} SELECT id FROM events WHERE subject = 'receipt 1' ORDER BY time, id"))
+            self.assertIn("ix_events_subject", plan)
+        indexes = {index["name"]: index["column_names"] for index in inspect(self.engine).get_indexes("events")}
+        self.assertEqual(indexes["ix_events_subject"], ["subject", "time"])
+        with self.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0076")
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+        self.assertEqual({index["name"] for index in inspect(self.engine).get_indexes("events")}, {"ix_events_time"})
         db.migrate(self.engine)
 
     def test_0075_a_receipt_in_immichs_trash_is_declined_old_unusable_backfill_rows_are_checked_again_and_gaps_and_declines_are_kept_on_undo(self):
