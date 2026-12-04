@@ -485,7 +485,7 @@ class GroupingTests(unittest.TestCase):
         camera = transfer_cameras.cameras_from([evening])[0]
         self.assertEqual([shot.asset.id for shot in transfer_cameras.chosen_from([evening], camera, None, date(2016, 3, 4))], [asset_id(1)])
         self.assertEqual(transfer_cameras.chosen_from([evening], camera, date(2016, 3, 5), None), [])
-        self.assertEqual(transfer_cameras.day_of(evening), "2016-03-04")
+        self.assertEqual(transfer_cameras.local_day(evening)[0].isoformat(), "2016-03-04")
 
     def test_both_date_inputs_on_the_same_day_select_that_local_day_not_the_utc_day(self):
         late = self.shot(1, "A", "B", "2016-03-06", "UTC-8", "07:30:00")

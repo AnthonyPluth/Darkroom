@@ -964,11 +964,6 @@ def archive_reads(reader: ArchiveReader, google_id: str, address: str, needed: i
     return read, len(unread)
 
 
-def archive_parts(reader: ArchiveReader, google_id: str, address: str, needed: int | None = None) -> tuple[tuple[ListedPart, ...], int]:
-    reads, unread = archive_reads(reader, google_id, address, needed)
-    return tuple(each.part for each in reads), unread
-
-
 def calendar_date(text: str) -> date:
     return datetime.fromtimestamp(dated(text, UTC), UTC).date()
 
