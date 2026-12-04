@@ -9,12 +9,12 @@ from pathlib import Path
 from itertools import batched
 from typing import Final, NamedTuple
 
-from sqlalchemy import ColumnElement, select, update
+from sqlalchemy import ColumnElement, func, select, update
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
 from darkroom.domain import alerts, dedupe, events, exports, hold_automatic, holds, managed_compound, managed_ingest, same_shot, same_shot_resolution
-from darkroom.domain.ingest import finish_progress, hold_apply, offset_release, pairing, part_ingest, part_pairing, run, same_shot_apply
+from darkroom.domain.ingest import finish_progress, hold_apply, offset_release, pairing, part_ingest, part_pairing, run, same_shot_apply, tick_steps
 from darkroom.providers import immich
 from darkroom.storage import db, paths
 from darkroom.storage.models import Alert, DedupeDecision, Export, ExportPart, ImportRun, ManagedImportReceipt, Person, TakeoutEntry, TakeoutSidecar
@@ -497,7 +497,7 @@ class Finish(part_ingest.Ingest):
             self.phases.step(sum(len(group) for group in chunk))
         managed_ingest.alert(self.opened, self.settings, self.export, uploads.held, uploads.pending, self.now, self.tools.notifier)
         same_shot.close_alert(self.opened, self.export, self.person, self.now)
-        monitoring.log("managed uploads", export=self.export.id, committed=uploads.committed, held=uploads.held, pending=uploads.pending)
+        monitoring.log("managed uploads", export=self.export.id, committed=uploads.committed, held=uploads.held, pending=uploads.pending, declined=uploads.declined)
         if uploads.pending:
             raise UploadsPending(f"{uploads.pending} uploads to Immich are not complete yet")
 
@@ -691,15 +691,47 @@ def log_waiting(opened: Session) -> int:
     return len(waiting)
 
 
+def fingerprint(opened: Session, export_id: int) -> tuple[object, ...]:
+    entry, sidecar = TakeoutEntry, TakeoutSidecar
+    entries = opened.execute(select(func.count(entry.id), func.max(entry.id), func.count(entry.sha1), func.count(entry.decision_id), func.sum(entry.decision_id),
+                                    func.count(entry.copy_of_id), func.sum(entry.copy_of_id), func.count(entry.sidecar_entry_id), func.sum(entry.sidecar_entry_id))
+                             .where(entry.export_id == export_id)).one()
+    sidecars = opened.execute(select(func.count(sidecar.entry_id), func.max(sidecar.entry_id), func.sum(sidecar.entry_id)).where(sidecar.export_id == export_id)).one()
+    return (*entries, *sidecars)
+
+
+@dataclass(frozen=True)
+class Picture:
+    mark: tuple[object, ...]
+    units: dict[int, Unit]
+    live: frozenset[int]
+
+
+class Pictures:
+    def __init__(self) -> None:
+        self.found: dict[int, Picture] = {}
+        self.built = 0
+
+    def of(self, opened: Session, export: Export) -> Picture:
+        mark = fingerprint(opened, export.id)
+        cached = self.found.get(export.id)
+        if cached is not None and cached.mark == mark:
+            return cached
+        canon = canonical(opened, export)
+        self.built += 1
+        found = self.found[export.id] = Picture(mark, {unit.root_id: unit for unit in canon.units}, frozenset(live_roots(canon)))
+        return found
+
+
 def source_for_resolution(opened: Session, settings: config.Settings, photos: Photos, stack: contextlib.ExitStack,
-                          receipt: ManagedImportReceipt, export: Export, person: Person) -> hold_apply.Source:
+                          receipt: ManagedImportReceipt, export: Export, person: Person, pictures: Pictures | None = None) -> hold_apply.Source:
     stack.enter_context(run.account_lock(settings, export.account_id))
     opened.refresh(export)
     root_id = holds.number_after(receipt.resource_key, "takeout-entry:")
-    canon = canonical(opened, export)
-    unit = next((item for item in canon.units if item.root.id == root_id), None)
+    picture = (pictures or Pictures()).of(opened, export)
+    unit = None if root_id is None else picture.units.get(root_id)
     if (export.status not in (*STILL_OPEN, "imported") or run.before(export, "placed")
-            or unit is None or unit.root.id in live_roots(canon) or unit.item.sidecar_from_still
+            or unit is None or unit.root.id in picture.live or unit.item.sidecar_from_still
             or not managed_ingest.wanted(opened, export, unit.root)
             or (unit.root.sha1, unit.root.bytes) != (receipt.source_sha1, receipt.expected_bytes)):
         raise hold_apply.UnreadableSource
@@ -711,36 +743,70 @@ def source_for_resolution(opened: Session, settings: config.Settings, photos: Ph
     return hold_apply.Source(stack.enter_context(paths.open_inbox_file(photos, source)), Path(unit.path).name, text, entry=unit.root)
 
 
-def finish_exports(opened: Session, settings: config.Settings, now: float, tools: run.Tools | None = None) -> list[int]:
+EXPORTS_REST: Final = "exports"
+
+
+def finish_exports(opened: Session, settings: config.Settings, now: float, tools: run.Tools | None = None, step: tick_steps.Step | None = None,
+                   rest: tick_steps.Rest | None = None) -> list[int]:
     chosen = tools or run.Tools()
-    done = []
-    for export_id in ready_exports(opened):
+    memory = rest or tick_steps.Rest(remembers=False)
+    done: list[int] = []
+    for export_id in memory.within(EXPORTS_REST, ready_exports(opened), step):
         export = opened.get(Export, export_id)
         if export is None:
             continue
         try:
-            finish(opened, settings, export, now, chosen)
+            with step.item(export_id) if step is not None else contextlib.nullcontext():
+                finish(opened, settings, export, now, chosen)
         except (run.Busy, run.AlreadyImported, run.NotReady) as error:
             monitoring.log("finish skipped", export=export_id, reason=type(error).__name__)
+            if step is not None:
+                step.count("unchanged")
             continue
+        if step is not None:
+            step.count("done")
         done.append(export_id)
     return done
 
 
-def finish_ready(opened: Session, settings: config.Settings, now: float, tools: run.Tools | None = None) -> list[int]:
+def finish_ready(opened: Session, settings: config.Settings, now: float, tools: run.Tools | None = None, beat: Callable[[str], None] | None = None,
+                 rest: tick_steps.Rest | None = None, seconds: float | None = tick_steps.STEP_SECONDS) -> list[int]:
     chosen = tools or run.Tools()
-    done = finish_exports(opened, settings, now, chosen)
-    log_waiting(opened)
-    alert_unfinished(opened, settings, now, chosen)
+    resting = rest or tick_steps.Rest(remembers=False)
     photos = Photos(settings.photos_root)
-    managed_ingest.send_kept(opened, settings, photos, now, chosen.immich)
-    hold_automatic.record(opened, now)
-    hold_apply.apply(opened, settings, photos, now, chosen,
-                     lambda stack, receipt, export, person: source_for_resolution(opened, settings, photos, stack, receipt, export, person))
-    offset_release.apply(opened, settings, photos, now, chosen,
-                         lambda stack, receipt, export, person: source_for_resolution(opened, settings, photos, stack, receipt, export, person))
-    same_shot_resolution.release_pending(opened, now)
-    same_shot_apply.send_released(opened, settings, photos, now, chosen,
-                                  lambda stack, receipt, export, person: source_for_resolution(opened, settings, photos, stack, receipt, export, person))
-    offset_release.close_alerts(opened, now)
+    pictures = Pictures()
+    done: list[int] = []
+
+    def source(stack: contextlib.ExitStack, receipt: ManagedImportReceipt, export: Export, person: Person) -> hold_apply.Source:
+        return source_for_resolution(opened, settings, photos, stack, receipt, export, person, pictures)
+
+    def unfinished(step: tick_steps.Step) -> None:
+        step.count("considered", log_waiting(opened))
+        step.count("done", alert_unfinished(opened, settings, now, chosen))
+
+    def released(step: tick_steps.Step) -> None:
+        step.count("done", same_shot_resolution.release_pending(opened, now))
+
+    def recorded(step: tick_steps.Step) -> None:
+        step.count("done", hold_automatic.record(opened, now))
+
+    def closed(step: tick_steps.Step) -> None:
+        step.count("done", offset_release.close_alerts(opened, now))
+        step.count("done", hold_apply.close_declined(opened, now))
+
+    steps: tuple[tuple[str, Callable[[tick_steps.Step], object]], ...] = (
+        ("finish exports", lambda step: done.extend(finish_exports(opened, settings, now, chosen, step, resting))),
+        ("unfinished exports", unfinished),
+        ("kept photos", lambda step: managed_ingest.send_kept(opened, settings, photos, now, chosen.immich, step, resting)),
+        ("automatic hold resolutions", recorded),
+        ("hold resolutions", lambda step: hold_apply.apply(opened, settings, photos, now, chosen, source, step, resting)),
+        ("offset releases", lambda step: offset_release.apply(opened, settings, photos, now, chosen, source, step, resting)),
+        ("same-shot releases", released),
+        ("same-shot uploads", lambda step: same_shot_apply.send_released(opened, settings, photos, now, chosen, source, step, resting)),
+        ("release alerts", closed),
+    )
+    for name, work in steps:
+        tick_steps.isolated(opened, name, work, seconds, beat=beat)
+    if pictures.built:
+        monitoring.log("finish pictures built", exports=pictures.built)
     return done

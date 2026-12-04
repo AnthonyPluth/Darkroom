@@ -433,6 +433,10 @@ class Identities:
         return len({self.find(token) for token in self.counted})
 
 
+def not_declined() -> ColumnElement[bool]:
+    return or_(ManagedImportReceipt.metadata_hold.is_(None), ManagedImportReceipt.metadata_hold != backfill.DECLINED)
+
+
 RECEIPT_COLUMNS: Final = (ManagedImportReceipt.id, ManagedImportReceipt.resource_key, ManagedImportReceipt.intent_id, ManagedImportReceipt.compound_key, ManagedImportIntent.export_id)
 
 
@@ -451,7 +455,7 @@ def waiting_photos(opened: Session, person: Person, rows: Sequence[Listed]) -> i
         found.count(token)
     receipts = select(*RECEIPT_COLUMNS).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id).where(in_person)
     resolved = receipts.join(ManagedHoldResolution, ManagedHoldResolution.receipt_id == ManagedImportReceipt.id).where(ManagedHoldResolution.state == "recorded")
-    open_ones = receipts.where(ManagedImportIntent.kind == "import", ManagedImportReceipt.state != RECEIPT_COMMITTED)
+    open_ones = receipts.where(ManagedImportIntent.kind == "import", ManagedImportReceipt.state != RECEIPT_COMMITTED, not_declined())
     for receipts_query in (resolved, open_ones):
         for receipt_id, resource_key, intent_id, compound_key, export_id in opened.execute(receipts_query):
             found.count(found.receipt(receipt_id, resource_key, intent_id, compound_key, export_id))
@@ -499,7 +503,8 @@ def listed(opened: Session, person: Person) -> tuple[Listed, ...]:
         rows.append(Listed("holds", "resolution_recorded", recorded, EXCEPTIONS["resolution_recorded"]))
     open_receipts = opened.execute(select(ManagedImportReceipt.metadata_hold, func.count(ManagedImportReceipt.id)).join(ManagedImportIntent,
                                                                                                                    ManagedImportIntent.id == ManagedImportReceipt.intent_id)
-                                   .where(ManagedImportIntent.person_id == person.id, ManagedImportIntent.kind == "import", ManagedImportReceipt.state != RECEIPT_COMMITTED)
+                                   .where(ManagedImportIntent.person_id == person.id, ManagedImportIntent.kind == "import", ManagedImportReceipt.state != RECEIPT_COMMITTED,
+                                          not_declined())
                                    .group_by(ManagedImportReceipt.metadata_hold).order_by(ManagedImportReceipt.metadata_hold)).all()
     for hold, found in open_receipts:
         if hold is None:

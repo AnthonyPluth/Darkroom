@@ -79,6 +79,7 @@ CODE_TEXT: Final[dict[str, str]] = {
     "embedded_motion": "Held by an earlier version because the photo contains its own motion video, and the next run sends it",
     "compound_conflict": "Immich already holds conflicting parts of a Live Photo",
     "no_gps": "Skipped earlier because it has no location, and the next run sends it",
+    "unusable_recheck": "Found unusable by an earlier version, and the next run checks whether it is only in Immich's trash",
     "pending": "Immich could not be reached or has not finished, and Darkroom tries again",
     "not_in_immich": "A phone original is not recorded as stored in Immich",
     "no_source_account": "Sent, but its Google account is not known, so it never goes to a Pixel",

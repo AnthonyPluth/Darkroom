@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
 from darkroom.domain import alerts, events, immich_reconcile, managed_compound, managed_manifest, managed_metadata, managed_upload, media, same_shot, transfer_ledger, xmp
-from darkroom.domain.ingest import place, unpack
+from darkroom.domain.ingest import place, tick_steps, unpack
 from darkroom.domain.managed_upload import Report
 from darkroom.providers import exiftool, immich
 from darkroom.storage import db, paths
@@ -26,7 +26,9 @@ MANIFEST: Final = managed_manifest.TAKEOUT
 SETTLE_SECONDS: Final = 24 * 3600.0
 NOT_SETTLED: Final = "not_settled"
 UNUSABLE: Final = managed_upload.UNUSABLE
-TERMINAL: Final = (*managed_metadata.HELD_BEFORE_UPLOAD, "not_enriched", NOT_SETTLED, same_shot.HOLD, UNUSABLE)
+DECLINED: Final = managed_upload.DECLINED
+HELD: Final = (*managed_metadata.HELD_BEFORE_UPLOAD, "not_enriched", NOT_SETTLED, same_shot.HOLD, UNUSABLE)
+TERMINAL: Final = (*HELD, DECLINED)
 KEPT: Final = "review:"
 AUTO_GOOGLE_EVENT: Final = "managed_hold_auto_google"
 AUTO_GOOGLE_TEXT: Final = "Google's time used as the capture time"
@@ -105,7 +107,7 @@ class Uploads:
                  pause: Callable[[float], None] | None = None) -> None:
         self.opened, self.photos, self.export, self.intent, self.reader = opened, photos, export, intent, reader
         self.now, self.pause = now, pause or time.sleep
-        self.committed = self.held = self.pending = 0
+        self.committed = self.held = self.pending = self.declined = 0
 
     def due(self, items: Sequence[Item]) -> list[tuple[Item, ...]]:
         if not managed_manifest.known(self.intent.resource_manifest):
@@ -136,6 +138,8 @@ class Uploads:
             row = known.get(resource_key(item.root))
             if row is not None and row.state == "committed":
                 self.committed += 1
+            elif row is not None and row.metadata_hold == DECLINED:
+                self.declined += 1
             elif (row is not None and (row.metadata_hold == UNUSABLE or row.compound_key != row.resource_key)) or item.live or item.root.bytes <= 0 or not nameable(item.name):
                 self.held += 1
                 if item.hold is not None:
@@ -268,6 +272,8 @@ class Uploads:
         row = managed_upload.fresh(self.opened, receipt_id)
         if row.state == "committed":
             self.committed += 1
+        elif row.metadata_hold == DECLINED:
+            self.declined += 1
         elif report.outcome in ("held", "unusable") or row.metadata_hold in TERMINAL or gave_up(self.opened, row, self.now):
             self.held += 1
         else:
@@ -414,6 +420,8 @@ def send_one(opened: Session, settings: config.Settings, photos: Photos, receipt
     if report.outcome == "verified":
         report = managed_metadata.commit_compound(opened, reader, intent.id, row.compound_key, now)
     row = managed_upload.fresh(opened, row.id)
+    if row.metadata_hold == DECLINED:
+        return False
     if report.outcome in ("held", "unusable") or row.metadata_hold in TERMINAL or gave_up(opened, row, now):
         kept_alert(opened, settings, person, review.id, report.reason, now)
     elif row.state != "committed":
@@ -510,19 +518,41 @@ def send_kept_compound(opened: Session, settings: config.Settings, photos: Photo
     return 0
 
 
-def send_kept(opened: Session, settings: config.Settings, photos: Photos, now: float, client: immich.Client | None) -> int:
+KEPT_REST: Final = "kept"
+KEPT_COMPOUND_REST: Final = "kept_compound"
+KEPT_TURN: Final = "kept_turn"
+
+
+def send_kept(opened: Session, settings: config.Settings, photos: Photos, now: float, client: immich.Client | None, step: tick_steps.Step | None = None,
+              rest: tick_steps.Rest | None = None) -> int:
+    memory = rest or tick_steps.Rest(remembers=False)
     query = (select(ManagedImportReceipt.id).where(ManagedImportReceipt.resource_key.startswith(KEPT), ManagedImportReceipt.state != "committed",
                                                      or_(ManagedImportReceipt.metadata_hold.is_(None), ManagedImportReceipt.metadata_hold.not_in(TERMINAL))))
     sent = 0
-    for receipt_id in opened.execute(query.order_by(ManagedImportReceipt.id)).scalars().all():
-        try:
-            sent += send_one(opened, settings, photos, receipt_id, now, client)
-        except (immich.ImmichFailed, paths.OutsideRoot, OSError) as error:
-            opened.rollback()
-            monitoring.log("kept photo not sent to Immich", receipt=receipt_id, error=type(error).__name__)
-            overdue(opened, settings, receipt_id, "its copy or the person's Immich key could not be used", now)
-    for compound in kept_compounds(opened):
-        sent += send_kept_compound(opened, settings, photos, compound, now, client)
+
+    def receipts() -> None:
+        nonlocal sent
+        for receipt_id in memory.within(KEPT_REST, opened.execute(query.order_by(ManagedImportReceipt.id)).scalars().all(), step):
+            try:
+                with step.item(receipt_id) if step is not None else contextlib.nullcontext():
+                    sent += send_one(opened, settings, photos, receipt_id, now, client)
+            except (immich.ImmichFailed, paths.OutsideRoot, OSError) as error:
+                opened.rollback()
+                monitoring.log("kept photo not sent to Immich", receipt=receipt_id, error=type(error).__name__)
+                overdue(opened, settings, receipt_id, "its copy or the person's Immich key could not be used", now)
+
+    def compounds() -> None:
+        nonlocal sent
+        found = {compound.id: compound for compound in kept_compounds(opened)}
+        for compound_id in memory.within(KEPT_COMPOUND_REST, found, step):
+            with step.item(compound_id) if step is not None else contextlib.nullcontext():
+                sent += send_kept_compound(opened, settings, photos, found[compound_id], now, client)
+
+    for work in ((compounds, receipts) if KEPT_TURN in memory.reached else (receipts, compounds)):
+        work()
+    memory.turn(KEPT_TURN, step)
+    if step is not None:
+        step.count("done", sent)
     if sent:
         monitoring.log("kept photos sent to Immich", committed=sent)
     return sent

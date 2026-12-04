@@ -1155,7 +1155,7 @@ class MigrationTests(unittest.TestCase):
             connection.exec_driver_sql("UPDATE managed_backfill_items SET outcome = 'covered'")
 
     def test_0076_immich_assets_gain_the_pixel_backlog_columns_and_keep_their_rows_both_ways(self):
-        self.start_at("0074")
+        self.start_at("0075")
         config = db.alembic_config(self.engine)
         with self.engine.begin() as connection:
             connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
@@ -1169,9 +1169,84 @@ class MigrationTests(unittest.TestCase):
                              ("a1", 2.0, None, None, None))
             connection.exec_driver_sql("UPDATE immich_assets SET pixel_refusal = 'not_custody', pixel_checked_at = 3.0, pixel_proved_at = 4.0")
             config.attributes["connection"] = connection
-            command.downgrade(config, "0074")
+            command.downgrade(config, "0075")
             self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
         self.assertNotIn("pixel_refusal", {column["name"] for column in inspect(self.engine).get_columns("immich_assets")})
+        db.migrate(self.engine)
+
+    def test_0075_a_receipt_in_immichs_trash_is_declined_old_unusable_backfill_rows_are_checked_again_and_gaps_and_declines_are_kept_on_undo(self):
+        self.start_at("0074")
+        config = db.alembic_config(self.engine)
+        receipt = ("INSERT INTO managed_import_receipts (id, intent_id, resource_key, compound_key, source_sha1, expected_bytes, expected_metadata, state, updated_at, "
+                   "metadata_hold, hold_facts, asset_id, upload_outcome, verified_sha1, verified_bytes, bytes_verified_at) "
+                   "VALUES ({id}, 1, 'part/{id}', 'part/{id}', '{sha1}', 5, '{{}}', '{state}', 1.0, '{hold}', '{facts}', 'asset-{id}', 'duplicate', {verified})")
+        trashed, offline = '{"kind": "trashed"}', '{"kind": "offline"}'
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
+            connection.exec_driver_sql("INSERT INTO google_accounts (id, email, default_person_id, created) VALUES (1, 'a@x.test', 1, 1.0)")
+            connection.exec_driver_sql("INSERT INTO exports (id, account_id, kind) VALUES (1, 1, 'manual')")
+            connection.exec_driver_sql("INSERT INTO managed_import_intents (id, person_id, export_id, owner_id, resource_manifest, created_at) VALUES (1, 1, 1, 'owner', '{}', 1.0)")
+            for number, state, hold, facts in ((1, "returned", "unusable", trashed), (2, "returned", "unusable", offline), (3, "bytes_verified", "unusable", trashed),
+                                               (4, "returned", "unusable", trashed), (5, "bytes_verified", "not_enriched", '{"differs": ["place"]}')):
+                verified = f"'{str(number) * 40}', 5, 1.0" if state == "bytes_verified" else "NULL, NULL, NULL"
+                connection.exec_driver_sql(receipt.format(id=number, sha1=str(number) * 40, state=state, hold=hold, facts=facts, verified=verified))
+            connection.exec_driver_sql("INSERT INTO managed_hold_resolutions (id, receipt_id, hold, action, state, decided_at) VALUES (1, 4, 'unusable', 'recheck', 'recorded', 1.0)")
+            for number in (1, 2, 3):
+                connection.exec_driver_sql("INSERT INTO media_items (id, person_id, source, path, sha1, bytes, indexed_at) "
+                                           f"VALUES ({number}, 1, 'takeout', 'jo/google-only/{number}.jpg', 'ab', 7, 1.0)")
+            connection.exec_driver_sql("INSERT INTO managed_backfill_items (person_id, item_id, outcome, reason, checked_at, since) VALUES (1, 1, 'exception', 'unusable', 1.0, 1.0)")
+            connection.exec_driver_sql("INSERT INTO managed_backfill_items (person_id, item_id, outcome, reason, checked_at, since) VALUES (1, 2, 'exception', 'no_gps', 1.0, 1.0)")
+            before = snapshot(connection, ("managed_import_receipts", "managed_hold_resolutions", "managed_backfill_items"), " ORDER BY id")
+        rules = {"ck_managed_backfill_items_outcome", "ck_managed_backfill_items_mapped", "ck_managed_backfill_items_reason", "ck_managed_backfill_items_covered",
+                 "ck_managed_backfill_items_motion"}
+
+        def kept_rules(extra):
+            self.assertEqual({rule["name"] for rule in inspect(self.engine).get_check_constraints("managed_backfill_items")}, rules | extra)
+            with self.assertRaises(IntegrityError), self.engine.begin() as connection:
+                connection.exec_driver_sql("UPDATE managed_backfill_items SET motion = 'invented' WHERE item_id = 2")
+
+        kept_rules(set())
+        declined = "INSERT INTO managed_backfill_items (person_id, item_id, outcome, reason, checked_at, since) VALUES (1, 3, 'declined', {reason}, 1.0, 1.0)"
+        with self.assertRaises(IntegrityError), self.engine.begin() as connection:
+            connection.exec_driver_sql(declined.format(reason="NULL"))
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(connection.exec_driver_sql("SELECT id, metadata_hold FROM managed_import_receipts ORDER BY id").all(),
+                             [(1, "declined"), (2, "unusable"), (3, "declined"), (4, "unusable"), (5, "not_enriched")])
+            self.assertEqual(connection.exec_driver_sql("SELECT item_id, outcome, reason FROM managed_backfill_items ORDER BY id").all(),
+                             [(1, "exception", "unusable_recheck"), (2, "exception", "no_gps")])
+        kept_rules({"ck_managed_backfill_items_declined"})
+        with self.assertRaises(IntegrityError), self.engine.begin() as connection:
+            connection.exec_driver_sql(declined.format(reason="'unusable'"))
+        gap = ("INSERT INTO managed_enrichment_gaps (receipt_id, resolution_id, person_id, asset_id, differs, facts, recorded_at) "
+               "VALUES (5, 1, 1, '{asset}', '{differs}', '{facts}', 2.0)")
+        facts = '{"differs": ["place"]}'
+        for asset, differs in (("", '["place"]'), ("a", "[]")):
+            with self.subTest(asset=asset, differs=differs), self.assertRaises(IntegrityError), self.engine.begin() as connection:
+                connection.exec_driver_sql(gap.format(asset=asset, differs=differs, facts=facts))
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql(declined.format(reason="NULL"))
+            connection.exec_driver_sql(gap.format(asset="a", differs='["place"]', facts=facts))
+        with self.assertRaises(IntegrityError), self.engine.begin() as connection:
+            connection.exec_driver_sql(gap.format(asset="a", differs='["place"]', facts=facts))
+        with self.assertRaisesRegex(RuntimeError, "declined in Immich are kept"), self.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0074")
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("DELETE FROM managed_backfill_items WHERE outcome = 'declined'")
+            config.attributes["connection"] = connection
+            with self.assertRaisesRegex(RuntimeError, "enrichment gaps are kept"):
+                command.downgrade(config, "0074")
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("DELETE FROM managed_enrichment_gaps")
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0074")
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+        self.assertNotIn("managed_enrichment_gaps", inspect(self.engine).get_table_names())
+        kept_rules(set())
+        with self.assertRaises(IntegrityError), self.engine.begin() as connection:
+            connection.exec_driver_sql(declined.format(reason="NULL"))
         db.migrate(self.engine)
 
     def test_0054_retention_attestations_hold_one_active_record_of_each_kind_in_its_shape_and_keep_them_on_undo(self):

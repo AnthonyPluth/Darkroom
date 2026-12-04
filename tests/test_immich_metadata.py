@@ -513,7 +513,8 @@ class ManagedMetadataTests(unittest.TestCase):
                     setattr(asset, name, value)
                 self.fake.state.shared.add(asset.id)
                 self.assertEqual(self.complete(item).outcome, "unusable")
-                self.assertEqual((self.row(item)[:2], self.stored_facts(item)), (("bytes_verified", "unusable"), ("unusable", {"kind": kind})))
+                hold = "declined" if kind == "trashed" else "unusable"
+                self.assertEqual((self.row(item)[:2], self.stored_facts(item)), (("bytes_verified", hold), (hold, {"kind": kind})))
         self.assert_only_reads_and_uploads()
 
     def test_an_asset_that_cannot_be_read_at_the_metadata_step_stays_pending_and_is_never_verified_or_changed(self):
@@ -560,7 +561,8 @@ class ManagedMetadataTests(unittest.TestCase):
                     setattr(asset, name, value)
                 self.fake.state.shared.add(asset.id)
                 self.assertEqual(self.complete(item).outcome, "unusable")
-                self.assertEqual((self.row(item)[:2], self.stored_facts(item)), (("returned", "unusable"), ("unusable", {"kind": kind})))
+                hold = "declined" if kind == "trashed" else "unusable"
+                self.assertEqual((self.row(item)[:2], self.stored_facts(item)), (("returned", hold), (hold, {"kind": kind})))
         self.assert_only_reads_and_uploads()
 
     def test_a_duplicate_that_is_unusable_on_the_read_back_and_a_member_that_goes_away_at_the_commit_are_held_the_same_way(self):
@@ -568,7 +570,7 @@ class ManagedMetadataTests(unittest.TestCase):
         self.fake.add_asset(FakeAsset(EXISTING, OWNER, data, trashed=True))
         item = self.resource("part/dup-trashed", data, intend(tags, xmp.GoogleMetadata(*ROME, SUMMER, None), "IMAGE"))
         self.assertEqual(self.complete(item).outcome, "unusable")
-        self.assertEqual((self.row(item)[:2], self.stored_facts(item)), (("returned", "unusable"), ("unusable", {"kind": "trashed"})))
+        self.assertEqual((self.row(item)[:2], self.stored_facts(item)), (("returned", "declined"), ("declined", {"kind": "trashed"})))
         later, later_tags = photo("later-offline", "2019:07:04 14:30:15", "+02:00", ROME)
         member = self.resource("part/later-offline", later, intend(later_tags, xmp.GoogleMetadata(*ROME, SUMMER, None), "IMAGE"))
         self.assertEqual(self.complete(member).outcome, "verified")

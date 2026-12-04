@@ -3,9 +3,9 @@ import unittest
 import uuid
 from unittest import mock
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
-from darkroom.domain import hold_resolutions, holds, managed_ingest, managed_metadata, review
+from darkroom.domain import hold_automatic, hold_resolutions, holds, managed_ingest, managed_metadata, review
 from darkroom.domain.ingest import finish_export, hold_readback
 from darkroom.domain.managed_upload import Report
 from darkroom.providers import immich
@@ -76,6 +76,7 @@ class PostUploadResolutionTests(unittest.TestCase):
         asset.exif = extract(asset.data, packet.reader.read())
 
     def test_accept_and_record_offset_store_fresh_evidence_and_close_only_after_the_last_hold(self):
+        self.enterContext(mock.patch.object(hold_automatic, "record", return_value=0))
         world, export, (asset, other) = self.duplicate((NAME, OTHER))
         before = world.files()
         key = f"managed:held:{export.id}"
@@ -112,27 +113,47 @@ class PostUploadResolutionTests(unittest.TestCase):
         self.tick(world, NOW + 130)
         self.assert_committed(world, asset, second, "rechecked", expected)
 
-    def test_accept_refuses_an_asset_trashed_after_recording_then_rechecks_its_restored_bytes(self):
+    def test_accept_refuses_an_asset_gone_offline_after_recording_then_rechecks_its_restored_bytes(self):
         world, _, (asset,) = self.duplicate()
         receipt = self.receipt(world, asset)
         expected = receipt.expected_metadata
         resolution = self.record(world, receipt, "accept")
-        asset.trashed = True
+        asset.offline = True
         self.tick(world)
         receipt = self.receipt(world, asset)
-        self.assertEqual((receipt.metadata_hold, json.loads(receipt.hold_facts)), ("unusable", {"kind": "trashed"}))
+        self.assertEqual((receipt.metadata_hold, json.loads(receipt.hold_facts)), ("unusable", {"kind": "offline"}))
         self.assertEqual(world.opened.get(ManagedHoldResolution, resolution).result, "still_unusable")
-        asset.trashed = False
+        asset.offline = False
         self.correct(asset, receipt)
         resolution = self.record(world, receipt, "recheck")
         self.tick(world, NOW + 130)
         self.assert_committed(world, asset, resolution, "rechecked", expected)
 
+    def test_a_kept_receipt_declined_by_the_upgrade_closes_its_kept_alert_on_the_next_tick(self):
+        world = ManagedWorld.ran(self)[0]
+        pair = world.opened.scalars(select(ReviewItem)).one()
+        data = (world.root / pair.hold_path).read_bytes()
+        asset = FakeAsset(str(uuid.uuid4()), OWNER, data, name=NAME, exif=extract(data, None), offline=True)
+        world.fake.add_asset(asset)
+        review.resolve(world.opened, world.photos, pair.id, "keep_both", NOW + 5, review.FileEffects())
+        world.opened.commit()
+        finish_export.finish_ready(world.opened, world.settings, NOW + 10, world.tools)
+        receipt = self.receipt(world, asset)
+        key = f"managed:kept:{pair.id}"
+        self.assertEqual((receipt.metadata_hold, world.alert(key).closed), ("unusable", None))
+        world.opened.execute(update(ManagedImportReceipt).where(ManagedImportReceipt.id == receipt.id).values(metadata_hold="declined", hold_facts='{"kind": "trashed"}'))
+        world.opened.commit()
+        before, sent = world.files(), len(world.fake.requests())
+        finish_export.finish_ready(world.opened, world.settings, NOW + 20, world.tools)
+        world.opened.expire_all()
+        self.assertEqual((world.alert(key).closed, self.receipt(world, asset).metadata_hold, world.files()), (NOW + 20, "declined", before))
+        self.assertEqual([request for request in world.fake.requests()[sent:] if request[0] != "GET"], [])
+
     def test_a_restored_kept_receipt_resumes_from_returned_and_closes_its_alert(self):
         world = ManagedWorld.ran(self)[0]
         pair = world.opened.scalars(select(ReviewItem)).one()
         data = (world.root / pair.hold_path).read_bytes()
-        asset = FakeAsset(str(uuid.uuid4()), OWNER, data, name=NAME, exif=extract(data, None), trashed=True)
+        asset = FakeAsset(str(uuid.uuid4()), OWNER, data, name=NAME, exif=extract(data, None), offline=True)
         world.fake.add_asset(asset)
         review.resolve(world.opened, world.photos, pair.id, "keep_both", NOW + 5, review.FileEffects())
         world.opened.commit()
@@ -142,7 +163,7 @@ class PostUploadResolutionTests(unittest.TestCase):
         self.assertEqual((receipt.state, receipt.metadata_hold), ("returned", "unusable"))
         key = f"managed:kept:{pair.id}"
         self.assertIsNone(world.alert(key).closed)
-        asset.trashed = False
+        asset.offline = False
         self.correct(asset, receipt)
         resolution = self.record(world, receipt, "recheck")
         self.tick(world)
@@ -216,8 +237,8 @@ class PostUploadResolutionTests(unittest.TestCase):
         receipt = self.receipt(world, asset)
         decision = world.opened.get(ManagedHoldResolution, resolution)
         self.assertEqual((receipt.state, receipt.metadata_hold, decision.state, decision.result),
-                         ("metadata_verified", "unusable", "superseded", "still_unusable"))
-        self.assertIsNone(world.alert(f"managed:held:{export.id}").closed)
+                         ("metadata_verified", "declined", "superseded", "still_unusable"))
+        self.assertEqual((world.alert(f"managed:held:{export.id}").closed, holds.listing(world.opened, None, None, None, NOW)), (NOW + 120, ([], 0)))
 
     def test_backfill_updates_the_exception_then_maps_the_same_committed_receipt(self):
         world = BackfillWorld(self)
