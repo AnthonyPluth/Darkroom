@@ -198,6 +198,44 @@ class EveryWayToUnknownOffsetTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(offset_release.google_derivable(json.dumps(facts), snapshot, now), expected)
 
+    def test_a_file_whose_own_time_is_a_utc_instant_is_never_held_for_want_of_a_zone_and_is_sent_at_that_instant_at_utc(self):
+        own = utc(GOOGLE)
+        for name, tags, found, corrects in (
+                ("no Google instant", {"QuickTime:CreateDate": UTC_CLOCK}, google(None), True),
+                ("a Google instant of zero", {"QuickTime:CreateDate": UTC_CLOCK}, xmp.GoogleMetadata(None, None, 0.0, None), True),
+                ("a Google instant far ahead", {"QuickTime:CreateDate": UTC_CLOCK}, google("2999-04-24T17:01:08"), True),
+                ("a Google instant before 1900", {"QuickTime:CreateDate": UTC_CLOCK}, google("1850-04-24T17:01:08"), True),
+                ("a Track date only", {"Track1:CreateDate": UTC_CLOCK}, google(None), True)):
+            with self.subTest(name):
+                intended, facts = facts_of(tags, found, "VIDEO", corrects)
+                self.assertEqual((intended.hold, intended.taken_from, intended.taken_utc, intended.offset, facts), (None, "file_utc", own, 0, None))
+                self.assertEqual(dict(intended.sidecar)[xmp.CREATED], "2016:04:24 17:01:08+00:00")
+                self.assertIn(b'exif:DateTimeOriginal="2016-04-24T17:01:08+00:00"', xmp.upload_sidecar(dict(intended.sidecar)))
+                self.assertEqual(managed_metadata.taken_text(intended), "2016-04-24T17:01:08+00:00")
+                self.assertEqual(managed_metadata.intended_of(managed_metadata.snapshot(intended)), intended)
+                half = intend(tags, found, "VIDEO", "live_video", corrects)
+                self.assertEqual((half.hold, half.taken_from, half.offset), (None, "file_utc", 0))
+
+    def test_a_utc_instant_at_a_place_in_a_known_zone_and_a_usable_google_time_keep_their_rules(self):
+        placed = intend({"QuickTime:CreateDate": "2016:04:24 10:01:08"} | PLACE, google(None), "VIDEO")
+        self.assertEqual((placed.hold, placed.taken_from, placed.offset, xmp.CREATED in dict(placed.sidecar)), (None, FILE, 120, False))
+        same = intend({"QuickTime:CreateDate": UTC_CLOCK}, google(), "VIDEO")
+        self.assertEqual((same.taken_from, same.offset, same.taken_utc), (AUTOMATIC, 0, utc(GOOGLE)))
+        apart = intend({"QuickTime:CreateDate": UTC_CLOCK}, google("2016-04-26T17:01:08"), "VIDEO")
+        self.assertEqual((apart.taken_from, apart.offset, apart.taken_utc), (AUTOMATIC, 0, utc("2016-04-26T17:01:08")))
+
+    def test_a_wall_clock_with_no_zone_and_a_file_with_no_clock_stay_held_without_a_usable_google_instant(self):
+        for name, tags, found, hold in (
+                ("a wall clock, no place, no Google instant", {"ExifIFD:DateTimeOriginal": CLOCK}, google(None), HELD),
+                ("a CreateDate, no place, no Google instant", {"ExifIFD:CreateDate": CLOCK}, google(None), HELD),
+                ("a wall clock, no place, a Google instant of zero", {"ExifIFD:DateTimeOriginal": CLOCK}, xmp.GoogleMetadata(None, None, 0.0, None), HELD),
+                ("a video's wall clock, no place, no Google instant", {"ExifIFD:CreateDate": CLOCK}, google(None), HELD),
+                ("no clock, no Google instant", {}, google(None), "no_instant"),
+                ("a video with no clock, no Google instant", {}, google(None), "no_instant")):
+            with self.subTest(name):
+                intended = intend(tags, found, "VIDEO" if "video" in name else "IMAGE")
+                self.assertEqual((intended.hold, intended.taken_utc, intended.offset), (hold, None, None))
+
     def test_an_offset_the_owner_chose_decides_whatever_the_clock_and_googles_instant_say(self):
         clock = {"ExifIFD:CreateDate": CLOCK}
         for name, tags, found, expected in (

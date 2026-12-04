@@ -305,8 +305,8 @@ class PreUploadResolutionTests(unittest.TestCase):
     def test_a_quicktime_instant_keeps_its_utc_value_when_the_owner_supplies_an_offset(self):
         tags = {"QuickTime:CreateDate": "2021:11:01 19:18:17"}
         google = xmp.GoogleMetadata.of(None)
-        held = managed_metadata.intend(tags, google, "VIDEO")
-        self.assertEqual(held.hold, "unknown_offset")
+        own = managed_metadata.intend(tags, google, "VIDEO")
+        self.assertEqual((own.hold, own.taken_from, own.offset), (None, "file_utc", 0))
         intended = managed_metadata.intend(tags, google, "VIDEO", owner=managed_metadata.OwnerValues(offset=-30))
         self.assertEqual(managed_metadata.taken_text(intended), "2021-11-01T18:48:17-00:30")
 

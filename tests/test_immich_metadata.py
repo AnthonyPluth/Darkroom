@@ -196,7 +196,8 @@ class ManagedMetadataTests(unittest.TestCase):
         self.assertEqual((placed.taken_utc, placed.offset, placed.taken_from, placed.place_from, placed.hold), (SUMMER, 120, "media", "sidecar", None))
         apart = intend(quicktime, xmp.GoogleMetadata(None, None, SUMMER + 5, None), "VIDEO")
         self.assertEqual((apart.taken_utc, apart.offset, apart.taken_from, apart.hold), (SUMMER + 5, 0, "google", None))
-        self.assertEqual(intend(quicktime, xmp.GoogleMetadata(None, None, None, None), "VIDEO").hold, "unknown_offset")
+        own = intend(quicktime, xmp.GoogleMetadata(None, None, None, None), "VIDEO")
+        self.assertEqual((own.taken_utc, own.offset, own.taken_from, own.hold), (SUMMER, 0, "file_utc", None))
         agreeing = intend(quicktime, xmp.GoogleMetadata(None, None, SUMMER + 4, None), "VIDEO")
         self.assertEqual((agreeing.taken_utc, agreeing.offset, agreeing.taken_from, agreeing.hold), (SUMMER + 4, 0, "google", None))
 
@@ -618,7 +619,7 @@ class ManagedMetadataTests(unittest.TestCase):
         self.assertEqual(json.loads(nothing), {"wall_clock": None, "file_utc": None, "google_utc": None, "place_known": True,
                                                "description_length": None, "description_unwritable": False})
         video_tags = {"QuickTime:CreateDate": "2019:07:04 12:30:15"}
-        video = intend(video_tags, xmp.GoogleMetadata(None, None, SUMMER + 3600, None), "VIDEO", google_clock=False)
+        video = dataclasses.replace(intend(video_tags, xmp.GoogleMetadata(None, None, SUMMER + 3600, None), "VIDEO", google_clock=False), hold="unknown_offset")
         self.assertEqual(json.loads(managed_metadata.held_facts(video_tags, xmp.GoogleMetadata(None, None, SUMMER + 3600, None), video))["file_utc"], SUMMER)
         text = "made-up \ud800 caption"
         unwritable_google = xmp.GoogleMetadata(*ROME, SUMMER, text)

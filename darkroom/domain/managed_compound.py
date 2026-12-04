@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final, Literal, Protocol
 
@@ -197,8 +197,16 @@ def freeze(opened: Session, intent_id: int, compound_key: str, members: Sequence
     return result
 
 
+def zoned_like_still(still: Planned, video: Planned) -> Planned:
+    offset = still.intended.offset
+    if still.intended.hold is not None or offset is None:
+        return video
+    return replace(video, intended=managed_metadata.at_offset(video.intended, offset))
+
+
 def freeze_locked(opened: Session, intent_id: int, compound_key: str, members: Sequence[Planned], now: float, wanted: Callable[[], bool]) -> Frozen:
     still, video = checked(members)
+    video = zoned_like_still(still, video)
     if not compound_key:
         raise Refused("a Live Photo needs a compound key")
     existing = opened.execute(select(ManagedCompound).where(ManagedCompound.intent_id == intent_id, ManagedCompound.compound_key == compound_key)

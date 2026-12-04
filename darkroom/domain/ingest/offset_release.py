@@ -19,6 +19,7 @@ HOLD: Final = "unknown_offset"
 RELEASED_EVENT: Final = "managed_hold_released"
 RELEASED_TEXT: Final = "unknown_offset derived from Google's time"
 ORIGINAL_TEXT: Final = "capture time and offset taken from the original of this edited copy"
+FILE_UTC_TEXT: Final = "unknown_offset: the file's own UTC instant is the capture time, at +00:00"
 HOLDS: Final = (HOLD, "no_instant")
 IMPORTED: Final = "imported"
 WAITING_DAY: Final = 24 * 3600.0
@@ -34,6 +35,11 @@ def derivable(raw: str | None) -> bool:
     if facts.get("place_known") is not False or not isinstance(wall, str) or isinstance(google, bool) or not isinstance(google, int | float):
         return False
     return managed_metadata.agreed_offset(wall, xmp.GoogleMetadata(None, None, float(google), None), True) is not None
+
+
+def file_instant(raw: str | None) -> bool:
+    found = (holds.facts_of(raw) or {}).get("file_utc")
+    return managed_metadata.number_of(found) is not None
 
 
 def google_derivable(raw: str | None, snapshot: str, now: float) -> bool:
@@ -52,7 +58,7 @@ def held_due(opened: Session, now: float | None = None) -> list[int]:
              .order_by(receipt.id))
     rows = opened.execute(query).all()
     return [receipt_id for receipt_id, facts, snapshot, hold in rows
-            if (hold == HOLD and (derivable(facts) or google_derivable(facts, snapshot, at))) or from_original(opened, receipt_id, snapshot)]
+            if (hold == HOLD and (derivable(facts) or google_derivable(facts, snapshot, at) or file_instant(facts))) or from_original(opened, receipt_id, snapshot)]
 
 
 def from_original(opened: Session, receipt_id: int, snapshot: str) -> bool:
@@ -92,7 +98,7 @@ def derived_unsent(raw: str, released_google: bool = False) -> bool:
     intended = managed_metadata.intended_of(raw)
     return (intended is not None and intended.role == "single"
             and ((intended.taken_from == "google" and released_google) or (intended.taken_from == "sidecar_offset" and intended.latitude is None)
-                 or intended.taken_from == edited_original.SOURCE))
+                 or intended.taken_from in (edited_original.SOURCE, managed_metadata.FILE_UTC)))
 
 
 def unsent_due(opened: Session) -> list[int]:
@@ -108,6 +114,10 @@ def unsent_due(opened: Session) -> list[int]:
                     ~exists().where(ManagedSameShotHold.receipt_id == receipt.id))
              .order_by(receipt.id))
     return [receipt_id for receipt_id, snapshot, was_released in opened.execute(query).all() if derived_unsent(snapshot, bool(was_released))]
+
+
+def released_text(source: str | None) -> str:
+    return {edited_original.SOURCE: ORIGINAL_TEXT, managed_metadata.FILE_UTC: FILE_UTC_TEXT}.get(source or "", RELEASED_TEXT)
 
 
 def clear(opened: Session, receipt: ManagedImportReceipt, intent: ManagedImportIntent, person: Person, intended: managed_metadata.Intended,
@@ -130,7 +140,7 @@ def clear(opened: Session, receipt: ManagedImportReceipt, intent: ManagedImportI
     if intended.taken_from == "google":
         managed_ingest.record_google_time(opened, receipt.id, intended, now, released=True)
     else:
-        events.record(opened, now, RELEASED_EVENT, f"receipt {receipt.id}", ORIGINAL_TEXT if intended.taken_from == edited_original.SOURCE else RELEASED_TEXT)
+        events.record(opened, now, RELEASED_EVENT, f"receipt {receipt.id}", released_text(intended.taken_from))
     hold_apply.revisit(opened, receipt, intent, person, None, now)
     opened.commit()
     return True

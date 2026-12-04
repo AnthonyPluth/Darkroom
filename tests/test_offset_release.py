@@ -26,7 +26,8 @@ from tests.test_managed_ingest import KEY, OWNER, SECRET, ManagedWorld
 NAME = "IMG_4101.JPG"
 CLOCK = "2016:04:24 12:01:08"
 GOOGLE = datetime(2016, 4, 24, 17, 1, 8, tzinfo=UTC).timestamp()
-OLD_RULE = mock.patch.multiple(managed_metadata, agreed_offset=mock.Mock(return_value=None), google_time=mock.Mock(return_value=None))
+OLD_RULE = mock.patch.multiple(managed_metadata, agreed_offset=mock.Mock(return_value=None), google_time=mock.Mock(return_value=None),
+                               file_instant=mock.Mock(return_value=None))
 
 
 def clock_photo(builder, name=NAME, google=GOOGLE):
@@ -1032,7 +1033,7 @@ class NoClockTests(unittest.TestCase):
         self.assertEqual((receipt.state, receipt.metadata_hold), ("committed", None))
 
 
-LEGACY_HOLD = mock.patch.object(managed_metadata, "automatic_google_instant", return_value=None)
+LEGACY_HOLD = mock.patch.multiple(managed_metadata, automatic_google_instant=mock.Mock(return_value=None), file_instant=mock.Mock(return_value=None))
 AUTOMATIC_TEXT = managed_ingest.AUTO_GOOGLE_TEXT
 
 
@@ -1466,3 +1467,139 @@ class ReviewTabEmptiesBeforeAnyUploadTests(unittest.TestCase):
         self.sweep(world, NOW + 200)
         self.assertEqual(self.listed(world), [])
         self.assertEqual({row.metadata_hold for row in self.receipts(world)}, {None})
+
+
+CARD = "PXL_20221114_150054490.MP4"
+CARD_UTC = datetime(2022, 11, 14, 15, 5, 55, tzinfo=UTC).timestamp()
+LEGACY_UTC = mock.patch.object(managed_metadata, "file_instant", return_value=None)
+
+
+def utc_video(name=CARD, clock="2022:11:14 15:05:55", google=None):
+    def build(builder):
+        path = fixtures.make_video(builder.root / "scratch-utc.mp4", quicktime_utc=clock)
+        data = path.read_bytes() + bytes([builder.random.randrange(256)])
+        path.unlink()
+        builder.photo(name, data=data, gps=None, taken=None if google is None else int(google))
+        if google is None:
+            builder.items[-1].sidecar_data = None
+            builder.items[-1].sidecar_name = None
+    return build
+
+
+class FileUtcInstantTests(unittest.TestCase):
+    def receipt(self, world):
+        world.opened.expire_all()
+        return world.opened.scalars(select(ManagedImportReceipt)).one()
+
+    def released(self, world):
+        world.opened.expire_all()
+        return [tuple(row) for row in world.opened.execute(select(Event.subject, Event.detail).where(Event.type == offset_release.RELEASED_EVENT)).all()]
+
+    def tick(self, world, now=NOW + 100):
+        finish_export.finish_ready(world.opened, world.settings, now, world.tools)
+        world.opened.expire_all()
+
+    def assert_sent_at_its_own_instant(self, world, receipt):
+        intended = managed_metadata.intended_of(receipt.expected_metadata)
+        self.assertEqual((receipt.state, receipt.metadata_hold, receipt.hold_facts), ("committed", None, None))
+        self.assertEqual((intended.taken_from, intended.offset, intended.taken_utc, intended.hold), ("file_utc", 0, CARD_UTC, None))
+        self.assertEqual(len(world.fake.state.assets), 1)
+        asset = world.fake.state.assets[0]
+        self.assertIn(b'exif:DateTimeOriginal="2022-11-14T15:05:55+00:00"', asset.sidecar)
+        self.assertIn(b'photoshop:DateCreated="2022-11-14T15:05:55+00:00"', asset.sidecar)
+        self.assertEqual((asset.exif["dateTimeOriginal"], asset.exif["timeZone"]), ("2022-11-14T15:05:55Z", "UTC+0000"))
+        self.assertEqual(holds.listing(world.opened, None, None, None, NOW + 300)[0], [])
+
+    def test_a_video_whose_own_time_is_a_utc_instant_with_no_place_or_google_time_is_sent_at_that_instant_at_once(self):
+        world = ManagedWorld(self)
+        with no_leaks(self, CARD, KEY, SECRET, world.fake.url):
+            world.run_managed(utc_video(), parts=1)
+        self.assert_sent_at_its_own_instant(world, self.receipt(world))
+        self.assertEqual((offset_release.held_due(world.opened), self.released(world)), ([], []))
+
+    def test_a_backfilled_video_with_its_own_utc_instant_and_no_google_time_is_uploaded_and_never_listed_for_review(self):
+        world = BackfillWorld(self)
+        world.run_managed(utc_video(), parts=1)
+        before = world.files()
+        with no_leaks(self, CARD, KEY, SECRET, world.fake.url):
+            world.backfill()
+        row = world.opened.scalars(select(ManagedBackfillItem)).one()
+        self.assertEqual((world.report(), row.outcome), ({}, "mapped"))
+        self.assert_sent_at_its_own_instant(world, self.receipt(world))
+        self.assertEqual(world.files(), before)
+
+    def test_a_video_held_before_for_want_of_a_zone_is_released_by_the_next_tick_and_sent_at_its_own_instant(self):
+        world = ManagedWorld(self)
+        with LEGACY_UTC:
+            world.run_managed(utc_video(), parts=1)
+        held = self.receipt(world)
+        facts = holds.facts_of(held.hold_facts)
+        self.assertEqual((held.state, held.metadata_hold, world.fake.state.assets), ("prepared", "unknown_offset", []))
+        self.assertEqual((facts["wall_clock"], facts["file_utc"], facts["google_utc"], facts["place_known"]), (None, CARD_UTC, None, False))
+        self.assertEqual(offset_release.held_due(world.opened, NOW), [held.id])
+        before = world.files()
+        with no_leaks(self, CARD, KEY, SECRET, world.fake.url):
+            self.tick(world)
+        self.assert_sent_at_its_own_instant(world, self.receipt(world))
+        self.assertEqual(self.released(world), [(f"receipt {held.id}", offset_release.FILE_UTC_TEXT)])
+        self.assertEqual(world.files(), before)
+        self.tick(world, NOW + 200)
+        self.assertEqual((len(world.fake.state.assets), len(self.released(world)), offset_release.held_due(world.opened)), (1, 1, []))
+
+    def test_the_held_backfill_card_is_released_by_the_next_tick_and_uploaded_by_the_next_backfill(self):
+        world = BackfillWorld(self)
+        world.run_managed(utc_video(), parts=1)
+        with LEGACY_UTC:
+            world.backfill()
+        self.assertEqual((world.report(), world.uploads()), ({"unknown_offset": [CARD]}, []))
+        held = self.receipt(world)
+        self.assertEqual(offset_release.held_due(world.opened, NOW + 150), [held.id])
+        self.tick(world, NOW + 150)
+        self.assertEqual(world.report(), {"pending": [CARD]})
+        world.backfill(at=NOW + 200)
+        self.assertEqual((world.opened.scalars(select(ManagedBackfillItem)).one().outcome, world.report()), ("mapped", {}))
+        self.assert_sent_at_its_own_instant(world, self.receipt(world))
+        self.assertEqual(self.released(world), [(f"receipt {held.id}", offset_release.FILE_UTC_TEXT)])
+
+    def test_an_owner_resolution_recorded_for_a_held_video_stays_authoritative(self):
+        for action, offset in (("skip", None), ("offset", -300)):
+            with self.subTest(action):
+                world = ManagedWorld(self)
+                with LEGACY_UTC:
+                    world.run_managed(utc_video(), parts=1)
+                held = self.receipt(world)
+                hold_resolutions.resolve(world.opened, held.id, action, offset, None, None, NOW + 50)
+                world.opened.commit()
+                self.assertEqual(offset_release.held_due(world.opened, NOW), [])
+                self.tick(world)
+                receipt = self.receipt(world)
+                intended = managed_metadata.intended_of(receipt.expected_metadata)
+                self.assertEqual(self.released(world), [])
+                if action == "skip":
+                    self.assertEqual((receipt.state, receipt.metadata_hold, world.fake.state.assets), ("prepared", "unknown_offset", []))
+                else:
+                    self.assertEqual((receipt.state, intended.taken_from, intended.offset, intended.taken_utc), ("committed", "owner", -300, CARD_UTC))
+
+    def test_a_release_whose_upload_did_not_finish_is_resumed_by_a_later_tick(self):
+        world = ManagedWorld(self)
+        with LEGACY_UTC:
+            world.run_managed(utc_video(), parts=1)
+        held = self.receipt(world)
+        with mock.patch.object(hold_apply, "send", return_value=False):
+            self.tick(world)
+        self.assertEqual((self.receipt(world).metadata_hold, world.fake.state.assets, offset_release.unsent_due(world.opened)), (None, [], [held.id]))
+        self.tick(world, NOW + 200)
+        self.assert_sent_at_its_own_instant(world, self.receipt(world))
+
+    def test_a_wall_clock_with_no_zone_and_a_file_with_no_clock_stay_held_without_a_google_time(self):
+        world = ManagedWorld(self)
+        world.run_managed(clock_photo_without_google_time, parts=1)
+        receipt = self.receipt(world)
+        self.assertEqual((receipt.state, receipt.metadata_hold), ("prepared", "unknown_offset"))
+        self.assertEqual(offset_release.held_due(world.opened, NOW), [])
+        self.tick(world)
+        self.assertEqual((self.receipt(world).metadata_hold, world.fake.state.assets, self.released(world)), ("unknown_offset", [], []))
+        world = ManagedWorld(self)
+        world.run_managed(lambda builder: builder.photo(UNDATED, form=None), parts=1)
+        self.tick(world)
+        self.assertEqual((self.receipt(world).metadata_hold, world.fake.state.assets), ("no_instant", []))
