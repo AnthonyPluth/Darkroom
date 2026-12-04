@@ -4,11 +4,12 @@ from unittest import mock
 from sqlalchemy import event
 from sqlalchemy.orm import Session
 
-from darkroom.domain import exceptions, holds
+from darkroom.domain import backfill, exceptions, holds, immich_catalogue
 from darkroom.server import routes
-from darkroom.storage.models import DedupeDecision, ManagedImportIntent, ReviewItem
+from darkroom.storage.models import (DedupeDecision, Export, ExportPart, ImmichAsset, ManagedBackfillItem, ManagedImportIntent, ManagedSameShotHold, MediaItem, Pixel, PixelCopy,
+                                     PixelPerson, ReviewItem, TakeoutEntry)
 from tests.privacy import no_leaks
-from tests.test_managed_holds import ASSET, CLOCK, COORDINATE, DESCRIPTION, OWNER, HoldsWorld
+from tests.test_managed_holds import ASSET, CLOCK, COORDINATE, DESCRIPTION, OWNER, SHA1, HoldsWorld
 
 ROW_KEYS = {"kind", "id", "type", "state", "person_id", "source", "export_id", "name", "since", "wrong", "next", "retried", "actions", "last_run", "count", "ids"}
 
@@ -170,3 +171,120 @@ class ExceptionsListTests(ExceptionsWorld):
         with no_leaks(self, COORDINATE, DESCRIPTION, ASSET, replies=self.replies):
             self.listed()
             self.listed("?grouped=0")
+
+
+def capital(reason):
+    found = backfill.REASONS[reason]
+    return f"{found[:1].upper()}{found[1:]}."
+
+
+class ExceptionsOfEveryKindWorld(ExceptionsWorld):
+    def setUp(self):
+        super().setUp()
+        with Session(self.engine) as opened:
+            opened.get(Export, 1).owner_person_id = 1
+            opened.get(Export, 2).status = "expired"
+            opened.add(ExportPart(export_id=2, number=1))
+            for number, export_id, source in ((2, 1, "takeout"), (3, 2, "takeout"), (4, None, "phone"), (5, None, "phone"), (6, None, "phone"), (7, None, "phone")):
+                opened.add(MediaItem(id=number, person_id=1, source=source, path=f"jo/google-only/generated-backfill-canary-{number}.jpg", sha1=SHA1, bytes=5, indexed_at=1.0,
+                                     export_id=export_id))
+            opened.flush()
+            for number, item, reason, receipt, since in ((1, 2, "pending", None, 30.0), (2, 3, "export_unfinished", None, 31.0), (3, 4, "missing", None, 32.0),
+                                                         (4, 5, "unusable", 4, 33.0), (5, 6, "same_shot", None, 34.0), (6, 7, "same_shot", 6, 35.0)):
+                opened.add(ManagedBackfillItem(id=number, person_id=1, item_id=item, outcome="exception", reason=reason, receipt_id=receipt, checked_at=since, since=since))
+            opened.add(Pixel(id=1, name="Phone", google_account_id=1, created=1.0))
+            opened.flush()
+            opened.add_all([PixelPerson(pixel_id=1, person_id=1), PixelCopy(pixel_id=1, item_id=3, person_id=1, bytes=5, sha1=SHA1, queued_at=1.0)])
+            for number, person, item, refusal, checked in ((1, 1, 2, "other_bytes", 40.0), (2, 1, 3, "transferred", 41.0), (3, 2, 4, "changed", 42.0),
+                                                           (4, 1, 5, "immich_unavailable", None)):
+                opened.add(ImmichAsset(id=number, person_id=person, asset_id=f"asset-{number}", kind="photo", status=immich_catalogue.CATALOGED, sha1=SHA1,
+                                       original_item_id=item, seen_at=43.0, pixel_refusal=refusal, pixel_checked_at=checked))
+            opened.add_all([TakeoutEntry(id=10, export_id=1, part_number=1, name="Takeout/generated-part-canary-one.jpg", kind="media", bytes=5, crc32=3,
+                                         outcome="waiting_sidecar", listed_at=50.0),
+                            TakeoutEntry(id=11, export_id=2, part_number=1, name="Takeout/generated-part-canary-two.jpg", kind="media", bytes=5, crc32=4,
+                                         outcome="waiting_export", listed_at=51.0)])
+            opened.commit()
+
+
+class ExceptionsOfEveryKindTests(ExceptionsOfEveryKindWorld):
+    def test_darkroom_is_on_it_for_retried_backfill_items_pixel_refusals_and_waiting_part_entries(self):
+        body = self.listed("?state=on_it")
+        self.assertEqual(self.shape(body), [("backfill", 1, "backfill_pending", 1), ("backfill", 5, "backfill_same_shot", 1), ("pixel", 1, "pixel_other_bytes", 1),
+                                            ("pixel", 4, "pixel_immich_unavailable", 1), ("part_entry", 10, "waiting_sidecar", 1)])
+        self.assertTrue(all(set(row) == ROW_KEYS and row["retried"] and row["actions"] == [] for row in body["rows"]))
+        backfilled, pixel, later, part = body["rows"][0], body["rows"][2], body["rows"][3], body["rows"][4]
+        self.assertEqual(backfilled, {"kind": "backfill", "id": 1, "type": "backfill_pending", "state": "on_it", "person_id": 1, "source": "backfill", "export_id": 1,
+                                      "name": "generated-backfill-canary-2.jpg", "since": 30.0, "wrong": capital("pending"),
+                                      "next": {"step": "backfill", "sentence": exceptions.BACKFILL_NEXT, "due_at": None}, "retried": True, "actions": [], "last_run": None,
+                                      "count": 1, "ids": [1]})
+        self.assertEqual((pixel["source"], pixel["since"], pixel["name"], pixel["wrong"], pixel["next"]),
+                         ("pixel", 40.0, "generated-backfill-canary-2.jpg", exceptions.PIXEL_CAUSES["other_bytes"],
+                          {"step": "pixel_sweep", "sentence": exceptions.PIXEL_LATER, "due_at": 40.0 + immich_catalogue.RECHECK_SECONDS}))
+        self.assertEqual((later["since"], later["next"]), (43.0, {"step": "pixel_sweep", "sentence": exceptions.PIXEL_NEXT, "due_at": None}))
+        self.assertEqual(part, {"kind": "part_entry", "id": 10, "type": "waiting_sidecar", "state": "on_it", "person_id": 1, "source": "import", "export_id": 1,
+                                "name": "generated-part-canary-one.jpg", "since": 50.0, "wrong": exceptions.PART_ENTRY["waiting_sidecar"][0],
+                                "next": {"step": "part_ingest", "sentence": exceptions.PART_ENTRY["waiting_sidecar"][1], "due_at": None}, "retried": True,
+                                "actions": [], "last_run": None, "count": 1, "ids": [10]})
+        self.assertEqual(body["counts"]["source"], {"backfill": 2, "import": 1, "pixel": 2})
+
+    def test_backfill_items_it_does_not_retry_need_you_and_held_ones_are_listed_as_their_hold(self):
+        body = self.listed("?source=backfill")
+        self.assertEqual(self.shape(body), [("hold", 4, "not_settled", 1), ("backfill", 2, "backfill_export_unfinished", 1), ("backfill", 3, "backfill_missing", 1),
+                                            ("backfill", 6, "backfill_same_shot", 1)])
+        expired, missing = body["rows"][1], body["rows"][2]
+        self.assertEqual((expired["state"], expired["retried"], expired["next"], expired["export_id"], expired["wrong"]),
+                         ("needs_you", False, None, 2, capital("export_unfinished")))
+        self.assertEqual((missing["state"], missing["next"]), ("needs_you", None))
+        self.assertEqual(body["counts"]["state"], {"needs_you": 4, "on_it": 2})
+
+    def test_a_retried_export_and_a_released_same_shot_hold_put_darkroom_back_on_it(self):
+        with Session(self.engine) as opened:
+            opened.get(Export, 2).status = "importing"
+            opened.add(ManagedSameShotHold(person_id=1, owner_id=OWNER, receipt_id=6, found_at=1.0, candidates="[]", status="upload", resolved_at=2.0))
+            opened.commit()
+        self.assertEqual([(row["kind"], row["id"]) for row in self.listed("?state=on_it&source=backfill")["rows"]],
+                         [("backfill", 1), ("backfill", 2), ("backfill", 5), ("backfill", 6)])
+        self.assertIn(("part_entry", 11), [(row["kind"], row["id"]) for row in self.listed("?state=on_it&source=import")["rows"]])
+
+    def test_more_than_three_of_one_kind_collapse_with_the_next_step_of_the_kind(self):
+        with Session(self.engine) as opened:
+            for number in range(20, 24):
+                opened.add(TakeoutEntry(id=number, export_id=1, part_number=1, name=f"Takeout/generated-part-canary-{number}.jpg", kind="media", bytes=5, crc32=number,
+                                        outcome="waiting_export", listed_at=float(number)))
+            opened.commit()
+        self.assertEqual(self.listed("?state=on_it&type=waiting_export")["rows"],
+                         [{"kind": "part_entry", "id": None, "type": "waiting_export", "state": "on_it", "person_id": 1, "source": "import", "export_id": None, "name": None,
+                           "since": 20.0, "wrong": exceptions.PART_ENTRY["waiting_export"][0],
+                           "next": {"step": "part_ingest", "sentence": exceptions.PART_ENTRY["waiting_export"][1], "due_at": None}, "retried": True, "actions": [],
+                           "last_run": None, "count": 4, "ids": [20, 21, 22, 23]}])
+
+    def test_every_kind_keeps_the_number_of_queries_constant_and_names_no_coordinate(self):
+        def counted(query):
+            seen = []
+
+            def listener(*arguments):
+                seen.append(1)
+
+            event.listen(self.engine, "before_cursor_execute", listener)
+            try:
+                self.listed(query)
+            finally:
+                event.remove(self.engine, "before_cursor_execute", listener)
+            return len(seen)
+
+        queries = ("?state=on_it", "?state=on_it&grouped=0", "?grouped=0")
+        few = [counted(query) for query in queries]
+        with Session(self.engine) as opened:
+            for number in range(100, 130):
+                opened.add(MediaItem(id=number, person_id=1, source="phone", path=f"jo/originals/{number}.jpg", sha1=SHA1, bytes=5, indexed_at=1.0))
+                opened.flush()
+                opened.add(ManagedBackfillItem(id=number, person_id=1, item_id=number, outcome="exception", reason="pending" if number % 2 else "missing", checked_at=1.0,
+                                               since=60.0))
+                opened.add(ImmichAsset(id=number, person_id=1, asset_id=f"more-{number}", kind="photo", status="stored", sha1=SHA1, original_item_id=number, seen_at=61.0,
+                                       pixel_refusal="pixel_skipped"))
+            opened.commit()
+        self.assertEqual([counted(query) for query in queries], few)
+        self.replies.clear()
+        with no_leaks(self, COORDINATE, DESCRIPTION, ASSET, replies=self.replies):
+            for query in queries:
+                self.listed(query)

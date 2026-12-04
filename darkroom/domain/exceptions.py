@@ -5,12 +5,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final, cast
 
-from sqlalchemy import ColumnElement, RowMapping, Select, String, Subquery, and_, case, func, literal, or_, select, union_all
+from sqlalchemy import ColumnElement, RowMapping, Select, String, Subquery, and_, case, exists, func, literal, or_, select, union_all
 from sqlalchemy.orm import Session, aliased
 
-from darkroom.domain import hold_automatic, hold_resolutions, holds, managed_ingest, review
-from darkroom.storage.models import (DedupeDecision, Event, ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, MediaItem, ReviewItem,
-                                     TakeoutEntry)
+from darkroom.domain import backfill, exports, hold_automatic, hold_resolutions, holds, immich_catalogue, managed_ingest, review
+from darkroom.storage.models import (DedupeDecision, Event, Export, ImmichAsset, ManagedBackfillItem, ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportIntent,
+                                     ManagedImportReceipt, ManagedSameShotHold, MediaItem, PixelCopy, PixelPerson, ReviewItem, TakeoutEntry)
 
 KINDS: Final = ("hold", "review", "backfill", "pixel", "part_entry")
 STATES: Final = ("needs_you", "on_it")
@@ -142,7 +142,33 @@ SOURCES: Final = ("import", "kept", "backfill", "pixel")
 POSSIBLE_DUPLICATE: Final = "possible_duplicate"
 REVIEW_CAUSE: Final = "It looks like a photo already in the library, so both files are kept aside. Nothing is removed until you decide."
 DECISIONS_NEXT: Final = "Darkroom carries out the saved decisions in the import tick's hold steps."
-TYPES: Final = {**dict.fromkeys(holds.ACTIONS, "hold"), DECISION: "hold", READ_BACK: "hold", POSSIBLE_DUPLICATE: "review"}
+BACKFILL: Final = "backfill_"
+PIXEL: Final = "pixel_"
+UNFINISHED_EXPORT: Final = "export_unfinished"
+SAME_SHOT: Final = "same_shot"
+BACKFILL_NEXT: Final = "Darkroom tries it again on the next backfill run."
+PIXEL_NEXT: Final = "Darkroom tries again on the next sweep of the Pixel backlog."
+PIXEL_LATER: Final = "Darkroom reads it from Immich again a day after the last try."
+PIXEL_CAUSES: Final = {
+    "transferred": "This photo was moved to another person, so it is not copied to this person's Pixels.",
+    "not_an_original": "Immich's photo is no longer matched to an original Darkroom keeps, so it is not copied to the Pixels.",
+    "other_bytes": "Immich's photo has other bytes than the original Darkroom keeps, so it is not copied to the Pixels.",
+    "not_custody": "Immich's photo is not this person's own, or Immich would not show it, so it is not copied to the Pixels.",
+    "changed": "Immich's copy no longer matches its checksum, so it is not copied to the Pixels.",
+    "immich_unavailable": "Immich could not be reached when Darkroom tried to copy this photo to the Pixels.",
+    "version_unusable": "The Immich version recorded for this photo can't be used for the Pixels yet.",
+    "removal_pending": "A duplicate of this photo is being removed, so it waits before going to the Pixels.",
+    "not_managed": "This photo has no Immich version Darkroom manages yet, so it can't be copied to the Pixels.",
+    "pixel_skipped": "One of this person's Pixels did not take a copy of this photo.",
+}
+PART_ENTRY: Final = {
+    exports.WAITING_SIDECAR: ("Its Google metadata file is in a part of the export that hasn't been imported yet.",
+                              "Darkroom imports it with the part that holds its metadata file."),
+    exports.WAITING_EXPORT: ("It waits for the rest of its export before Darkroom can finish it.", "Darkroom finishes it once every part of its export is imported."),
+}
+TYPES: Final = {**dict.fromkeys(holds.ACTIONS, "hold"), DECISION: "hold", READ_BACK: "hold", POSSIBLE_DUPLICATE: "review",
+                **{BACKFILL + reason: "backfill" for reason in backfill.REASONS}, **{PIXEL + reason: "pixel" for reason in immich_catalogue.REFUSALS},
+                **dict.fromkeys(PART_ENTRY, "part_entry")}
 FACETS: Final = ("state", "type", "person", "source")
 Item = Select[str, int, str, str, int | None, str, float]
 
@@ -178,6 +204,47 @@ def review_items() -> Item:
     return (select(text("review").label("kind"), ReviewItem.id.label("id"), text(POSSIBLE_DUPLICATE).label("type"), text("needs_you").label("state"),
                    DedupeDecision.person_id.label("person_id"), text("import").label("source"), DedupeDecision.decided_at.label("since"))
             .select_from(ReviewItem).join(DedupeDecision, DedupeDecision.id == ReviewItem.decision_id).where(ReviewItem.status == "pending"))
+
+
+def backfill_retried() -> ColumnElement[bool]:
+    row = ManagedBackfillItem
+    still_ended = and_(row.reason == UNFINISHED_EXPORT, MediaItem.source == "takeout", Export.status.in_(backfill.ENDED))
+    released = exists().where(ManagedSameShotHold.receipt_id == row.receipt_id, ManagedSameShotHold.status.in_(backfill.DECIDED))
+    return or_(and_(row.reason.in_(backfill.REVISIT), ~still_ended), and_(row.reason == SAME_SHOT, or_(row.receipt_id.is_(None), released)))
+
+
+def backfill_state() -> ColumnElement[str]:
+    return case((backfill_retried(), text("on_it")), else_=text("needs_you"))
+
+
+def backfill_items() -> Item:
+    row = ManagedBackfillItem
+    shown_as_hold = and_(row.reason.in_(tuple(holds.ACTIONS)), row.receipt_id.is_not(None))
+    return (select(text("backfill").label("kind"), row.id.label("id"), (text(BACKFILL) + row.reason).label("type"), backfill_state().label("state"),
+                   row.person_id.label("person_id"), text("backfill").label("source"), row.since.label("since"))
+            .select_from(row).join(MediaItem, MediaItem.id == row.item_id).outerjoin(Export, Export.id == MediaItem.export_id)
+            .where(row.outcome == "exception", row.reason.is_not(None), ~shown_as_hold))
+
+
+def not_on_every_pixel() -> ColumnElement[bool]:
+    copy = select(PixelCopy.id).where(PixelCopy.pixel_id == PixelPerson.pixel_id, PixelCopy.item_id == ImmichAsset.original_item_id).correlate(PixelPerson, ImmichAsset)
+    return select(PixelPerson.pixel_id).where(PixelPerson.person_id == ImmichAsset.person_id, ~copy.exists()).correlate(ImmichAsset).exists()
+
+
+def pixel_items() -> Item:
+    asset = ImmichAsset
+    return (select(text("pixel").label("kind"), asset.id.label("id"), (text(PIXEL) + asset.pixel_refusal).label("type"), text("on_it").label("state"),
+                   asset.person_id.label("person_id"), text("pixel").label("source"), func.coalesce(asset.pixel_checked_at, asset.seen_at).label("since"))
+            .select_from(asset).where(asset.pixel_refusal.is_not(None), asset.status.in_((immich_catalogue.CATALOGED, "stored")), asset.original_item_id.is_not(None),
+                                      not_on_every_pixel()))
+
+
+def part_entry_items() -> Item:
+    entry = TakeoutEntry
+    return (select(text("part_entry").label("kind"), entry.id.label("id"), entry.outcome.label("type"), text("on_it").label("state"),
+                   Export.owner_person_id.label("person_id"), text("import").label("source"), entry.listed_at.label("since"))
+            .select_from(entry).join(Export, Export.id == entry.export_id)
+            .where(entry.kind == "media", entry.outcome.in_(tuple(PART_ENTRY)), Export.status.not_in(backfill.ENDED)))
 
 
 def everything() -> Subquery:
@@ -216,20 +283,46 @@ def wrong_for(kind: str) -> str:
         return REVIEW_CAUSE
     if kind in (DECISION, READ_BACK):
         return READ_BACK_CAUSE if kind == READ_BACK else DECISION_CAUSE
+    if kind.startswith(BACKFILL):
+        found = backfill.REASONS[kind.removeprefix(BACKFILL)]
+        return f"{found[:1].upper()}{found[1:]}."
+    if kind.startswith(PIXEL):
+        return PIXEL_CAUSES[kind.removeprefix(PIXEL)]
+    if kind in PART_ENTRY:
+        return PART_ENTRY[kind][0]
     return holds.CAUSES[kind]
 
 
-def group_next(kind: str) -> dict[str, object] | None:
+def pixel_next(refusal: str, checked_at: float | None) -> dict[str, object]:
+    later = refusal in immich_catalogue.READ_AGAIN_LATER
+    return {"step": "pixel_sweep", "sentence": PIXEL_LATER if later else PIXEL_NEXT,
+            "due_at": checked_at + immich_catalogue.RECHECK_SECONDS if later and checked_at is not None else None}
+
+
+def group_next(kind: str, state: str) -> dict[str, object] | None:
     if kind == READ_BACK:
         return {"step": "read_back", "sentence": STEPS["read_back"], "due_at": None}
-    return {"step": "hold_steps", "sentence": DECISIONS_NEXT, "due_at": None} if kind == DECISION else None
+    if kind == DECISION:
+        return {"step": "hold_steps", "sentence": DECISIONS_NEXT, "due_at": None}
+    if kind.startswith(BACKFILL):
+        return {"step": "backfill", "sentence": BACKFILL_NEXT, "due_at": None} if state == "on_it" else None
+    if kind.startswith(PIXEL):
+        return pixel_next(kind.removeprefix(PIXEL), None)
+    return {"step": "part_ingest", "sentence": PART_ENTRY[kind][1], "due_at": None} if kind in PART_ENTRY else None
 
 
 def group_row(kind: str, members: list[RowMapping]) -> dict[str, object]:
     first = members[0]
-    return {"kind": str(first["kind"]), "id": None, "type": kind, "state": str(first["state"]), "person_id": first["person_id"], "source": str(first["source"]),
-            "export_id": None, "name": None, "since": float(first["first"]), "wrong": wrong_for(kind), "next": group_next(kind), "retried": first["state"] == "on_it",
+    state = str(first["state"])
+    return {"kind": str(first["kind"]), "id": None, "type": kind, "state": state, "person_id": first["person_id"], "source": str(first["source"]),
+            "export_id": None, "name": None, "since": float(first["first"]), "wrong": wrong_for(kind), "next": group_next(kind, state), "retried": state == "on_it",
             "actions": [], "last_run": None, "count": int(first["size"]), "ids": [int(row["id"]) for row in members]}
+
+
+def plain_row(kind: str, number: int, found: str, state: str, person_id: int | None, source: str, export_id: int | None, path: str | None, since: float,
+              then: dict[str, object] | None) -> dict[str, object]:
+    return {"kind": kind, "id": number, "type": found, "state": state, "person_id": person_id, "source": source, "export_id": export_id, "name": review.name_of(path),
+            "since": since, "wrong": wrong_for(found), "next": then, "retried": state == "on_it", "actions": [], "last_run": None, "count": 1, "ids": [number]}
 
 
 def names_of_holds(opened: Session, receipts: list[ManagedImportReceipt]) -> dict[int, str | None]:
@@ -279,8 +372,35 @@ def review_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict[s
             for number, person_id, export_id, path, since in found}
 
 
-ITEMS: Final[tuple[Callable[[], Item], ...]] = (hold_items, review_items)
-ROWS: Final[dict[str, Callable[[Session, list[int], float], dict[int, dict[str, object]]]]] = {"hold": hold_rows, "review": review_rows}
+def backfill_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict[str, object]]:
+    row = ManagedBackfillItem
+    found = opened.execute(select(row.id, row.reason, backfill_state(), row.person_id, MediaItem.export_id, MediaItem.path, row.since)
+                           .join(MediaItem, MediaItem.id == row.item_id).outerjoin(Export, Export.id == MediaItem.export_id).where(row.id.in_(ids))).all()
+    return {number: plain_row("backfill", number, BACKFILL + str(reason), str(state), person_id, "backfill", export_id, path, since,
+                              group_next(BACKFILL + str(reason), str(state)))
+            for number, reason, state, person_id, export_id, path, since in found}
+
+
+def pixel_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict[str, object]]:
+    asset = ImmichAsset
+    found = opened.execute(select(asset.id, asset.pixel_refusal, asset.person_id, MediaItem.export_id, MediaItem.path, asset.pixel_checked_at, asset.seen_at)
+                           .join(MediaItem, MediaItem.id == asset.original_item_id).where(asset.id.in_(ids))).all()
+    return {number: plain_row("pixel", number, PIXEL + str(refusal), "on_it", person_id, "pixel", export_id, path, seen_at if checked_at is None else checked_at,
+                              pixel_next(str(refusal), checked_at))
+            for number, refusal, person_id, export_id, path, checked_at, seen_at in found}
+
+
+def part_entry_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict[str, object]]:
+    entry = TakeoutEntry
+    found = opened.execute(select(entry.id, entry.outcome, Export.owner_person_id, entry.export_id, entry.name, entry.listed_at)
+                           .join(Export, Export.id == entry.export_id).where(entry.id.in_(ids))).all()
+    return {number: plain_row("part_entry", number, outcome, "on_it", person_id, "import", export_id, name, since, group_next(outcome, "on_it"))
+            for number, outcome, person_id, export_id, name, since in found}
+
+
+ITEMS: Final[tuple[Callable[[], Item], ...]] = (hold_items, review_items, backfill_items, pixel_items, part_entry_items)
+ROWS: Final[dict[str, Callable[[Session, list[int], float], dict[int, dict[str, object]]]]] = {
+    "hold": hold_rows, "review": review_rows, "backfill": backfill_rows, "pixel": pixel_rows, "part_entry": part_entry_rows}
 
 
 def rows_of(opened: Session, wanted: list[tuple[str, int]], now: float) -> list[dict[str, object]]:
