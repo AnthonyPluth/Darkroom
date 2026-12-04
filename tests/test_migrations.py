@@ -805,7 +805,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0062")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0081")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0082")
             for table, _, point, _ in columns:
                 self.assertIsNone(connection.exec_driver_sql(f"SELECT {point} FROM {table}").scalar_one())
             config.attributes["connection"] = connection
@@ -852,7 +852,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0063")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0081")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0082")
             config.attributes["connection"] = connection
             command.downgrade(config, "0063")
             self.assertEqual(connection.exec_driver_sql("SELECT status, hold_path FROM review_items").one(), ("pending", "_inbox/jo/review/export-1/a.jpg"))
@@ -1405,6 +1405,45 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0080")
             self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
         self.assertNotIn("tick_attempts", inspect(self.engine).get_table_names())
+        db.migrate(self.engine)
+
+    def test_0082_run_requests_keep_one_open_request_per_item_in_their_shape_and_go_on_undo(self):
+        self.start_at("0081")
+        config = db.alembic_config(self.engine)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
+            before = snapshot(connection, ("people",), " ORDER BY id")
+        self.assertNotIn("run_requests", inspect(self.engine).get_table_names())
+        db.migrate(self.engine)
+        row = ("INSERT INTO run_requests (kind, item_id, asked_by_person_id, asked_at, state, step, outcome, result, started_at, finished_at) "
+               "VALUES ('{kind}', {item}, {person}, 1.0, '{state}', {step}, {outcome}, {result}, {started}, {finished})")
+        good = {"kind": "hold", "item": 1, "person": 1, "state": "queued", "step": "NULL", "outcome": "NULL", "result": "NULL", "started": "NULL", "finished": "NULL"}
+        done = {"state": "done", "step": "'hold resolutions'", "outcome": "'done'", "result": "'Hold resolution: sent to Immich and checked.'", "started": "2.0",
+                "finished": "3.0"}
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+            connection.exec_driver_sql(row.format(**good | done))
+            connection.exec_driver_sql(row.format(**good | done | {"state": "failed", "outcome": "'failed'"}))
+            connection.exec_driver_sql(row.format(**good))
+            connection.exec_driver_sql(row.format(**good | {"kind": "backfill"}))
+            connection.exec_driver_sql(row.format(**good | {"item": 2, "state": "running", "started": "2.0", "person": "NULL"}))
+        for label, change in (("a second open request for one item", {}), ("a second open one while one runs", {"item": 2}),
+                              ("an invented kind", {"kind": "review", "item": 3}), ("an invented state", {"item": 3, "state": "paused"}),
+                              ("an invented outcome", {"item": 3, **done, "outcome": "'invented'"}), ("a queued one that started", {"item": 3, "started": "2.0"}),
+                              ("a finished one without its end", {"item": 3, **done, "finished": "NULL"}), ("an outcome while queued", {"item": 3, "outcome": "'done'"}),
+                              ("a result too long", {"item": 3, "result": "'" + "x" * 301 + "'"}), ("an unknown person", {"item": 3, "person": 9})):
+            with self.subTest(label), self.assertRaises(IntegrityError), self.engine.begin() as connection:
+                connection.exec_driver_sql(row.format(**good | change))
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("DELETE FROM people WHERE id = 1")
+            self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM run_requests WHERE asked_by_person_id IS NULL").scalar_one(), 5)
+            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
+        with self.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0081")
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+        self.assertNotIn("run_requests", inspect(self.engine).get_table_names())
         db.migrate(self.engine)
 
     def test_0054_retention_attestations_hold_one_active_record_of_each_kind_in_its_shape_and_keep_them_on_undo(self):

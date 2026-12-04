@@ -312,6 +312,44 @@ def signatures(opened: Session, resolution_ids: list[int]) -> dict[int, tick_ste
     return {number: (state, result, *receipts.get(receipt_id, ())) for number, state, result, receipt_id in rows}
 
 
+def summed(outcome: str) -> str:
+    return "done" if outcome in DONE else "failed" if outcome in ("unreadable", "immich_failed") else "unchanged"
+
+
+def receipt_of(opened: Session, resolution_id: int) -> int | None:
+    return opened.scalar(select(ManagedHoldResolution.receipt_id).where(ManagedHoldResolution.id == resolution_id))
+
+
+def attempt(opened: Session, settings: config.Settings, photos: Photos, resolution_id: int, now: float, tools: run.Tools,
+            import_source: ImportSource, resting: tick_steps.Rest, step: tick_steps.Step | None = None) -> tuple[str, str]:
+    receipt_id = receipt_of(opened, resolution_id)
+    with tick_steps.ITEMS.one_at_a_time(tick_steps.RECEIPT, receipt_id) if receipt_id is not None else nullcontext():
+        signature = signatures(opened, [resolution_id]).get(resolution_id, ())
+        try:
+            with step.item(resolution_id) if step is not None else nullcontext():
+                outcome, action = apply_resolution(opened, settings, photos, resolution_id, now, tools, import_source, resting.polls(REST, resolution_id, signature))
+        except Exception:
+            opened.rollback()
+            resting.unchanged(REST, resolution_id, signature, now, tick_steps.HOUR, "failed")
+            raise
+        if outcome in DONE:
+            resting.forget(REST, resolution_id)
+        elif outcome not in ("immich_failed", "gone"):
+            resting.unchanged(REST, resolution_id, signatures(opened, [resolution_id]).get(resolution_id, ()), now, tick_steps.HOUR)
+        resting.ended(REST, resolution_id, summed(outcome), now)
+    if step is not None:
+        step.count(summed(outcome))
+    return outcome, action
+
+
+def apply_now(opened: Session, settings: config.Settings, photos: Photos, resolution_id: int, now: float, tools: run.Tools, import_source: ImportSource,
+              rest: tick_steps.Rest) -> tuple[str, str]:
+    receipt_id = receipt_of(opened, resolution_id)
+    with tick_steps.ITEMS.one_at_a_time(tick_steps.RECEIPT, receipt_id) if receipt_id is not None else nullcontext():
+        rest.wake(REST, resolution_id, now)
+        return attempt(opened, settings, photos, resolution_id, now, tools, import_source, rest)
+
+
 def apply(opened: Session, settings: config.Settings, photos: Photos, now: float, tools: run.Tools, import_source: ImportSource,
           step: tick_steps.Step | None = None, rest: tick_steps.Rest | None = None) -> Counter[str]:
     resting = rest or tick_steps.Rest(remembers=False)
@@ -327,23 +365,8 @@ def apply(opened: Session, settings: config.Settings, photos: Photos, now: float
     tried = 0
     for resolution_id in resting.within(REST, waiting, step):
         tried += 1
-        signature = before.get(resolution_id, ())
-        try:
-            with step.item(resolution_id) if step is not None else nullcontext():
-                outcome, action = apply_resolution(opened, settings, photos, resolution_id, now, tools, import_source, resting.polls(REST, resolution_id, signature))
-        except Exception:
-            opened.rollback()
-            resting.unchanged(REST, resolution_id, signature, now, tick_steps.HOUR, "failed")
-            raise
+        outcome, action = attempt(opened, settings, photos, resolution_id, now, tools, import_source, resting, step)
         results[f"{action}_{outcome}"] += 1
-        if outcome in DONE:
-            resting.forget(REST, resolution_id)
-        elif outcome not in ("immich_failed", "gone"):
-            resting.unchanged(REST, resolution_id, signatures(opened, [resolution_id]).get(resolution_id, ()), now, tick_steps.HOUR)
-        summed = "done" if outcome in DONE else "failed" if outcome in ("unreadable", "immich_failed") else "unchanged"
-        resting.ended(REST, resolution_id, summed, now)
-        if step is not None:
-            step.count(summed)
     if tried < len(waiting):
         results["not_reached"] += len(waiting) - tried
     if step is not None:

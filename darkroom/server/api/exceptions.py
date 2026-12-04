@@ -2,13 +2,15 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from darkroom.domain import exception_thumbs, exceptions
+from darkroom.domain import exception_thumbs, exceptions, review
 from darkroom.server import contract
-from darkroom.server.api.review import THUMB_HEADERS, BadQuery, photos_of, whole
+from darkroom.server.api.review import THUMB_HEADERS, BadQuery, photos_of, who, whole
 from darkroom.server.common import Request, Response, engine_of, error_response, first_query, json_response, now, path_id
 from darkroom.storage import db
 
 NO_EXCEPTION = "no such exception"
+NO_RUN = "no such run"
+NOT_RUNNABLE = "Darkroom has no step to run now for this kind of photo."
 MAX_PAGE = 100_000
 
 
@@ -64,3 +66,42 @@ def exception_thumb(request: Request) -> Response:
     except exceptions.NoSuchException:
         return error_response(NO_EXCEPTION, 404)
     return Response(200, data, "image/jpeg", THUMB_HEADERS)
+
+
+def woken(request: Request) -> None:
+    if request.wake is not None:
+        request.wake()
+
+
+def run_exception(request: Request) -> Annotated[Response, contract.ExceptionRunReply]:
+    wanted, kind = path_id(request), request.params.get("kind", "")
+    if wanted is None:
+        return error_response(NO_EXCEPTION, 404)
+    try:
+        with db.session(engine_of(request), writing=True) as opened:
+            reply = exceptions.ask(opened, kind, wanted, review.person_of_session(opened, *who(request)), now())
+    except exceptions.NoSuchException:
+        return error_response(NO_EXCEPTION, 404)
+    except exceptions.NotRunnable:
+        return error_response(NOT_RUNNABLE, 409)
+    woken(request)
+    return json_response({"run": reply}, 202)
+
+
+def run_all(request: Request) -> Annotated[Response, contract.ExceptionRunAllReply]:
+    with db.session(engine_of(request), writing=True) as opened:
+        ids = exceptions.ask_all(opened, review.person_of_session(opened, *who(request)), now())
+    woken(request)
+    return json_response({"ids": ids}, 202)
+
+
+def run_one(request: Request) -> Annotated[Response, contract.ExceptionRunReply]:
+    wanted = path_id(request)
+    if wanted is None:
+        return error_response(NO_RUN, 404)
+    try:
+        with db.session(engine_of(request)) as opened:
+            reply = exceptions.run_view(opened, wanted)
+    except exceptions.NoSuchRun:
+        return error_response(NO_RUN, 404)
+    return json_response({"run": reply})

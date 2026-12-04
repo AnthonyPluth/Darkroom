@@ -1064,7 +1064,14 @@
             ]
           },
           "last_run": {
-            "type": "null"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExceptionRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "name": {
             "anyOf": [
@@ -1098,6 +1105,12 @@
           },
           "retried": {
             "type": "boolean"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/ExceptionRun"
+            },
+            "type": "array"
           },
           "since": {
             "type": "number"
@@ -1138,6 +1151,7 @@
           "next",
           "person_id",
           "retried",
+          "runs",
           "since",
           "source",
           "state",
@@ -1395,7 +1409,14 @@
             ]
           },
           "last_run": {
-            "type": "null"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExceptionRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "name": {
             "anyOf": [
@@ -1471,6 +1492,140 @@
           "state",
           "type",
           "wrong"
+        ],
+        "type": "object"
+      },
+      "ExceptionRun": {
+        "additionalProperties": false,
+        "properties": {
+          "asked_at": {
+            "type": "number"
+          },
+          "asked_by": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "integer"
+          },
+          "item_id": {
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "hold",
+              "backfill"
+            ]
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "enum": [
+                  "done",
+                  "unchanged",
+                  "failed",
+                  "nothing"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "running",
+              "done",
+              "failed"
+            ]
+          },
+          "step": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "asked_at",
+          "asked_by",
+          "finished_at",
+          "id",
+          "item_id",
+          "kind",
+          "outcome",
+          "result",
+          "started_at",
+          "state",
+          "step"
+        ],
+        "type": "object"
+      },
+      "ExceptionRunAllReply": {
+        "additionalProperties": false,
+        "properties": {
+          "ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "type": "object"
+      },
+      "ExceptionRunReply": {
+        "additionalProperties": false,
+        "properties": {
+          "run": {
+            "$ref": "#/components/schemas/ExceptionRun"
+          }
+        },
+        "required": [
+          "run"
         ],
         "type": "object"
       },
@@ -6549,6 +6704,48 @@
         "x-auth": "session"
       }
     },
+    "/api/exceptions/run-all": {
+      "post": {
+        "operationId": "run_all",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExceptionRunAllReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/exceptions/runs/{id}": {
+      "get": {
+        "operationId": "run_one",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExceptionRunReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
     "/api/exceptions/{kind}/{id}": {
       "get": {
         "operationId": "exception_one",
@@ -6558,6 +6755,27 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ExceptionDetail"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/exceptions/{kind}/{id}/run": {
+      "post": {
+        "operationId": "run_exception",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExceptionRunReply"
                 }
               }
             },

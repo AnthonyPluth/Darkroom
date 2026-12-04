@@ -925,6 +925,35 @@ class TickAttempt(Base):
     step_started_at: Mapped[float | None] = mapped_column(Float)
 
 
+RUN_REQUEST_OPEN = "state IN ('queued', 'running')"
+
+
+class RunRequest(Base):
+    __tablename__ = "run_requests"
+    __table_args__ = (
+        one_of("kind", ("hold", "backfill"), "ck_run_requests_kind"),
+        one_of("state", ("queued", "running", "done", "failed"), "ck_run_requests_state"),
+        CheckConstraint("outcome IS NULL OR outcome IN ('done', 'unchanged', 'failed', 'nothing')", name="ck_run_requests_outcome"),
+        CheckConstraint("(state = 'queued') = (started_at IS NULL) AND (state IN ('done', 'failed')) = (finished_at IS NOT NULL) "
+                        "AND (state IN ('done', 'failed')) = (outcome IS NOT NULL)", name="ck_run_requests_times"),
+        CheckConstraint("result IS NULL OR length(result) <= 300", name="ck_run_requests_result"),
+        Index("ix_run_requests_item", "kind", "item_id", "id"),
+        Index("ix_run_requests_state", "state", "id"),
+        Index("uq_run_requests_open", "kind", "item_id", unique=True, sqlite_where=text(RUN_REQUEST_OPEN), postgresql_where=text(RUN_REQUEST_OPEN)),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    item_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    asked_by_person_id: Mapped[int | None] = mapped_column(ForeignKey("people.id", ondelete="SET NULL"))
+    asked_at: Mapped[float] = mapped_column(Float, nullable=False)
+    state: Mapped[str] = mapped_column(String, nullable=False, default="queued", server_default="queued")
+    step: Mapped[str | None] = mapped_column(String)
+    outcome: Mapped[str | None] = mapped_column(String)
+    result: Mapped[str | None] = mapped_column(String)
+    started_at: Mapped[float | None] = mapped_column(Float)
+    finished_at: Mapped[float | None] = mapped_column(Float)
+
+
 class ReviewItem(Base):
     __tablename__ = "review_items"
     __table_args__ = (one_of("status", ("pending", "kept_both", "skipped", "undone"), "ck_review_items_status"),)

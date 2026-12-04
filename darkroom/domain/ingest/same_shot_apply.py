@@ -18,13 +18,14 @@ IMPORTED = "imported"
 WAITING_DAY = 24 * 3600.0
 
 
-def due(opened: Session) -> list[int]:
+def due(opened: Session, only: int | None = None) -> list[int]:
     query = (select(ManagedImportReceipt.id).join(ManagedSameShotHold, ManagedSameShotHold.receipt_id == ManagedImportReceipt.id)
              .join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id).join(Export, Export.id == ManagedImportIntent.export_id)
              .where(ManagedSameShotHold.status == "upload", ManagedImportIntent.kind == "import", Export.status == IMPORTED,
                     ManagedImportReceipt.resource_key.startswith("takeout-entry:"), ManagedImportReceipt.resource_key == ManagedImportReceipt.compound_key,
                     ManagedImportReceipt.state != "committed",
-                    or_(ManagedImportReceipt.metadata_hold.is_(None), ManagedImportReceipt.metadata_hold.not_in(managed_ingest.TERMINAL)))
+                    or_(ManagedImportReceipt.metadata_hold.is_(None), ManagedImportReceipt.metadata_hold.not_in(managed_ingest.TERMINAL)),
+                    *(() if only is None else (ManagedImportReceipt.id == only,)))
              .order_by(ManagedImportReceipt.id))
     return list(opened.scalars(query))
 
@@ -84,6 +85,39 @@ COMPOUND_REST: Final = "same_shot_compound"
 TURN: Final = "same_shot_turn"
 
 
+def summed(outcome: str) -> str:
+    return "done" if outcome == "sent" else "failed" if outcome in ("unreadable", "immich_failed") else "unchanged"
+
+
+def attempt(opened: Session, settings: config.Settings, photos: Photos, receipt_id: int, now: float, tools: run.Tools,
+            import_source: hold_apply.ImportSource, memory: tick_steps.Rest, step: tick_steps.Step | None = None) -> str:
+    with tick_steps.ITEMS.one_at_a_time(tick_steps.RECEIPT, receipt_id):
+        signature = tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ())
+        try:
+            with step.item(receipt_id) if step is not None else nullcontext():
+                outcome = send_one(opened, settings, photos, receipt_id, now, tools, import_source, memory.polls(REST, receipt_id, signature))
+        except Exception:
+            opened.rollback()
+            memory.unchanged(REST, receipt_id, signature, now, tick_steps.HOUR, "failed")
+            raise
+        if outcome in ("unsent", "unreadable"):
+            memory.unchanged(REST, receipt_id, tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ()), now, tick_steps.HOUR)
+        memory.ended(REST, receipt_id, summed(outcome), now)
+    if step is not None:
+        step.count(summed(outcome))
+    return outcome
+
+
+def send_now(opened: Session, settings: config.Settings, photos: Photos, receipt_id: int, now: float, tools: run.Tools, import_source: hold_apply.ImportSource,
+             rest: tick_steps.Rest) -> str | None:
+    with tick_steps.ITEMS.one_at_a_time(tick_steps.RECEIPT, receipt_id):
+        if receipt_id not in due(opened, receipt_id):
+            opened.rollback()
+            return None
+        rest.wake(REST, receipt_id, now)
+        return attempt(opened, settings, photos, receipt_id, now, tools, import_source, rest)
+
+
 def send_released(opened: Session, settings: config.Settings, photos: Photos, now: float, tools: run.Tools, import_source: hold_apply.ImportSource,
                   step: tick_steps.Step | None = None, rest: tick_steps.Rest | None = None) -> int:
     memory = rest or tick_steps.Rest(remembers=False)
@@ -101,20 +135,7 @@ def send_released(opened: Session, settings: config.Settings, photos: Photos, no
             else:
                 waiting.append(receipt_id)
         for receipt_id in memory.within(REST, waiting, step):
-            signature = before.get(receipt_id, ())
-            try:
-                with step.item(receipt_id) if step is not None else nullcontext():
-                    outcome = send_one(opened, settings, photos, receipt_id, now, tools, import_source, memory.polls(REST, receipt_id, signature))
-            except Exception:
-                opened.rollback()
-                memory.unchanged(REST, receipt_id, signature, now, tick_steps.HOUR, "failed")
-                raise
-            if outcome in ("unsent", "unreadable"):
-                memory.unchanged(REST, receipt_id, tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ()), now, tick_steps.HOUR)
-            summed = "done" if outcome == "sent" else "failed" if outcome in ("unreadable", "immich_failed") else "unchanged"
-            memory.ended(REST, receipt_id, summed, now)
-            if step is not None:
-                step.count(summed)
+            attempt(opened, settings, photos, receipt_id, now, tools, import_source, memory, step)
             sent += 1
 
     def compounds() -> None:

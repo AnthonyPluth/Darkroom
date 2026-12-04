@@ -765,7 +765,7 @@ def serve() -> int:
         return 1
     scheduler = jobs.for_serving(settings, engine, utc_now().timestamp())
     scheduler.start(lambda: utc_now().timestamp())
-    server = handler.make_server(settings, engine=engine)
+    server = handler.make_server(settings, engine=engine, wake=scheduler.wake)
     worker_api = serve_worker_api(settings, engine)
     log_started(settings)
     monitoring.log("serving", port=server.server_address[1])

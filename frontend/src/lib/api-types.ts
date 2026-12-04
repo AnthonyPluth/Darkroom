@@ -219,7 +219,8 @@ export interface ExceptionDetail {
   next: ExceptionNext | null;
   retried: boolean;
   actions: string[];
-  last_run: null;
+  last_run: ExceptionRun | null;
+  runs: ExceptionRun[];
   hold?: ExceptionHold;
   step: ExceptionStep;
   events: ExceptionEvent[];
@@ -272,9 +273,31 @@ export interface ExceptionRow {
   next: ExceptionNext | null;
   retried: boolean;
   actions: string[];
-  last_run: null;
+  last_run: ExceptionRun | null;
   count: number;
   ids: number[];
+}
+
+export interface ExceptionRun {
+  id: number;
+  kind: "hold" | "backfill";
+  item_id: number;
+  state: "queued" | "running" | "done" | "failed";
+  asked_by: number | null;
+  asked_at: number;
+  started_at: number | null;
+  finished_at: number | null;
+  step: string | null;
+  outcome: "done" | "unchanged" | "failed" | "nothing" | null;
+  result: string | null;
+}
+
+export interface ExceptionRunAllReply {
+  ids: number[];
+}
+
+export interface ExceptionRunReply {
+  run: ExceptionRun;
 }
 
 export interface ExceptionStep {
@@ -1225,7 +1248,10 @@ export interface Endpoints {
   "POST /api/holds/{id}/resolve": { body: HoldResolveBody; reply: HoldReply };
   "POST /api/holds/{id}/undo": { body: never; reply: HoldReply };
   "GET /api/exceptions": { body: never; reply: Exceptions };
+  "POST /api/exceptions/run-all": { body: never; reply: ExceptionRunAllReply };
+  "GET /api/exceptions/runs/{id}": { body: never; reply: ExceptionRunReply };
   "GET /api/exceptions/{kind}/{id}": { body: never; reply: ExceptionDetail };
+  "POST /api/exceptions/{kind}/{id}/run": { body: never; reply: ExceptionRunReply };
   "GET /api/parity": { body: never; reply: ParityReport };
   "GET /api/transfer/cameras": { body: never; reply: TransferCameras };
   "GET /api/transfer/cameras/{camera}/photos": { body: never; reply: TransferPhotos };

@@ -48,13 +48,14 @@ def google_derivable(raw: str | None, snapshot: str, now: float) -> bool:
     return intended is not None and intended.role == "single" and managed_metadata.automatic_google_instant(facts.get("google_utc"), now) is not None
 
 
-def held_due(opened: Session, now: float | None = None) -> list[int]:
+def held_due(opened: Session, now: float | None = None, only: int | None = None) -> list[int]:
     at = dates.utc_now().timestamp() if now is None else now
     receipt = ManagedImportReceipt
     query = (select(receipt.id, receipt.hold_facts, receipt.expected_metadata, receipt.metadata_hold).where(receipt.metadata_hold.in_(HOLDS), receipt.state == "prepared", receipt.send_attempts == 0,
                                                           receipt.send_lease_until.is_(None), receipt.resource_key == receipt.compound_key,
                                                           ~exists().where(ManagedHoldResolution.receipt_id == receipt.id,
-                                                                          ManagedHoldResolution.state.in_(hold_resolutions.OPEN)))
+                                                                          ManagedHoldResolution.state.in_(hold_resolutions.OPEN)),
+                                                          *(() if only is None else (receipt.id == only,)))
              .order_by(receipt.id))
     rows = opened.execute(query).all()
     return [receipt_id for receipt_id, facts, snapshot, hold in rows
@@ -101,7 +102,7 @@ def derived_unsent(raw: str, released_google: bool = False) -> bool:
                  or intended.taken_from in (edited_original.SOURCE, managed_metadata.FILE_UTC)))
 
 
-def unsent_due(opened: Session) -> list[int]:
+def unsent_due(opened: Session, only: int | None = None) -> list[int]:
     receipt, intent = ManagedImportReceipt, ManagedImportIntent
     released = exists().where(Event.type == managed_ingest.AUTO_GOOGLE_EVENT, Event.detail.in_(managed_ingest.RELEASED_GOOGLE_TEXTS),
                               Event.subject == "receipt " + cast(receipt.id, String))
@@ -111,7 +112,7 @@ def unsent_due(opened: Session) -> list[int]:
              .where(or_(imported, backfilled), receipt.resource_key == receipt.compound_key,
                     receipt.state != "committed", or_(receipt.metadata_hold.is_(None), receipt.metadata_hold.not_in(managed_ingest.TERMINAL)),
                     ~exists().where(ManagedHoldResolution.receipt_id == receipt.id, ManagedHoldResolution.state.in_(hold_resolutions.OPEN)),
-                    ~exists().where(ManagedSameShotHold.receipt_id == receipt.id))
+                    ~exists().where(ManagedSameShotHold.receipt_id == receipt.id), *(() if only is None else (receipt.id == only,)))
              .order_by(receipt.id))
     return [receipt_id for receipt_id, snapshot, was_released in opened.execute(query).all() if derived_unsent(snapshot, bool(was_released))]
 
@@ -299,6 +300,78 @@ def summary_of(step: tick_steps.Step | None, counts: Counter[str], outcome: str)
         step.count(summed(outcome))
 
 
+def release_attempt(opened: Session, settings: config.Settings, photos: Photos, receipt_id: int, now: float, tools: run.Tools,
+                    import_source: hold_apply.ImportSource, memory: tick_steps.Rest, step: tick_steps.Step | None = None) -> str:
+    with tick_steps.ITEMS.one_at_a_time(tick_steps.RECEIPT, receipt_id):
+        signature = tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ())
+        try:
+            with step.item(receipt_id) if step is not None else nullcontext():
+                outcome = release_one(opened, settings, photos, receipt_id, now, tools, import_source, send=False)
+        except (hold_apply.UnreadableSource, *hold_apply.SOURCE_ERRORS):
+            opened.rollback()
+            monitoring.log("photo copy for a derived offset could not be read", receipt=receipt_id)
+            unreadable(opened, receipt_id, now)
+            alert_stuck(opened, settings, receipt_id, now, tools)
+            outcome = "unreadable"
+        except (immich.ImmichFailed, run.Busy) as error:
+            opened.rollback()
+            monitoring.log("derived offset not sent to Immich", receipt=receipt_id, error=type(error).__name__)
+            alert_stuck(opened, settings, receipt_id, now, tools)
+            outcome = "immich_failed"
+        except Exception:
+            opened.rollback()
+            memory.unchanged(HELD_REST, receipt_id, signature, now, outcome="failed")
+            raise
+        if outcome in UNCHANGED:
+            memory.unchanged(HELD_REST, receipt_id, tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ()), now)
+        memory.ended(HELD_REST, receipt_id, summed(outcome), now)
+    return outcome
+
+
+def resume_attempt(opened: Session, settings: config.Settings, photos: Photos, receipt_id: int, now: float, tools: run.Tools,
+                   import_source: hold_apply.ImportSource, memory: tick_steps.Rest, step: tick_steps.Step | None = None) -> str:
+    with tick_steps.ITEMS.one_at_a_time(tick_steps.RECEIPT, receipt_id):
+        signature = tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ())
+        try:
+            with step.item(receipt_id) if step is not None else nullcontext():
+                outcome = resume_one(opened, settings, photos, receipt_id, now, tools, import_source, memory.polls(UNSENT_REST, receipt_id, signature))
+        except (hold_apply.UnreadableSource, *hold_apply.SOURCE_ERRORS) as error:
+            opened.rollback()
+            monitoring.log("derived offset not sent to Immich", receipt=receipt_id, error=type(error).__name__)
+            unreadable(opened, receipt_id, now)
+            alert_stuck(opened, settings, receipt_id, now, tools)
+            outcome = "unreadable"
+        except (immich.ImmichFailed, run.Busy) as error:
+            opened.rollback()
+            monitoring.log("derived offset not sent to Immich", receipt=receipt_id, error=type(error).__name__)
+            alert_stuck(opened, settings, receipt_id, now, tools)
+            outcome = "immich_failed"
+        except Exception:
+            opened.rollback()
+            memory.unchanged(UNSENT_REST, receipt_id, signature, now, tick_steps.HOUR, "failed")
+            raise
+        if outcome in UNCHANGED:
+            memory.unchanged(UNSENT_REST, receipt_id, tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ()), now, tick_steps.HOUR)
+        else:
+            memory.forget(UNSENT_REST, receipt_id)
+        memory.ended(UNSENT_REST, receipt_id, summed(outcome), now)
+    return outcome
+
+
+def release_now(opened: Session, settings: config.Settings, photos: Photos, receipt_id: int, now: float, tools: run.Tools, import_source: hold_apply.ImportSource,
+                rest: tick_steps.Rest) -> list[tuple[str, str]]:
+    ran: list[tuple[str, str]] = []
+    with tick_steps.ITEMS.one_at_a_time(tick_steps.RECEIPT, receipt_id):
+        if receipt_id in held_due(opened, now, receipt_id):
+            rest.wake(HELD_REST, receipt_id, now)
+            ran.append((HELD_REST, release_attempt(opened, settings, photos, receipt_id, now, tools, import_source, rest)))
+        if receipt_id in unsent_due(opened, receipt_id):
+            rest.wake(UNSENT_REST, receipt_id, now)
+            ran.append((UNSENT_REST, resume_attempt(opened, settings, photos, receipt_id, now, tools, import_source, rest)))
+    opened.rollback()
+    return ran
+
+
 def apply(opened: Session, settings: config.Settings, photos: Photos, now: float, tools: run.Tools, import_source: hold_apply.ImportSource,
           step: tick_steps.Step | None = None, rest: tick_steps.Rest | None = None) -> Counter[str]:
     memory = rest or tick_steps.Rest(remembers=False)
@@ -317,27 +390,7 @@ def apply(opened: Session, settings: config.Settings, photos: Photos, now: float
         tried = 0
         for receipt_id in memory.within(HELD_REST, waiting, step):
             tried += 1
-            try:
-                with step.item(receipt_id) if step is not None else nullcontext():
-                    outcome = release_one(opened, settings, photos, receipt_id, now, tools, import_source, send=False)
-            except (hold_apply.UnreadableSource, *hold_apply.SOURCE_ERRORS):
-                opened.rollback()
-                monitoring.log("photo copy for a derived offset could not be read", receipt=receipt_id)
-                unreadable(opened, receipt_id, now)
-                alert_stuck(opened, settings, receipt_id, now, tools)
-                outcome = "unreadable"
-            except (immich.ImmichFailed, run.Busy) as error:
-                opened.rollback()
-                monitoring.log("derived offset not sent to Immich", receipt=receipt_id, error=type(error).__name__)
-                alert_stuck(opened, settings, receipt_id, now, tools)
-                outcome = "immich_failed"
-            except Exception:
-                opened.rollback()
-                memory.unchanged(HELD_REST, receipt_id, before.get(receipt_id, ()), now, outcome="failed")
-                raise
-            if outcome in UNCHANGED:
-                memory.unchanged(HELD_REST, receipt_id, tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ()), now)
-            memory.ended(HELD_REST, receipt_id, summed(outcome), now)
+            outcome = release_attempt(opened, settings, photos, receipt_id, now, tools, import_source, memory, step)
             summary_of(step, counts, outcome)
         counts["not_reached"] += len(waiting) - tried
 
@@ -354,30 +407,7 @@ def apply(opened: Session, settings: config.Settings, photos: Photos, now: float
         tried = 0
         for receipt_id in memory.within(UNSENT_REST, waiting, step):
             tried += 1
-            signature = before.get(receipt_id, ())
-            try:
-                with step.item(receipt_id) if step is not None else nullcontext():
-                    outcome = resume_one(opened, settings, photos, receipt_id, now, tools, import_source, memory.polls(UNSENT_REST, receipt_id, signature))
-            except (hold_apply.UnreadableSource, *hold_apply.SOURCE_ERRORS) as error:
-                opened.rollback()
-                monitoring.log("derived offset not sent to Immich", receipt=receipt_id, error=type(error).__name__)
-                unreadable(opened, receipt_id, now)
-                alert_stuck(opened, settings, receipt_id, now, tools)
-                outcome = "unreadable"
-            except (immich.ImmichFailed, run.Busy) as error:
-                opened.rollback()
-                monitoring.log("derived offset not sent to Immich", receipt=receipt_id, error=type(error).__name__)
-                alert_stuck(opened, settings, receipt_id, now, tools)
-                outcome = "immich_failed"
-            except Exception:
-                opened.rollback()
-                memory.unchanged(UNSENT_REST, receipt_id, signature, now, tick_steps.HOUR, "failed")
-                raise
-            if outcome in UNCHANGED:
-                memory.unchanged(UNSENT_REST, receipt_id, tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ()), now, tick_steps.HOUR)
-            else:
-                memory.forget(UNSENT_REST, receipt_id)
-            memory.ended(UNSENT_REST, receipt_id, summed(outcome), now)
+            outcome = resume_attempt(opened, settings, photos, receipt_id, now, tools, import_source, memory, step)
             summary_of(step, counts, outcome)
         counts["not_reached"] += len(waiting) - tried
 

@@ -26,9 +26,10 @@ def close_alert(opened: Session, hold: ManagedSameShotHold, now: float) -> None:
         same_shot.close_alert(opened, export, person, now)
 
 
-def release_pending(opened: Session, now: float) -> int:
+def release_pending(opened: Session, now: float, only: int | None = None) -> int:
     released = 0
-    for hold_id in opened.scalars(select(ManagedSameShotHold.id).where(ManagedSameShotHold.status == "pending").order_by(ManagedSameShotHold.id)).all():
+    mine = () if only is None else (ManagedSameShotHold.receipt_id == only,)
+    for hold_id in opened.scalars(select(ManagedSameShotHold.id).where(ManagedSameShotHold.status == "pending", *mine).order_by(ManagedSameShotHold.id)).all():
         db.write_lock(opened)
         hold = opened.get(ManagedSameShotHold, hold_id, populate_existing=True)
         receipt = None if hold is None else opened.get(ManagedImportReceipt, hold.receipt_id, populate_existing=True)

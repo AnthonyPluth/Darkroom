@@ -5,7 +5,8 @@ from typing import Final
 from sqlalchemy import exists, or_, select
 from sqlalchemy.orm import Session
 
-from darkroom.domain import events, hold_resolutions, holds, managed_metadata
+from darkroom.domain import events, hold_resolutions, holds, managed_metadata, run_requests
+from darkroom.domain.ingest import tick_steps
 from darkroom.storage import db
 from darkroom.storage.models import Event, ManagedHoldResolution, ManagedImportReceipt
 
@@ -57,11 +58,18 @@ def record(opened: Session, now: float) -> int:
     waiting = due(opened)
     opened.rollback()
     for receipt_id in waiting:
+        recorded += record_held(opened, receipt_id, now)
+    return recorded
+
+
+def record_held(opened: Session, receipt_id: int, now: float) -> int:
+    with tick_steps.ITEMS.one_at_a_time(tick_steps.RECEIPT, receipt_id):
         try:
-            recorded += record_one(opened, receipt_id, now)
+            recorded = record_one(opened, receipt_id, now)
             opened.commit()
         except (hold_resolutions.Refused, hold_resolutions.Conflict, hold_resolutions.NoSuchHold):
             opened.rollback()
+            return 0
     return recorded
 
 
@@ -82,7 +90,10 @@ def record_one(opened: Session, receipt_id: int, now: float) -> int:
 def on_finding(opened: Session, receipt_id: int, now: float) -> int:
     try:
         with opened.begin_nested():
-            return record_one(opened, receipt_id, now)
+            recorded = record_one(opened, receipt_id, now)
+            if recorded:
+                run_requests.queue(opened, run_requests.HOLD, receipt_id, None, now)
+            return recorded
     except (hold_resolutions.Refused, hold_resolutions.Conflict, hold_resolutions.NoSuchHold):
         return 0
 
