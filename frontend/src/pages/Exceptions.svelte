@@ -4,14 +4,14 @@
   import { actGet, ignoreFailure } from "$lib/act";
   import { apiCall } from "$lib/contract";
   import {
-    PAST_THE_LAST_PAGE, addressOf, BASE, compareAddress, countAddress, emptyLine, filtersOf, groupAddress, groupKey, heading, listAddress, PAST_DECISIONS, personOptions, SHOWN_AT_FIRST, sourceOptions, stateLabels, STATES, sum, typeOptions,
+    PAST_THE_LAST_PAGE, addressOf, BASE, compareAddress, countAddress, detailAddress, emptyLine, filtersOf, groupAddress, groupKey, heading, listAddress, PAST_DECISIONS, personOptions, SHOWN_AT_FIRST, sourceOptions, stateLabels, STATES, sum, typeOptions,
     type ExceptionState, type Filters,
   } from "$lib/exceptions";
   import { ago, nowSeconds } from "$lib/format";
   import { Loader } from "$lib/loader.svelte";
   import { followLink, router } from "$lib/nav.svelte";
   import { refreshPending, releasePending, reservePending, showPending } from "$lib/pending.svelte";
-  import { RUN_FAILED, RunWatch, finishedAt, isOpen, runKey, runnable, tally, tickLine, type RunView } from "$lib/runs.svelte";
+  import { RUN_FAILED, RunWatch, askRun, finishedAt, isOpen, runKey, runnable, tally, tickLine, type RunView } from "$lib/runs.svelte";
   import Chip from "../components/Chip.svelte";
   import ComparePair from "../components/ComparePair.svelte";
   import ExceptionItem from "../components/ExceptionItem.svelte";
@@ -136,10 +136,8 @@
     if (ended !== null) void recount(group);
   }
 
-  async function ask(row: ExceptionRow, id: number): Promise<number> {
-    const { run } = await apiCall<"POST /api/exceptions/{kind}/{id}/run">(`/api/exceptions/${row.kind}/${id}/run`, { method: "POST", failed: RUN_FAILED });
-    watch.note(run);
-    return run.id;
+  function ask(row: ExceptionRow, id: number): Promise<number> {
+    return askRun(row.kind, id, watch);
   }
 
   function batchKey(row: ExceptionRow): string {
@@ -293,7 +291,8 @@
           <ul class="flex flex-col">
             {#each visible as entry (keyOf(entry.row))}
               <ExceptionItem row={entry.row} people={data.people} now={data.now} compare={(id) => router.go(compareAddress(id))}
-                expand={(row) => expand(row)} changed={() => recount(entry.group)} expanding={opening === groupKey(entry.row)} run={runOf(entry.row, entry.group, data.now)} />
+                expand={(row) => expand(row)} changed={() => recount(entry.group)} expanding={opening === groupKey(entry.row)} run={runOf(entry.row, entry.group, data.now)}
+                details={entry.row.kind === "hold" && entry.row.id !== null ? detailAddress(entry.row.kind, entry.row.id, filters) : null} />
             {/each}
           </ul>
           {#each list.rows.filter((row) => row.id === null && expanded[groupKey(row)]?.more) as group (groupKey(group))}

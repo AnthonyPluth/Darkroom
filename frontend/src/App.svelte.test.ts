@@ -140,6 +140,16 @@ describe("signed in", () => {
     expect(within(rail).getByRole("link", { name: "Exceptions" })).toHaveAttribute("aria-current", "page");
   });
 
+  it("opens a photo's detail at /exceptions/<kind>/<id> under Exceptions, and says when there is none", async () => {
+    history.replaceState(null, "", "/exceptions/hold/7");
+    router.sync();
+    start({ ...quiet, "GET /api/exceptions/hold/7": reply(404, { error: "no such exception" }) });
+    expect(await screen.findByRole("heading", { level: 1, name: "Photo not found" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "← Exceptions" })).toHaveAttribute("href", "/exceptions");
+    const rail = screen.getByRole("navigation", { name: "Main" });
+    expect(within(rail).getByRole("link", { name: "Exceptions" })).toHaveAttribute("aria-current", "page");
+  });
+
   it("goes home from the brand on the phone bar too", async () => {
     start(quiet);
     const nav = await screen.findByRole("navigation", { name: "Main" });

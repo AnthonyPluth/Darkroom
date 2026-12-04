@@ -3,6 +3,7 @@ import { actionLabels, holdLabels, isHoldAction } from "./holds";
 import { when } from "./format";
 
 export type ExceptionState = ExceptionRow["state"];
+export type Described = Pick<ExceptionRow, "kind" | "type" | "actions" | "next" | "since" | "person_id" | "source" | "export_id"> & { state: ExceptionState | "finished"; count?: number };
 export type ExceptionSource = ExceptionRow["source"];
 
 export const STATES: readonly ExceptionState[] = ["needs_you", "on_it"];
@@ -108,6 +109,10 @@ export function addressOf(filters: Omit<Filters, "compare">): string {
 
 export const PAST_DECISIONS = `${BASE}?compare`;
 
+export function detailAddress(kind: string, id: number, filters: Omit<Filters, "compare">): string {
+  return `${BASE}/${kind}/${id}?${query(filters, true)}`;
+}
+
 export function compareAddress(id: number): string {
   return `${BASE}?compare=${id}`;
 }
@@ -136,21 +141,21 @@ export function personLabel(people: readonly Pick<PersonView, "id" | "name">[], 
   return people.find((person) => String(person.id) === String(key))?.name ?? "Unknown person";
 }
 
-export function rowMeta(row: ExceptionRow, people: readonly Pick<PersonView, "id" | "name">[]): string {
+export function rowMeta(row: Described, people: readonly Pick<PersonView, "id" | "name">[]): string {
   const parts = [personLabel(people, row.person_id), sourceLabels[row.source]];
   if (row.export_id !== null) parts.push(`Takeout export #${row.export_id}`);
   return parts.join(" · ");
 }
 
-export function sinceLine(row: ExceptionRow, now: number): string {
+export function sinceLine(row: Described, now: number): string {
   const at = when(row.since, now).replace(/^(Today|Yesterday)/, (word) => word.toLowerCase());
-  if (row.count > 1) return `Oldest since ${at}`;
+  if ((row.count ?? 1) > 1) return `Oldest since ${at}`;
   if (row.state === "needs_you" && row.kind === "hold") return `Held since ${at}`;
   if (row.kind === "review") return `Waiting since ${at}`;
   return `Since ${at}`;
 }
 
-export function darkroomLine(row: ExceptionRow): string {
+export function darkroomLine(row: Described): string {
   if (row.state === "on_it") return row.next?.sentence ?? "Darkroom finishes it by itself.";
   if (row.kind === "review") return "Keeps both files aside. Nothing is removed until you decide.";
   if (row.kind === "hold") return row.type === "unknown_offset" ? "Waits for you. It never guesses a time zone." : "Waits for you.";
@@ -173,8 +178,8 @@ function sentence(words: string[]): string {
   return `${joined.charAt(0).toUpperCase()}${joined.slice(1)}.`;
 }
 
-export function youLine(row: ExceptionRow): string | null {
-  if (row.state === "on_it") return null;
+export function youLine(row: Described): string | null {
+  if (row.state !== "needs_you") return null;
   if (row.kind === "review") return "Compare the two, then keep both or reassign.";
   if (row.kind !== "hold") return null;
   const words = row.actions.filter((action) => isHoldAction(action) && Object.hasOwn(youWords, action)).map((action) => youWords[action]);

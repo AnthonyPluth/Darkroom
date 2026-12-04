@@ -19,7 +19,7 @@ const OUTCOMES: [NonNullable<ExceptionRun["outcome"]>, (n: number) => string][] 
   ["failed", (n) => `${n} failed`],
 ];
 
-export function runnable(row: ExceptionRow): boolean {
+export function runnable(row: Pick<ExceptionRow, "kind" | "type" | "id" | "ids"> & Partial<Pick<ExceptionRow, "count">> & { state: string }): boolean {
   return row.state === "on_it" && RUNNABLE.includes(row.kind) && row.type !== "skipped" && (row.id !== null || row.ids.length > 0);
 }
 
@@ -46,6 +46,12 @@ export function ranLine(run: ExceptionRun | null, now: number): string | null {
   if (run === null) return null;
   if (isOpen(run)) return run.result;
   return `Ran now, ${ago(run.finished_at ?? run.asked_at, now)}: ${run.result ?? ""}`;
+}
+
+export function ranAtLine(run: ExceptionRun | null): string | null {
+  if (run === null) return null;
+  if (isOpen(run)) return run.result;
+  return `Ran now at ${timeOfDay(run.finished_at ?? run.asked_at)}: ${run.result ?? ""}`;
 }
 
 export function outcomeOf(run: ExceptionRun): NonNullable<ExceptionRun["outcome"]> {
@@ -75,6 +81,12 @@ export function tickLine(tick: ImportTick): string {
 }
 
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+
+export async function askRun(kind: string, id: number, watch: RunWatch): Promise<number> {
+  const { run } = await apiCall<"POST /api/exceptions/{kind}/{id}/run">(`/api/exceptions/${kind}/${id}/run`, { method: "POST", failed: RUN_FAILED });
+  watch.note(run);
+  return run.id;
+}
 
 export class RunWatch {
   runs = $state.raw<Record<string, ExceptionRun>>({});

@@ -46,8 +46,16 @@ function trimmed(path: string): string {
   return path.length > 1 ? path.replace(/\/+$/, "") : path;
 }
 
+const EXCEPTION_DETAIL = /^\/exceptions\/([a-z_]+)\/(\d+)\/?$/;
+
+export function exceptionDetailOf(path: string): { kind: string; id: number } | null {
+  const found = EXCEPTION_DETAIL.exec(path.split(/[?#]/)[0]);
+  return found ? { kind: found[1], id: Number(found[2]) } : null;
+}
+
 export function pageFor(path: string): Page | null {
   const bare = path.split(/[?#]/)[0];
+  if (exceptionDetailOf(bare) !== null) return PAGES.find((page) => page.path === "/exceptions") ?? null;
   const target = (movedTo(bare) ?? bare).split(/[?#]/)[0];
   return [...PAGES, ...SETUP_PAGES].find((page) => page.path === trimmed(target)) ?? null;
 }

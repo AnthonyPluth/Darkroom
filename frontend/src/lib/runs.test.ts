@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ExceptionRow, ExceptionRun } from "./api-types";
-import { finishedAt, newer, nextTry, outcomeOf, ranLine, runnable, tally, tickLine } from "./runs.svelte";
+import { finishedAt, newer, nextTry, outcomeOf, ranAtLine, ranLine, runnable, tally, tickLine } from "./runs.svelte";
+import { timeOfDay } from "./format";
 
 const NOW = 1_781_524_800;
 const run = (extra: Partial<ExceptionRun> = {}): ExceptionRun => ({
@@ -41,6 +42,13 @@ describe("the lines a run gives", () => {
     expect(ranLine(run({ state: "running", result: "Waiting." }), NOW)).toBe("Waiting.");
     expect(ranLine(run({ state: "done", finished_at: NOW - 60, result: "Backfill: Immich holds it now." }), NOW)).toBe("Ran now, 1 minute ago: Backfill: Immich holds it now.");
     expect(ranLine(run({ state: "failed", result: "Stopped." }), NOW)).toBe("Ran now, 10 minutes ago: Stopped.");
+  });
+
+  it("says at what time it ran, for the detail view, and nothing while it is open", () => {
+    expect(ranAtLine(null)).toBeNull();
+    expect(ranAtLine(run({ state: "running", result: "Waiting for the import tick to finish with this photo." }))).toBe("Waiting for the import tick to finish with this photo.");
+    const ended = run({ state: "done", outcome: "unchanged", finished_at: NOW - 60, result: "Saved decision: Immich still differs." });
+    expect(ranAtLine(ended)).toBe(`Ran now at ${timeOfDay(NOW - 60)}: Saved decision: Immich still differs.`);
   });
 
   it("counts a batch by outcome, a failed state as failed", () => {
