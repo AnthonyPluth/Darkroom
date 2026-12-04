@@ -1,0 +1,624 @@
+import dataclasses
+import hashlib
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from darkroom import config
+from darkroom.domain import third_copies, takeout_copies
+from darkroom.storage import paths, secretbox
+from darkroom.storage.models import (
+    DedupeDecision, DuplicateRemoval, Event, Export, ExportPart, GoogleAccount, ManagedAssetVersion, ManagedBackfillItem, ManagedEnrichmentGap, ManagedImportIntent,
+    ManagedHoldResolution, ManagedImportReceipt, ManagedPixelSource, ManagedSameShotHold, MediaItem, Person, Pixel, PixelCopy, ReviewItem, ThirdCopyRemoval,
+)
+from tests.fakes.immich import FakeAsset, FakeImmich, FakePerson
+from tests.privacy import no_leaks
+from tests.shared import add_person, own_database
+
+OWNER = "11111111-1111-4111-8111-111111111111"
+OTHER = "22222222-2222-4222-8222-222222222222"
+PERSON_KEY = "third-copy-person-key-canary"
+ADMIN_KEY = "third-copy-admin-key-canary"
+SECRET = "third-copy-secret-key-canary-0123456789abcdef"
+GRANTS = ("asset.download", "asset.read", "asset.upload", "server.about", "user.read")
+DAY = 86400.0
+NOW = 1_900_000_000.0
+OLD = NOW - 60 * DAY
+FOLDER = "jo/originals/immich/2024"
+NAME_CANARY = "IMG_PRIVATECANARY"
+
+
+def sha1(data):
+    return hashlib.sha1(data, usedforsecurity=False).hexdigest()
+
+
+def uuid(number):
+    return f"{number:08x}-0000-4000-8000-{number:012x}"
+
+
+class World(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.photos = paths.Photos(self.root)
+        self.engine = own_database(self)
+        self.opened = Session(self.engine, expire_on_commit=False)
+        self.addCleanup(self.opened.close)
+        self.fake = FakeImmich([FakePerson("jo", OWNER, "lib-jo", PERSON_KEY), FakePerson("sam", OTHER, "lib-sam", "third-copy-other-key")], ADMIN_KEY).start()
+        self.addCleanup(self.fake.stop)
+        self.fake.state.version, self.fake.state.permissions = "v3.4.1", GRANTS
+        self.jo = self.opened.get(Person, add_person(self.opened, "jo"))
+        self.jo.immich_user_id, self.jo.immich_api_key_sealed, self.jo.managed_imports = OWNER, secretbox.seal(PERSON_KEY, SECRET), "on"
+        self.account = GoogleAccount(email="family@x.test", default_person_id=self.jo.id, created=1.0)
+        self.opened.add(self.account)
+        self.opened.flush()
+        self.first = self.export("g-1")
+        self.second = self.export("g-2")
+        self.intent = ManagedImportIntent(person_id=self.jo.id, kind="backfill", owner_id=OWNER, resource_manifest="{}", created_at=1.0)
+        self.opened.add(self.intent)
+        self.opened.commit()
+        self.settings = dataclasses.replace(config.load(), third_copy_removal=True, third_copy_min_age_days=30, third_copy_per_run=20, secret_key=SECRET,
+                                            immich_url=self.fake.url, immich_admin_key=ADMIN_KEY, demo=False)
+        self.counter = 0
+
+    def export(self, google_id, status="imported"):
+        export = Export(account_id=self.account.id, kind="initial", google_id=google_id, created_at=1.0, status=status, owner_person_id=self.jo.id)
+        self.opened.add(export)
+        self.opened.flush()
+        self.opened.add(ExportPart(export_id=export.id, number=1, free_state="freed"))
+        self.opened.flush()
+        return export
+
+    def photo(self, name="IMG_0001.JPG", data=None, folder=FOLDER, source="phone", kind="IMAGE", live=None, mapped=True, google=True, captured=1_600_000_000.0, **fields):
+        self.counter += 1
+        data = data if data is not None else f"generated third copy bytes {self.counter}".encode()
+        relative = f"{folder}/{name}"
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        item = MediaItem(person_id=self.jo.id, source=source, path=relative, sha1=sha1(data), bytes=len(data), indexed_at=1.0, captured_utc=captured, **fields)
+        self.opened.add(item)
+        self.opened.flush()
+        asset = uuid(self.counter)
+        if mapped:
+            version = ManagedAssetVersion(person_id=self.jo.id, owner_id=OWNER, asset_id=asset, sha1=item.sha1, bytes=item.bytes, kind=kind, state="bytes_verified",
+                                          linked_video_asset_id=live, metadata_snapshot="{}", seen_at=OLD, bytes_verified_at=OLD)
+            self.opened.add(version)
+            self.opened.flush()
+            self.opened.add(ManagedBackfillItem(person_id=self.jo.id, item_id=item.id, outcome="mapped", version_id=version.id, checked_at=OLD, since=OLD))
+            self.fake.add_asset(FakeAsset(asset, OWNER, data, kind=kind, live_video_id=live))
+        if google:
+            self.decide(item)
+        self.opened.commit()
+        return item
+
+    def decide(self, item, tier=1, export=None, decided_at=OLD, **fields):
+        export = export or self.second
+        self.decisions = getattr(self, "decisions", 0) + 1
+        decision = DedupeDecision(export_id=export.id, account_id=self.account.id, source_path=f"takeout/{item.id}/{self.decisions}", person_id=self.jo.id,
+                                  matched_item_id=item.id, tier=tier, reason="generated", decided_by="auto", decided_at=decided_at, **fields)
+        self.opened.add(decision)
+        self.opened.flush()
+        return decision
+
+    def version(self, item):
+        return self.opened.scalars(select(ManagedAssetVersion).join(ManagedBackfillItem, ManagedBackfillItem.version_id == ManagedAssetVersion.id)
+                                   .where(ManagedBackfillItem.item_id == item.id)).one()
+
+    def asset(self, item):
+        asset_id = self.version(item).asset_id
+        return next(asset for asset in self.fake.state.assets if asset.id == asset_id)
+
+    def remove(self, dry_run=False, **changes):
+        settings = dataclasses.replace(self.settings, **changes)
+        return third_copies.run_all(self.opened, settings, self.photos, NOW, dry_run=dry_run)
+
+    def on_disk(self, item):
+        return (self.root / item.path).exists()
+
+    def removals(self):
+        return list(self.opened.scalars(select(ThirdCopyRemoval).order_by(ThirdCopyRemoval.id)))
+
+    def assert_kept(self, item, reason, **changes):
+        report = self.remove(**changes)
+        self.assertEqual((report.removed, report.refused[reason]), (0, 1), report.refused)
+        self.assertTrue(self.on_disk(item))
+        self.assertEqual([row for row in self.removals() if row.state != "refused"], [])
+        self.assertTrue(all(method == "GET" for method, _ in self.fake.requests()))
+
+
+class HappyPath(World):
+    def test_a_photo_proven_in_immich_and_google_is_removed_and_recorded_first(self):
+        item = self.photo()
+        report = self.remove()
+        self.assertEqual((report.removed, dict(report.refused)), (1, {}))
+        self.assertFalse(self.on_disk(item))
+        row, = self.removals()
+        decision = self.opened.scalars(select(DedupeDecision).where(DedupeDecision.matched_item_id == item.id)).one()
+        self.assertEqual((row.state, row.person_id, row.item_id, row.path, row.sha1, row.bytes, row.asset_id, row.owner_id, row.google_decision_id, row.google_tier, row.removed_at),
+                         ("removed", self.jo.id, item.id, item.path, item.sha1, item.bytes, self.version(item).asset_id, OWNER, decision.id, 1, NOW))
+        self.assertEqual(json.loads(row.google_evidence)["export_id"], self.second.id)
+        self.assertEqual(json.loads(row.immich_evidence)["sha1"], item.sha1)
+        self.assertIsNotNone(self.opened.get(MediaItem, item.id))
+        self.assertEqual(os.listdir(self.root / FOLDER), [])
+        self.assertEqual(self.opened.scalars(select(Event.type).where(Event.type.like("third_copy%"))).all(), ["third_copy_removed"])
+
+    def test_only_get_requests_reach_immich(self):
+        self.photo()
+        self.remove()
+        self.assertTrue(self.fake.requests())
+        self.assertEqual({method for method, _ in self.fake.requests()}, {"GET"})
+        self.assertEqual(self.fake.downloads(), [])
+
+    def test_the_cap_limits_removals_per_run(self):
+        items = [self.photo(name=f"IMG_{number:04d}.JPG", captured=1_600_000_000.0 + 100 * number) for number in range(5)]
+        report = self.remove(third_copy_per_run=2)
+        self.assertEqual(report.removed, 2)
+        self.assertEqual(sum(not self.on_disk(item) for item in items), 2)
+        self.assertEqual(report.refused["not_checked"], 3)
+
+    def test_a_whole_live_photo_goes_when_both_halves_are_proven(self):
+        video = self.photo(name="IMG_0002.MOV", kind="VIDEO")
+        still = self.photo(name="IMG_0002.HEIC", live=self.version(video).asset_id)
+        report = self.remove()
+        self.assertEqual(report.removed, 2)
+        self.assertFalse(self.on_disk(still) or self.on_disk(video))
+        self.assertEqual(len({row.group_key for row in self.removals()}), 1)
+
+    def test_nothing_is_logged_but_counts_and_fixed_texts(self):
+        self.photo(name=f"{NAME_CANARY}.JPG")
+        with no_leaks(self, NAME_CANARY, PERSON_KEY, SECRET, FOLDER):
+            report = self.remove()
+        self.assertEqual(report.removed, 1)
+
+    def test_a_google_only_takeout_copy_seen_again_in_a_later_takeout_is_removed(self):
+        item = self.photo(folder="jo/google-only/2024", source="takeout", google=False, export_id=self.first.id)
+        self.decide(item, export=self.second)
+        self.opened.commit()
+        self.assertEqual(self.remove().removed, 1)
+        self.assertFalse(self.on_disk(item))
+
+    def test_the_losing_copy_step_leaves_a_removed_item_alone(self):
+        item = self.photo()
+        self.remove()
+        self.assertIn(item.id, takeout_copies.held_back(self.opened, self.jo))
+
+
+class Refusals(World):
+    def test_the_setting_off_removes_nothing(self):
+        item = self.photo()
+        report = third_copies.run_person(self.opened, dataclasses.replace(self.settings, third_copy_removal=False), self.photos, self.jo, NOW,
+                                         third_copies.reader_for(self.settings), dry_run=False)
+        self.assertEqual((report.removed, report.refused["removal_off"]), (0, 1))
+        self.assertEqual(self.remove(third_copy_removal=False).removed, 0)
+        self.assertTrue(self.on_disk(item))
+        self.assertEqual(self.fake.requests(), [])
+
+    def test_a_dry_run_lists_without_removing(self):
+        item = self.photo()
+        kept = self.photo(name="IMG_0009.JPG", google=False, captured=1_600_100_000.0)
+        report = self.remove(dry_run=True, third_copy_removal=False)
+        self.assertEqual(([planned.item_id for planned in report.planned], report.removed, report.refused["google_unproven"]), ([item.id], 0, 1))
+        self.assertTrue(self.on_disk(item) and self.on_disk(kept))
+        self.assertEqual(self.removals(), [])
+        lines = third_copies.report_lines(report, dry_run=True)
+        self.assertIn(f"  1 kept: {third_copies.REASONS['google_unproven']}", lines)
+        self.assertTrue(all(method == "GET" for method, _ in self.fake.requests()))
+
+    def test_immich_holding_other_bytes(self):
+        item = self.photo()
+        self.asset(item).checksum = "AAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        self.assert_kept(item, "immich_other_bytes")
+
+    def test_immich_reporting_another_size(self):
+        item = self.photo()
+        self.asset(item).reported_size = item.bytes + 1
+        self.assert_kept(item, "immich_size_differs")
+
+    def test_immich_trashed(self):
+        item = self.photo()
+        self.asset(item).trashed = True
+        self.assert_kept(item, "immich_trashed")
+
+    def test_immich_offline(self):
+        item = self.photo()
+        self.asset(item).offline = True
+        self.assert_kept(item, "immich_offline")
+
+    def test_immich_external_library(self):
+        item = self.photo()
+        self.asset(item).library_id = "lib-jo"
+        self.assert_kept(item, "immich_external")
+
+    def test_immich_asset_gone(self):
+        item = self.photo()
+        self.fake.state.assets.clear()
+        self.assert_kept(item, "immich_missing")
+
+    def test_a_version_that_is_not_bytes_verified(self):
+        item = self.photo()
+        self.version(item).state = "observed"
+        self.version(item).bytes_verified_at = None
+        self.opened.commit()
+        self.assert_kept(item, "version_not_verified")
+
+    def test_not_mapped_by_the_backfill(self):
+        item = self.photo(mapped=False)
+        report = self.remove(dry_run=True)
+        self.assertEqual(report.candidates, 0)
+        self.assertTrue(self.on_disk(item))
+
+    def test_google_unproven(self):
+        item = self.photo(google=False)
+        self.assert_kept(item, "google_unproven")
+
+    def test_a_reversed_or_owner_or_weak_match_does_not_prove_google(self):
+        for label, fields in (("reversed", {"reversed_at": OLD}), ("owner", {"decided_by": "owner"}), ("tier 3", {"tier": 3})):
+            with self.subTest(label):
+                item = self.photo(name=f"IMG_{label.replace(' ', '')}.JPG", google=False, captured=1_600_000_000.0 + 10_000 * self.counter)
+                values = {"tier": 1, "decided_by": "auto"} | fields
+                decision = self.decide(item, tier=values.pop("tier"))
+                for name, value in values.items():
+                    setattr(decision, name, value)
+                self.opened.commit()
+                report = self.remove(dry_run=True)
+                self.assertNotIn(item.id, [planned.item_id for planned in report.planned])
+
+    def test_a_takeout_copy_matched_only_in_its_own_takeout_is_unproven(self):
+        item = self.photo(folder="jo/google-only/2024", source="takeout", google=False, export_id=self.second.id)
+        self.decide(item, export=self.second)
+        self.opened.commit()
+        self.assert_kept(item, "google_unproven")
+
+    def test_an_unfinished_export_does_not_prove_google(self):
+        item = self.photo(google=False)
+        self.decide(item, export=self.export("g-3", status="importing"))
+        self.opened.commit()
+        self.assert_kept(item, "google_unproven")
+
+    def test_an_open_same_shot_hold(self):
+        item = self.photo()
+        receipt = self.receipt(item, "committed")
+        self.opened.add(ManagedSameShotHold(person_id=self.jo.id, owner_id=OWNER, receipt_id=receipt.id, found_at=OLD, candidates="[]"))
+        self.opened.commit()
+        self.assert_kept(item, "hold_open")
+
+    def test_a_pending_receipt(self):
+        item = self.photo()
+        self.receipt(item, "prepared")
+        self.opened.commit()
+        self.assert_kept(item, "receipt_open")
+
+    def test_a_pending_losing_copy_removal(self):
+        item = self.photo()
+        other = self.photo(name="IMG_0005.JPG", captured=1_600_500_000.0)
+        self.opened.add(DuplicateRemoval(person_id=self.jo.id, kept_item_id=other.id, removed_item_id=item.id, state="pending",
+                                         kept_path=other.path, kept_sha1=other.sha1, removed_path=item.path, removed_sha1=item.sha1, removed_source="phone", rule="identical",
+                                         tier=1, created_at=OLD))
+        self.opened.commit()
+        report = self.remove()
+        self.assertEqual(report.refused["duplicate_removal_pending"], 2)
+        self.assertTrue(self.on_disk(item) and self.on_disk(other))
+
+    def test_an_open_enrichment_gap(self):
+        item = self.photo()
+        receipt = self.receipt(item, "committed")
+        resolution = ManagedHoldResolution(receipt_id=receipt.id, hold="not_enriched", action="accept", state="applied", result="cleared", decided_at=OLD, applied_at=OLD)
+        self.opened.add(resolution)
+        self.opened.flush()
+        self.opened.add(ManagedEnrichmentGap(receipt_id=receipt.id, resolution_id=resolution.id, person_id=self.jo.id, asset_id=self.version(item).asset_id,
+                                             differs='["description"]', facts='{"generated": 1}', recorded_at=OLD))
+        self.opened.commit()
+        self.assert_kept(item, "enrichment_gap_open")
+
+    def test_a_pixel_copy_not_yet_pruned(self):
+        item = self.photo()
+        self.pixel_copy(item, "placed")
+        self.assert_kept(item, "pixel_copy_unplaced")
+
+    def test_a_pruned_pixel_copy_without_an_immich_source(self):
+        item = self.photo()
+        self.pixel_copy(item, "pruned")
+        self.assert_kept(item, "pixel_copy_from_file")
+
+    def test_a_pruned_pixel_copy_with_an_immich_source_is_no_obstacle(self):
+        item = self.photo()
+        copy = self.pixel_copy(item, "pruned")
+        version = self.version(item)
+        self.opened.add(ManagedPixelSource(copy_id=copy.id, pixel_id=copy.pixel_id, item_id=item.id, person_id=self.jo.id, version_id=version.id, owner_id=OWNER,
+                                           asset_id=version.asset_id, sha1=item.sha1, bytes=item.bytes, generation=0, google_account_id=self.account.id,
+                                           destination_email="family@x.test", copy_snapshot="{}", recorded_at=OLD))
+        self.opened.commit()
+        self.assertEqual(self.remove().removed, 1)
+
+    def test_an_export_zip_not_yet_freed(self):
+        item = self.photo(folder="jo/google-only/2024", source="takeout", google=False, export_id=self.first.id)
+        self.decide(item, export=self.second)
+        self.opened.add(ExportPart(export_id=self.first.id, number=2, free_state=None))
+        self.opened.commit()
+        self.assert_kept(item, "export_zip_kept")
+
+    def test_a_file_changed_on_disk(self):
+        item = self.photo()
+        (self.root / item.path).write_bytes(b"other generated bytes of the same file")
+        self.assert_kept(item, "file_changed")
+
+    def test_a_file_missing_from_disk(self):
+        item = self.photo()
+        (self.root / item.path).unlink()
+        report = self.remove()
+        self.assertEqual((report.removed, report.refused["file_missing"]), (0, 1))
+        self.assertEqual(self.removals(), [])
+
+    def test_a_hard_linked_file(self):
+        item = self.photo()
+        os.link(self.root / item.path, self.root / "elsewhere")
+        self.assert_kept(item, "file_not_plain")
+
+    def test_a_symlink_escaping_the_root(self):
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        item = self.photo()
+        target = Path(outside.name) / "target.jpg"
+        target.write_bytes((self.root / item.path).read_bytes())
+        (self.root / item.path).unlink()
+        (self.root / item.path).symlink_to(target)
+        self.assert_kept(item, "file_not_plain")
+        self.assertTrue(target.exists())
+
+    def test_a_linked_folder_on_the_way(self):
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        item = self.photo()
+        moved = Path(outside.name) / "2024"
+        (self.root / FOLDER).rename(moved)
+        (self.root / FOLDER).symlink_to(moved)
+        self.assert_kept(item, "file_not_plain")
+        self.assertTrue((moved / Path(item.path).name).exists())
+
+    def test_too_recent_immich_proof(self):
+        item = self.photo()
+        self.version(item).bytes_verified_at = NOW - DAY
+        self.opened.commit()
+        self.assert_kept(item, "too_recent")
+
+    def test_too_recent_google_proof(self):
+        item = self.photo(google=False)
+        self.decide(item, decided_at=NOW - 29 * DAY)
+        self.opened.commit()
+        self.assert_kept(item, "too_recent")
+
+    def test_half_a_live_photo_unproven_keeps_both(self):
+        video = self.photo(name="IMG_0002.MOV", kind="VIDEO", google=False)
+        still = self.photo(name="IMG_0002.HEIC", live=self.version(video).asset_id)
+        report = self.remove()
+        self.assertEqual((report.removed, report.refused["google_unproven"], report.refused["pair_unproven"]), (0, 1, 1))
+        self.assertTrue(self.on_disk(still) and self.on_disk(video))
+
+    def test_half_a_live_photo_never_mapped_keeps_both(self):
+        video = self.photo(name="IMG_0002.MOV", kind="VIDEO", mapped=False)
+        still = self.photo(name="IMG_0002.HEIC")
+        self.remove()
+        self.assertTrue(self.on_disk(still) and self.on_disk(video))
+
+    def test_a_motion_video_covered_by_its_still_keeps_both(self):
+        still = self.photo(name="PXL_0001.MP.jpg")
+        video = self.photo(name="PXL_0001.MP", kind="VIDEO", mapped=False)
+        self.opened.add(ManagedBackfillItem(person_id=self.jo.id, item_id=video.id, outcome="covered", version_id=self.version(still).id, covered_by_item_id=still.id,
+                                            motion="covered", checked_at=OLD, since=OLD))
+        self.opened.commit()
+        report = self.remove()
+        self.assertEqual((report.removed, report.refused["covered_motion_video"], report.refused["pair_unproven"]), (0, 1, 1))
+        self.assertTrue(self.on_disk(still) and self.on_disk(video))
+
+    def test_managed_imports_not_on(self):
+        item = self.photo()
+        self.jo.managed_imports = "stopped"
+        self.opened.commit()
+        self.assert_kept(item, "managed_imports_off")
+
+    def test_no_immich_key(self):
+        item = self.photo()
+        self.jo.immich_api_key_sealed = None
+        self.opened.commit()
+        self.assert_kept(item, "no_immich_key")
+
+    def test_a_sidecar_that_may_hold_the_only_google_metadata(self):
+        item = self.photo()
+        (self.root / f"{item.path}.xmp").write_text("generated sidecar")
+        self.assert_kept(item, "sidecar_only_metadata")
+
+    def test_the_persons_own_legacy_source_folder_is_never_a_candidate(self):
+        item = self.photo(folder="jo/legacy-source/2024")
+        self.assertEqual(self.remove(dry_run=True).candidates, 0)
+        self.assertTrue(self.on_disk(item))
+
+    def receipt(self, item, state):
+        committed = state == "committed"
+        receipt = ManagedImportReceipt(intent_id=self.intent.id, resource_key=f"backfill:media-item:{item.id}", compound_key=f"generated-{item.id}", source_sha1=item.sha1,
+                                       expected_bytes=item.bytes, expected_metadata="{}", state=state, updated_at=OLD,
+                                       **({"asset_id": self.version(item).asset_id, "upload_outcome": "duplicate", "verified_sha1": item.sha1, "verified_bytes": item.bytes,
+                                           "bytes_verified_at": OLD, "metadata_evidence": "{}", "metadata_verified_at": OLD, "committed_at": OLD} if committed else {}))
+        self.opened.add(receipt)
+        self.opened.flush()
+        return receipt
+
+    def pixel_copy(self, item, state):
+        pixel = Pixel(name="Generated Pixel", google_account_id=self.account.id, created=1.0)
+        self.opened.add(pixel)
+        self.opened.flush()
+        copy = PixelCopy(pixel_id=pixel.id, item_id=item.id, person_id=self.jo.id, state=state, bytes=item.bytes, sha1=item.sha1, queued_at=OLD,
+                         placed_at=OLD, pruned_at=OLD if state == "pruned" else None)
+        self.opened.add(copy)
+        self.opened.commit()
+        return copy
+
+
+class CrashResume(World):
+    def test_a_removal_recorded_but_not_done_is_finished_after_rechecking(self):
+        item = self.photo()
+        with mock.patch.object(third_copies, "drop", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.remove()
+        self.opened.rollback()
+        row, = self.removals()
+        self.assertEqual(row.state, "pending")
+        self.assertTrue(self.on_disk(item))
+        report = self.remove()
+        self.assertEqual((report.removed, report.resumed), (1, 1))
+        self.assertFalse(self.on_disk(item))
+        self.assertEqual([row.state for row in self.removals()], ["removed"])
+
+    def test_a_claimed_file_is_put_back_when_the_proof_no_longer_holds(self):
+        item = self.photo()
+        with mock.patch.object(paths, "drop_third_copy", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.remove()
+        self.opened.rollback()
+        self.assertFalse(self.on_disk(item))
+        self.asset(item).trashed = True
+        report = self.remove()
+        self.assertEqual((report.removed, report.resumed, report.refused["immich_trashed"]), (0, 1, 2))
+        self.assertTrue(self.on_disk(item))
+        self.assertEqual([(row.state, row.reason) for row in self.removals()], [("refused", "immich_trashed")])
+        self.assertEqual(self.remove(third_copy_removal=False).removed, 0)
+
+    def test_a_file_unlinked_before_the_record_was_marked_is_recorded_as_removed(self):
+        item = self.photo()
+        real = paths.drop_third_copy
+
+        def then_crash(*args, **kwargs):
+            real(*args, **kwargs)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(paths, "drop_third_copy", side_effect=then_crash):
+            with self.assertRaises(KeyboardInterrupt):
+                self.remove()
+        self.opened.rollback()
+        self.assertFalse(self.on_disk(item))
+        self.assertEqual([row.state for row in self.removals()], ["pending"])
+        report = self.remove()
+        self.assertEqual((report.removed, report.resumed), (1, 1))
+        self.assertEqual([row.state for row in self.removals()], ["removed"])
+        self.assertEqual(os.listdir(self.root / FOLDER), [])
+
+
+    def test_a_file_that_vanishes_after_the_record_is_recorded_as_refused(self):
+        item = self.photo()
+        real = third_copies.record
+
+        def then_vanish(*args, **kwargs):
+            rows = real(*args, **kwargs)
+            (self.root / item.path).unlink()
+            return rows
+
+        with mock.patch.object(third_copies, "record", side_effect=then_vanish):
+            report = self.remove()
+        self.assertEqual((report.removed, report.refused["file_missing"]), (0, 1))
+        self.assertEqual([(row.state, row.reason) for row in self.removals()], [("refused", "file_missing")])
+
+
+    def test_a_pending_removal_without_a_key_puts_the_file_back(self):
+        item = self.photo()
+        with mock.patch.object(paths, "drop_third_copy", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.remove()
+        self.opened.rollback()
+        self.jo.immich_api_key_sealed = None
+        self.opened.commit()
+        report = self.remove()
+        self.assertEqual((report.removed, report.resumed), (0, 1))
+        self.assertTrue(self.on_disk(item))
+        self.assertEqual([(row.state, row.reason) for row in self.removals()], [("refused", "no_immich_key")])
+
+
+class MoreRefusals(World):
+    def test_an_open_review(self):
+        item = self.photo()
+        decision = self.decide(item, tier=3)
+        self.opened.add(ReviewItem(decision_id=decision.id, status="pending"))
+        self.opened.commit()
+        self.assert_kept(item, "review_open")
+
+    def test_the_takeout_it_came_from_not_imported(self):
+        item = self.photo(folder="jo/google-only/2024", source="takeout", google=False, export_id=self.first.id)
+        self.decide(item, export=self.second)
+        self.first.status = "importing"
+        self.opened.commit()
+        self.assert_kept(item, "export_unfinished")
+
+    def test_too_many_halves(self):
+        items = [self.photo(name=f"IMG_0003.{suffix}", kind="VIDEO" if suffix in ("MOV", "MP4") else "IMAGE") for suffix in ("HEIC", "JPG", "PNG", "MOV", "MP4")]
+        report = self.remove()
+        self.assertEqual(report.removed, 0)
+        self.assertGreaterEqual(report.refused["pair_too_large"], 1)
+        self.assertTrue(all(self.on_disk(item) for item in items))
+
+    def test_immich_failing_now(self):
+        item = self.photo()
+        self.fake.state.intercept = lambda method, path, slug: 500 if method == "GET" and path.startswith("/api/assets/") else None
+        self.assert_kept(item, "immich_unavailable")
+
+    def test_immich_holding_another_kind(self):
+        item = self.photo()
+        self.asset(item).kind = "VIDEO"
+        self.assert_kept(item, "version_not_verified")
+
+    def test_a_proof_that_fails_under_the_lock_removes_nothing(self):
+        item = self.photo()
+        with mock.patch.object(third_copies, "proved", side_effect=third_copies.Refused("google_unproven", item.id)):
+            report = self.remove()
+        self.assertEqual((report.removed, report.refused["google_unproven"]), (0, 1))
+        self.assertTrue(self.on_disk(item))
+        self.assertEqual(self.removals(), [])
+
+    def test_a_pair_larger_than_the_room_left_waits(self):
+        video = self.photo(name="IMG_0002.MOV", kind="VIDEO")
+        still = self.photo(name="IMG_0002.HEIC", live=self.version(video).asset_id)
+        report = self.remove(third_copy_per_run=1)
+        self.assertEqual((report.removed, report.refused["not_checked"]), (0, 2))
+        self.assertTrue(self.on_disk(still) and self.on_disk(video))
+
+    def test_status_and_report_lines(self):
+        self.photo()
+        dry = third_copies.run_all(self.opened, self.settings, self.photos, NOW, dry_run=True, slug="jo")
+        self.assertEqual(len(dry.planned), 1)
+        self.assertEqual(third_copies.run_all(self.opened, self.settings, self.photos, NOW, dry_run=True, slug="nobody").candidates, 0)
+        report = self.remove()
+        lines = third_copies.status_lines(self.opened, self.settings) + third_copies.report_lines(report, dry_run=False)
+        self.assertIn("third-copy removal: on", lines)
+        self.assertIn("recorded: 1 removed, 0 pending, 0 refused at removal time", lines)
+        self.assertIn("removed: 1 (of which finished after a restart: 0), failed: 0", lines)
+
+
+class ClaimAndDrop(World):
+    def test_a_swapped_file_is_put_back_and_never_unlinked(self):
+        item = self.photo()
+        claimed = paths.claim_third_copy(self.photos, "jo", item.path, item.sha1, item.bytes)
+        private = next(entry for entry in os.listdir(self.root / FOLDER) if entry.startswith(paths.THIRD))
+        target = self.root / FOLDER / private / paths.CLAIMED
+        target.unlink()
+        target.write_bytes(b"swapped generated bytes")
+        with self.assertRaises(paths.NotAThirdCopy):
+            paths.drop_third_copy(self.photos, "jo", item.path, item.sha1, claimed, False)
+        self.assertEqual((self.root / item.path).read_bytes(), b"swapped generated bytes")
+
+    def test_outside_the_library_folders_is_refused(self):
+        for relative in ("jo/inbox/a.jpg", "jo/legacy-source/a.jpg", "sam/originals/immich/a.jpg", "jo/originals/immich/../../x.jpg", "jo/originals/immich/a.jpg.xmp",
+                         "jo/originals/immich/.third-x/copy"):
+            with self.subTest(relative), self.assertRaises((paths.NotAThirdCopy, paths.OutsideRoot)):
+                paths.claim_third_copy(self.photos, "jo", relative, "0" * 40, 1)
+
+    def test_a_wrong_hash_puts_the_copy_back(self):
+        item = self.photo()
+        with self.assertRaises(paths.NotAThirdCopy):
+            paths.claim_third_copy(self.photos, "jo", item.path, "0" * 40, item.bytes)
+        self.assertTrue(self.on_disk(item))
+        self.assertEqual(os.listdir(self.root / FOLDER), [Path(item.path).name])

@@ -16,7 +16,7 @@ from darkroom.domain import dedupe, events, pixel_folder, pixel_source, xmp
 from darkroom.domain.ingest import pairing
 from darkroom.providers import exiftool
 from darkroom.storage import db, paths
-from darkroom.storage.models import DedupeDecision, DuplicateRemoval, Export, ImmichAsset, MediaItem, Person, PixelCopy, known_contents
+from darkroom.storage.models import DedupeDecision, DuplicateRemoval, Export, ImmichAsset, MediaItem, Person, PixelCopy, ThirdCopyRemoval, known_contents
 from darkroom.storage.paths import Photos
 
 IMMICH_FOLDER = "immich"
@@ -66,7 +66,8 @@ def held_back(opened: Session, person: Person) -> set[int]:
     rows = opened.execute(
         select(DuplicateRemoval.kept_item_id, DuplicateRemoval.removed_item_id).where(DuplicateRemoval.person_id == person.id, DuplicateRemoval.state.in_(OPEN_STATES))
     ).all()
-    return {item_id for row in rows for item_id in row if item_id is not None}
+    gone = opened.scalars(select(ThirdCopyRemoval.item_id).where(ThirdCopyRemoval.person_id == person.id, ThirdCopyRemoval.state.in_(("pending", "removed"))))
+    return {item_id for row in rows for item_id in row if item_id is not None} | {item_id for item_id in gone if item_id is not None}
 
 
 def placed_takeouts(opened: Session, person: Person) -> list[MediaItem]:

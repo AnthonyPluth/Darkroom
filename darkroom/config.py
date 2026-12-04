@@ -167,6 +167,9 @@ class Settings:
     syncthing_key: str = field(default="", repr=False)
     alerts_off: tuple[str, ...] = ()
     build: Build = Build()
+    third_copy_removal: bool = False
+    third_copy_min_age_days: int = 30
+    third_copy_per_run: int = 20
 
 
 SECRET_KEY_FILE = "secret-key"
@@ -230,6 +233,9 @@ def load() -> Settings:
         syncthing_key=syncthing_key(),
         alerts_off=env_list("DARKROOM_ALERTS_OFF"),
         build=read_build(),
+        third_copy_removal=env_flag("DARKROOM_THIRD_COPY_REMOVAL"),
+        third_copy_min_age_days=whole_number(env("DARKROOM_THIRD_COPY_MIN_AGE_DAYS", str(THIRD_COPY_MIN_AGE_DEFAULT))),
+        third_copy_per_run=whole_number(env("DARKROOM_THIRD_COPY_PER_RUN", str(THIRD_COPY_PER_RUN_DEFAULT))),
     )
 
 
@@ -403,7 +409,7 @@ def problems(settings: Settings) -> list[str]:
     if bool(settings.oidc_issuer) != bool(settings.oidc_client_id):
         found.append("OIDC_ISSUER and OIDC_CLIENT_ID go together; set both or neither")
     return (found + auth_problems(settings) + pixel_cap_problems(settings) + resend_problems(settings) + allowed_hosts_problems(settings)
-            + alerts_off_problems(settings) + import_stall_problems(settings))
+            + alerts_off_problems(settings) + import_stall_problems(settings) + third_copy_problems(settings))
 
 
 SWITCHABLE_ALERTS = ("syncthing_down", "syncthing_settings_failed", "syncthing_version", "share_check_failed", "pixel_held")
@@ -546,6 +552,33 @@ def import_stall_problems(settings: Settings) -> list[str]:
         return []
     return [f"DARKROOM_IMPORT_STALL_MINUTES must be a whole number of minutes from {IMPORT_STALL_LEAST} to {IMPORT_STALL_MOST} "
             f"(the default is {IMPORT_STALL_DEFAULT}); Darkroom uses the nearest of those meanwhile"]
+
+
+THIRD_COPY_MIN_AGE_DEFAULT = 30
+THIRD_COPY_MIN_AGE_LEAST = 7
+THIRD_COPY_MIN_AGE_MOST = 3650
+THIRD_COPY_PER_RUN_DEFAULT = 20
+THIRD_COPY_PER_RUN_LEAST = 1
+THIRD_COPY_PER_RUN_MOST = 200
+
+
+def third_copy_min_age_days(settings: Settings) -> int:
+    return min(max(settings.third_copy_min_age_days, THIRD_COPY_MIN_AGE_LEAST), THIRD_COPY_MIN_AGE_MOST)
+
+
+def third_copy_per_run(settings: Settings) -> int:
+    return min(max(settings.third_copy_per_run, THIRD_COPY_PER_RUN_LEAST), THIRD_COPY_PER_RUN_MOST)
+
+
+def third_copy_problems(settings: Settings) -> list[str]:
+    found = []
+    if not THIRD_COPY_MIN_AGE_LEAST <= settings.third_copy_min_age_days <= THIRD_COPY_MIN_AGE_MOST:
+        found.append(f"DARKROOM_THIRD_COPY_MIN_AGE_DAYS must be a whole number of days from {THIRD_COPY_MIN_AGE_LEAST} to {THIRD_COPY_MIN_AGE_MOST} "
+                     f"(the default is {THIRD_COPY_MIN_AGE_DEFAULT}); Darkroom uses the nearest of those meanwhile")
+    if not THIRD_COPY_PER_RUN_LEAST <= settings.third_copy_per_run <= THIRD_COPY_PER_RUN_MOST:
+        found.append(f"DARKROOM_THIRD_COPY_PER_RUN must be a whole number from {THIRD_COPY_PER_RUN_LEAST} to {THIRD_COPY_PER_RUN_MOST} "
+                     f"(the default is {THIRD_COPY_PER_RUN_DEFAULT}); Darkroom uses the nearest of those meanwhile")
+    return found
 
 
 def pixel_cap_problems(settings: Settings) -> list[str]:

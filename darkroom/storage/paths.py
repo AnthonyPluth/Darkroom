@@ -1664,6 +1664,176 @@ def drop_losing_sidecar(folder: int, name: str, private: int) -> None:
             put_claim_back(private, CLAIMED_SIDECAR, folder, sidecar)
 
 
+class NotAThirdCopy(ValueError):
+    pass
+
+
+THIRD_COPY_FOLDERS = (("google-only",), ("originals", "immich"), ("originals", "legacy"))
+THIRD = ".third-"
+
+
+def third_copy_parts(photos: Photos, person: str, relative: str) -> list[str]:
+    try:
+        parts = library_parts(photos, person, relative, THIRD_COPY_FOLDERS)
+    except NotALosingCopy as error:
+        raise NotAThirdCopy(str(error)) from None
+    if any(part.startswith(".") for part in parts) or parts[-1].lower().endswith(SIDECAR_SUFFIX):
+        raise NotAThirdCopy("not a photo in the person's library")
+    return parts
+
+
+def third_claim_name(sha1: str, name: str) -> str:
+    return f"{THIRD}{sha1[:16]}-{hashlib.sha256(name.encode()).hexdigest()[:16]}"
+
+
+@contextlib.contextmanager
+def third_copy_folder(photos: Photos, parts: list[str]) -> Iterator[int]:
+    try:
+        with pinned_folder(photos, parts[:-1]) as folder:
+            yield folder
+    except NotALosingCopy as error:
+        raise NotAThirdCopy(str(error)) from None
+
+
+def open_third_copy(name: str, folder: int) -> int:
+    try:
+        return os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise NotAThirdCopy("the copy is a link") from error
+        raise
+
+
+def checked_third_copy(name: str, folder: int, expected: os.stat_result | None, sha1: str, size: int) -> os.stat_result:
+    fd = open_third_copy(name, folder)
+    try:
+        found = os.fstat(fd)
+        if expected is not None and not os.path.samestat(found, expected):
+            raise NotAThirdCopy("the copy changed while it was being claimed")
+        if not plain_file(found):
+            raise NotAThirdCopy("the copy is not a plain, single-linked file")
+        if found.st_size != size or fd_sha1(fd) != sha1:
+            raise NotAThirdCopy("the copy is not the file Darkroom proved")
+        if not os.path.samestat(os.fstat(fd), found):
+            raise NotAThirdCopy("the copy changed while it was being read")
+        return found
+    finally:
+        os.close(fd)
+
+
+def third_copy_contents(photos: Photos, person: str, relative: str) -> tuple[str, int] | None:
+    parts = third_copy_parts(photos, person, relative)
+    try:
+        with third_copy_folder(photos, parts) as folder:
+            fd = open_third_copy(parts[-1], folder)
+            try:
+                found = os.fstat(fd)
+                if not plain_file(found):
+                    raise NotAThirdCopy("the copy is not a plain, single-linked file")
+                return fd_sha1(fd), found.st_size
+            finally:
+                os.close(fd)
+    except FileNotFoundError:
+        return None
+
+
+def third_copy_sidecar(photos: Photos, person: str, relative: str) -> bool:
+    parts = third_copy_parts(photos, person, relative)
+    try:
+        with third_copy_folder(photos, parts) as folder:
+            return entry_at(parts[-1] + SIDECAR_SUFFIX, folder) is not None
+    except FileNotFoundError:
+        return False
+
+
+def third_copy_state(photos: Photos, person: str, relative: str, sha1: str) -> tuple[bool, bool]:
+    parts = third_copy_parts(photos, person, relative)
+    try:
+        with third_copy_folder(photos, parts) as folder:
+            at_name = entry_at(parts[-1], folder) is not None
+            try:
+                private = os.open(third_claim_name(sha1, parts[-1]), NO_FOLLOW_FOLDER, dir_fd=folder)
+            except FileNotFoundError:
+                return at_name, False
+            except OSError:
+                return at_name, True
+            try:
+                return at_name, bool(os.listdir(private))
+            finally:
+                os.close(private)
+    except FileNotFoundError:
+        return False, False
+
+
+def restore_third_copy(photos: Photos, person: str, relative: str, sha1: str) -> bool:
+    parts = third_copy_parts(photos, person, relative)
+    try:
+        with third_copy_folder(photos, parts) as folder, private_folder(folder, third_claim_name(sha1, parts[-1]), create=False) as private:
+            if private is None:
+                return False
+            for claim, name in ((CLAIMED, parts[-1]), (CLAIMED_SIDECAR, parts[-1] + SIDECAR_SUFFIX)):
+                if entry_at(claim, private) is not None and entry_at(name, folder) is None:
+                    put_claim_back(private, claim, folder, name)
+            return entry_at(CLAIMED, private) is None and entry_at(CLAIMED_SIDECAR, private) is None
+    except (FileNotFoundError, NotALosingCopy):
+        return False
+
+
+def claim_third_copy(photos: Photos, person: str, relative: str, sha1: str, size: int) -> os.stat_result | None:
+    parts = third_copy_parts(photos, person, relative)
+    name = parts[-1]
+    try:
+        with third_copy_folder(photos, parts) as folder, private_folder(folder, third_claim_name(sha1, name), create=True) as private:
+            assert private is not None
+            if entry_at(CLAIMED, private) is None:
+                seen = entry_at(name, folder)
+                if seen is None:
+                    return None
+                if not plain_file(seen):
+                    raise NotAThirdCopy("the copy is not a plain, single-linked file")
+                rename_no_replace(name, CLAIMED, folder, private)
+                moved = entry_at(CLAIMED, private)
+                if moved is None or not os.path.samestat(moved, seen):
+                    if moved is not None:
+                        put_claim_back(private, CLAIMED, folder, name)
+                    raise NotAThirdCopy("the copy changed while it was being claimed")
+            claimed = entry_at(CLAIMED, private)
+            assert claimed is not None
+            try:
+                return checked_third_copy(CLAIMED, private, claimed, sha1, size)
+            except (NotAThirdCopy, OSError):
+                put_claim_back(private, CLAIMED, folder, name)
+                raise
+    except NotALosingCopy as error:
+        raise NotAThirdCopy(str(error)) from None
+
+
+def drop_third_copy(photos: Photos, person: str, relative: str, sha1: str, claimed: os.stat_result | None, with_sidecar: bool) -> bool:
+    parts = third_copy_parts(photos, person, relative)
+    name = parts[-1]
+    try:
+        with third_copy_folder(photos, parts) as folder, private_folder(folder, third_claim_name(sha1, name), create=claimed is None) as private:
+            if private is None:
+                raise NotAThirdCopy("the copy was not claimed")
+            found = entry_at(CLAIMED, private)
+            if claimed is None:
+                if found is not None or entry_at(name, folder) is not None:
+                    raise NotAThirdCopy("the copy is still there, so it has to be claimed and checked first")
+                if with_sidecar:
+                    drop_losing_sidecar(folder, name, private)
+                return False
+            if (found is None or not plain_file(found) or not os.path.samestat(found, claimed) or found.st_size != claimed.st_size
+                    or found.st_mtime_ns != claimed.st_mtime_ns or found.st_ctime_ns != claimed.st_ctime_ns):
+                put_claim_back(private, CLAIMED, folder, name)
+                raise NotAThirdCopy("the claimed copy is not the one that was checked")
+            unlink_claimed(private, CLAIMED, claimed)
+            if with_sidecar and entry_at(name, folder) is None:
+                drop_losing_sidecar(folder, name, private)
+            return True
+    except NotALosingCopy as error:
+        raise NotAThirdCopy(str(error)) from None
+
+
 def inbox_parts(photos: Photos, path: Path) -> tuple[str, ...]:
     if not path.is_absolute() or not path.is_relative_to(photos.root):
         raise OutsideRoot("not a place inside the inbox")

@@ -838,6 +838,41 @@ class DuplicateRemoval(Base):
     removed_at: Mapped[float | None] = mapped_column(Float)
 
 
+THIRD_COPY_STATES = ("pending", "removed", "refused")
+
+
+class ThirdCopyRemoval(Base):
+    __tablename__ = "third_copy_removals"
+    __table_args__ = (
+        one_of("state", THIRD_COPY_STATES, "ck_third_copy_removals_state"),
+        CheckConstraint("length(sha1) = 40 AND bytes > 0 AND length(path) > 0 AND length(asset_id) > 0 AND length(owner_id) > 0",
+                        name="ck_third_copy_removals_identity"),
+        CheckConstraint("google_tier IN (1, 2)", name="ck_third_copy_removals_tier"),
+        CheckConstraint("(state = 'removed') = (removed_at IS NOT NULL)", name="ck_third_copy_removals_removed"),
+        CheckConstraint("state != 'refused' OR reason IS NOT NULL", name="ck_third_copy_removals_reason"),
+        Index("ix_third_copy_removals_person_state", "person_id", "state"),
+        Index("ix_third_copy_removals_item", "item_id"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    person_id: Mapped[int] = mapped_column(ForeignKey("people.id", ondelete="RESTRICT"), nullable=False)
+    item_id: Mapped[int | None] = mapped_column(ForeignKey("media_items.id", ondelete="SET NULL"))
+    group_key: Mapped[str] = mapped_column(String, nullable=False)
+    path: Mapped[str] = mapped_column(String, nullable=False)
+    sha1: Mapped[str] = mapped_column(String, nullable=False)
+    bytes: Mapped[int] = mapped_column(Bytes, nullable=False)
+    version_id: Mapped[int | None] = mapped_column(ForeignKey("managed_asset_versions.id", ondelete="RESTRICT"))
+    owner_id: Mapped[str] = mapped_column(String, nullable=False)
+    asset_id: Mapped[str] = mapped_column(String, nullable=False)
+    immich_evidence: Mapped[str] = mapped_column(Text, nullable=False)
+    google_decision_id: Mapped[int | None] = mapped_column(ForeignKey("dedupe_decisions.id", ondelete="SET NULL"))
+    google_tier: Mapped[int] = mapped_column(Integer, nullable=False)
+    google_evidence: Mapped[str] = mapped_column(Text, nullable=False)
+    state: Mapped[str] = mapped_column(String, nullable=False, default="pending", server_default="pending")
+    reason: Mapped[str | None] = mapped_column(String)
+    created_at: Mapped[float] = mapped_column(Float, nullable=False)
+    removed_at: Mapped[float | None] = mapped_column(Float)
+
+
 class ReviewItem(Base):
     __tablename__ = "review_items"
     __table_args__ = (one_of("status", ("pending", "kept_both", "skipped", "undone"), "ck_review_items_status"),)

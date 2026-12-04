@@ -156,7 +156,8 @@ rules:
       a person's originals/ for writing, removes, renames, replaces, moves, copies onto or changes it. Save a new
       original through paths.write_once, and a sidecar through providers/exiftool.write_xmp. The only original ever
       deleted is the losing copy of a matched pair (#234), through paths.remove_losing_copy, called only by
-      takeout_copies (darkroom-losing-copy-one-caller).
+      takeout_copies (darkroom-losing-copy-one-caller), or a third copy proven in Immich and Google Photos, through
+      paths.claim_third_copy and paths.drop_third_copy, called only by third_copies (darkroom-third-copy-one-caller).
     severity: ERROR
     languages: [python]
     mode: taint
@@ -478,6 +479,25 @@ rules:
     paths:
       include: ["/darkroom/", "/darkroom_browser/", "/run.py"]
       exclude: ["/darkroom/storage/paths.py", "/darkroom/domain/takeout_copies.py"]
+
+  - id: darkroom-third-copy-one-caller
+    message: >-
+      A third copy is deleted only by darkroom/domain/third_copies.py, which proves at removal time that Immich holds the
+      person's own copy with the same SHA-1 and size and that Google Photos holds it, checks that nothing still needs the
+      file, records the removal and only then calls paths.claim_third_copy and paths.drop_third_copy (AGENTS.md,
+      promises 1 and 2). Call third_copies.run_all instead.
+    severity: ERROR
+    languages: [python]
+    patterns:
+      - pattern-either:
+          - pattern: $M.$F(...)
+          - pattern: $F(...)
+      - metavariable-regex:
+          metavariable: $F
+          regex: ^(claim_third_copy|drop_third_copy|restore_third_copy|checked_third_copy|open_third_copy|third_copy_folder)$
+    paths:
+      include: ["/darkroom/", "/darkroom_browser/", "/run.py"]
+      exclude: ["/darkroom/storage/paths.py", "/darkroom/domain/third_copies.py"]
 
   - id: darkroom-part-zip-one-remover
     message: >-
