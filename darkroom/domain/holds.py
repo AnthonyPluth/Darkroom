@@ -159,9 +159,9 @@ def listing(opened: Session, person_id: int | None, source: str | None, after: i
 
 def counts(opened: Session, person_id: int | None, source: str | None, hold: str | None) -> dict[str, dict[str, int]]:
     source_of_row = source_column()
-    query = (select(ManagedImportReceipt.metadata_hold, ManagedImportIntent.person_id, source_of_row, func.count(ManagedImportReceipt.id))
-             .join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id).where(*held(None, None), source_of_row.is_not(None))
-             .group_by(ManagedImportReceipt.metadata_hold, ManagedImportIntent.person_id, source_of_row))
+    rows = (select(ManagedImportReceipt.metadata_hold.label("hold"), ManagedImportIntent.person_id.label("person_id"), source_of_row.label("source"))
+            .join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id).where(*held(None, None), source_of_row.is_not(None)).subquery("held"))
+    query = select(rows.c.hold, rows.c.person_id, rows.c.source, func.count()).group_by(rows.c.hold, rows.c.person_id, rows.c.source)
     wanted = {"hold": hold, "person": None if person_id is None else str(person_id), "source": source}
     found = [({"hold": str(found_hold), "person": str(found_person), "source": str(found_source)}, int(number))
              for found_hold, found_person, found_source, number in opened.execute(query).all()]

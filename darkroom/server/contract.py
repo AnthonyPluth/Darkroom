@@ -767,6 +767,42 @@ class ExceptionNext(TypedDict):
     due_at: float | None
 
 
+class ExceptionRow(TypedDict):
+    kind: ExceptionKind
+    id: int | None
+    type: str
+    state: Literal["needs_you", "on_it"]
+    person_id: int | None
+    source: ExceptionSource
+    export_id: int | None
+    name: str | None
+    since: float
+    wrong: str
+    next: ExceptionNext | None
+    retried: bool
+    actions: list[str]
+    last_run: None
+    count: int
+    ids: list[int]
+
+
+class ExceptionCounts(TypedDict):
+    state: dict[str, int]
+    type: dict[str, int]
+    person: dict[str, int]
+    source: dict[str, int]
+
+
+class Exceptions(TypedDict):
+    state: Literal["needs_you", "on_it"]
+    rows: list[ExceptionRow]
+    counts: ExceptionCounts
+    total: int
+    grouped: bool
+    page: int
+    page_size: int
+
+
 class ExceptionStep(TypedDict):
     last_step: str | None
     outcome: Literal["done", "unchanged", "failed", "not_reached"] | None

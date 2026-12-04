@@ -181,6 +181,13 @@ export interface Events {
   events: EventView[];
 }
 
+export interface ExceptionCounts {
+  state: Record<string, number>;
+  type: Record<string, number>;
+  person: Record<string, number>;
+  source: Record<string, number>;
+}
+
 export interface ExceptionDecision {
   id: number;
   receipt_id: number;
@@ -251,12 +258,41 @@ export interface ExceptionReceipt {
   updated_at: number;
 }
 
+export interface ExceptionRow {
+  kind: "hold" | "review" | "backfill" | "pixel" | "part_entry";
+  id: number | null;
+  type: string;
+  state: "needs_you" | "on_it";
+  person_id: number | null;
+  source: "import" | "kept" | "backfill" | "pixel";
+  export_id: number | null;
+  name: string | null;
+  since: number;
+  wrong: string;
+  next: ExceptionNext | null;
+  retried: boolean;
+  actions: string[];
+  last_run: null;
+  count: number;
+  ids: number[];
+}
+
 export interface ExceptionStep {
   last_step: string | null;
   outcome: "done" | "unchanged" | "failed" | "not_reached" | null;
   tries: number | null;
   last_try_at: number | null;
   next_try_at: number | null;
+}
+
+export interface Exceptions {
+  state: "needs_you" | "on_it";
+  rows: ExceptionRow[];
+  counts: ExceptionCounts;
+  total: number;
+  grouped: boolean;
+  page: number;
+  page_size: number;
 }
 
 export interface ExportPartDetail {
@@ -1186,6 +1222,7 @@ export interface Endpoints {
   "GET /api/holds": { body: never; reply: Holds };
   "POST /api/holds/{id}/resolve": { body: HoldResolveBody; reply: HoldReply };
   "POST /api/holds/{id}/undo": { body: never; reply: HoldReply };
+  "GET /api/exceptions": { body: never; reply: Exceptions };
   "GET /api/exceptions/{kind}/{id}": { body: never; reply: ExceptionDetail };
   "GET /api/parity": { body: never; reply: ParityReport };
   "GET /api/transfer/cameras": { body: never; reply: TransferCameras };

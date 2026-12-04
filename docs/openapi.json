@@ -856,6 +856,42 @@
         ],
         "type": "object"
       },
+      "ExceptionCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "person": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "source": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "state": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "type": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "person",
+          "source",
+          "state",
+          "type"
+        ],
+        "type": "object"
+      },
       "ExceptionDecision": {
         "additionalProperties": false,
         "properties": {
@@ -1311,6 +1347,133 @@
         ],
         "type": "object"
       },
+      "ExceptionRow": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "export_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "hold",
+              "review",
+              "backfill",
+              "pixel",
+              "part_entry"
+            ]
+          },
+          "last_run": {
+            "type": "null"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExceptionNext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "retried": {
+            "type": "boolean"
+          },
+          "since": {
+            "type": "number"
+          },
+          "source": {
+            "enum": [
+              "import",
+              "kept",
+              "backfill",
+              "pixel"
+            ]
+          },
+          "state": {
+            "enum": [
+              "needs_you",
+              "on_it"
+            ]
+          },
+          "type": {
+            "type": "string"
+          },
+          "wrong": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "actions",
+          "count",
+          "export_id",
+          "id",
+          "ids",
+          "kind",
+          "last_run",
+          "name",
+          "next",
+          "person_id",
+          "retried",
+          "since",
+          "source",
+          "state",
+          "type",
+          "wrong"
+        ],
+        "type": "object"
+      },
       "ExceptionStep": {
         "additionalProperties": false,
         "properties": {
@@ -1376,6 +1539,48 @@
           "next_try_at",
           "outcome",
           "tries"
+        ],
+        "type": "object"
+      },
+      "Exceptions": {
+        "additionalProperties": false,
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/ExceptionCounts"
+          },
+          "grouped": {
+            "type": "boolean"
+          },
+          "page": {
+            "type": "integer"
+          },
+          "page_size": {
+            "type": "integer"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/ExceptionRow"
+            },
+            "type": "array"
+          },
+          "state": {
+            "enum": [
+              "needs_you",
+              "on_it"
+            ]
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "counts",
+          "grouped",
+          "page",
+          "page_size",
+          "rows",
+          "state",
+          "total"
         ],
         "type": "object"
       },
@@ -6289,6 +6494,27 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Events"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/exceptions": {
+      "get": {
+        "operationId": "list_exceptions",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Exceptions"
                 }
               }
             },
