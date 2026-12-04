@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Status, consolidated (signed off)</title>
+<link rel="stylesheet" href="mock.css">
+</head>
+<body>
+<div class="app">
+  <aside class="rail">
+    <a class="brand" href="#"><i></i>Darkroom</a>
+    <nav aria-label="Main"><ul>
+      <li><a href="#" aria-current="page">Status</a></li>
+      <li><a href="#">People</a></li>
+      <li><a href="#">Exports</a></li>
+      <li><a href="#">Imports</a></li>
+      <li><a href="#">Exceptions<span class="badge">9</span></a></li>
+      <li><a href="#">Browser</a></li>
+      <li><a href="#">Move photos</a></li>
+    </ul></nav>
+    <p class="who">Signed in as<br><b>Avery Example</b></p>
+  </aside>
+  <header class="topbar"><a class="brand" href="#"><i></i>Darkroom</a><span class="btn">A</span></header>
+
+  <main class="main">
+    <div class="title">
+      <h1>Status</h1>
+      <p class="muted">4 things need you, and 9 photos. The browser worker has not reported yet.</p>
+    </div>
+
+    <div class="counts" aria-label="At a glance">
+      <a class="count need" href="#"><span class="muted">Photos that need you</span><b>9</b><span class="small underline">Open Exceptions</span></a>
+      <a class="count" href="#"><span class="muted">Darkroom is on it</span><b>29</b><span class="small muted">Next import tick in under a minute</span></a>
+      <a class="count" href="#"><span class="muted">Imports running</span><b>2</b><span class="small muted">Part 3 of 8, and finishing</span></a>
+      <a class="count" href="#"><span class="muted">Pixels needing a look</span><b>4</b><span class="small underline">Open People</span></a>
+    </div>
+
+    <section class="section" aria-label="Open alerts">
+      <h2 class="label">Needs you, 4</h2>
+      <div class="card alert">
+        <span class="chip bad" style="align-self:flex-start"><i></i>Not renewed</span>
+        <p class="bold">The export schedule for blair.photos@example.com ended on 5 Jun 2026, so scheduled exports have stopped.</p>
+        <div class="between"><span class="muted">Opened 30 days ago.</span><a class="btn btn-primary" href="#">Renew on Exports</a></div>
+      </div>
+      <div class="card alert">
+        <span class="chip bad" style="align-self:flex-start"><i></i>Sign-in needed</span>
+        <p class="bold">avery.photos@example.com needs someone to sign in to Google again.</p>
+        <div class="between"><span class="muted">Opened 2 hours ago.</span><a class="btn btn-primary" href="#">Open remote browser</a></div>
+      </div>
+      <a class="underline" href="#">2 more: a renewal to confirm, Blair's Pixel folder held</a>
+    </section>
+
+    <section class="section" aria-label="In progress">
+      <h2 class="label">In progress</h2>
+      <article class="card">
+        <h3 class="semi">Import of the export of 14 Jun 2026</h3>
+        <div class="between small"><b>Part 3 of 8</b><span class="muted">671 of 1,240 photos</span></div>
+        <div class="bar"><span style="width:54%"></span></div>
+        <a class="underline" href="#">Open Exports</a>
+      </article>
+      <article class="card">
+        <h3 class="semi">Backfill to Immich for Avery Example</h3>
+        <div class="between small"><b>1 of 17 done</b><span class="muted">16 left</span></div>
+        <div class="bar"><span style="width:6%"></span></div>
+        <a class="underline" href="#">Open People</a>
+      </article>
+      <a class="underline" href="#">4 more: a move to Blair, 2 searches, a download</a>
+    </section>
+
+    <section class="section" aria-label="People">
+      <h2 class="label">People</h2>
+      <article class="card">
+        <div class="between"><h3 class="semi">Avery Example</h3><span class="chip warn"><i></i>Needs attention</span></div>
+        <dl class="facts">
+          <dt>Originals</dt><dd>5 photos, 2 with GPS, 1 without a time</dd>
+          <dt>Last import</dt><dd>Today 12:00</dd>
+          <dt>Needs you</dt><dd><a class="underline" href="#">Sign-in, 5 photos, 2 Pixels</a></dd>
+        </dl>
+      </article>
+      <article class="card">
+        <div class="between"><h3 class="semi">Blair Example</h3><span class="chip warn"><i></i>Needs attention</span></div>
+        <dl class="facts">
+          <dt>Originals</dt><dd>3 photos, 2 with GPS, 1 without a time</dd>
+          <dt>Last import</dt><dd>Today 12:00</dd>
+          <dt>Needs you</dt><dd><a class="underline" href="#">Renewal, 1 photo, 2 Pixels</a></dd>
+        </dl>
+      </article>
+    </section>
+
+    <section class="card" aria-label="Syncthing">
+      <div class="between"><h2>Syncthing</h2><span class="chip ok"><i></i>Running</span></div>
+      <p>Syncthing is running with the settings Darkroom set. 1 Pixel is up to date; 4 need a look on People.</p>
+    </section>
+
+    <p class="note">Unchanged below this line: Immich check link, Files waiting to be freed, Recent events, About.</p>
+  </main>
+
+  <nav class="tabs" aria-label="Main tabs">
+    <a href="#" aria-current="page">Status</a><a href="#">People</a><a href="#">Exports</a><a href="#">Imports</a>
+    <a href="#">Exceptions<span class="badge">9</span></a><a href="#">Browser</a><a href="#">Move photos</a>
+  </nav>
+</div>
+</body>
+</html>

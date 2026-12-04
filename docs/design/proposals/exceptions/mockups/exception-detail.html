@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exception detail (signed off)</title>
+<link rel="stylesheet" href="mock.css">
+</head>
+<body>
+<div class="app">
+  <aside class="rail">
+    <a class="brand" href="#"><i></i>Darkroom</a>
+    <nav aria-label="Main"><ul>
+      <li><a href="#">Status</a></li>
+      <li><a href="#">People</a></li>
+      <li><a href="#">Exports</a></li>
+      <li><a href="#">Imports</a></li>
+      <li><a href="#" aria-current="page">Exceptions<span class="badge">9</span></a></li>
+      <li><a href="#">Browser</a></li>
+      <li><a href="#">Move photos</a></li>
+    </ul></nav>
+    <p class="who">Signed in as<br><b>Avery Example</b></p>
+  </aside>
+  <header class="topbar"><a class="brand" href="#"><i></i>Darkroom</a><span class="btn">A</span></header>
+
+  <main class="main">
+    <a class="back" href="#">← Exceptions · Darkroom is on it</a>
+    <div class="title">
+      <div class="row"><h1 class="mono" style="font-size:1.25rem;line-height:1.75rem">IMG_2207.JPG</h1><span class="chip"><i></i>Checking Immich's copy</span></div>
+      <p class="muted">Avery Example · Import · export of 14 Jun, part 2 · Check again chosen 12 minutes ago</p>
+    </div>
+
+    <div class="two">
+      <div class="stack-3">
+        <span class="thumb big" role="img" aria-label="IMG_2207.JPG"></span>
+
+        <section class="card" aria-label="What is wrong">
+          <h2>What is wrong</h2>
+          <p>Darkroom sent this photo to Immich, but a day later Immich still showed a different capture time than Darkroom sent, so it was held. You chose Check again.</p>
+          <div class="next">
+            <span class="label">What Darkroom does next, by itself</span>
+            <p><b>Reads Immich's copy back</b> up to 5 times, in the import tick's first steps. If Immich shows what Darkroom sent, the hold clears. If the 5th read still differs, the photo comes back to Needs you.</p>
+            <p class="muted small">Read 3 times without a match, so it now waits 8 minutes before the next try (about 12:27). A change to the photo is read at once.</p>
+            <div class="row"><a class="btn btn-primary" href="#">Run now</a><span class="muted small">Reads Immich's copy back now. The result shows here when it is done.</span></div>
+            <p class="result small">Ran now at 12:19: Immich still shows 17:22 UTC, not the 18:22 UTC Darkroom sent.</p>
+          </div>
+          <div class="next">
+            <span class="label">What you can do</span>
+            <p>Nothing is needed now. If the reads end without a match, the photo comes back to Needs you, where you can accept Immich's copy as it is.</p>
+            <div class="actions"><a class="btn" href="#">Undo Check again</a></div>
+          </div>
+        </section>
+
+        <section class="card" aria-label="Details">
+          <h2>Details</h2>
+          <dl class="facts">
+            <dt>Hold</dt><dd>Metadata still differs <span class="muted mono xs">not_settled</span></dd>
+            <dt>Fields that differ</dt><dd>Capture time <span class="muted mono xs">capture_time</span></dd>
+            <dt>Immich capture time</dt><dd>3 Mar 2026, 17:22 UTC</dd>
+            <dt>Intended capture time</dt><dd>3 Mar 2026, 18:22 UTC</dd>
+            <dt>Copy in Immich</dt><dd>Sent by Darkroom, bytes verified yesterday 10:01 <span class="muted mono xs">upload_outcome created</span></dd>
+            <dt>Receipt</dt><dd>Bytes verified <span class="muted mono xs">#4812 · bytes_verified</span></dd>
+            <dt>Sends</dt><dd>1 <span class="muted mono xs">send_attempts 1</span></dd>
+            <dt>Decision</dt><dd>Check again, by you, today 12:14 <span class="muted mono xs">recheck · recorded</span></dd>
+            <dt>Last step</dt><dd>Hold resolutions, today 12:19: unchanged <span class="muted mono xs">hold resolutions · recheck_unverified · tries 3</span></dd>
+            <dt>Reads left</dt><dd class="muted">2 of 5, then back to Needs you</dd>
+          </dl>
+        </section>
+      </div>
+
+      <section class="card" aria-label="Timeline">
+        <div class="between"><h2>Timeline</h2><span class="muted small">Newest last</span></div>
+        <ol class="timeline">
+          <li><span class="dot ok"></span><div class="body"><span class="when">Yesterday 10:00</span><span>Imported from the export of 14 Jun, part 2.</span><code>takeout_entry · part 2</code></div></li>
+          <li><span class="dot ok"></span><div class="body"><span class="when">Yesterday 10:01</span><span>Sent to Immich; the bytes match. Immich shows a different capture time.</span><code>upload created · bytes_verified · mismatch</code></div></li>
+          <li><span class="dot warn"></span><div class="body"><span class="when">Today 10:02</span><span>Read back: a day later Immich still showed a different capture time. Held.</span><code>held not_settled</code></div></li>
+          <li><span class="dot"></span><div class="body"><span class="when">Today 12:14, 12:15, 12:17</span><span>You chose Check again. Read back twice in the tick's hold steps: still different. Waiting longer each time.</span><code>recheck · hold resolutions · unchanged ×2</code></div></li>
+          <li><span class="dot"></span><div class="body"><span class="when">Today 12:19</span><span>You ran it now. Read back: still different.</span><code>run now · hold resolutions · unchanged</code></div></li>
+          <li><span class="dot next"></span><div class="body"><span class="when">Next, about 12:27</span><span>Read back again, the 4th of 5 reads. Clears the hold if Immich shows what Darkroom sent.</span></div></li>
+        </ol>
+      </section>
+    </div>
+  </main>
+
+  <nav class="tabs" aria-label="Main tabs">
+    <a href="#">Status</a><a href="#">People</a><a href="#">Exports</a><a href="#">Imports</a>
+    <a href="#" aria-current="page">Exceptions<span class="badge">9</span></a><a href="#">Browser</a><a href="#">Move photos</a>
+  </nav>
+</div>
+</body>
+</html>
