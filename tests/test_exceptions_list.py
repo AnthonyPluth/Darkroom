@@ -275,8 +275,9 @@ class ExceptionsOfEveryKindTests(ExceptionsOfEveryKindWorld):
             opened.commit()
         needs_you = self.listed("?source=backfill&type=backfill_no_source_account")
         self.assertEqual([(row["id"], row["state"], row["next"], row["wrong"]) for row in needs_you["rows"]], [(10, "needs_you", None, capital("no_source_account"))])
-        on_it = self.listed("?state=on_it&source=backfill&type=backfill_pixel_refused")
-        self.assertEqual([(row["id"], row["state"], row["retried"], row["next"]["step"]) for row in on_it["rows"]], [(11, "on_it", True, "backfill")])
+        refused = self.listed("?source=backfill&type=backfill_pixel_refused")
+        self.assertEqual([(row["id"], row["state"], row["retried"], row["next"]) for row in refused["rows"]], [(11, "needs_you", False, None)])
+        self.assertEqual(self.listed("?state=on_it&source=backfill&type=backfill_pixel_refused")["rows"], [])
         self.assertNotIn(12, [row["id"] for row in self.listed("?source=backfill&grouped=0")["rows"] + self.listed("?state=on_it&source=backfill&grouped=0")["rows"]])
 
     def test_more_than_three_of_one_kind_collapse_with_the_next_step_of_the_kind(self):

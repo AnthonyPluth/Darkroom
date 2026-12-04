@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, aliased
 
 from darkroom.domain import backfill, exports, hold_automatic, hold_resolutions, holds, immich_catalogue, managed_ingest, review
 from darkroom.storage.models import (DedupeDecision, Event, Export, ImmichAsset, ManagedBackfillItem, ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportIntent,
-                                     ManagedImportReceipt, ManagedPixelSource, ManagedSameShotHold, MediaItem, PixelCopy, PixelPerson, ReviewItem, TakeoutEntry)
+                                     ManagedImportReceipt, ManagedSameShotHold, MediaItem, PixelCopy, PixelPerson, ReviewItem, TakeoutEntry)
 
 KINDS: Final = ("hold", "review", "backfill", "pixel", "part_entry")
 STATES: Final = ("needs_you", "on_it")
@@ -147,7 +147,6 @@ BACKFILL: Final = "backfill_"
 PIXEL: Final = "pixel_"
 UNFINISHED_EXPORT: Final = "export_unfinished"
 SAME_SHOT: Final = "same_shot"
-PIXEL_REFUSED: Final = "pixel_refused"
 BACKFILL_NEXT: Final = "Darkroom tries it again on the next backfill run."
 PIXEL_NEXT: Final = "Darkroom tries again on the next sweep of the Pixel backlog."
 PIXEL_LATER: Final = "Darkroom reads it from Immich again a day after the last try."
@@ -216,9 +215,7 @@ def backfill_retried() -> ColumnElement[bool]:
     row = ManagedBackfillItem
     still_ended = and_(row.reason == UNFINISHED_EXPORT, MediaItem.source == "takeout", Export.status.in_(backfill.ENDED))
     released = exists().where(ManagedSameShotHold.receipt_id == row.receipt_id, ManagedSameShotHold.status.in_(backfill.DECIDED))
-    unconverted = exists().where(PixelCopy.item_id == row.item_id, ~exists().where(ManagedPixelSource.copy_id == PixelCopy.id))
-    return or_(and_(row.reason.in_(backfill.REVISIT), ~still_ended), and_(row.reason == SAME_SHOT, or_(row.receipt_id.is_(None), released)),
-               and_(row.reason == PIXEL_REFUSED, row.version_id.is_not(None), unconverted))
+    return or_(and_(row.reason.in_(backfill.REVISIT), ~still_ended), and_(row.reason == SAME_SHOT, or_(row.receipt_id.is_(None), released)))
 
 
 def backfill_state() -> ColumnElement[str]:
