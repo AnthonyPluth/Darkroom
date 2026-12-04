@@ -48,18 +48,29 @@ def google_derivable(raw: str | None, snapshot: str, now: float) -> bool:
     return intended is not None and intended.role == "single" and managed_metadata.automatic_google_instant(facts.get("google_utc"), now) is not None
 
 
+def named(opened: Session, resource_key: str, raw: str | None, snapshot: str, now: float) -> bool:
+    facts = holds.facts_of(raw) or {}
+    intended = managed_metadata.intended_of(snapshot)
+    source = holds.source_of(resource_key)
+    if (intended is None or intended.role != "single" or source is None or facts.get("wall_clock") is not None or facts.get("file_utc") is not None
+            or managed_metadata.automatic_google_instant(facts.get("google_utc"), now) is not None):
+        return False
+    return managed_metadata.pixel_name_instant(holds.name_of(opened, source, resource_key), now) is not None
+
+
 def held_due(opened: Session, now: float | None = None, only: int | None = None) -> list[int]:
     at = dates.utc_now().timestamp() if now is None else now
     receipt = ManagedImportReceipt
-    query = (select(receipt.id, receipt.hold_facts, receipt.expected_metadata, receipt.metadata_hold).where(receipt.metadata_hold.in_(HOLDS), receipt.state == "prepared", receipt.send_attempts == 0,
+    query = (select(receipt.id, receipt.hold_facts, receipt.expected_metadata, receipt.metadata_hold, receipt.resource_key).where(receipt.metadata_hold.in_(HOLDS), receipt.state == "prepared", receipt.send_attempts == 0,
                                                           receipt.send_lease_until.is_(None), receipt.resource_key == receipt.compound_key,
                                                           ~exists().where(ManagedHoldResolution.receipt_id == receipt.id,
                                                                           ManagedHoldResolution.state.in_(hold_resolutions.OPEN)),
                                                           *(() if only is None else (receipt.id == only,)))
              .order_by(receipt.id))
     rows = opened.execute(query).all()
-    return [receipt_id for receipt_id, facts, snapshot, hold in rows
-            if (hold == HOLD and (derivable(facts) or google_derivable(facts, snapshot, at) or file_instant(facts))) or from_original(opened, receipt_id, snapshot)]
+    return [receipt_id for receipt_id, facts, snapshot, hold, key in rows
+            if (hold == HOLD and (derivable(facts) or google_derivable(facts, snapshot, at) or file_instant(facts))) or from_original(opened, receipt_id, snapshot)
+            or named(opened, key, facts, snapshot, at)]
 
 
 def from_original(opened: Session, receipt_id: int, snapshot: str) -> bool:
@@ -95,16 +106,16 @@ def close_alerts(opened: Session, now: float) -> int:
     return closed
 
 
-def derived_unsent(raw: str, released_google: bool = False) -> bool:
+def derived_unsent(raw: str, released_automatically: bool = False) -> bool:
     intended = managed_metadata.intended_of(raw)
     return (intended is not None and intended.role == "single"
-            and ((intended.taken_from == "google" and released_google) or (intended.taken_from == "sidecar_offset" and intended.latitude is None)
+            and ((intended.taken_from in ("google", managed_metadata.FILENAME) and released_automatically) or (intended.taken_from == "sidecar_offset" and intended.latitude is None)
                  or intended.taken_from in (edited_original.SOURCE, managed_metadata.FILE_UTC)))
 
 
 def unsent_due(opened: Session, only: int | None = None) -> list[int]:
     receipt, intent = ManagedImportReceipt, ManagedImportIntent
-    released = exists().where(Event.type == managed_ingest.AUTO_GOOGLE_EVENT, Event.detail.in_(managed_ingest.RELEASED_GOOGLE_TEXTS),
+    released = exists().where(Event.type.in_(managed_ingest.AUTOMATIC_EVENTS), Event.detail.in_(managed_ingest.RELEASED_AUTOMATIC_TEXTS),
                               Event.subject == "receipt " + cast(receipt.id, String))
     imported = and_(intent.kind == "import", Export.status == IMPORTED, receipt.resource_key.startswith("takeout-entry:"))
     backfilled = and_(intent.kind == backfill.KIND, receipt.resource_key.startswith(backfill.KEY))
@@ -138,8 +149,8 @@ def clear(opened: Session, receipt: ManagedImportReceipt, intent: ManagedImportI
     if opened.connection().execute(query).rowcount != 1:
         opened.rollback()
         return False
-    if intended.taken_from == "google":
-        managed_ingest.record_google_time(opened, receipt.id, intended, now, released=True)
+    if intended.taken_from in ("google", managed_metadata.FILENAME):
+        managed_ingest.record_automatic_time(opened, receipt.id, intended, now, released=True)
     else:
         events.record(opened, now, RELEASED_EVENT, f"receipt {receipt.id}", released_text(intended.taken_from))
     hold_apply.revisit(opened, receipt, intent, person, None, now)
@@ -202,7 +213,7 @@ def release_one(opened: Session, settings: config.Settings, photos: Photos, rece
         source = hold_apply.source_of(opened, photos, stack, receipt, intent, person, import_source)
         tags = hold_apply.tags_of(source, receipt, tools.read)
         google = xmp.GoogleMetadata.of(source.sidecar)
-        intended = managed_metadata.intend(tags, google, before.kind)
+        intended = managed_metadata.intend(tags, google, before.kind, name=source.filename)
         if intended.hold in edited_original.HOLDS and (original := edited_original.time_of(opened, receipt)) is not None:
             intended = edited_original.intended(tags, google, before.kind, original)
         if intended.hold == HOLD and receipt.metadata_hold == HOLD:
@@ -222,7 +233,7 @@ def release_one(opened: Session, settings: config.Settings, photos: Photos, rece
 
 
 def released_at(opened: Session, receipt_id: int) -> float | None:
-    return opened.scalar(select(func.min(Event.time)).where(Event.type.in_((RELEASED_EVENT, managed_ingest.AUTO_GOOGLE_EVENT)), Event.subject == f"receipt {receipt_id}"))
+    return opened.scalar(select(func.min(Event.time)).where(Event.type.in_((RELEASED_EVENT, *managed_ingest.AUTOMATIC_EVENTS)), Event.subject == f"receipt {receipt_id}"))
 
 
 def waiting(opened: Session, settings: config.Settings, receipt: ManagedImportReceipt, intent: ManagedImportIntent, now: float, tools: run.Tools) -> None:
