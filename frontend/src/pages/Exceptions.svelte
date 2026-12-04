@@ -126,11 +126,15 @@
     expanded = { ...expanded, [key]: { rows, page, more: (page + 1) * last.page_size < last.total, stale: false, total: last.total } };
   }
 
-  async function runBatch(key: string, ask: () => Promise<number[]>, group: ExceptionRow | null): Promise<void> {
+  async function runBatch(key: string, ask: (fail: (m: string) => void) => Promise<number[]>, group: ExceptionRow | null): Promise<void> {
     if (batches[key]?.open) return;
     batches = { ...batches, [key]: { open: true, error: "", ended: null } };
     let message = "";
-    const ended = await actGet(async () => watch.follow(await ask()), { onError: (m) => (message = m) });
+    const fail = (m: string) => (message ||= m);
+    const ended = await actGet(async () => {
+      const ids = await ask(fail);
+      return ids.length || !message ? watch.follow(ids) : null;
+    }, { onError: fail });
     if (gone) return;
     batches = { ...batches, [key]: { open: false, error: message, ended } };
     if (ended !== null) void recount(group);
@@ -149,9 +153,13 @@
   function runRow(row: ExceptionRow, group: ExceptionRow | null): Promise<void> {
     const id = row.id;
     if (id === null) {
-      return runBatch(batchKey(row), async () => {
+      return runBatch(batchKey(row), async (fail) => {
         const ids: number[] = [];
-        for (const member of row.ids) ids.push(await ask(row, member));
+        for (const member of row.ids) {
+          const queued = await actGet(() => ask(row, member), { onError: fail });
+          if (queued === null) break;
+          ids.push(queued);
+        }
         return ids;
       }, row);
     }
