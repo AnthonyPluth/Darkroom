@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import time
 from collections import Counter
 from collections.abc import Callable, Hashable, Iterable, Iterator
@@ -10,8 +11,9 @@ from typing import Final
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from darkroom import monitoring
-from darkroom.storage.models import ManagedImportReceipt
+from darkroom import dates, monitoring
+from darkroom.storage import db
+from darkroom.storage.models import ManagedImportReceipt, TickAttempt
 
 STEP_SECONDS: Final = 240.0
 FIRST_WAIT: Final = 60.0
@@ -65,37 +67,81 @@ class Step:
             monitoring.log("finish step", **fields)
 
 
+Key = tuple[str, int]
+
+
+def digest(signature: Signature) -> str:
+    return hashlib.sha256(repr(signature).encode()).hexdigest()
+
+
+def wall_clock() -> float:
+    return dates.utc_now().timestamp()
+
+
+def wait_of(tries: int, longest: float) -> float:
+    wait: float = FIRST_WAIT * 2 ** min(tries, MOST_DOUBLINGS)
+    return min(wait, longest)
+
+
 @dataclass
 class Rested:
-    signature: Signature
+    signature: str
     tries: int
     last: float
+    following: float
+
+
+@dataclass
+class Told:
+    step: str | None
+    outcome: str | None
+    tried_at: float | None
+    tick_started_at: float | None
+    step_started_at: float | None
 
 
 class Rest:
-    def __init__(self, remembers: bool = True) -> None:
-        self.remembers = remembers
-        self.seen: dict[tuple[str, int], Rested] = {}
+    def __init__(self, remembers: bool = True, wall: Callable[[], float] = wall_clock) -> None:
+        self.remembers, self.wall = remembers, wall
+        self.seen: dict[Key, Rested] = {}
+        self.told: dict[Key, Told] = {}
+        self.dirty: set[Key] = set()
         self.reached: dict[str, int] = {}
+        self.loaded = False
+        self.step: str | None = None
+        self.tick_started_at: float | None = None
+        self.step_started_at: float | None = None
 
     def tries(self, kind: str, number: int, signature: Signature) -> int:
         found = self.seen.get((kind, number))
-        return 0 if found is None or found.signature != signature else found.tries
+        return 0 if found is None or found.signature != digest(signature) else found.tries
 
     def resting(self, kind: str, number: int, signature: Signature, now: float, longest: float = DAY) -> bool:
         found = self.seen.get((kind, number))
-        if found is None or found.signature != signature:
+        if found is None or found.signature != digest(signature):
             return False
-        wait: float = FIRST_WAIT * 2 ** min(found.tries, MOST_DOUBLINGS)
-        return now - found.last < min(wait, longest)
+        return now - found.last < wait_of(found.tries, longest)
 
-    def unchanged(self, kind: str, number: int, signature: Signature, now: float) -> None:
+    def unchanged(self, kind: str, number: int, signature: Signature, now: float, longest: float = DAY, outcome: str = "unchanged") -> None:
         if not self.remembers:
             return
-        self.seen[(kind, number)] = Rested(signature, self.tries(kind, number, signature) + 1, now)
+        tries = self.tries(kind, number, signature) + 1
+        self.seen[(kind, number)] = Rested(digest(signature), tries, now, now + wait_of(tries, longest))
+        self.tell(kind, number, outcome, now)
+
+    def ended(self, kind: str, number: int, outcome: str, now: float) -> None:
+        if self.remembers:
+            self.tell(kind, number, outcome, now)
+
+    def tell(self, kind: str, number: int, outcome: str, tried_at: float | None = None) -> None:
+        earlier = self.told.get((kind, number))
+        when = tried_at if tried_at is not None else None if earlier is None else earlier.tried_at
+        self.told[(kind, number)] = Told(self.step, outcome, when, self.tick_started_at, self.step_started_at)
+        self.dirty.add((kind, number))
 
     def forget(self, kind: str, number: int) -> None:
-        self.seen.pop((kind, number), None)
+        if self.seen.pop((kind, number), None) is not None:
+            self.dirty.add((kind, number))
 
     def polls(self, kind: str, number: int, signature: Signature, polls: int = POLLS_ACROSS_TICKS) -> tuple[int, bool]:
         if not self.remembers:
@@ -116,15 +162,22 @@ class Rest:
             self.reached[kind] = number
 
     def within(self, kind: str, numbers: Iterable[int], step: Step | None) -> Iterator[int]:
+        ordered = self.from_last(kind, numbers)
         last: int | None = None
-        for number in self.from_last(kind, numbers):
+        for index, number in enumerate(ordered):
             if step is not None and step.over():
                 if last is not None:
                     self.stopped_at(kind, last)
+                self.not_reached(kind, ordered[index:])
                 return
             last = number
             yield number
         self.stopped_at(kind, None)
+
+    def not_reached(self, kind: str, numbers: Iterable[int]) -> None:
+        if self.remembers:
+            for number in numbers:
+                self.tell(kind, number, "not_reached")
 
     def turn(self, kind: str, step: Step | None) -> bool:
         second_first = kind in self.reached
@@ -135,6 +188,64 @@ class Rest:
         listed = list(numbers)
         seen = {number for each, number in self.seen if each == kind}
         return [number for number in listed if number not in seen] + [number for number in listed if number in seen]
+
+    def begin(self, opened: Session, name: str, now: float | None) -> None:
+        self.load(opened)
+        self.step, self.tick_started_at, self.step_started_at = name, now, self.wall()
+
+    def load(self, opened: Session) -> None:
+        if not self.remembers or self.loaded:
+            return
+        try:
+            rows = self.read(opened)
+        except Exception as error:
+            opened.rollback()
+            monitoring.log("tick memory not read", error=type(error).__name__)
+            return
+        self.loaded = True
+        for row in rows:
+            key = (row.kind, row.number)
+            if key in self.dirty:
+                continue
+            if row.signature is not None and row.waited_from is not None and row.next_try_at is not None:
+                self.seen[key] = Rested(row.signature, row.tries, row.waited_from, row.next_try_at)
+            self.told[key] = Told(row.step, row.outcome, row.last_try_at, row.tick_started_at, row.step_started_at)
+
+    def read(self, opened: Session) -> list[TickAttempt]:
+        return list(opened.scalars(select(TickAttempt)))
+
+    def save(self, opened: Session) -> None:
+        if not self.remembers or not self.dirty:
+            return
+        keys = sorted(self.dirty)
+        try:
+            self.write(opened, keys)
+        except Exception as error:
+            opened.rollback()
+            monitoring.log("tick memory not saved", step=self.step or "none", rows=len(keys), error=type(error).__name__)
+            return
+        self.dirty.difference_update(keys)
+
+    def write(self, opened: Session, keys: list[Key]) -> None:
+        db.write_lock(opened)
+        for kind in sorted({kind for kind, _ in keys}):
+            numbers = [number for each, number in keys if each == kind]
+            for start in range(0, len(numbers), ROWS_AT_A_TIME):
+                chunk = numbers[start:start + ROWS_AT_A_TIME]
+                found = {row.number: row for row in opened.scalars(select(TickAttempt).where(TickAttempt.kind == kind, TickAttempt.number.in_(chunk)))}
+                for number in chunk:
+                    row = found.get(number) or TickAttempt(kind=kind, number=number)
+                    self.fill(row, (kind, number))
+                    opened.add(row)
+        opened.commit()
+
+    def fill(self, row: TickAttempt, key: Key) -> None:
+        rested, told = self.seen.get(key), self.told.get(key)
+        if told is not None:
+            row.step, row.outcome, row.tick_started_at, row.step_started_at = told.step, told.outcome, told.tick_started_at, told.step_started_at
+        row.last_try_at = told.tried_at if told is not None and told.tried_at is not None else None if rested is None else rested.last
+        found = (rested.signature, rested.tries, rested.last, rested.following) if rested is not None else (None, 0, None, None)
+        row.signature, row.tries, row.waited_from, row.next_try_at = found
 
 
 def receipt_signatures(opened: Session, receipt_ids: Iterable[int]) -> dict[int, Signature]:
@@ -150,7 +261,10 @@ def receipt_signatures(opened: Session, receipt_ids: Iterable[int]) -> dict[int,
 
 
 def isolated(opened: Session, name: str, work: Callable[[Step], object], seconds: float | None = STEP_SECONDS,
-             clock: Callable[[], float] = time.monotonic, beat: Callable[[str], None] | None = None) -> Step:
+             clock: Callable[[], float] = time.monotonic, beat: Callable[[str], None] | None = None, rest: Rest | None = None,
+             now: float | None = None) -> Step:
+    if rest is not None:
+        rest.begin(opened, name, now)
     step = Step(name, seconds, clock)
     if beat is not None:
         beat(name)
@@ -162,4 +276,6 @@ def isolated(opened: Session, name: str, work: Callable[[Step], object], seconds
         monitoring.log("finish step failed", step=name, error=type(error).__name__)
     finally:
         step.log()
+        if rest is not None:
+            rest.save(opened)
     return step

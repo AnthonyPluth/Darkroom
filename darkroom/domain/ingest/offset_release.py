@@ -289,10 +289,14 @@ UNCHANGED: Final = ("still_held", "not_released", "unsent")
 DONE: Final = ("released", "reheld", "sent")
 
 
+def summed(outcome: str) -> str:
+    return "done" if outcome in DONE else "failed" if outcome in ("unreadable", "immich_failed") else "unchanged"
+
+
 def summary_of(step: tick_steps.Step | None, counts: Counter[str], outcome: str) -> None:
     counts[outcome] += 1
     if step is not None:
-        step.count("done" if outcome in DONE else "failed" if outcome in ("unreadable", "immich_failed") else "unchanged")
+        step.count(summed(outcome))
 
 
 def apply(opened: Session, settings: config.Settings, photos: Photos, now: float, tools: run.Tools, import_source: hold_apply.ImportSource,
@@ -329,10 +333,11 @@ def apply(opened: Session, settings: config.Settings, photos: Photos, now: float
                 outcome = "immich_failed"
             except Exception:
                 opened.rollback()
-                memory.unchanged(HELD_REST, receipt_id, before.get(receipt_id, ()), now)
+                memory.unchanged(HELD_REST, receipt_id, before.get(receipt_id, ()), now, outcome="failed")
                 raise
             if outcome in UNCHANGED:
                 memory.unchanged(HELD_REST, receipt_id, tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ()), now)
+            memory.ended(HELD_REST, receipt_id, summed(outcome), now)
             summary_of(step, counts, outcome)
         counts["not_reached"] += len(waiting) - tried
 
@@ -366,12 +371,13 @@ def apply(opened: Session, settings: config.Settings, photos: Photos, now: float
                 outcome = "immich_failed"
             except Exception:
                 opened.rollback()
-                memory.unchanged(UNSENT_REST, receipt_id, signature, now)
+                memory.unchanged(UNSENT_REST, receipt_id, signature, now, tick_steps.HOUR, "failed")
                 raise
             if outcome in UNCHANGED:
-                memory.unchanged(UNSENT_REST, receipt_id, tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ()), now)
+                memory.unchanged(UNSENT_REST, receipt_id, tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ()), now, tick_steps.HOUR)
             else:
                 memory.forget(UNSENT_REST, receipt_id)
+            memory.ended(UNSENT_REST, receipt_id, summed(outcome), now)
             summary_of(step, counts, outcome)
         counts["not_reached"] += len(waiting) - tried
 
