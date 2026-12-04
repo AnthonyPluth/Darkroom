@@ -361,3 +361,108 @@ Darkroom deletes nothing in Immich. It removes only the inbox file, through the 
 The Status page's "Files waiting to be freed" card shows the same counts for the signed-in person's exports, with each reason in plain words. Run `docker exec darkroom python run.py retention status` to see why files are waiting, for everyone. Each line counts files by what keeps them: `import_not_finished`, `receipt_not_committed` (a held copy waits for a photo that is not yet in Immich, or is held, such as `not_enriched`), `keeper_not_managed` (a photo of the ZIP is failed, unlisted or has no recorded checksum, or a held copy's keeper is not a verified Immich asset), `held_for_review` (a held copy of a photo whose review is still pending), `metadata_not_in_immich` (Immich lacks the place or date Google had), `release_pending` (nothing in the database keeps it; Darkroom still needs the on-disk proof and the fresh Immich read on its next tick) and `held_copy_needed` (how many photos the next tick would copy into the held store before it frees their ZIPs). `immich_unconfirmed` is the fresh read failing: it is retried on a later tick, and a day of it opens the "Immich verification waiting" alert. The events `export_held_copied` (`part <n>: <count> photos copied to the held store`) and `export_part_kept` say what a tick did; the reasons that keep a ZIP while copying are `held_differs` (a copy did not hash to the ledger, or an entry could not be read), `held_failed` (a write failed or the disk is full), `no_space`, `zip_changed` and `owner_action`. A ZIP kept for one of them is tried again on the next tick and nothing is deleted.
 
 The old commands `retention record-rehearsal`, `accept-boundary` and `withdraw` and `recovery-point begin|finish` are gone, and so is the backup hook (`docs/deploy/backup-hook.md`). The tables they filled (`retention_attestations`, `recovery_points`, `recovery_point_assets`) and the journal columns that point at recovery points stay in the database, empty or as history, and nothing reads them. The "Immich backup failed" and "out of date" alerts are closed by the cleanup job and not raised again.
+
+## Video re-upload experiments (V1 to V5, #591)
+
+The [video re-upload design](design/google-photos-video-reupload.md) (approved 2026-12-03, #741) cannot pick its order of steps until the owner has run its disposable tests V2 to V5 and recorded them on [#266](https://github.com/AnthonyPluth/Darkroom/issues/266). This section is the owner's step-by-step version of the [test runbook](spikes/pixel-reupload.md); where they differ, the design wins. Nothing here is automated: every Google Photos action is yours, by hand.
+
+**Not with the household's account.** The design requires a separate, disposable Google account, a first-generation Pixel that has only that account and the test folder, and generated videos. Never use a household video, the household's Google account or a Pixel on Darkroom's People page: V3 and V4 put items in Trash and delete one permanently, and a re-upload can lose albums, comments and sharing links. Keep account names, item links, device IDs and screenshots in a private note, never on GitHub.
+
+**What runs where.** Darkroom on the Unraid box plays no part in V1 to V5: no Darkroom command uploads to, trashes in or deletes from Google Photos, Immich or a Pixel, and the build has no such step yet. The generating and checking commands below run on a computer with a Darkroom checkout (`make setup` once), FFmpeg with the `libx264` encoder (on a Mac, `brew install ffmpeg`) and the Syncthing desktop app at v2.1.7, the version Darkroom pins. The production box only answers which household videos would be candidates later: `docker exec darkroom python run.py reupload-candidates --person <slug>` (below).
+
+### Before you start
+
+1. A new Google account made for this test. In a separate browser profile, sign in to it at photos.google.com and at one.google.com/storage. Note the Google Photos subtotal shown there.
+2. The first-generation Pixel (2016 Pixel or Pixel XL), signed in to Google Photos with only the test account. In Google Photos: profile picture, Photos settings, Backup: on, the test account, **Original quality**, and **Back up device folders** off. Note the Android version (Settings, About phone) and the Photos app version (Settings, Apps, Photos).
+3. Syncthing on the Pixel (the same Syncthing app the household's Pixels use) and on your computer. On the computer, make a new folder, share it with the Pixel as **Send Only** (Folder, Edit, Advanced, Folder Type), and accept it on the Pixel into a new folder on the phone. This is the staging folder; the test checks whether Google Photos leaves it alone. Note the folder ID (Folder, Edit, General) and the Pixel's device ID (Actions, Show ID on the Pixel), and copy the computer's API key (Actions, Settings, General, API Key) into the terminal you will use: `export SYNCTHING_API_KEY=<the key>`.
+4. In the Darkroom checkout, generate the videos into a new folder that is not inside any photo library:
+
+   ```sh
+   poetry run python -m tools.spikes.pixel_reupload prepare --out ~/darkroom-reupload-1 --target-mb 512
+   ```
+
+   It prints six files with their bytes and SHA-1: `live`, `trash` and `quota` are about 512 MB each (the largest it makes, so Google One's subtotal can show the change); `restore`, `purge` and `control` are about 2 MB. Copy the printout into your note. Use a new `--out` folder each time; a run that stops early can leave half a file.
+5. Optionally, as the design asks, create a test user in Immich (Administration, Users), upload `live`, `trash` and `quota` as that user in Immich's web page, download each back and compare it (below). Don't give that user to any Darkroom person.
+
+To check any file you download from Google Photos or Immich, or copy back from the Pixel over USB, compare it with the fixture it came from. It prints `"exact_match": true` and exits 0 only when every byte matches; it exits 1 for different files and 2 when it cannot read one.
+
+```sh
+poetry run python -m tools.spikes.pixel_reupload compare ~/darkroom-reupload-1/darkroom-spike-<set>-live.mp4 ~/Downloads/<the downloaded file>
+```
+
+To check that the Pixel holds exactly the staged file, ask the computer's Syncthing (read-only: it sends two GET requests and changes nothing). It exits 0 with `"passed": true` only when Syncthing has indexed the file, its local and global versions and block hash agree, it is not deleted, its size is the fixture's, the Pixel is listed as having this version (not a temporary copy) and the folder is 100% complete for the Pixel with nothing needed or to delete; otherwise it exits 1 and `missing` names what failed. It exits 2 when it cannot ask (no `SYNCTHING_API_KEY`, a refused key, Syncthing not running).
+
+```sh
+poetry run python -m tools.spikes.pixel_reupload sync-check --folder <folder ID> --file darkroom-spike-<set>-live.mp4 --device <Pixel device ID> --bytes <live's bytes>
+```
+
+`--address` defaults to `http://127.0.0.1:8384`, the desktop app's own address.
+
+### V1, the charged baseline (needed by V2)
+
+1. In the browser, upload `live` to photos.google.com (drag it onto the page). A web upload counts toward storage.
+2. Open the item, its info panel, and note its date, size and what it says about storage and quality. Save the item's link in your note.
+3. Download it (the item's menu, Download) and run `compare` against `live`. It must match.
+4. After the subtotal settles (it can take a day), note the Google One Photos subtotal again.
+
+Passed when the item is charged, unique and byte-identical. If it is not charged, nothing below can measure a saving: record V1 failed and stop.
+
+### V2, re-upload while the old item is live
+
+1. Copy `live` into the computer's staging folder. Wait until the computer's Syncthing shows the Pixel as Up to Date, then run `sync-check` for it. Record the whole printout.
+2. On the Pixel, open the staged file in the Files app and play it. Copy it back to the computer over USB and run `compare`.
+3. In Google Photos on the Pixel, check the staging folder is not backed up on its own (Library, the folder, its backup switch off) and wait an hour: nothing new should appear in the browser.
+4. Back up only this video from the Pixel: open it in Google Photos' Library, under the staging folder, and use its own backup action. Note exactly what you tapped.
+5. In the browser, look for a second item with the same date. If there is one, check its info panel, download it and `compare`. Note the subtotal once it settles.
+
+What the result means for the build:
+
+| What you see | Record | What it selects |
+| --- | --- | --- |
+| A distinct new item, Original quality, bytes match, subtotal does not grow by its size | V2 passed | The design's upload-first order: build slice 5 to verify the replacement, then move only the old item to Trash |
+| No new item, or Google shows the old one again (deduplicated) | V2 failed: deduplicated | Upload-first is out; V3 decides |
+| A new item that counts toward storage | V2 failed: charged | No storage is saved this way; V3 still decides whether Trash first changes that |
+| `sync-check` never passes for the Pixel | Record it under V2 | Slice 4 cannot bind Syncthing completion to the staged file, so every item stays blocked, as the design says, until another proof is agreed |
+| The staging folder was backed up before you asked | Record it under V2 | Slice 4 needs a different staging folder; repeat V2 with it |
+
+### V3, re-upload while the old item is in Trash
+
+1. Upload `trash` to the browser as in V1 (charged, downloaded and compared), then stage it on the Pixel as in V2 and run `sync-check` until it passes.
+2. Turn off backup on any other device signed in to the test account.
+3. In the browser, move only the `trash` item to Trash. Never use Empty trash.
+4. On the Pixel, check the staged file is still there: `sync-check` again and copy it back to `compare`. Note whether Google Photos removed it.
+5. In the browser's Trash, check the item is listed with Restore available, and note the expiry it shows.
+6. On the Pixel, back up only this video as in V2. If nothing happens, make the smallest backup setting change that uploads it (for example, turn backup off and on), and note exactly what you changed.
+7. In the browser, look for a distinct new item: info panel, download and `compare`.
+8. Separately, upload `restore` in the browser, add it to a new test album, move it to Trash, then Restore it. Note whether it comes back to the library and the album, and what happened on the Pixel.
+
+| What you see | Record | What it selects |
+| --- | --- | --- |
+| The local file survived, the old item stayed restorable, a distinct Original quality item appeared and matched | V3 passed | The design's second order: stage and sync, pause backup, Trash the old item on the web, recheck the Pixel copy, then upload from the Pixel. Slice 5 is built for it |
+| The Pixel lost the staged file, or the old item could not be restored | V3 failed | Not a production path. Record what went missing |
+| Only permanent removal of the old item let the upload through (see V4) | V3 failed: purge first | Stop: the design goes back to #591 for an owner decision |
+| Both V2 and V3 failed | | There is no production path under this design (its "Order, Trash and undo") |
+
+### V4, targeted permanent removal (test account only)
+
+1. Upload `purge` and `control` in the browser, then move both to Trash.
+2. In Trash, select only `purge`. If the page offers only an action on the whole Trash, stop and record V4 failed.
+3. Before removing it, run `compare` on a download of `purge` from Immich if you uploaded it there, and `sync-check` if you staged it.
+4. Delete only `purge` permanently. Check `control` is still in Trash with Restore available, and leave it there to see when it really expires (Google documents 30 days).
+5. Only if V3 was blocked by deduplication: permanently delete the `trash` item, try the same Pixel upload, and note whether a new item appears and when the subtotal changes.
+
+The first release has no permanent removal at all (the owner's answer to Q4), so V4 adds no step to the build. What it records is whether Trash can be handled one item at a time, the real expiry (for the restore reminder, still an open question) and, at step 5, whether removing the old item changes deduplication. A result that works only after permanent removal sends the design back to #591.
+
+### V5, the whole order with storage measured
+
+Use `quota` and the order that passed (V2's or V3's). Note the Google One Photos subtotal before uploading `quota`, after its web upload settles, while it sits in Trash (V3's order), after its removal has settled (wait at least 72 hours after any removal) and after the Pixel upload has settled. Do nothing else in the test account meanwhile. Check the replacement in the browser (distinct item, Original quality, download and `compare`), on the Pixel (the item's backup status) and, after the upload, in a new Takeout of the test account (takeout.google.com, Google Photos only): download it and `compare` the video in it. If neither order passed, record V5 blocked.
+
+The readings decide what slice 5 may claim: "storage reclaimed" when the subtotal drops by about the video's size and does not rise again after the replacement, and "Storage savings unconfirmed" when rounding or other activity hides it. Whichever of the browser item, the Pixel's status or the Takeout told the replacement apart from the old item is the evidence slice 5 records.
+
+### Recording on #266
+
+Post one comment with a row per test: passed, failed or inconclusive, the order you observed, the timestamps, and which evidence was missing (use the role names `live`, `trash`, `quota`, `restore`, `purge` and `control`, never a link, device ID or file path). The [test runbook](spikes/pixel-reupload.md#record-results-on-266) has the table. Then tell the agent session which order passed: that answer is Q3, and it is what the blocked slices are waiting for.
+
+### Which household videos would qualify
+
+`docker exec darkroom python run.py reupload-candidates --person <slug> [--account <email>]` lists, for each of that person's Google accounts, the videos the design's first step would offer: from a finished Takeout, at least 1 GiB and at most 10 GB, a format Google backs up, no edit, Live Photo or motion photo half, album, shared album, partner share or unknown origin, settled in its import, exactly one Google item and one verified Immich original of that person with the same SHA-1 and size, nobody else's library holding the same bytes, and a Pixel that serves the person on that account with room under its folder cap (`PIXEL_FOLDER_CAP_GB`). Candidates are listed largest first with Darkroom's entry number (`t123`), date, size and length; every other video is counted under the first reason that excluded it, with up to 10 entry numbers. It only reads Darkroom's database: it queues, stages, uploads, trashes and deletes nothing, writes no file or row, and prints no file name or account address. It exits 0 when it ran and 2 when it could not (no `--person`, no such person, an account that is not the person's). Videos imported before the per-part Takeout ledger have no entries and are not listed. It approves nothing: the approval receipt, the staging and every later step are not built yet (`docs/DECISIONS.md`, "Video re-upload: what is built before the experiments").
