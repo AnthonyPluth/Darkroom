@@ -692,6 +692,13 @@ export interface PixelPatchBody {
   people_ids?: number[];
 }
 
+export interface PixelQueue {
+  queued: number;
+  placed: number;
+  held: number;
+  not_queueable: Record<string, number>;
+}
+
 export interface PixelReply {
   pixel: PixelView;
 }
@@ -724,6 +731,7 @@ export interface PixelView {
   people_ids: number[];
   last_sync: number | null;
   created: number;
+  queue?: PixelQueue;
 }
 
 export interface Pixels {

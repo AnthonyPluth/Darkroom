@@ -3629,6 +3629,33 @@
         "required": [],
         "type": "object"
       },
+      "PixelQueue": {
+        "additionalProperties": false,
+        "properties": {
+          "held": {
+            "type": "integer"
+          },
+          "not_queueable": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "placed": {
+            "type": "integer"
+          },
+          "queued": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "held",
+          "not_queueable",
+          "placed",
+          "queued"
+        ],
+        "type": "object"
+      },
       "PixelReply": {
         "additionalProperties": false,
         "properties": {
@@ -3788,6 +3815,9 @@
               "type": "integer"
             },
             "type": "array"
+          },
+          "queue": {
+            "$ref": "#/components/schemas/PixelQueue"
           },
           "syncthing_device_id": {
             "anyOf": [
