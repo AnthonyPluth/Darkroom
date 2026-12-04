@@ -735,9 +735,16 @@ class HoldView(TypedDict):
     resolution: HoldResolution | None
 
 
+class HoldCounts(TypedDict):
+    hold: dict[str, int]
+    person: dict[str, int]
+    source: dict[str, int]
+
+
 class Holds(TypedDict):
     holds: list[HoldView]
     total: int
+    counts: HoldCounts
 
 
 class HoldResolveBody(TypedDict):

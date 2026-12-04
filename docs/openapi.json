@@ -1393,6 +1393,35 @@
         "required": [],
         "type": "object"
       },
+      "HoldCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "hold": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "person": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "source": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "hold",
+          "person",
+          "source"
+        ],
+        "type": "object"
+      },
       "HoldFacts": {
         "additionalProperties": false,
         "properties": {
@@ -1765,6 +1794,9 @@
       "Holds": {
         "additionalProperties": false,
         "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/HoldCounts"
+          },
           "holds": {
             "items": {
               "$ref": "#/components/schemas/HoldView"
@@ -1776,6 +1808,7 @@
           }
         },
         "required": [
+          "counts",
           "holds",
           "total"
         ],

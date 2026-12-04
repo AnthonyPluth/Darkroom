@@ -19,15 +19,19 @@ def list_holds(request: Request) -> Annotated[Response, contract.Holds]:
     source = first_query(request, "source") or None
     if source is not None and source not in holds.SOURCES:
         return error_response(f"source is one of {', '.join(holds.SOURCES)}", 400)
+    hold = first_query(request, "hold") or None
+    if hold is not None and hold not in holds.ACTIONS:
+        return error_response(f"hold is one of {', '.join(holds.ACTIONS)}", 400)
     try:
         person, after = whole(request, "person"), whole(request, "after")
     except BadQuery as error:
         return error_response(str(error), 400)
     at = now()
     with db.session(engine_of(request)) as opened:
-        found, total = holds.listing(opened, person, source, after, at)
+        found, total = holds.listing(opened, person, source, after, at, hold)
         hold_resolutions.attach(opened, found, at)
-    return json_response({"holds": found, "total": total})
+        counted = holds.counts(opened, person, source, hold)
+    return json_response({"holds": found, "total": total, "counts": counted})
 
 
 def resolve_hold(request: Annotated[Request, contract.HoldResolveBody]) -> Annotated[Response, contract.HoldReply]:

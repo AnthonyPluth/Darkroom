@@ -274,6 +274,12 @@ export interface Health {
 
 export type HeartbeatBody = Record<string, never>;
 
+export interface HoldCounts {
+  hold: Record<string, number>;
+  person: Record<string, number>;
+  source: Record<string, number>;
+}
+
 export interface HoldFacts {
   wall_clock?: string | null;
   file_utc?: number | null;
@@ -333,6 +339,7 @@ export interface HoldView {
 export interface Holds {
   holds: HoldView[];
   total: number;
+  counts: HoldCounts;
 }
 
 export interface ImmichBackfillView {
