@@ -2,7 +2,7 @@
   "name": "sign-out",
   "page": "people",
   "steps": [
-    { "expect_text": { "selector": "h1", "text": "People" } },
+    { "expect_text": { "selector": "h1", "text": "People and devices" } },
     { "sign_out": true },
     { "expect_text": { "selector": "h1", "text": "Sign in" } },
     { "screenshot": "signed-out" }

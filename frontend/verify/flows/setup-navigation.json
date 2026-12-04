@@ -1,0 +1,31 @@
+{
+  "name": "setup-navigation",
+  "page": "status",
+  "steps": [
+    { "expect_text": { "selector": "h1", "text": "Status" } },
+    { "click": "a[href='/manage'] >> visible=true" },
+    { "expect_text": { "selector": "h1", "text": "Setup" } },
+    { "wait_for": "a[href='/manage'][aria-current=page] >> visible=true" },
+    { "expect_text": { "selector": "nav[aria-label='Setup pages']", "text": "People and devices" } },
+    { "expect_text": { "selector": "nav[aria-label='Setup pages']", "text": "Immich check" } },
+    { "screenshot": "setup" },
+    { "click": "nav[aria-label='Setup pages'] a[href='/people']" },
+    { "expect_text": { "selector": "h1", "text": "People and devices" } },
+    { "wait_for": "a[href='/manage'][aria-current=page] >> visible=true" },
+    { "screenshot": "people" },
+    { "click": "a:has-text('← Setup')" },
+    { "expect_text": { "selector": "h1", "text": "Setup" } },
+    { "goto": "/imports" },
+    { "expect_text": { "selector": "h1", "text": "Imports" } },
+    { "wait_for": "a[href='/manage'][aria-current=page] >> visible=true" },
+    { "wait_for": "a:has-text('← Setup')" },
+    { "goto": "/" },
+    { "click": "a:has-text('Open Immich check')" },
+    { "expect_text": { "selector": "h1", "text": "Immich check" } },
+    { "wait_for": "a[href='/manage'][aria-current=page] >> visible=true" },
+    { "click": "a[href='/exceptions'] >> visible=true" },
+    { "expect_text": { "selector": "h1", "text": "Exceptions" } },
+    { "wait_for": "a[href='/exceptions'][aria-current=page] >> visible=true" },
+    { "screenshot": "exceptions" }
+  ]
+}

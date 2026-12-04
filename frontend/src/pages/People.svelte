@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { Loader } from "$lib/loader.svelte";
-  import { followLink } from "$lib/nav.svelte";
+  import { followLink, PEOPLE_INTRO } from "$lib/nav.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
   import AccountTable from "../people/AccountTable.svelte";
   import { loadFamily } from "../people/family";
@@ -18,8 +18,8 @@
 
 <div class="flex flex-col gap-7">
   <div class="flex flex-col gap-1">
-    <h1 class="text-xl font-bold tracking-tight">People</h1>
-    <p class="text-ink-muted">Who the family is, and which Google accounts and Pixels serve them.</p>
+    <h1 class="text-xl font-bold tracking-tight">People and devices</h1>
+    <p class="text-ink-muted">{PEOPLE_INTRO}</p>
   </div>
 
   {#if loader.current.kind === "loading"}
