@@ -40,10 +40,10 @@ REVISIT: Final = (*RETRIED, "live_photo", *EARLIER_SKIPS)
 UNVERIFIED: Final = ("returned", "bytes_verified")
 UNSETTLED: Final = ("mismatch", "not_linked")
 DECIDED: Final = ("upload", "represented")
-COVERED: Final = "covered"
-DIFFERS: Final = "differs"
-NOT_EXTRACTED: Final = "not_extracted"
-MOTIONS: Final = (COVERED, DIFFERS, NOT_EXTRACTED)
+COVERED: Final = managed_compound.COVERED
+DIFFERS: Final = managed_compound.DIFFERS
+NOT_EXTRACTED: Final = managed_compound.NOT_EXTRACTED
+MOTIONS: Final = managed_compound.MOTIONS
 SETTLED: Final = ("mapped", COVERED)
 CHUNK: Final = 1024 * 1024
 LIVE_SECONDS: Final = 1.0
@@ -687,9 +687,7 @@ class Backfill:
                 return "missing"
             except (exiftool.Missing, exiftool.Unreadable, OSError):
                 return "pending"
-        if embedded is None:
-            return NOT_EXTRACTED
-        return COVERED if embedded == (video.sha1, video.bytes) else DIFFERS
+        return managed_compound.motion(embedded, (video.sha1, video.bytes))
 
     def motion_pair(self, items: tuple[MediaItem, MediaItem], motion: str) -> None:
         if motion not in MOTIONS:

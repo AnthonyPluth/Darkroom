@@ -310,6 +310,25 @@ class ManagedCompoundMember(Base):
     expected_bytes: Mapped[int] = mapped_column(Bytes, nullable=False)
 
 
+class ManagedCoveredEntry(Base):
+    __tablename__ = "managed_covered_entries"
+    __table_args__ = (
+        UniqueConstraint("intent_id", "resource_key", name="uq_managed_covered_entries_resource"),
+        CheckConstraint("length(resource_key) > 0", name="ck_managed_covered_entries_resource"),
+        CheckConstraint("length(source_sha1) = 40", name="ck_managed_covered_entries_source_sha1"),
+        CheckConstraint("expected_bytes > 0", name="ck_managed_covered_entries_bytes"),
+        one_of("motion", ("covered",), "ck_managed_covered_entries_motion"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    intent_id: Mapped[int] = mapped_column(ForeignKey("managed_import_intents.id", ondelete="RESTRICT"), nullable=False)
+    resource_key: Mapped[str] = mapped_column(String, nullable=False)
+    source_sha1: Mapped[str] = mapped_column(String, nullable=False)
+    expected_bytes: Mapped[int] = mapped_column(Bytes, nullable=False)
+    still_receipt_id: Mapped[int] = mapped_column(ForeignKey("managed_import_receipts.id", ondelete="RESTRICT"), nullable=False)
+    motion: Mapped[str] = mapped_column(String, nullable=False)
+    covered_at: Mapped[float] = mapped_column(Float, nullable=False)
+
+
 class ManagedAssetVersion(Base):
     __tablename__ = "managed_asset_versions"
     __table_args__ = (
