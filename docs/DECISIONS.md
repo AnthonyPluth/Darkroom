@@ -940,7 +940,7 @@ The design (`docs/design/google-photos-video-reupload.md`, approved 2026-12-03 a
 | Blocked: slice 6 | The status and controls need signed-off desktop and phone boards (promise 6) and slice 5 | the design's slice table |
 | Held by | `tests/test_reupload_candidates.py` (a candidate, the order, the inclusive bounds, a negative for every refusal, another person's export, unfinished exports, and that a run writes no row, opens no connection, touches no file and prints no file name or address) and `tests/test_spike_pixel_reupload.py`'s `SyncCheckTests` (only GETs, the key never printed, each missing condition, an unindexed file, a refused or missing key, an unreachable Syncthing) | 2026-12-04 |
 
-## Navigation: Status, Exceptions and Exports, then one Setup page (#NNN, extends the Exceptions design of #747, 2026-12-04)
+## Navigation: Status, Exceptions and Exports, then one Setup page (#755, extends the Exceptions design of #747, 2026-12-04)
 
 **Owner approval, relayed by the coordinating session on 2026-12-04:** the owner asked for a simpler navigation, the coordinating session proposed a grouping, and the owner approved it. This extends the design signed off in "Exceptions page" above (#747); the design text is section 2.7 of `docs/design/proposals/exceptions/README.md`, with images rendered from its mock-ups at 1280 and 440 wide. Nothing is built yet; the README's section 4, pull request 19, is the build.
 
