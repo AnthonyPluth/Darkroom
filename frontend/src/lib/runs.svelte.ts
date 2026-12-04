@@ -3,7 +3,7 @@ import { apiCall } from "./contract";
 import { ago, lasted, timeOfDay, when } from "./format";
 
 export const RUNNABLE: readonly string[] = ["hold", "backfill"];
-export const polling = { ms: 2000 };
+export const polling = { ms: 2000, per: 20 };
 export const CHECK_FAILED = "Couldn't check on the run";
 export const RUN_FAILED = "Couldn't run it now";
 
@@ -113,14 +113,15 @@ export class RunWatch {
     const order = [...ids].sort((a, b) => a - b);
     let left = order;
     for (;;) {
-      for (const id of left) {
+      const round = left.slice(0, polling.per);
+      for (const id of round) {
         if (this.stopped) return null;
         const { run } = await apiCall<"GET /api/exceptions/runs/{id}">(`/api/exceptions/runs/${id}`, { failed: CHECK_FAILED });
         if (this.stopped) return null;
         this.note(run);
         if (!isOpen(run)) ended[id] = run;
       }
-      left = left.filter((id) => !(id in ended));
+      left = [...left.slice(round.length), ...round].filter((id) => !(id in ended));
       if (!left.length) return order.flatMap((id) => ended[id] ?? []);
       await sleep(polling.ms);
     }
