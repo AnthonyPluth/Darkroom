@@ -407,6 +407,31 @@ describe("a large group of held photos", () => {
     expect(within(screen.getByRole("listitem", { name: "IMG_1.HEIC" })).getByRole("status")).toHaveTextContent("Skipped.");
   });
 
+  it("still reaches the 101st photo of a group of 101 through Show more after one on the first page was decided", async () => {
+    const all = Array.from({ length: 101 }, (_, index) => ({ ...hold, id: index + 1, name: `IMG_${index + 1}.HEIC`, ids: [index + 1] }));
+    let left = all;
+    const group = { ...hold, id: null, name: null, count: 101, ids: [1, 2, 3, 4, 5] };
+    const address = "/api/exceptions?state=needs_you&type=unknown_offset&person=1&source=import&grouped=0";
+    show({
+      "GET /api/exceptions?state=needs_you": listing([group]),
+      [`GET ${address}&page=0`]: () => listing(left.slice(0, 100), { grouped: false, total: left.length }),
+      [`GET ${address}&page=1`]: () => listing(left.slice(100, 200), { grouped: false, page: 1, total: left.length }),
+      [`GET ${address}&page=99999`]: () => listing([], { grouped: false, page: 99999, total: left.length }),
+      "POST /api/holds/1/resolve": () => {
+        left = all.slice(1);
+        return { resolution: { id: 1, receipt_id: 1, hold: "unknown_offset", action: "skip", offset_minutes: null, taken_local: null, state: "recorded", result: null, decided_by_person_id: 1, decided_at: NOW, applied_at: null, undone_at: null, can_undo: true } };
+      },
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Show the 101" }));
+    const first = await screen.findByRole("listitem", { name: "IMG_1.HEIC" });
+    await userEvent.click(within(first).getByRole("button", { name: "Skip" }));
+    expect(await within(first).findByRole("status")).toHaveTextContent("Skipped.");
+    await userEvent.click(screen.getByRole("button", { name: "Show 95 more" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Show more of the 100" }));
+    expect(await screen.findByRole("listitem", { name: "IMG_101.HEIC" })).toBeInTheDocument();
+    expect(screen.getAllByRole("listitem", { name: /^IMG_\d+\.HEIC$/ })).toHaveLength(101);
+  });
+
   it("counts the group again after a photo in it was decided", async () => {
     const all = Array.from({ length: 150 }, (_, index) => ({ ...hold, id: index + 1, name: `IMG_${index + 1}.HEIC`, ids: [index + 1] }));
     let left = all;

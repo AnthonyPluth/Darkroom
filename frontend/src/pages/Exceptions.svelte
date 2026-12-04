@@ -66,9 +66,10 @@
     return addressOf({ state, type: null, person: filters.person, source: filters.source });
   }
 
-  async function recount(): Promise<void> {
+  async function recount(group: ExceptionRow | null = null): Promise<void> {
     void refreshPending();
-    expanded = Object.fromEntries(Object.entries(expanded).map(([key, open]) => [key, { ...open, stale: true }]));
+    const key = group === null ? null : groupKey(group);
+    if (key !== null && expanded[key]) expanded = { ...expanded, [key]: { ...expanded[key], stale: true } };
     if (loader.current.kind !== "ready") return;
     const chosen = filtersOf(router.search);
     const started = loads;
@@ -77,13 +78,11 @@
     if (found !== null && tabs !== null && started === loads && loader.current.kind === "ready") {
       loader.current = { kind: "ready", data: { ...loader.current.data, tabs: tabs.counts.state, list: { ...loader.current.data.list, counts: found.counts, total: found.total } } };
     }
-    const groups = loader.current.kind === "ready" ? loader.current.data.list.rows.filter((row) => row.id === null && expanded[groupKey(row)]) : [];
-    for (const group of groups) {
-      const sized = await actGet(() => apiCall<"GET /api/exceptions">(groupAddress(group, PAST_THE_LAST_PAGE)), { onError: ignoreFailure });
-      const open = expanded[groupKey(group)];
-      if (sized !== null && open && started === loads) {
-        expanded = { ...expanded, [groupKey(group)]: { ...open, total: sized.total, more: (open.page + 1) * sized.page_size < sized.total } };
-      }
+    if (group === null || key === null || !expanded[key]) return;
+    const sized = await actGet(() => apiCall<"GET /api/exceptions">(groupAddress(group, PAST_THE_LAST_PAGE)), { onError: ignoreFailure });
+    const open = expanded[key];
+    if (sized !== null && open && started === loads) {
+      expanded = { ...expanded, [key]: { ...open, total: sized.total, more: open.more || (open.page + 1) * sized.page_size < sized.total } };
     }
   }
 
@@ -211,7 +210,7 @@
           <ul class="flex flex-col">
             {#each visible as entry (keyOf(entry.row))}
               <ExceptionItem row={entry.row} people={data.people} now={data.now} compare={(id) => router.go(compareAddress(id))}
-                expand={(row) => expand(row)} changed={recount} expanding={opening === groupKey(entry.row)} />
+                expand={(row) => expand(row)} changed={() => recount(entry.group)} expanding={opening === groupKey(entry.row)} />
             {/each}
           </ul>
           {#each list.rows.filter((row) => row.id === null && expanded[groupKey(row)]?.more) as group (groupKey(group))}
