@@ -7,11 +7,11 @@
   import ImmichCheck from "./pages/ImmichCheck.svelte";
   import Imports from "./pages/Imports.svelte";
   import Browser from "./pages/Browser.svelte";
+  import Exceptions from "./pages/Exceptions.svelte";
   import Exports from "./pages/Exports.svelte";
   import People from "./pages/People.svelte";
   import Placeholder from "./pages/Placeholder.svelte";
-  import Review from "./pages/Review.svelte";
-  import Status from "./pages/Status.svelte";
+    import Status from "./pages/Status.svelte";
   import Transfer from "./pages/Transfer.svelte";
 
   let { me }: { me: Me } = $props();
@@ -44,7 +44,7 @@
               aria-current={page?.path === item.path ? "page" : undefined}
               class="flex min-h-10 items-center justify-between rounded-md px-3 font-medium hover:bg-raised aria-[current=page]:bg-ink aria-[current=page]:text-surface"
               onclick={(event) => followLink(event, item.path)}
-            >{item.label}{#if item.path === "/review" && pending.count > 0}<span class="min-w-5.5 rounded-full bg-accent px-2 py-px text-center text-xs font-bold text-accent-ink" aria-label="{pending.count} waiting">{pending.count}</span>{/if}</a>
+            >{item.label}{#if item.path === "/exceptions" && pending.count > 0}<span class="min-w-5.5 rounded-full bg-accent px-2 py-px text-center text-xs font-bold text-accent-ink" aria-label="{pending.count} waiting">{pending.count}</span>{/if}</a>
           </li>
         {/each}
       </ul>
@@ -78,8 +78,8 @@
         <People />
       {:else if page?.path === "/imports"}
         <Imports />
-      {:else if page?.path === "/review"}
-        <Review />
+      {:else if page?.path === "/exceptions"}
+        <Exceptions />
       {:else if page?.path === "/exports"}
         <Exports />
       {:else if page?.path === "/browser"}
@@ -104,7 +104,7 @@
               aria-current={page?.path === item.path ? "page" : undefined}
               class="flex min-h-14 flex-col items-center justify-center gap-px text-center text-xs leading-tight font-semibold aria-[current=page]:bg-ink aria-[current=page]:text-surface focus-visible:-outline-offset-3"
               onclick={(event) => followLink(event, item.path)}
-            >{item.label}{#if item.path === "/review" && pending.count > 0}<span class="rounded-full bg-accent px-1.5 text-[11px] leading-4 font-bold text-accent-ink" aria-label="{pending.count} waiting">{pending.count}</span>{/if}</a>
+            >{item.label}{#if item.path === "/exceptions" && pending.count > 0}<span class="rounded-full bg-accent px-1.5 text-[11px] leading-4 font-bold text-accent-ink" aria-label="{pending.count} waiting">{pending.count}</span>{/if}</a>
           </li>
         {/each}
       </ul>

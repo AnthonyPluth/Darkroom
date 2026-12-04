@@ -1,35 +1,34 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import type { ReviewSummary } from "$lib/api-types";
   import { act } from "$lib/act";
   import { apiCall } from "$lib/contract";
   import { nowSeconds, when } from "$lib/format";
   import { Loader } from "$lib/loader.svelte";
-  import { reservePending, showPending } from "$lib/pending.svelte";
+  import { refreshPending } from "$lib/pending.svelte";
   import { viewport } from "$lib/viewport.svelte";
   import { camera, canUndo, compared, decidedBy, decisionChip, decisionDetail, frame, pairLabel, personName, savedSentence, size, undoUnavailable, wallClock } from "$lib/review";
-  import Chip from "../components/Chip.svelte";
-  import HeldPhotos from "../components/HeldPhotos.svelte";
-  import LoadFailed from "../components/LoadFailed.svelte";
-  import Table from "../components/Table.svelte";
+  import Chip from "./Chip.svelte";
+  import LoadFailed from "./LoadFailed.svelte";
+  import Table from "./Table.svelte";
   import FormError from "../forms/FormError.svelte";
 
   type Saved = { id: number; message: string };
+
+  let { start }: { start: number } = $props();
 
   let saved = $state<Saved | null>(null);
   let busy = $state(false);
   let error = $state("");
   let reassignTo = $state("");
-  let holdCount = $state<number | null>(null);
   let skipped: number[] = [];
-  let after: number | null = null;
+  let after: number | null = untrack(() => (start > 1 ? start - 1 : null));
 
   function pendingPage(from: number | null) {
     return apiCall<"GET /api/review">(`/api/review?status=pending${from === null ? "" : `&after=${from}`}`, { failed: "Couldn't load the review queue" });
   }
 
   const loader = new Loader(async () => {
-    const generation = reservePending();
     let from = after;
     let skips = skipped;
     const [firstPage, resolved, people] = await Promise.all([
@@ -57,13 +56,13 @@
     const past = [...resolved.reviews].sort((a, b) => (b.resolved_at ?? 0) - (a.resolved_at ?? 0));
     return {
       pending: pending.reviews, pendingCount: pending.pending, position, detail, past, people: people.people, now: nowSeconds(),
-      generation, from, skips, reassignTo: String(detail?.default_person_id ?? detail?.served_people[0]?.id ?? ""),
+      from, skips, reassignTo: String(detail?.default_person_id ?? detail?.served_people[0]?.id ?? ""),
     };
   }, (data) => {
     after = data.from;
     skipped = data.skips;
     reassignTo = data.reassignTo;
-    showPending(data.generation, data.pendingCount);
+    void refreshPending();
   });
 
   onMount(() => void loader.load());
@@ -117,7 +116,7 @@
 
 <div class="flex flex-col gap-6">
   <div class="flex flex-col gap-1">
-    <h1 class="text-xl font-bold tracking-tight">Review queue</h1>
+    <h1 class="text-xl font-bold tracking-tight">Possible duplicates</h1>
     {#if loader.current.kind === "ready"}
       {@const count = loader.current.data.pendingCount}
       <p class="text-ink-muted">
@@ -125,9 +124,6 @@
           ? "Nothing to review. Pairs that look like the same photo saved twice show up here."
           : `${count === 1 ? "1 pair looks" : `${count} pairs look`} like the same photo saved twice. Nothing is removed until you decide.`}
       </p>
-    {/if}
-    {#if holdCount !== null && holdCount > 0}
-      <a class="inline-flex items-center self-start text-ink underline underline-offset-4 max-md:min-h-[44px]" href="#held-photos">{holdCount} held {holdCount === 1 ? "photo" : "photos"}</a>
     {/if}
   </div>
 
@@ -218,8 +214,6 @@
       </section>
     {/if}
   {/if}
-
-  <HeldPhotos people={loader.current.kind === "ready" ? loader.current.data.people : []} onCount={(total) => (holdCount = total)} />
 
   {#if loader.current.kind === "ready"}
     {@const data = loader.current.data}

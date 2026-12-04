@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
-import { followLink, pageFor, PAGES, router, watchHistory } from "./nav.svelte";
+import { followLink, movedTo, pageFor, PAGES, router, watchHistory } from "./nav.svelte";
 
 afterEach(() => { history.replaceState(null, "", "/"); router.sync(); });
 
@@ -8,7 +8,7 @@ const click = (init: MouseEventInit = {}) => new MouseEvent("click", { button: 0
 
 describe("pages", () => {
   it("are the shell's seven, Status first", () => {
-    expect(PAGES.map((p) => p.label)).toEqual(["Status", "People", "Exports", "Imports", "Review", "Browser", "Move photos"]);
+    expect(PAGES.map((p) => p.label)).toEqual(["Status", "People", "Exports", "Imports", "Exceptions", "Browser", "Move photos"]);
   });
   it("lead to the Move photos page from the navigation", () => {
     expect(pageFor("/transfer")?.label).toBe("Move photos");
@@ -29,7 +29,29 @@ describe("pages", () => {
   });
 });
 
+describe("Review's old address", () => {
+  it("opens Exceptions on Needs you filtered to possible duplicates", () => {
+    expect(movedTo("/review")).toBe("/exceptions?type=possible_duplicate");
+    expect(movedTo("/review/")).toBe("/exceptions?type=possible_duplicate");
+    expect(movedTo("/people")).toBeNull();
+    expect(pageFor("/review")?.label).toBe("Exceptions");
+    expect(pageFor("/exceptions?state=on_it")?.label).toBe("Exceptions");
+    router.go("/review");
+    expect(`${location.pathname}${location.search}`).toBe("/exceptions?type=possible_duplicate");
+    expect(router.search).toBe("?type=possible_duplicate");
+    history.replaceState(null, "", "/review");
+    router.sync();
+    expect(router.path).toBe("/exceptions");
+  });
+});
+
 describe("the router", () => {
+  it("keeps the address's query", () => {
+    router.go("/exceptions?state=on_it");
+    expect(router.path).toBe("/exceptions");
+    expect(router.search).toBe("?state=on_it");
+  });
+
   it("follows a plain click without reloading the page", () => {
     const event = click();
     followLink(event, "/exports");

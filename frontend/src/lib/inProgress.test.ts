@@ -55,7 +55,7 @@ describe("the In progress cards' wording", () => {
     expect(workCard(transfer)).toMatchObject({ heading: "Moving photos to Blair Example", line: null, reason: null, link: { path: "/transfer" } });
     expect(workCard(imported)).toMatchObject({ heading: "Import of the export of 1 Jan 1970", link: { path: "/exports", label: "Open Exports" } });
     expect(workCard(backfill)).toMatchObject({ heading: "Backfill to Immich for Avery Example", link: { path: "/people", label: "Open People" } });
-    expect(workCard({ kind: "held", released: 3 })).toMatchObject({ heading: "Held photos waiting to upload", progress: null, link: { path: "/review", label: "Open Review" } });
+    expect(workCard({ kind: "held", released: 3 })).toMatchObject({ heading: "Held photos waiting to upload", progress: null, link: { path: "/exceptions?state=on_it", label: "Open Exceptions" } });
     expect(workCard(download)).toMatchObject({ heading: "Downloading the export of 1 Jan 1970", link: { path: "/exports", label: "Open Exports" } });
   });
 });

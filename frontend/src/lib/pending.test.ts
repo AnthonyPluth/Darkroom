@@ -11,7 +11,7 @@ function deferredCalls(): Settle[] {
   vi.mocked(apiCall).mockImplementation(
     () =>
       new Promise((resolve, reject) => {
-        calls.push({ resolve: (count) => resolve({ pending: count } as never), reject });
+        calls.push({ resolve: (count) => resolve({ total: count } as never), reject });
       }) as never,
   );
   return calls;
@@ -53,7 +53,7 @@ describe("refreshPending", () => {
     expect(pending.count).toBe(3);
   });
 
-  it("keeps the count the Review page shows over a refresh started before it", async () => {
+  it("keeps the count the Exceptions page shows over a refresh started before it", async () => {
     const calls = deferredCalls();
     const earlier = refreshPending();
     showPending(reservePending(), 5);
@@ -62,7 +62,7 @@ describe("refreshPending", () => {
     expect(pending.count).toBe(5);
   });
 
-  it("drops a Review count whose load started before a newer refresh", async () => {
+  it("drops an Exceptions count whose load started before a newer refresh", async () => {
     const review = reservePending();
     const calls = deferredCalls();
     const later = refreshPending();
@@ -72,7 +72,7 @@ describe("refreshPending", () => {
     expect(pending.count).toBe(2);
   });
 
-  it("drops a Review count whose load started before a newer Review load", () => {
+  it("drops an Exceptions count whose load started before a newer Exceptions load", () => {
     const earlier = reservePending();
     const later = reservePending();
     showPending(later, 4);

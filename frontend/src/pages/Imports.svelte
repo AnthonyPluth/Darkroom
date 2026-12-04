@@ -130,7 +130,7 @@
                 <td class="border-t border-raised py-3 pr-3 text-right tabular-nums">{@render number(skipped(run), ready, "")}</td>
                 <td class="border-t border-raised py-3 pr-3 text-right tabular-nums">
                   {#if ready && run.review > 0}
-                    <a class="font-semibold text-ink underline" href="/review" onclick={(e) => followLink(e, "/review")}>{run.review}</a>
+                    <a class="font-semibold text-ink underline" href="/exceptions?type=possible_duplicate" onclick={(e) => followLink(e, "/exceptions?type=possible_duplicate")}>{run.review}</a>
                   {:else}{@render number(run.review, ready, "")}{/if}
                 </td>
                 <td class="border-t border-raised py-3 pr-3 text-right tabular-nums">{@render number(run.missing_gps, ready, "")}</td>
@@ -166,7 +166,7 @@
               </div>
               {#if unmatched.length}<span class="text-sm text-ink-muted">Unmatched: {unmatched.join(", ")}</span>{/if}
               {#if ready && run.review > 0}
-                <a class="btn w-full" href="/review" onclick={(e) => followLink(e, "/review")}>Review the {run.review}</a>
+                <a class="btn w-full" href="/exceptions?type=possible_duplicate" onclick={(e) => followLink(e, "/exceptions?type=possible_duplicate")}>Review the {run.review}</a>
               {/if}
             </article>
           {/each}

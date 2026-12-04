@@ -1,7 +1,7 @@
 import { apiCall } from "./contract";
 import { ignoreFailure } from "./act";
+import { countAddress } from "./exceptions";
 
-const PAST_THE_LAST_PAIR = 2_147_483_647;
 
 class Pending {
   count = $state(0);
@@ -24,7 +24,7 @@ export async function refreshPending(): Promise<void> {
   const generation = reservePending();
   let count = 0;
   try {
-    count = (await apiCall<"GET /api/review">(`/api/review?status=pending&after=${PAST_THE_LAST_PAIR}`)).pending;
+    count = (await apiCall<"GET /api/exceptions">(countAddress({ state: "needs_you", type: null, person: null, source: null }))).total;
   } catch {
     ignoreFailure();
   }
