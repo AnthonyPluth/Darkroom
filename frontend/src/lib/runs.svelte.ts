@@ -50,7 +50,7 @@ export function ranLine(run: ExceptionRun | null, now: number): string | null {
 
 export function ranAtLine(run: ExceptionRun | null): string | null {
   if (run === null) return null;
-  if (isOpen(run)) return run.result;
+  if (isOpen(run) || run.outcome === "nothing") return run.result;
   return `Ran now at ${timeOfDay(run.finished_at ?? run.asked_at)}: ${run.result ?? ""}`;
 }
 

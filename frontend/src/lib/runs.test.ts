@@ -51,6 +51,9 @@ describe("the lines a run gives", () => {
     expect(ranAtLine(run({ state: "running", result: "Waiting for the import tick to finish with this photo." }))).toBe("Waiting for the import tick to finish with this photo.");
     const ended = run({ state: "done", outcome: "unchanged", finished_at: NOW - 60, result: "Saved decision: Immich still differs." });
     expect(ranAtLine(ended)).toBe(`Ran now at ${timeOfDay(NOW - 60)}: Saved decision: Immich still differs.`);
+    expect(ranAtLine(run({ result: "Waiting for this person's Immich account to finish another photo." }))).toBe("Waiting for this person's Immich account to finish another photo.");
+    const gaveUp = "This person's backfill batch kept running for an hour, so this run did not start. Darkroom tries again on its next backfill run.";
+    expect(ranAtLine(run({ state: "done", outcome: "nothing", finished_at: NOW, result: gaveUp }))).toBe(gaveUp);
   });
 
   it("counts a batch by outcome, a failed state as failed", () => {
