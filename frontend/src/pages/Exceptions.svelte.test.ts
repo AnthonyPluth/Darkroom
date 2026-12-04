@@ -225,6 +225,29 @@ describe("a held photo's saved decision", () => {
     expect(within(row).queryByRole("button", { name: "Undo" })).not.toBeInTheDocument();
   });
 
+  it("keeps the actions Undo gave back when an older details answer arrives after the newer one", async () => {
+    const onIt: ExceptionDetail = { ...detail, type: "skipped", state: "on_it", actions: ["undo"], hold: { ...detail.hold!, decisions: [decision()] } };
+    const server = show({ "POST /api/holds/7/resolve": { resolution: decision() }, "POST /api/holds/7/undo": { resolution: decision({ state: "undone", can_undo: false }) } });
+    const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
+    await waitFor(() => expect(server.sent("GET /api/exceptions/hold/7")).toHaveLength(1));
+    let late: (answer: Response) => void = () => undefined;
+    const held = new Promise<Response>((resolve) => { late = resolve; });
+    let asked = 0;
+    const plain = server.mock.getMockImplementation()!;
+    server.mock.mockImplementation((url: string, init: RequestInit = {}) => {
+      if (url !== "/api/exceptions/hold/7") return plain(url, init);
+      asked += 1;
+      return asked === 1 ? held : plain(url, init);
+    });
+    await userEvent.click(within(row).getByRole("button", { name: "Skip" }));
+    await userEvent.click(await within(row).findByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(asked).toBe(2));
+    expect(await within(row).findByRole("button", { name: "Supply the offset" })).toBeInTheDocument();
+    late(new Response(JSON.stringify(onIt), { status: 200 }));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(within(row).getByRole("button", { name: "Supply the offset" })).toBeInTheDocument();
+  });
+
   it("offers Undo on an on-it hold even when its details can't be loaded", async () => {
     const applied: ExceptionRow = { ...hold, type: "decision", state: "on_it", actions: ["undo"], next: { step: "apply", sentence: "Darkroom applies the decision.", due_at: null } };
     const server = show({ "GET /api/exceptions?state=on_it": listing([applied], { state: "on_it" }), "GET /api/exceptions/hold/7": reply(500, { error: "down" }), "POST /api/holds/7/undo": { resolution: decision({ state: "undone" }) } },
