@@ -107,12 +107,14 @@ def send_released(opened: Session, settings: config.Settings, photos: Photos, no
                     outcome = send_one(opened, settings, photos, receipt_id, now, tools, import_source, memory.polls(REST, receipt_id, signature))
             except Exception:
                 opened.rollback()
-                memory.unchanged(REST, receipt_id, signature, now)
+                memory.unchanged(REST, receipt_id, signature, now, tick_steps.HOUR, "failed")
                 raise
             if outcome in ("unsent", "unreadable"):
-                memory.unchanged(REST, receipt_id, tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ()), now)
+                memory.unchanged(REST, receipt_id, tick_steps.receipt_signatures(opened, [receipt_id]).get(receipt_id, ()), now, tick_steps.HOUR)
+            summed = "done" if outcome == "sent" else "failed" if outcome in ("unreadable", "immich_failed") else "unchanged"
+            memory.ended(REST, receipt_id, summed, now)
             if step is not None:
-                step.count("done" if outcome == "sent" else "failed" if outcome in ("unreadable", "immich_failed") else "unchanged")
+                step.count(summed)
             sent += 1
 
     def compounds() -> None:
@@ -125,6 +127,7 @@ def send_released(opened: Session, settings: config.Settings, photos: Photos, no
                 with step.item(compound_id) if step is not None else nullcontext():
                     send_compound(opened, settings, photos, compound_id, hold_id, now, tools)
                 sent += 1
+            memory.ended(COMPOUND_REST, compound_id, "done", now)
 
     order = (compounds, receipts) if TURN in memory.reached else (receipts, compounds)
     for work in order:
