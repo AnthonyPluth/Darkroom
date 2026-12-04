@@ -8,7 +8,7 @@ from sqlalchemy import select, update
 
 from darkroom.domain import dedupe, hold_automatic, holds, managed_compound, managed_ingest, managed_metadata, managed_upload, review, same_shot
 from darkroom.domain.ingest import finish_export, hold_readback, part_reader
-from darkroom.storage.models import DedupeDecision, Export, ManagedCompound, ManagedCompoundMember, ManagedEnrichmentGap, ManagedImportReceipt, ReviewItem, TakeoutEntry
+from darkroom.storage.models import DedupeDecision, Export, ManagedCompound, ManagedCompoundMember, ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportReceipt, ReviewItem, TakeoutEntry
 from tests.fakes.immich import FakeAsset, extract
 from tests.import_world import NOW
 from tests.privacy import no_leaks
@@ -434,7 +434,8 @@ class PreflightTests(unittest.TestCase):
         world, export = self.prepared()
         video = world.immich_copy(export, "IMG_3001.MOV", visibility="hidden")
         still = world.immich_copy(export, "IMG_3001.HEIC", live_video_id=video.id)
-        self.settle(world, export)
+        with mock.patch.object(hold_automatic, "on_finding", return_value=0):
+            self.settle(world, export)
         self.assertEqual(world.receipts(), {"IMG_3001.MOV": ("bytes_verified", "duplicate", "not_enriched"), "IMG_3001.HEIC": ("prepared", None, None)})
         self.assertEqual(hold_automatic.due(world.opened), sorted(receipt.id for receipt in world.opened.scalars(select(ManagedImportReceipt))
                                                                   if receipt.metadata_hold == "not_enriched"))
@@ -454,6 +455,28 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(holds.listing(world.opened, None, None, None, NOW), ([], 0))
         self.assertEqual((world.files(), still.live_video_id, video.visibility, len(world.fake.state.assets)), (before, video.id, "hidden", 2))
         self.assertIsNotNone(world.alert("managed:held:1").closed)
+
+    def test_an_import_that_holds_a_live_photo_half_lacking_only_googles_details_decides_it_at_once_and_the_tick_commits_the_pair(self):
+        world, export = self.prepared()
+        video = world.immich_copy(export, "IMG_3001.MOV", visibility="hidden")
+        still = world.immich_copy(export, "IMG_3001.HEIC", live_video_id=video.id)
+        with no_leaks(self, KEY, SECRET, world.fake.url):
+            self.settle(world, export)
+        held = world.opened.scalars(select(ManagedImportReceipt).where(ManagedImportReceipt.metadata_hold == "not_enriched")).one()
+        decided = world.opened.execute(select(ManagedHoldResolution.receipt_id, ManagedHoldResolution.state, ManagedHoldResolution.decided_by_person_id,
+                                              ManagedHoldResolution.decided_at)).all()
+        self.assertEqual((held.asset_id, decided), (video.id, [(held.id, "recorded", None, held.updated_at)]))
+        self.assertEqual((hold_automatic.due(world.opened), holds.listing(world.opened, None, None, None, NOW)), ([], ([], 0)))
+        before, sent = world.files(), len(world.fake.requests())
+        with mock.patch.object(hold_readback.time, "sleep"), mock.patch.object(managed_ingest.time, "sleep"):
+            finish_export.finish_ready(world.opened, world.settings, NOW + 120, world.tools)
+            finish_export.finish_ready(world.opened, world.settings, NOW + 240, world.tools)
+        world.opened.expire_all()
+        self.assertEqual({name: row[0] for name, row in world.receipts().items()}, {"IMG_3001.MOV": "committed", "IMG_3001.HEIC": "committed"})
+        self.assertEqual([request for request in world.fake.requests()[sent:] if request[0] != "GET" and request[1] != "/api/assets/bulk-upload-check"],
+                         [("POST", "/api/assets")])
+        self.assertEqual([method for method, _ in world.fake.requests() if method in ("DELETE", "PUT", "PATCH")], [])
+        self.assertEqual((world.files(), still.live_video_id, video.visibility, len(world.fake.state.assets)), (before, video.id, "hidden", 2))
 
     def test_a_live_photo_half_whose_copy_differs_in_more_than_enrichment_stays_for_the_owner_and_its_still_is_not_sent(self):
         for name, change, kind in (("other bytes", lambda asset: setattr(asset, "data", asset.data + b"changed in Immich"), "other_bytes"),

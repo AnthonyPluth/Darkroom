@@ -795,14 +795,14 @@ def finish_ready(opened: Session, settings: config.Settings, now: float, tools: 
         step.count("done", hold_apply.close_declined(opened, now))
 
     steps: tuple[tuple[str, Callable[[tick_steps.Step], object]], ...] = (
-        ("finish exports", lambda step: done.extend(finish_exports(opened, settings, now, chosen, step, resting))),
-        ("unfinished exports", unfinished),
-        ("kept photos", lambda step: managed_ingest.send_kept(opened, settings, photos, now, chosen.immich, step, resting)),
         ("automatic hold resolutions", recorded),
         ("hold resolutions", lambda step: hold_apply.apply(opened, settings, photos, now, chosen, source, step, resting)),
         ("offset releases", lambda step: offset_release.apply(opened, settings, photos, now, chosen, source, step, resting)),
         ("same-shot releases", released),
         ("same-shot uploads", lambda step: same_shot_apply.send_released(opened, settings, photos, now, chosen, source, step, resting)),
+        ("finish exports", lambda step: done.extend(finish_exports(opened, settings, now, chosen, step, resting))),
+        ("unfinished exports", unfinished),
+        ("kept photos", lambda step: managed_ingest.send_kept(opened, settings, photos, now, chosen.immich, step, resting)),
         ("release alerts", closed),
     )
     for name, work in steps:

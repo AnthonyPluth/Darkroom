@@ -14,7 +14,7 @@ from darkroom.domain.ingest import finish_export, hold_readback, place
 from darkroom.providers import exiftool, immich
 from darkroom.server import jobs
 from darkroom.storage.models import (Alert, DedupeDecision, DuplicateRemoval, Event, Export, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem,
-                                     ManagedEnrichmentGap,
+                                     ManagedEnrichmentGap, ManagedHoldResolution,
                                      ManagedCompound, ManagedCompoundMember, ManagedImportIntent, ManagedImportReceipt, ManagedPixelSource, MediaItem,
                                      ManagedSameShotHold, Person, PixelCopy, TakeoutEntry)
 from tests.fakes.immich import FakeAsset, extract
@@ -348,7 +348,7 @@ class BackfillTests(unittest.TestCase):
             with mock.patch.object(hold_readback.time, "sleep"), no_leaks(self, KEY, SECRET, "IMG_3001", world.fake.url):
                 finish_export.finish_ready(world.opened, world.settings, at, world.tools)
 
-        with mock.patch.object(hold_automatic, "record", return_value=0):
+        with mock.patch.object(hold_automatic, "record", return_value=0), mock.patch.object(hold_automatic, "on_finding", return_value=0):
             world.backfill()
         video_key, still_key = f"media-item:{video_item.id}", f"media-item:{still_item.id}"
         self.assertEqual((world.report(), receipts()), ({"not_enriched": ["IMG_3001.HEIC", "IMG_3001.MOV"]}, {video_key: "not_enriched", still_key: None}))
@@ -828,13 +828,66 @@ class BackfillTests(unittest.TestCase):
                 world.backfill(at=NOW + 200)
                 self.assertEqual((len(world.fake.requests()), self.outcome(world, phone)), (seen, expected))
 
+    def test_a_duplicate_whose_immich_copy_lacks_googles_details_is_decided_by_the_backfill_that_holds_it(self):
+        world = BackfillWorld.ran(self, single_photo, 1)[0]
+        item = world.google_only_item("IMG_5001.JPG")
+        asset = FakeAsset(str(uuid.uuid4()), OWNER, world.data(item), name="IMG_5001.JPG", exif=extract(world.data(item), None))
+        world.fake.add_asset(asset)
+        before = world.library()
+        with no_leaks(self, KEY, SECRET, "IMG_5001", "A made-up quay", world.fake.url):
+            world.backfill()
+        receipt = world.opened.execute(select(ManagedImportReceipt)).scalar_one()
+        self.assertEqual((receipt.state, receipt.metadata_hold, receipt.upload_outcome), ("bytes_verified", "not_enriched", "duplicate"))
+        decided = world.opened.execute(select(ManagedHoldResolution.hold, ManagedHoldResolution.action, ManagedHoldResolution.state,
+                                              ManagedHoldResolution.decided_by_person_id, ManagedHoldResolution.decided_at)).all()
+        self.assertEqual([row[:4] for row in decided], [("not_enriched", decided[0][1], "recorded", None)])
+        self.assertIn(decided[0][1], hold_automatic.DECISIONS)
+        self.assertEqual(decided[0][4], receipt.updated_at)
+        self.assertEqual((hold_automatic.due(world.opened), holds.listing(world.opened, None, "backfill", None, NOW)), ([], ([], 0)))
+        with mock.patch.object(hold_readback.time, "sleep"):
+            finish_export.finish_ready(world.opened, world.settings, NOW + 150, world.tools)
+        summary = world.backfill(at=NOW + 200)
+        self.assertEqual((world.report(), summary.mapped, self.outcome(world, item)[0]), ({}, 1, "mapped"))
+        self.assertEqual([method for method, _ in world.fake.requests() if method in ("DELETE", "PUT", "PATCH")], [])
+        self.assertEqual((world.library(), world.uploads(), asset.exif, asset.sidecar, asset.trashed), (before, [], extract(world.data(item), None), None, False))
+
+    def test_a_whole_existing_live_photo_that_lacks_googles_details_has_each_half_decided_by_the_backfill_that_holds_it(self):
+        world = BackfillWorld.ran(self, live_only, 1)[0]
+        still_item, video_item = (world.google_only_item(name) for name in ("IMG_3001.HEIC", "IMG_3001.MOV"))
+        video = FakeAsset(str(uuid.uuid4()), OWNER, world.data(video_item), name="IMG_3001.MOV", kind="VIDEO", visibility="hidden",
+                          exif=extract(world.data(video_item), None))
+        still = FakeAsset(str(uuid.uuid4()), OWNER, world.data(still_item), name="IMG_3001.HEIC", live_video_id=video.id, exif=extract(world.data(still_item), None))
+        world.fake.add_asset(video)
+        world.fake.add_asset(still)
+        before = world.library()
+
+        def decided():
+            world.opened.expire_all()
+            rows = world.opened.execute(select(ManagedImportReceipt.resource_key, ManagedHoldResolution.state, ManagedHoldResolution.decided_by_person_id)
+                                        .join(ManagedHoldResolution, ManagedHoldResolution.receipt_id == ManagedImportReceipt.id)).all()
+            return {key: (state, by) for key, state, by in rows}
+
+        video_key, still_key = f"media-item:{video_item.id}", f"media-item:{still_item.id}"
+        world.backfill()
+        self.assertEqual((decided(), hold_automatic.due(world.opened)), ({video_key: ("recorded", None)}, []))
+        with mock.patch.object(hold_readback.time, "sleep"):
+            finish_export.finish_ready(world.opened, world.settings, NOW + 150, world.tools)
+            world.backfill(at=NOW + 200)
+            self.assertEqual(decided()[still_key], ("recorded", None))
+            finish_export.finish_ready(world.opened, world.settings, NOW + 300, world.tools)
+        summary = world.backfill(at=NOW + 400)
+        self.assertEqual((summary.mapped, world.report()), (2, {}))
+        self.assertEqual(decided(), {video_key: ("applied", None), still_key: ("applied", None)})
+        self.assertEqual((world.uploads(), world.library(), still.live_video_id, video.visibility, len(world.fake.state.assets)), ([], before, video.id, "hidden", 2))
+        self.assertEqual([method for method, _ in world.fake.requests() if method in ("DELETE", "PUT", "PATCH")], [])
+
     def test_a_duplicate_whose_immich_copy_lacks_googles_details_is_accepted_by_the_import_tick_and_mapped_by_the_next_run(self):
         world = BackfillWorld.ran(self, single_photo, 1)[0]
         item = world.google_only_item("IMG_5001.JPG")
         asset = FakeAsset(str(uuid.uuid4()), OWNER, world.data(item), name="IMG_5001.JPG", exif=extract(world.data(item), None))
         world.fake.add_asset(asset)
         before = world.library()
-        with mock.patch.object(hold_automatic, "record", return_value=0):
+        with mock.patch.object(hold_automatic, "record", return_value=0), mock.patch.object(hold_automatic, "on_finding", return_value=0):
             world.backfill()
         self.assertEqual(world.report(), {"not_enriched": ["IMG_5001.JPG"]})
         receipt = world.opened.execute(select(ManagedImportReceipt)).scalar_one()
