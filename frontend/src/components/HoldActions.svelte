@@ -7,8 +7,9 @@
   import { actionLabels, formLabels, isFormAction, knownOffset, offsetDefaults, offsetMinutes, resolutionText, tomorrowDate, type FormAction, type HoldAction, type HoldShape } from "$lib/holds";
   import FormError from "../forms/FormError.svelte";
 
-  let { id, hold, facts, actions, name, changed }: {
+  let { id, hold, facts, actions, name, changed, start = null, outcome = null, undoable = false, factsReady = true }: {
     id: number; hold: HoldShape["hold"]; facts: HoldFacts | null; actions: HoldAction[]; name: string; changed: () => void;
+    start?: HoldResolution | null; outcome?: HoldResolution | null; undoable?: boolean; factsReady?: boolean;
   } = $props();
 
   const offsetError = "Enter a UTC offset in whole hours, from −12 to +14.";
@@ -20,7 +21,10 @@
   let time = $state("");
   let busy = $state(false);
   let error = $state("");
-  let resolution = $state<HoldResolution | null>(null);
+  let saved = $state<HoldResolution | null | undefined>(undefined);
+  const resolution = $derived(saved === undefined ? start : saved);
+  const undoOnly = $derived(saved === undefined && resolution === null && undoable);
+  const outcomeText = $derived(saved === undefined && outcome ? resolutionText(outcome) : null);
   let form = $state<HTMLFormElement>();
   let box = $state<HTMLElement>();
   let trigger: HTMLButtonElement | null = null;
@@ -51,13 +55,13 @@
   async function record(body: HoldResolveBody): Promise<void> {
     if (busy) return;
     error = "";
-    let saved: HoldResolution | null = null;
+    let found: HoldResolution | null = null;
     const ok = await act(async () => {
-      saved = (await apiCall<"POST /api/holds/{id}/resolve">(`/api/holds/${id}/resolve`, { method: "POST", body })).resolution;
+      found = (await apiCall<"POST /api/holds/{id}/resolve">(`/api/holds/${id}/resolve`, { method: "POST", body })).resolution;
     }, { busy: (on) => (busy = on), onError: failed });
-    if (ok && saved) {
+    if (ok && found) {
       editing = null;
-      resolution = saved;
+      saved = found;
       changed();
       await tick();
       box?.querySelector<HTMLElement>("button")?.focus();
@@ -69,7 +73,7 @@
     error = "";
     const ok = await act(() => apiCall<"POST /api/holds/{id}/undo">(`/api/holds/${id}/undo`, { method: "POST" }), { busy: (on) => (busy = on), onError: failed });
     if (ok) {
-      resolution = null;
+      saved = null;
       changed();
       await tick();
       box?.querySelector<HTMLElement>("button")?.focus();
@@ -102,7 +106,9 @@
 </script>
 
 <div class="flex min-w-0 flex-col gap-2" bind:this={box}>
-  {#if resolution}
+  {#if undoOnly}
+    <button type="button" class="btn w-full md:w-auto md:self-end" disabled={busy} onclick={undo}>Undo</button>
+  {:else if resolution}
     <p role="status" class="font-semibold">{message ?? `Saved for ${name}.`}</p>
     {#if resolution.can_undo}
       <button type="button" class="btn w-full md:w-auto md:self-end" disabled={busy} onclick={undo}>Undo</button>
@@ -110,6 +116,9 @@
       <p class="text-sm text-ink-muted">Already sent to Immich, so it can’t be undone.</p>
     {/if}
   {:else}
+    {#if outcomeText}
+      <p role="status" class="font-semibold">{outcomeText}</p>
+    {/if}
     {#if editing !== null}
       <form class="flex flex-col gap-3 rounded-md border border-line bg-raised p-3" bind:this={form} onsubmit={submit} novalidate>
         <fieldset class="flex min-w-0 flex-col gap-2" disabled={busy} aria-describedby={error ? `hold-error-${id}` : undefined}>
@@ -142,7 +151,7 @@
     <div class="flex flex-col gap-2 md:flex-row md:flex-wrap md:justify-end">
       {#each actions as action (action)}
         <button type="button" class="btn w-full md:w-auto" class:btn-primary={(isFormAction(action) && action !== "record_offset") || action === "drop_description"}
-          class:hidden={action === editing} disabled={busy} onclick={(event) => choose(action, event.currentTarget)}>{actionLabels[action]}</button>
+          class:hidden={action === editing} disabled={busy || (!factsReady && (action === "record_offset" || action === "use_google"))} onclick={(event) => choose(action, event.currentTarget)}>{actionLabels[action]}</button>
       {/each}
     </div>
   {/if}

@@ -10,26 +10,33 @@ from sqlalchemy import cast as sql_cast
 from sqlalchemy.orm import Session, aliased
 
 from darkroom.domain import backfill, exports, hold_automatic, hold_resolutions, holds, immich_catalogue, managed_ingest, review
+from darkroom.domain.ingest import hold_apply, offset_release, same_shot_apply
 from darkroom.storage.models import (DedupeDecision, Event, Export, ImmichAsset, ManagedBackfillItem, ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportIntent,
-                                     ManagedImportReceipt, ManagedSameShotHold, MediaItem, PixelCopy, PixelPerson, ReviewItem, TakeoutEntry)
+                                     ManagedImportReceipt, ManagedSameShotHold, MediaItem, PixelCopy, PixelPerson, ReviewItem, TakeoutEntry,
+                                     TickAttempt)
 
 KINDS: Final = ("hold", "review", "backfill", "pixel", "part_entry")
 STATES: Final = ("needs_you", "on_it")
 FINISHED: Final = "finished"
 DECISION: Final = "decision"
 READ_BACK: Final = "readback"
+SKIPPED: Final = "skipped"
+SKIP: Final = "skip"
 EVENT_LIMIT: Final = 500
 DECLINED: Final = managed_ingest.DECLINED
 DECLINED_CAUSE: Final = "Immich's copy of this photo is in its trash, so Darkroom does not send it again."
 DECISION_CAUSE: Final = "A decision was saved for this photo, and Darkroom is carrying it out."
 READ_BACK_CAUSE: Final = "A decision was saved for this photo, and Darkroom is reading Immich's copy back to check it."
+SKIPPED_CAUSE: Final = "You skipped this photo, so Darkroom keeps its copy and doesn't send it to Immich."
 STEPS: Final = {
     "apply": "Darkroom applies the decision in the import tick's hold steps.",
     "send": "Darkroom sends the photo with the decision, then reads Immich's copy back.",
     "read_back": "Darkroom reads Immich's copy back in the import tick's hold steps.",
+    "kept": "Nothing until you undo the skip: Darkroom keeps the copy as it is.",
 }
 RECEIPT_FIELDS: Final = ("state", "upload_outcome", "send_attempts", "send_lease_until", "bytes_verified_at", "metadata_verified_at", "committed_at", "updated_at")
-NO_STEP: Final = {"last_step": None, "outcome": None, "tries": None, "last_try_at": None, "next_try_at": None}
+NO_STEP: Final = {"last_step": None, "outcome": None, "tries": None, "last_try_at": None, "next_try_at": None, "tick_started_at": None, "step_started_at": None}
+RECEIPT_RESTS: Final = (offset_release.HELD_REST, offset_release.UNSENT_REST, same_shot_apply.REST, managed_ingest.KEPT_REST)
 
 
 class NoSuchException(LookupError):
@@ -37,10 +44,14 @@ class NoSuchException(LookupError):
 
 
 def in_flight_type(action: str) -> str:
+    if action == SKIP:
+        return SKIPPED
     return READ_BACK if action in hold_resolutions.POST_UPLOAD else DECISION
 
 
 def step_of(row: ManagedHoldResolution) -> str:
+    if row.action == SKIP:
+        return "kept"
     if row.action in hold_resolutions.POST_UPLOAD:
         return "read_back"
     return "send" if row.state == "applied" else "apply"
@@ -62,7 +73,7 @@ def cause_of(hold: str, facts: dict[str, object] | None) -> str:
 def wrong_of(hold: str, facts: dict[str, object] | None, in_flight: ManagedHoldResolution | None) -> str:
     if in_flight is None:
         return cause_of(hold, facts)
-    return READ_BACK_CAUSE if in_flight_type(in_flight.action) == READ_BACK else DECISION_CAUSE
+    return wrong_for(in_flight_type(in_flight.action))
 
 
 def made_by(row: ManagedHoldResolution, automatic: set[float]) -> str:
@@ -91,6 +102,17 @@ def gap_of(opened: Session, receipt_id: int) -> dict[str, object] | None:
         found = None
     fields = [field for field in found if isinstance(field, str) and field in hold_resolutions.ENRICHABLE] if isinstance(found, list) else []
     return {"differs": fields, "recorded_at": gap.recorded_at, "filled_at": gap.filled_at}
+
+
+def step_memory(opened: Session, receipt_id: int, resolution_ids: list[int]) -> dict[str, object]:
+    about = or_(and_(TickAttempt.kind.in_(RECEIPT_RESTS), TickAttempt.number == receipt_id),
+                and_(TickAttempt.kind == hold_apply.REST, TickAttempt.number.in_(resolution_ids)))
+    latest = opened.scalars(select(TickAttempt).where(about).order_by(TickAttempt.step_started_at.desc().nulls_last(), TickAttempt.last_try_at.desc().nulls_last(),
+                                                                       TickAttempt.kind, TickAttempt.number.desc()).limit(1)).first()
+    if latest is None:
+        return dict(NO_STEP)
+    return {"last_step": latest.step, "outcome": latest.outcome, "tries": latest.tries, "last_try_at": latest.last_try_at, "next_try_at": latest.next_try_at,
+            "tick_started_at": latest.tick_started_at, "step_started_at": latest.step_started_at}
 
 
 def hold_actions(opened: Session, receipt: ManagedImportReceipt, hold: str, facts: dict[str, object] | None, now: float) -> list[str]:
@@ -126,7 +148,7 @@ def hold_detail(opened: Session, receipt_id: int, now: float) -> dict[str, objec
             "next": next_of(in_flight), "retried": state == "on_it", "actions": actions, "last_run": None,
             "hold": {"hold": hold, "facts": facts, "receipt": {"id": receipt.id, **{field: getattr(receipt, field) for field in RECEIPT_FIELDS}},
                      "decisions": [decision_view(row, receipt, automatic) for row in rows], "enrichment_gap": gap_of(opened, receipt_id)},
-            "step": dict(NO_STEP), "events": timeline(opened, subject)}
+            "step": step_memory(opened, receipt_id, [row.id for row in rows]), "events": timeline(opened, subject)}
 
 
 def detail(opened: Session, kind: str, item_id: int, now: float) -> dict[str, object]:
@@ -167,7 +189,7 @@ PART_ENTRY: Final = {
                               "Darkroom imports it with the part that holds its metadata file."),
     exports.WAITING_EXPORT: ("It waits for the rest of its export before Darkroom can finish it.", "Darkroom finishes it once every part of its export is imported."),
 }
-TYPES: Final = {**dict.fromkeys(holds.ACTIONS, "hold"), DECISION: "hold", READ_BACK: "hold", POSSIBLE_DUPLICATE: "review",
+TYPES: Final = {**dict.fromkeys(holds.ACTIONS, "hold"), DECISION: "hold", READ_BACK: "hold", SKIPPED: "hold", POSSIBLE_DUPLICATE: "review",
                 **{BACKFILL + reason: "backfill" for reason in backfill.REASONS}, **{PIXEL + reason: "pixel" for reason in immich_catalogue.REFUSALS},
                 **dict.fromkeys(PART_ENTRY, "part_entry")}
 FACETS: Final = ("state", "type", "person", "source")
@@ -194,8 +216,8 @@ def hold_listed(opened_decision: ColumnElement[bool]) -> tuple[ColumnElement[boo
 
 def hold_items() -> Item:
     source = holds.source_column()
-    kind = case((OpenResolution.id.is_(None), ManagedImportReceipt.metadata_hold), (OpenResolution.action.in_(hold_resolutions.POST_UPLOAD), text(READ_BACK)),
-                else_=text(DECISION))
+    kind = case((OpenResolution.id.is_(None), ManagedImportReceipt.metadata_hold), (OpenResolution.action == SKIP, text(SKIPPED)),
+                (OpenResolution.action.in_(hold_resolutions.POST_UPLOAD), text(READ_BACK)), else_=text(DECISION))
     state = case((OpenResolution.id.is_(None), text("needs_you")), else_=text("on_it"))
     since = func.coalesce(OpenResolution.decided_at, ManagedImportReceipt.updated_at)
     return (select(text("hold").label("kind"), ManagedImportReceipt.id.label("id"), kind.label("type"), state.label("state"), ManagedImportIntent.person_id.label("person_id"),
@@ -291,8 +313,8 @@ def counted(opened: Session, items: Subquery, wanted: Wanted) -> tuple[dict[str,
 def wrong_for(kind: str) -> str:
     if kind == POSSIBLE_DUPLICATE:
         return REVIEW_CAUSE
-    if kind in (DECISION, READ_BACK):
-        return READ_BACK_CAUSE if kind == READ_BACK else DECISION_CAUSE
+    if kind in (DECISION, READ_BACK, SKIPPED):
+        return {DECISION: DECISION_CAUSE, READ_BACK: READ_BACK_CAUSE, SKIPPED: SKIPPED_CAUSE}[kind]
     if kind.startswith(BACKFILL):
         found = backfill.REASONS[kind.removeprefix(BACKFILL)]
         return f"{found[:1].upper()}{found[1:]}."
@@ -314,6 +336,8 @@ def group_next(kind: str, state: str) -> dict[str, object] | None:
         return {"step": "read_back", "sentence": STEPS["read_back"], "due_at": None}
     if kind == DECISION:
         return {"step": "hold_steps", "sentence": DECISIONS_NEXT, "due_at": None}
+    if kind == SKIPPED:
+        return {"step": "kept", "sentence": STEPS["kept"], "due_at": None}
     if kind.startswith(BACKFILL):
         return {"step": "backfill", "sentence": BACKFILL_NEXT, "due_at": None} if state == "on_it" else None
     if kind.startswith(PIXEL):

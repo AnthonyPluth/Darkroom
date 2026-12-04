@@ -74,6 +74,19 @@ class ExceptionsListTests(ExceptionsWorld):
         self.assertEqual(on_it["counts"]["state"], {"needs_you": 5, "on_it": 2})
         self.assertEqual([row["id"] for row in self.listed()["rows"] if row["kind"] == "hold"], [3, 4, 5])
 
+    def test_a_skipped_photo_says_it_was_skipped_and_kept_and_can_be_undone_not_that_a_decision_is_being_applied(self):
+        status, reply = self.call("POST", "/api/holds/1/resolve", {"action": "skip"})
+        self.assertEqual(status, 200, reply)
+        row = next(row for row in self.listed("?state=on_it")["rows"] if row["id"] == 1)
+        self.assertEqual((row["type"], row["state"], row["wrong"], row["next"], row["actions"]),
+                         ("skipped", "on_it", exceptions.SKIPPED_CAUSE, {"step": "kept", "sentence": exceptions.STEPS["kept"], "due_at": None}, ["undo"]))
+        self.assertEqual(self.listed("?state=on_it&type=skipped")["total"], 1)
+        status, found = self.call("GET", "/api/exceptions/hold/1")
+        self.assertEqual((status, found["type"], found["wrong"], found["next"]["step"], found["actions"]), (200, "skipped", exceptions.SKIPPED_CAUSE, "kept", ["undo"]))
+        status, reply = self.call("POST", "/api/holds/1/undo")
+        self.assertEqual(status, 200, reply)
+        self.assertIn(1, [row["id"] for row in self.listed()["rows"] if row["kind"] == "hold"])
+
     def test_more_than_three_photos_of_one_type_person_and_source_collapse_into_one_row_with_their_ids(self):
         self.held(10, 2)
         body = self.listed("?type=unknown_offset")

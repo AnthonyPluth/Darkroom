@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import type { ExceptionRow, HoldFacts, PersonView } from "$lib/api-types";
-  import { ignoreFailure } from "$lib/act";
+  import type { ExceptionDetail, ExceptionRow, PersonView } from "$lib/api-types";
   import { apiCall } from "$lib/contract";
   import { darkroomLine, holdButtons, photos, rowMeta, sinceLine, typeLabel, youLine } from "$lib/exceptions";
-  import { holdFacts, type HoldShape } from "$lib/holds";
+  import { holdFacts, isHoldAction, type HoldShape } from "$lib/holds";
+  import FormError from "../forms/FormError.svelte";
   import Chip from "./Chip.svelte";
   import HoldActions from "./HoldActions.svelte";
 
@@ -13,25 +13,43 @@
     compare: (id: number) => void; expand: (row: ExceptionRow) => void; changed: () => void; expanding?: boolean;
   } = $props();
 
-  let shape = $state<HoldShape | null>(null);
-  let facts = $state<HoldFacts | null>(null);
+  const failures = ["still_differs", "still_unusable"];
+  let detail = $state<ExceptionDetail | null>(null);
+  let detailFailed = $state(false);
 
   const group = $derived(row.count > 1 || row.id === null);
   const name = $derived(group ? photos(row.count) : (row.name ?? "Unknown file"));
   const thumbId = $derived(row.id ?? row.ids[0] ?? null);
+  const single = $derived(!group && row.kind === "hold" && row.id !== null);
+  const held = $derived(detail?.hold && detail.hold.hold !== "declined" ? detail.hold : null);
+  const shape = $derived<HoldShape | null>(held ? { hold: held.hold as HoldShape["hold"], facts: held.facts, bytes_verified_at: held.receipt.bytes_verified_at } : null);
   const shown = $derived(shape ? holdFacts(shape) : []);
-  const buttons = $derived(holdButtons(row));
+  const offered = $derived(detail ? detail.actions : row.actions);
+  const buttons = $derived(detail ? (detail.state === "needs_you" ? detail.actions.filter(isHoldAction) : []) : holdButtons(row));
+  const undoable = $derived(single && offered.includes("undo"));
+  const latest = $derived(held?.decisions.filter((decision) => decision.state === "recorded" || decision.state === "applied" || failures.includes(decision.result ?? "")).at(-1) ?? null);
+  const start = $derived(detail?.state === "on_it" && latest && !failures.includes(latest.result ?? "") ? latest : null);
+  const outcome = $derived(detail?.state === "needs_you" && latest && failures.includes(latest.result ?? "") ? latest : null);
   const you = $derived(youLine(row));
   const labelId = $derived(`exception-${row.kind}-${row.id ?? `group-${row.type}-${row.person_id ?? "none"}-${row.source}`}`);
 
+  async function load(): Promise<void> {
+    if (!single || row.id === null) return;
+    try {
+      detail = await apiCall<"GET /api/exceptions/{kind}/{id}">(`/api/exceptions/hold/${row.id}`);
+      detailFailed = false;
+    } catch {
+      detailFailed = true;
+    }
+  }
+
+  function decided(): void {
+    changed();
+    void load();
+  }
+
   onMount(() => {
-    if (group || row.kind !== "hold" || row.state !== "needs_you" || row.id === null) return;
-    void apiCall<"GET /api/exceptions/{kind}/{id}">(`/api/exceptions/hold/${row.id}`).then((found) => {
-      const hold = found.hold;
-      if (!hold || hold.hold === "declined") return;
-      facts = hold.facts;
-      shape = { hold: hold.hold, facts: hold.facts, bytes_verified_at: hold.receipt.bytes_verified_at };
-    }, ignoreFailure);
+    void load();
   });
 </script>
 
@@ -56,6 +74,9 @@
   <div class="flex min-w-0 flex-col gap-3">
     <div class="self-start"><Chip tone={row.state === "needs_you" ? "warn" : "neutral"} label={typeLabel(row.type)} /></div>
     <p>{row.wrong}</p>
+    {#if detailFailed}
+      <FormError message="Couldn't load this photo's details. Reload the page to try again." />
+    {/if}
     {#if shown.length}
       <dl class="grid grid-cols-1 gap-x-3 md:grid-cols-[8.25rem_minmax(0,1fr)] md:gap-y-1">
         {#each shown as [label, value] (label)}
@@ -79,8 +100,9 @@
     {:else if row.kind === "review" && row.state === "needs_you" && row.id !== null}
       {@const pairId = row.id}
       <button type="button" class="btn btn-primary w-full md:w-auto" onclick={() => compare(pairId)}>Compare</button>
-    {:else if buttons.length && row.id !== null}
-      <HoldActions id={row.id} hold={shape?.hold ?? (row.type as HoldShape["hold"])} {facts} actions={buttons} {name} {changed} />
+    {:else if single && row.id !== null && (buttons.length || undoable || start)}
+      <HoldActions id={row.id} hold={shape?.hold ?? (row.type as HoldShape["hold"])} facts={held?.facts ?? null} actions={buttons} {name} changed={decided}
+        {start} {outcome} {undoable} factsReady={shape !== null} />
     {/if}
   </div>
 </li>

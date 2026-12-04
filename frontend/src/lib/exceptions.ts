@@ -17,6 +17,7 @@ const typeLabels: Record<string, string> = {
   ...holdLabels,
   unknown_offset: "Missing time zone",
   decision: "Your decision, being applied",
+  skipped: "Skipped",
   readback: "Checking Immich’s copy",
   possible_duplicate: "Possible duplicate",
   waiting_sidecar: "Waiting for a sidecar",
@@ -79,13 +80,14 @@ export function filtersOf(search: string): Filters {
   const state = params.get("state");
   const source = params.get("source");
   const person = params.get("person");
-  const compare = Number(params.get("compare"));
+  const asked = params.get("compare");
+  const compare = asked === "" ? 0 : Number(asked);
   return {
     state: isState(state) ? state : "needs_you",
     type: params.get("type") || null,
     person: person === "none" || /^\d+$/.test(person ?? "") ? person : null,
     source: isSource(source) ? source : null,
-    compare: Number.isInteger(compare) && compare > 0 ? compare : null,
+    compare: asked !== null && Number.isInteger(compare) && (compare > 0 || asked === "") ? compare : null,
   };
 }
 
@@ -103,6 +105,8 @@ export function addressOf(filters: Omit<Filters, "compare">): string {
   const found = query(filters, false);
   return found ? `${BASE}?${found}` : BASE;
 }
+
+export const PAST_DECISIONS = `${BASE}?compare`;
 
 export function compareAddress(id: number): string {
   return `${BASE}?compare=${id}`;

@@ -2,9 +2,9 @@
 import { render, screen, waitFor, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ExceptionDetail, ExceptionRow, Exceptions as ExceptionList } from "$lib/api-types";
+import type { ExceptionDecision, ExceptionDetail, ExceptionRow, Exceptions as ExceptionList } from "$lib/api-types";
 import { router } from "$lib/nav.svelte";
-import { pending } from "$lib/pending.svelte";
+import { pending, refreshPending } from "$lib/pending.svelte";
 import { jo, reply, sam, serve } from "../test/server";
 import Exceptions from "./Exceptions.svelte";
 
@@ -96,6 +96,21 @@ describe("Needs you", () => {
     expect(`${location.pathname}${location.search}`).toBe("/exceptions?type=possible_duplicate");
   });
 
+  it("keeps Past decisions and their Undo reachable from possible duplicates when no pair is pending", async () => {
+    show({ "GET /api/exceptions": listing([]), "GET /api/review?status=pending": { reviews: [], pending: 0, before: 0 }, "GET /api/review": { reviews: [], pending: 0, before: 0 } }, "/exceptions?type=possible_duplicate");
+    expect(await screen.findByText("Nothing matches these filters.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("link", { name: "Past decisions" }));
+    expect(`${location.pathname}${location.search}`).toBe("/exceptions?compare");
+    expect(await screen.findByRole("heading", { level: 1, name: "Possible duplicates" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 2, name: "Past decisions" })).toBeInTheDocument();
+  });
+
+  it("offers Past decisions only with the possible duplicate filter", async () => {
+    show();
+    await screen.findByRole("listitem", { name: "IMG_0101.JPG" });
+    expect(screen.queryByRole("link", { name: "Past decisions" })).not.toBeInTheDocument();
+  });
+
   it("says Darkroom won't try a backfill exception again and offers no action the server doesn't return", async () => {
     show();
     const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
@@ -184,6 +199,212 @@ describe("the filters", () => {
   });
 });
 
+const decision = (extra: Partial<ExceptionDecision> = {}): ExceptionDecision => ({
+  id: 10, receipt_id: 7, hold: "unknown_offset", action: "skip", offset_minutes: null, taken_local: null, state: "recorded", result: null,
+  decided_by_person_id: jo.id, decided_at: NOW - 60, applied_at: null, undone_at: null, can_undo: true, made_by: "person", ...extra,
+});
+
+describe("a held photo's saved decision", () => {
+  it("shows a skip listed on Darkroom is on it with Undo after a fresh load, and Undo sends it back", async () => {
+    const skipped: ExceptionRow = { ...hold, type: "skipped", state: "on_it", wrong: "You skipped this photo.", next: { step: "kept", sentence: "Nothing until you undo the skip.", due_at: null }, retried: true, actions: ["undo"] };
+    let current: ExceptionDetail = { ...detail, ...skipped, id: 7, hold: { ...detail.hold!, decisions: [decision()] } };
+    const server = show({
+      "GET /api/exceptions?state=on_it": listing([skipped], { state: "on_it" }),
+      "GET /api/exceptions/hold/7": () => current,
+      "POST /api/holds/7/undo": () => {
+        current = { ...detail, hold: { ...detail.hold!, decisions: [decision({ state: "undone", undone_at: NOW, can_undo: false })] } };
+        return { resolution: decision({ state: "undone", can_undo: false }) };
+      },
+    }, "/exceptions?state=on_it");
+    const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
+    expect(await within(row).findByRole("status")).toHaveTextContent("Skipped. Darkroom is keeping the copy.");
+    expect(within(row).getByText("Skipped")).toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(server.sent("POST /api/holds/7/undo")).toHaveLength(1));
+    expect(await within(row).findByRole("button", { name: "Supply the offset" })).toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Undo" })).not.toBeInTheDocument();
+  });
+
+  it("offers Undo on an on-it hold even when its details can't be loaded", async () => {
+    const applied: ExceptionRow = { ...hold, type: "decision", state: "on_it", actions: ["undo"], next: { step: "apply", sentence: "Darkroom applies the decision.", due_at: null } };
+    const server = show({ "GET /api/exceptions?state=on_it": listing([applied], { state: "on_it" }), "GET /api/exceptions/hold/7": reply(500, { error: "down" }), "POST /api/holds/7/undo": { resolution: decision({ state: "undone" }) } },
+      "/exceptions?state=on_it");
+    const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
+    await userEvent.click(await within(row).findByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(server.sent("POST /api/holds/7/undo")).toHaveLength(1));
+  });
+
+  it("says so when the photo's details can't be loaded again after Undo", async () => {
+    const skipped: ExceptionRow = { ...hold, type: "skipped", state: "on_it", next: { step: "kept", sentence: "Nothing until you undo the skip.", due_at: null }, retried: true, actions: ["undo"] };
+    let loaded = 0;
+    show({
+      "GET /api/exceptions?state=on_it": listing([skipped], { state: "on_it" }),
+      "GET /api/exceptions/hold/7": () => (++loaded === 1 ? { ...detail, ...skipped, id: 7, hold: { ...detail.hold!, decisions: [decision()] } } : reply(500, { error: "down" })),
+      "POST /api/holds/7/undo": { resolution: decision({ state: "undone", can_undo: false }) },
+    }, "/exceptions?state=on_it");
+    const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
+    await within(row).findByRole("status");
+    await userEvent.click(within(row).getByRole("button", { name: "Undo" }));
+    expect(await within(row).findByRole("alert")).toHaveTextContent("Couldn't load this photo's details. Reload the page to try again.");
+  });
+
+  it("shows the outcome of a failed check again and still offers the current actions", async () => {
+    const unusable: ExceptionRow = { ...hold, type: "unusable", source: "backfill", export_id: null, actions: ["recheck", "skip"] };
+    show({
+      "GET /api/exceptions": listing([unusable]),
+      "GET /api/exceptions/hold/7": { ...detail, ...unusable, id: 7, hold: { ...detail.hold!, hold: "unusable", facts: { kind: "trashed" }, decisions: [decision({ hold: "unusable", action: "recheck", state: "superseded", result: "still_unusable", can_undo: false })] } },
+    });
+    const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
+    expect(await within(row).findByText("Checked again. Immich still can’t provide a usable copy.")).toBeInTheDocument();
+    expect(within(row).getByText("In Immich’s trash")).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Check again" })).toBeEnabled();
+    expect(within(row).queryByRole("button", { name: "Undo" })).not.toBeInTheDocument();
+  });
+
+  it("says there is no clock in the file, with a reason that agrees, and shows Google's time only as Google's", async () => {
+    show({ "GET /api/exceptions/hold/7": { ...detail, hold: { ...detail.hold!, facts: { wall_clock: null, file_utc: null, google_utc: 1789214602, place_known: false } } } });
+    const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
+    expect(await within(row).findByText("No clock in the file")).toBeInTheDocument();
+    expect(within(row).getByText("Photo clock")).toBeInTheDocument();
+    const times = within(row).getAllByText(/ UTC$/);
+    expect(times).toHaveLength(1);
+    expect(times[0].previousElementSibling).toHaveTextContent("Google capture time");
+  });
+
+  it("keeps the actions that need the photo's facts off until they arrive, and says when they can't be loaded", async () => {
+    const both: ExceptionRow = { ...hold, type: "not_settled", actions: ["record_offset", "use_google", "skip"] };
+    show({ "GET /api/exceptions": listing([both]), "GET /api/exceptions/hold/7": reply(500, { error: "down" }) });
+    const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
+    expect(await within(row).findByRole("alert")).toHaveTextContent("Couldn't load this photo's details.");
+    expect(within(row).getByRole("button", { name: "Record an offset in Darkroom" })).toBeDisabled();
+    expect(within(row).getByRole("button", { name: "Use Google’s time" })).toBeDisabled();
+    expect(within(row).getByRole("button", { name: "Skip" })).toBeEnabled();
+  });
+});
+
+describe("counting again after a decision", () => {
+  it("drops an answer for a selection the owner has already left", async () => {
+    const count = "/api/exceptions?state=needs_you&grouped=0&page=99999";
+    let answer: ((response: Response) => void) | null = null;
+    let resolved = false;
+    history.replaceState(null, "", "/exceptions");
+    router.sync();
+    const server = serve({
+      "GET /api/exceptions?state=needs_you": listing([pair, hold, backfill]),
+      "GET /api/exceptions?state=needs_you&type=unknown_offset": listing([hold], { counts: { ...counts, type: { unknown_offset: 1 } } }),
+      "GET /api/exceptions": listing([], { total: 3 }),
+      "GET /api/people": { people: [jo, sam] },
+      "GET /api/exceptions/hold/7": detail,
+      "POST /api/holds/7/resolve": () => {
+        resolved = true;
+        return { resolution: { id: 1, receipt_id: 7, hold: "unknown_offset", action: "skip", offset_minutes: null, taken_local: null, state: "recorded", result: null, decided_by_person_id: 1, decided_at: NOW, applied_at: null, undone_at: null, can_undo: true } };
+      },
+    });
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      if (resolved && url === count && ++counted === 2) return new Promise<Response>((resolve) => (answer = resolve));
+      return server.mock(url, init);
+    });
+    let counted = 0;
+    render(Exceptions);
+    const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
+    await userEvent.click(within(row).getByRole("button", { name: "Skip" }));
+    await waitFor(() => expect(answer).not.toBeNull());
+    await userEvent.click(within(screen.getByRole("group", { name: "Type" })).getByRole("button", { name: "Missing time zone 1" }));
+    expect(await screen.findByRole("heading", { name: "1 photo needs you" })).toBeInTheDocument();
+    answer!(new Response(JSON.stringify(listing([], { total: 9, counts: { ...counts, state: { needs_you: 9, on_it: 9 }, type: { unknown_offset: 9 } } }))));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByRole("heading", { name: "1 photo needs you" })).toBeInTheDocument();
+    expect(within(screen.getByRole("group", { name: "Type" })).getByRole("button", { name: "Missing time zone 1" })).toBeInTheDocument();
+  });
+});
+
+describe("the badge", () => {
+  it("is counted again when an unfiltered load that held it back fails", async () => {
+    const count = "/api/exceptions?state=needs_you&grouped=0&page=99999";
+    let answer: ((response: Response) => void) | null = null;
+    history.replaceState(null, "", "/exceptions");
+    router.sync();
+    const server = serve({ "GET /api/exceptions?state=needs_you": reply(500, { error: "down" }), [`GET ${count}`]: listing([], { total: 4 }), "GET /api/people": { people: [jo, sam] } });
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      if (url === count && answer === null) return new Promise<Response>((resolve) => (answer = resolve));
+      return server.mock(url, init);
+    });
+    const counting = refreshPending();
+    render(Exceptions);
+    await screen.findByRole("button", { name: "Try again" });
+    answer!(new Response(JSON.stringify(listing([], { total: 4 }))));
+    await counting;
+    await waitFor(() => expect(pending.count).toBe(4));
+  });
+
+  it("is left to the app's own count when a filtered list loads while that count is still on its way", async () => {
+    const count = "/api/exceptions?state=needs_you&grouped=0&page=99999";
+    let answer: ((response: Response) => void) | null = null;
+    history.replaceState(null, "", "/exceptions?type=possible_duplicate");
+    router.sync();
+    const server = serve({ "GET /api/exceptions": listing([pair]), "GET /api/people": { people: [jo, sam] } });
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      if (url === count && answer === null) return new Promise<Response>((resolve) => (answer = resolve));
+      return server.mock(url, init);
+    });
+    const counting = refreshPending();
+    render(Exceptions);
+    await screen.findByRole("listitem", { name: "IMG_0101.JPG" });
+    answer!(new Response(JSON.stringify(listing([], { total: 4 }))));
+    await counting;
+    expect(pending.count).toBe(4);
+  });
+});
+
+describe("a large group of held photos", () => {
+  it("shows every photo on Show more after one from the first page was decided", async () => {
+    const all = Array.from({ length: 150 }, (_, index) => ({ ...hold, id: index + 1, name: `IMG_${index + 1}.HEIC`, ids: [index + 1] }));
+    let left = all;
+    const group = { ...hold, id: null, name: null, count: 150, ids: [1, 2, 3, 4, 5] };
+    const address = "/api/exceptions?state=needs_you&type=unknown_offset&person=1&source=import&grouped=0";
+    show({
+      "GET /api/exceptions?state=needs_you": listing([group]),
+      [`GET ${address}&page=0`]: () => listing(left.slice(0, 100), { grouped: false, total: left.length }),
+      [`GET ${address}&page=1`]: () => listing(left.slice(100, 200), { grouped: false, page: 1, total: left.length }),
+      [`GET ${address}&page=99999`]: () => listing([], { grouped: false, page: 99999, total: left.length }),
+      "POST /api/holds/1/resolve": () => {
+        left = all.slice(1);
+        return { resolution: { id: 1, receipt_id: 1, hold: "unknown_offset", action: "skip", offset_minutes: null, taken_local: null, state: "recorded", result: null, decided_by_person_id: 1, decided_at: NOW, applied_at: null, undone_at: null, can_undo: true } };
+      },
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Show the 150" }));
+    const first = await screen.findByRole("listitem", { name: "IMG_1.HEIC" });
+    await userEvent.click(within(first).getByRole("button", { name: "Skip" }));
+    expect(await within(first).findByRole("status")).toHaveTextContent("Skipped.");
+    await userEvent.click(screen.getByRole("button", { name: "Show 95 more" }));
+    await userEvent.click(screen.getByRole("button", { name: "Show more of the 149" }));
+    expect(await screen.findByRole("listitem", { name: "IMG_150.HEIC" })).toBeInTheDocument();
+    expect(screen.getByRole("listitem", { name: "IMG_101.HEIC" })).toBeInTheDocument();
+    expect(screen.getAllByRole("listitem", { name: /^IMG_\d+\.HEIC$/ })).toHaveLength(150);
+    expect(within(screen.getByRole("listitem", { name: "IMG_1.HEIC" })).getByRole("status")).toHaveTextContent("Skipped.");
+  });
+
+  it("counts the group again after a photo in it was decided", async () => {
+    const all = Array.from({ length: 150 }, (_, index) => ({ ...hold, id: index + 1, name: `IMG_${index + 1}.HEIC`, ids: [index + 1] }));
+    let left = all;
+    const group = { ...hold, id: null, name: null, count: 150, ids: [1, 2, 3, 4, 5] };
+    const address = "/api/exceptions?state=needs_you&type=unknown_offset&person=1&source=import&grouped=0";
+    show({
+      "GET /api/exceptions?state=needs_you": listing([group]),
+      [`GET ${address}&page=0`]: () => listing(left.slice(0, 100), { grouped: false, total: left.length }),
+      [`GET ${address}&page=99999`]: () => listing([], { grouped: false, page: 99999, total: left.length }),
+      "POST /api/holds/1/resolve": () => {
+        left = all.slice(1);
+        return { resolution: { id: 1, receipt_id: 1, hold: "unknown_offset", action: "skip", offset_minutes: null, taken_local: null, state: "recorded", result: null, decided_by_person_id: 1, decided_at: NOW, applied_at: null, undone_at: null, can_undo: true } };
+      },
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Show the 150" }));
+    await userEvent.click(within(await screen.findByRole("listitem", { name: "IMG_1.HEIC" })).getByRole("button", { name: "Skip" }));
+    await userEvent.click(screen.getByRole("button", { name: "Show 95 more" }));
+    expect(await screen.findByRole("button", { name: "Show more of the 149" })).toBeInTheDocument();
+  });
+});
+
 describe("Darkroom is on it", () => {
   it("lists rows read only with their next step, and a group of more than 3 opens on Show the N", async () => {
     const members = waiting.ids.map((id) => ({ ...waiting, id, count: 1, ids: [id], name: `held-${id}.jpg` }));
@@ -209,7 +430,7 @@ describe("Darkroom is on it", () => {
     const page = (from: number, size: number) => Array.from({ length: size }, (_, index) => ({ ...waiting, id: from + index, count: 1, ids: [from + index], name: `held-${from + index}.jpg` }));
     show({
       "GET /api/exceptions?state=on_it": listing([big], { state: "on_it" }),
-      "GET /api/exceptions?state=on_it&type=waiting_sidecar&person=1&source=import&grouped=0&page=0": listing(page(1, 100), { state: "on_it", grouped: false }),
+      "GET /api/exceptions?state=on_it&type=waiting_sidecar&person=1&source=import&grouped=0&page=0": listing(page(1, 100), { state: "on_it", grouped: false, total: 150 }),
       "GET /api/exceptions?state=on_it&type=waiting_sidecar&person=1&source=import&grouped=0&page=1": reply(500, { error: "down" }),
     }, "/exceptions?state=on_it");
     await userEvent.click(await screen.findByRole("button", { name: "Show the 150" }));

@@ -19,6 +19,10 @@ export function showPending(generation: number, count: number): void {
   }
 }
 
+export function releasePending(generation: number): void {
+  if (generation === pending.generation) void refreshPending();
+}
+
 export async function refreshPending(): Promise<void> {
   const generation = reservePending();
   let count = 0;

@@ -761,9 +761,11 @@ def finish_exports(opened: Session, settings: config.Settings, now: float, tools
                 finish(opened, settings, export, now, chosen)
         except (run.Busy, run.AlreadyImported, run.NotReady) as error:
             monitoring.log("finish skipped", export=export_id, reason=type(error).__name__)
+            memory.ended(EXPORTS_REST, export_id, "unchanged", now)
             if step is not None:
                 step.count("unchanged")
             continue
+        memory.ended(EXPORTS_REST, export_id, "done", now)
         if step is not None:
             step.count("done")
         done.append(export_id)
@@ -807,7 +809,7 @@ def finish_ready(opened: Session, settings: config.Settings, now: float, tools: 
         ("release alerts", closed),
     )
     for name, work in steps:
-        tick_steps.isolated(opened, name, work, seconds, beat=beat)
+        tick_steps.isolated(opened, name, work, seconds, beat=beat, rest=resting, now=now)
     if pictures.built:
         monitoring.log("finish pictures built", exports=pictures.built)
     return done
