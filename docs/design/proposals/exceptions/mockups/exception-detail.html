@@ -38,7 +38,7 @@
           <div class="next">
             <span class="label">What Darkroom does next, by itself</span>
             <p><b>Reads Immich's copy back</b> on the next import tick, in the step "hold resolutions". If the bytes still match, the hold clears and the missing capture time and place are kept for enrichment.</p>
-            <p class="muted small">Tried 3 times without a change, so it now waits 4 minutes between tries (next at about 10:10). A change to the photo is read at once.</p>
+            <p class="muted small">Read 2 times without a change, so it now waits 4 minutes before the next try (about 10:12), as long as the tick reaches it by then. A change to the photo is read at once.</p>
             <div class="row"><a class="btn btn-primary" href="#">Run now</a><span class="muted small">Asks the import tick to try this photo first.</span></div>
           </div>
           <div class="next">
@@ -71,10 +71,11 @@
           <li><span class="dot ok"></span><div class="body"><span class="when">Today 09:12</span><span>Imported from the export of 14 Jun, part 2.</span></div></li>
           <li><span class="dot ok"></span><div class="body"><span class="when">Today 09:14</span><span>Sent to Immich. Immich already had it; the bytes match.</span><code>upload duplicate · bytes_verified</code></div></li>
           <li><span class="dot warn"></span><div class="body"><span class="when">Today 09:15</span><span>Read back: Immich's copy lacks the capture time and the place. Held.</span><code>held not_enriched</code></div></li>
-          <li><span class="dot warn"></span><div class="body"><span class="when">Today 09:16 to 09:58, 4 ticks</span><span>Import tick did not reach "automatic hold resolutions": "finish exports" used its 4 minutes each time.</span><code>step not reached · finish exports budget</code></div></li>
+          <li><span class="dot warn"></span><div class="body"><span class="when">Today 09:16 to 10:02, 1 tick</span><span>Waited for the import tick: part ingest and the earlier finishing steps ran first, so "automatic hold resolutions" started at 10:02.</span><code>tick started 09:16 · step started 10:02</code></div></li>
           <li><span class="dot ok"></span><div class="body"><span class="when">Today 10:02</span><span>Accepted automatically, without you.</span><code>managed_hold_auto_recorded</code></div></li>
-          <li><span class="dot"></span><div class="body"><span class="when">Today 10:02, 10:03, 10:06</span><span>Read back from Immich: no change yet. Waiting longer each time.</span><code>hold resolutions · unchanged ×3</code></div></li>
-          <li><span class="dot next"></span><div class="body"><span class="when">Next, about 10:10</span><span>Read back again. Clears the hold if the bytes still match.</span></div></li>
+          <li><span class="dot warn"></span><div class="body"><span class="when">Today 10:02 to 10:06</span><span>"hold resolutions" used its own 4 minutes on other photos before reaching this one. The next tick starts from it.</span><code>hold resolutions · not reached in its budget</code></div></li>
+          <li><span class="dot"></span><div class="body"><span class="when">Today 10:07, 10:08</span><span>Read back from Immich: no change yet. Waiting longer each time.</span><code>hold resolutions · unchanged ×2</code></div></li>
+          <li><span class="dot next"></span><div class="body"><span class="when">Next, about 10:12</span><span>Read back again. Clears the hold if the bytes still match.</span></div></li>
         </ol>
       </section>
     </div>
