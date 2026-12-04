@@ -4,8 +4,9 @@ from unittest import mock
 from sqlalchemy import select
 
 from darkroom import monitoring
-from darkroom.domain import hold_resolutions
+from darkroom.domain import exceptions, hold_resolutions
 from darkroom.domain.ingest import hold_apply, offset_release, tick_steps
+from darkroom.providers import immich
 from darkroom.storage.models import TickAttempt
 from tests.import_world import NOW
 from tests.privacy import no_leaks
@@ -79,6 +80,32 @@ class AttemptTests(unittest.TestCase):
             world.tick(NOW + 100, rest=tick_steps.Rest())
         row = attempts(world, hold_apply.REST)[0]
         self.assertEqual((row.step, row.outcome, row.tries, row.last_try_at), ("hold resolutions", "failed", 1, NOW + 100))
+
+    def held_then_failed(self):
+        world = TickWorld(self)
+        receipt = world.receipts[0]
+        with OLD_RULE:
+            world.tick(NOW + 100, rest=tick_steps.Rest())
+        with mock.patch.object(offset_release, "release_one", side_effect=immich.ImmichFailed("canary")):
+            world.tick(NOW + 221, rest=tick_steps.Rest(wall=lambda: NOW + 230))
+        return world, receipt
+
+    def test_a_later_failed_try_is_the_last_try_shown_while_the_wait_still_runs_from_the_unchanged_one(self):
+        world, receipt = self.held_then_failed()
+        found = exceptions.detail(world.world.opened, "hold", receipt, NOW + 240)["step"]
+        world.world.opened.rollback()
+        self.assertEqual((found["outcome"], found["last_try_at"], found["next_try_at"]), ("failed", NOW + 221, NOW + 100 + 2 * tick_steps.FIRST_WAIT))
+        row = attempts(world, offset_release.HELD_REST)[0]
+        self.assertEqual((row.outcome, row.tries, row.last_try_at, row.waited_from, row.next_try_at, row.step_started_at),
+                         ("failed", 1, NOW + 221, NOW + 100, NOW + 100 + 2 * tick_steps.FIRST_WAIT, NOW + 230))
+
+    def test_after_a_restart_the_wait_runs_from_the_unchanged_try_not_from_a_later_failed_one(self):
+        world, _ = self.held_then_failed()
+        with OLD_RULE, mock.patch.object(hold_apply, "tags_of", wraps=hold_apply.tags_of) as read:
+            world.tick(NOW + 222, rest=tick_steps.Rest())
+        self.assertEqual(read.call_count, 1)
+        row = attempts(world, offset_release.HELD_REST)[0]
+        self.assertEqual((row.outcome, row.tries, row.last_try_at, row.waited_from), ("unchanged", 2, NOW + 222, NOW + 222))
 
     def test_a_rest_that_does_not_remember_writes_nothing(self):
         world = TickWorld(self)

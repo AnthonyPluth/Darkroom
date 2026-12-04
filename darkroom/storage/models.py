@@ -908,7 +908,8 @@ class TickAttempt(Base):
     __tablename__ = "tick_attempts"
     __table_args__ = (
         CheckConstraint("outcome IS NULL OR outcome IN ('done', 'unchanged', 'failed', 'not_reached')", name="ck_tick_attempts_outcome"),
-        CheckConstraint("tries >= 0 AND (signature IS NULL) = (tries = 0) AND (signature IS NULL) = (next_try_at IS NULL)", name="ck_tick_attempts_wait"),
+        CheckConstraint("tries >= 0 AND (signature IS NULL) = (tries = 0) AND (signature IS NULL) = (next_try_at IS NULL) AND (signature IS NULL) = (waited_from IS NULL)",
+                        name="ck_tick_attempts_wait"),
         CheckConstraint("signature IS NULL OR length(signature) = 64", name="ck_tick_attempts_signature"),
     )
     kind: Mapped[str] = mapped_column(String, primary_key=True)
@@ -918,6 +919,7 @@ class TickAttempt(Base):
     signature: Mapped[str | None] = mapped_column(String(64))
     tries: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     last_try_at: Mapped[float | None] = mapped_column(Float)
+    waited_from: Mapped[float | None] = mapped_column(Float)
     next_try_at: Mapped[float | None] = mapped_column(Float)
     tick_started_at: Mapped[float | None] = mapped_column(Float)
     step_started_at: Mapped[float | None] = mapped_column(Float)

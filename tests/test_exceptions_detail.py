@@ -113,7 +113,7 @@ class ExceptionDetailTests(HoldsWorld):
 
     def attempt(self, kind, number, step, outcome, tries, last, following, tick, started):
         return TickAttempt(kind=kind, number=number, step=step, outcome=outcome, signature="a" * 64 if tries else None, tries=tries, last_try_at=last,
-                           next_try_at=following, tick_started_at=tick, step_started_at=started)
+                           waited_from=last if tries else None, next_try_at=following, tick_started_at=tick, step_started_at=started)
 
     def test_the_step_memory_is_the_photos_latest_attempt_with_when_its_step_and_tick_started(self):
         self.add(ManagedHoldResolution(id=1, receipt_id=1, hold="unknown_offset", action="offset", offset_minutes=60, state="recorded", decided_at=5.0),

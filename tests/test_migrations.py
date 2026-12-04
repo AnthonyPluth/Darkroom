@@ -1382,19 +1382,22 @@ class MigrationTests(unittest.TestCase):
             before = snapshot(connection, ("people",), " ORDER BY id")
         self.assertNotIn("tick_attempts", inspect(self.engine).get_table_names())
         db.migrate(self.engine)
-        row = ("INSERT INTO tick_attempts (kind, number, step, outcome, signature, tries, last_try_at, next_try_at, tick_started_at, step_started_at) "
-               "VALUES ('{kind}', {number}, 'offset releases', {outcome}, {signature}, {tries}, 10.0, {following}, 9.0, 40.0)")
-        good = {"kind": "release", "number": 1, "outcome": "'unchanged'", "signature": f"'{'a' * 64}'", "tries": 1, "following": "130.0"}
+        row = ("INSERT INTO tick_attempts (kind, number, step, outcome, signature, tries, last_try_at, waited_from, next_try_at, tick_started_at, step_started_at) "
+               "VALUES ('{kind}', {number}, 'offset releases', {outcome}, {signature}, {tries}, 10.0, {waited}, {following}, 9.0, 40.0)")
+        good = {"kind": "release", "number": 1, "outcome": "'unchanged'", "signature": f"'{'a' * 64}'", "tries": 1, "waited": "10.0", "following": "130.0"}
+        forgotten = {"signature": "NULL", "tries": 0, "waited": "NULL", "following": "NULL"}
         with self.engine.begin() as connection:
             self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
             self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
             connection.exec_driver_sql(row.format(**good))
-            connection.exec_driver_sql(row.format(**good | {"number": 2, "outcome": "'not_reached'", "signature": "NULL", "tries": 0, "following": "NULL"}))
+            connection.exec_driver_sql(row.format(**good | forgotten | {"number": 2, "outcome": "'not_reached'"}))
             connection.exec_driver_sql(row.format(**good | {"kind": "resolution", "outcome": "'failed'"}))
-            connection.exec_driver_sql(row.format(**good | {"kind": "exports", "outcome": "'done'", "signature": "NULL", "tries": 0, "following": "NULL"}))
+            connection.exec_driver_sql(row.format(**good | forgotten | {"kind": "exports", "outcome": "'done'"}))
         for label, change in (("the same item twice", {}), ("an invented outcome", {"number": 3, "outcome": "'invented'"}),
                               ("negative tries", {"number": 3, "tries": -1}), ("a wait without a signature", {"number": 3, "signature": "NULL"}),
-                              ("a signature without a wait", {"number": 3, "following": "NULL"}), ("a short signature", {"number": 3, "signature": "'ab'"})):
+                              ("a signature without a wait", {"number": 3, "following": "NULL"}), ("a short signature", {"number": 3, "signature": "'ab'"}),
+                              ("a signature without the wait's start", {"number": 3, "waited": "NULL"}),
+                              ("a wait's start without a signature", {"number": 3} | forgotten | {"waited": "10.0"})):
             with self.subTest(label), self.assertRaises(IntegrityError), self.engine.begin() as connection:
                 connection.exec_driver_sql(row.format(**good | change))
         with self.engine.begin() as connection:
