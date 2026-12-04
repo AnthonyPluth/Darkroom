@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, event, select, update
 from sqlalchemy.orm import Session
 
 from darkroom.domain import accounts, dedupe, pixel_folder, pixel_source, pixels
@@ -276,6 +276,26 @@ class PixelImmichSourceTests(unittest.TestCase):
         alert = self.opened.execute(select(Alert).where(Alert.key.startswith("pixel:source-held:"))).scalar_one()
         self.assertIn("missing, trashed, offline", alert.message)
         self.assertNotIn(asset_id, alert.message)
+
+    def test_the_held_alert_reads_only_copies_with_a_held_event_whatever_the_number_of_copies(self):
+        placed = [self.managed() for _ in range(6)]
+        for item, version_id, _ in placed:
+            self.queue(item, version_id)
+        self.assertEqual(self.tend().placed, 6)
+        item, version_id, asset_id = self.managed()
+        self.queue(item, version_id)
+        self.assets[asset_id].trashed = True
+        self.assertEqual(self.tend(at=NOW + 60).blocked, 1)
+        statements = []
+        listen = lambda *args: statements.append(args[2])
+        engine = self.opened.get_bind()
+        event.listen(engine, "before_cursor_execute", listen)
+        self.addCleanup(event.remove, engine, "before_cursor_execute", listen)
+        sends = lambda settings, title, message, link: "sent"
+        self.assertEqual(pixel_folder.alert_held(self.opened, settings_from(), NOW + 2 * 86400, sends), 1)
+        reads = [statement for statement in statements if statement.lstrip().upper().startswith("SELECT")]
+        self.assertLessEqual(len([statement for statement in reads if "FROM events" in statement]), 4, reads)
+        self.assertLessEqual(len([statement for statement in reads if "managed_pixel_sources" in statement]), 1, reads)
 
     def test_a_hold_followed_by_a_local_failure_opens_no_held_alert(self):
         item, version_id, asset_id = self.managed()

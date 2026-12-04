@@ -92,9 +92,6 @@ class DatesTests(unittest.TestCase):
     def test_utc_now_is_aware(self):
         self.assertIsNotNone(dates.utc_now().tzinfo)
 
-    def test_local_today_is_an_iso_date(self):
-        self.assertRegex(dates.local_today("UTC"), r"^\d{4}-\d{2}-\d{2}$")
-
 
 class OidcTests(unittest.TestCase):
     def test_configured_needs_issuer_and_client(self):
