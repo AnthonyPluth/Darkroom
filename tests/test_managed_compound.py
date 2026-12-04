@@ -17,6 +17,7 @@ ROME = (45.4340, 12.3388)
 NOW = 1_800_000_000.0
 QUICKTIME = {"QuickTime:CreateDate": "2019:07:04 12:30:15"}
 STILL_TAGS = {"ExifIFD:DateTimeOriginal": "2019:07:04 14:30:15", "ExifIFD:OffsetTimeOriginal": "+02:00"}
+WALL_VIDEO = {"ExifIFD:CreateDate": "2019:07:04 14:30:15"}
 SIDECAR = '{"photoTakenTime": {"timestamp": "1300000000"}, "geoData": {"latitude": 45.434, "longitude": 12.3388, "altitude": 0.0}}'
 
 
@@ -84,7 +85,7 @@ class GroupingTests(unittest.TestCase):
         self.assertEqual(video.intended, managed_metadata.intend(QUICKTIME, xmp.GoogleMetadata.of(SIDECAR), "VIDEO", "live_video", corrects=False))
         self.assertEqual((video.intended.taken_utc, video.intended.taken_from, video.intended.offset), (datetime(2019, 7, 4, 12, 30, 15, tzinfo=UTC).timestamp(), "media", 120))
         self.assertEqual((video.resource_key, video.sha1, video.bytes), (f"takeout-entry:{pair.video.root.id}", pair.video.root.sha1, pair.video.root.bytes))
-        self.assertEqual(managed_compound.planned(pair.video, "live_video", QUICKTIME, None, borrowed=True).intended.hold, "unknown_offset")
+        self.assertEqual(managed_compound.planned(pair.video, "live_video", WALL_VIDEO, None, borrowed=True).intended.hold, "unknown_offset")
         self.assertEqual(managed_compound.planned(pair.still, "live_still", STILL_TAGS, SIDECAR, borrowed=False).intended.kind, "IMAGE")
         for tags in (None, {"Error": "unreadable"}):
             self.assertIsNone(managed_compound.planned(pair.still, "live_still", tags, SIDECAR, borrowed=False))
@@ -135,8 +136,33 @@ class FreezeTests(DatabaseCase):
         self.assertEqual(self.rows(), expected)
 
     def test_a_half_held_before_upload_holds_the_whole_compound(self):
-        frozen = self.freeze(self.halves(video_sidecar=None))
+        frozen = self.freeze(self.halves(video_tags=WALL_VIDEO, video_sidecar=None))
         self.assertEqual((frozen.hold, self.rows()[0][0][2], len(frozen.receipts)), ("unknown_offset", "unknown_offset", 2))
+
+    def intended(self, key):
+        with self.engine.connect() as connection:
+            raw = connection.execute(select(ManagedImportReceipt.expected_metadata).where(ManagedImportReceipt.resource_key == key)).scalar_one()
+        return managed_metadata.intended_of(raw)
+
+    def test_a_video_whose_only_time_is_a_utc_instant_with_no_zone_does_not_hold_the_compound_and_takes_the_stills_offset(self):
+        google = xmp.GoogleMetadata.of(None)
+        frozen = self.freeze([Planned("takeout-entry:1", "live_still", digest("still"), 10, managed_metadata.intend(STILL_TAGS, google, "IMAGE", "live_still")),
+                              Planned("takeout-entry:2", "live_video", digest("video"), 20, managed_metadata.intend(QUICKTIME, google, "VIDEO", "live_video"))])
+        video, still = self.intended("takeout-entry:2"), self.intended("takeout-entry:1")
+        instant = datetime(2019, 7, 4, 12, 30, 15, tzinfo=UTC).timestamp()
+        self.assertEqual((frozen.hold, self.rows()[0][0][2], len(frozen.receipts)), (None, None, 2))
+        self.assertEqual((video.hold, video.taken_from, video.taken_utc, video.offset), (None, "file_utc", instant, 120))
+        self.assertEqual((still.taken_utc, still.offset), (instant, 120))
+        self.assertEqual(dict(video.sidecar)[xmp.CREATED], "2019:07:04 14:30:15+02:00")
+        self.assertEqual(managed_metadata.taken_text(video), managed_metadata.taken_text(still))
+
+    def test_a_utc_video_beside_a_still_with_no_known_offset_keeps_utc_and_the_still_holds_the_compound(self):
+        google = xmp.GoogleMetadata.of(None)
+        members = [Planned("takeout-entry:1", "live_still", digest("still"), 10, managed_metadata.intend(WALL_VIDEO, google, "IMAGE", "live_still")),
+                   Planned("takeout-entry:2", "live_video", digest("video"), 20, managed_metadata.intend(QUICKTIME, google, "VIDEO", "live_video"))]
+        frozen = self.freeze(members)
+        video = self.intended("takeout-entry:2")
+        self.assertEqual((frozen.hold, video.hold, video.taken_from, video.offset), ("unknown_offset", None, "file_utc", 0))
 
     def test_freezing_refuses_a_resource_with_a_receipt_or_another_compound_and_a_half_no_longer_wanted(self):
         self.freeze()

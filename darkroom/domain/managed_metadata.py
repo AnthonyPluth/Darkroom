@@ -8,9 +8,9 @@ import re
 import time
 from collections import Counter
 from collections.abc import Callable, Generator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta, timezone
-from typing import Any, Literal
+from typing import Any, Final, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import select, update
@@ -26,14 +26,16 @@ from darkroom.storage.models import ManagedCompound, ManagedCompoundMember, Mana
 
 Role = Literal["single", "live_still", "live_video"]
 Kind = Literal["IMAGE", "VIDEO"]
-Source = Literal["media", "sidecar", "sidecar_offset", "owner", "google", "original"]
+Source = Literal["media", "sidecar", "sidecar_offset", "owner", "google", "original", "file_utc"]
 Hold = Literal["unknown_offset", "no_instant", "unwritable", "mismatch", "not_enriched", "not_linked"]
 SCHEMA = 1
 NOT_A_CAPTURE_DATE = "DateCreated"
 ROLES = ("single", "live_still", "live_video")
 KINDS = ("IMAGE", "VIDEO")
 FILE_OR_GOOGLE_SOURCES = (None, "media", "sidecar", "sidecar_offset")
-SOURCES = (*FILE_OR_GOOGLE_SOURCES, "owner", "google", "original")
+SOURCES = (*FILE_OR_GOOGLE_SOURCES, "owner", "google", "original", "file_utc")
+FILE_UTC: Final = "file_utc"
+FILE_UTC_OFFSET = 0
 HELD_BEFORE_UPLOAD = ("unknown_offset", "no_instant", "unwritable")
 KEYS = {"schema", "role", "kind", "taken_utc", "offset", "taken_from", "latitude", "longitude", "place_from", "description", "description_from", "sidecar", "hold"}
 POLLS = managed_upload.POLLS
@@ -122,11 +124,12 @@ def google_offset(own: dict[str, object], google: xmp.GoogleMetadata, place: tup
 
 def google_time(own: dict[str, object], fields: dict[str, str], google: xmp.GoogleMetadata, place: tuple[float | None, float | None], corrects: bool,
                 worked_out: tuple[float | None, int | None, Source | None, Hold | None]) -> tuple[float | None, int | None, Source | None, Hold | None] | None:
-    taken, _, _, hold = worked_out
+    taken, _, source, hold = worked_out
     instant = automatic_google_instant(google.taken_utc, dates.utc_now().timestamp())
-    if instant is None or hold not in (None, "unknown_offset"):
+    zoneless = hold == "unknown_offset" or source == FILE_UTC
+    if instant is None or not (hold is None or zoneless):
         return None
-    if hold is None and (not corrects or taken is None or same_moment(taken, instant)):
+    if not zoneless and (not corrects or taken is None or same_moment(taken, instant)):
         return None
     found = owner_time(own, fields, google, place, OwnerValues(google_offset(own, google, place, instant), None, instant))
     return None if found is None or found[3] is not None else (found[0], found[1], "google", None)
@@ -166,7 +169,7 @@ def taken_of(own: dict[str, object], fields: dict[str, str], place: tuple[float 
         parsed = media.parse_local(fields[xmp.CREATED])
         if parsed is None or parsed[1] is None:
             if (found := derived_time(own, place, google, corrects)) is None or found[2] is None:
-                return None, None, None, "unknown_offset"
+                return file_instant(own, fields, place) or (None, None, None, "unknown_offset")
             fields[xmp.CREATED] = found[2]
             return found[0], found[1], "sidecar_offset", None
         utc = media.utc_or_none(parsed[0], parsed[1])
@@ -184,8 +187,27 @@ def taken_of(own: dict[str, object], fields: dict[str, str], place: tuple[float 
     if utc is None and local is None:
         return None, None, None, "no_instant"
     if utc is None or offset is None:
-        return None, None, None, "unknown_offset"
+        return file_instant(own, fields, place) or (None, None, None, "unknown_offset")
     return utc, offset, "media", None
+
+
+def file_instant(own: dict[str, object], fields: dict[str, str], place: tuple[float | None, float | None]) -> tuple[float, int, Source, None] | None:
+    own_lat, own_lon, _ = media.location(own)
+    utc, _, _, source = media.capture(own, own_lat, own_lon)
+    if source != "quicktime_utc" or utc is None or media.wall_clock_at(utc, *place)[1] is not None:
+        return None
+    created = xmp.created_text(utc, None, None, FILE_UTC_OFFSET)
+    if created is None:
+        return None
+    fields[xmp.CREATED] = created
+    return utc, FILE_UTC_OFFSET, FILE_UTC, None
+
+
+def at_offset(intended: Intended, offset: int) -> Intended:
+    created = None if intended.taken_utc is None else xmp.created_text(intended.taken_utc, None, None, offset)
+    if intended.taken_from != FILE_UTC or intended.hold is not None or created is None:
+        return intended
+    return replace(intended, offset=offset, sidecar=tuple(sorted((dict(intended.sidecar) | {xmp.CREATED: created}).items())))
 
 
 def owner_time(own: dict[str, object], fields: dict[str, str], google: xmp.GoogleMetadata, place: tuple[float | None, float | None],
