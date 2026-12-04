@@ -4,7 +4,7 @@
   import { apiCall } from "$lib/contract";
   import { nowSeconds } from "$lib/format";
   import { Loader } from "$lib/loader.svelte";
-  import { SETUP_PATH } from "$lib/nav.svelte";
+  import { BROWSER_INTRO, SETUP_PATH } from "$lib/nav.svelte";
   import { workerChip } from "$lib/view";
   import Chip from "../components/Chip.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
@@ -81,7 +81,7 @@
     <div class="flex flex-wrap items-end justify-between gap-4">
       <div class="flex flex-col gap-1">
         <h1 class="text-xl font-bold tracking-tight">Remote browser</h1>
-        <p class="text-ink-muted">A browser running inside Darkroom, used to sign in to Google.</p>
+        <p class="text-ink-muted">{BROWSER_INTRO}</p>
       </div>
       <Chip tone={chip.tone} label={chip.label} />
     </div>
