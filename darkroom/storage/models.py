@@ -949,7 +949,7 @@ class Event(Base):
     type: Mapped[str] = mapped_column(String, nullable=False)
     subject: Mapped[str] = mapped_column(String, nullable=False)
     detail: Mapped[str | None] = mapped_column(Text)
-    __table_args__ = (Index("ix_events_time", "time"), Index("ix_events_subject_type", "subject", "type"))
+    __table_args__ = (Index("ix_events_time", "time"), Index("ix_events_subject_type", "subject", "type"), Index("ix_events_subject", "subject", "time"))
 
 
 class AuthPending(Base):

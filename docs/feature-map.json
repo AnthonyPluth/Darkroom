@@ -717,6 +717,8 @@
       ],
       "tests": [
         "tests/test_every_route.py",
+        "tests/test_exceptions_detail.py",
+        "tests/test_exceptions_list.py",
         "tests/test_managed_hold_resolutions.py",
         "tests/test_managed_holds.py"
       ]
@@ -744,6 +746,38 @@
       "tests": [
         "tests/test_every_route.py",
         "tests/test_managed_hold_resolutions.py"
+      ]
+    },
+    {
+      "route": "GET /api/exceptions",
+      "auth": "session",
+      "handler": "darkroom.server.api.exceptions.list_exceptions",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_exceptions_detail.py",
+        "tests/test_exceptions_list.py",
+        "tests/test_exceptions_thumbs.py"
+      ]
+    },
+    {
+      "route": "GET /api/exceptions/{kind}/{id}",
+      "auth": "session",
+      "handler": "darkroom.server.api.exceptions.exception_one",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_exceptions_thumbs.py"
+      ]
+    },
+    {
+      "route": "GET /api/exceptions/{kind}/{id}/thumb",
+      "auth": "session",
+      "handler": "darkroom.server.api.exceptions.exception_thumb",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_exceptions_thumbs.py"
       ]
     },
     {
