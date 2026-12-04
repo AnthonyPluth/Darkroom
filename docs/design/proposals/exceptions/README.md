@@ -1,6 +1,6 @@
-# Exceptions page and consolidation (signed off)
+# Exceptions page, consolidation and navigation (signed off)
 
-**Status: signed off by the owner on 2026-12-04 ("design looks great"), with the answers and the one change in section 5 (AGENTS.md, promise 6). Nothing here is built yet; section 4 is the order of the build pull requests.** The mock-ups in `mockups/` are static HTML that the app never serves; the images in `images/` were rendered from them at make verify's widths (phone 440, desktop 1280) with make verify's Chromium, and show the design as signed off with the owner's answers applied. The "before" images are make verify's own, in `docs/screenshots/`.
+**Status: signed off by the owner on 2026-12-04 ("design looks great"), with the answers and the one change in section 5 (AGENTS.md, promise 6); the simpler navigation in section 2.7 was approved the same day ("Yeah that grouping sounds good") and is recorded in its own section of `docs/DECISIONS.md` ("Navigation", 2026-12-04). Nothing here is built yet; section 4 is the order of the build pull requests.** The mock-ups in `mockups/` are static HTML that the app never serves; the images in `images/` were rendered from them at make verify's widths (phone 440, desktop 1280) with make verify's Chromium, and show the design as signed off with the owner's answers applied. The "before" images are make verify's own, in `docs/screenshots/`.
 
 Where it lives: the design-signoff skill names no place for proposals, so this one is in `docs/design/proposals/exceptions/` (`[tool.fleet] image-homes` allows images under `docs/design/`). The sign-off is recorded in `docs/DECISIONS.md` ("Exceptions page", 2026-12-04) and in the table of `docs/design/web/README.md`, which points here. The pages are built against these images and this text.
 
@@ -180,6 +180,24 @@ Before: [Status desktop](../../../screenshots/status-desktop.png), [Status phone
 
 Everything uses the existing tokens, card, chip, button, label and table; no token or colour is added. New elements are the tab strip (an underline in `ink` on the current tab), the type buttons (the `aria-pressed` buttons Imports already uses for people), the thumbnail tiles (the size of Imports' Missing GPS tiles in a row, full width on the detail), the one-line Run now result (a left rule in `ok`) and the timeline (dots in the chip tones).
 
+### 2.7 Navigation: three pages and Setup
+
+The owner, 2026-12-04: "For the redesign, maybe we could simplify the tabs a bit. Some of these tabs are tabs that only really get used at initial setup (imports, move photos, review?). Exports is visited far more often. After initial setup I'll probably never go back into several of the tabs". The coordinating session proposed the grouping below, and the owner answered "Yeah that grouping sounds good". The name "Setup" and People sitting under it were the coordinating session's recommendations, covered by that answer; they were not asked separately.
+
+- **Main navigation, three entries:** Status, Exceptions (Review's replacement, carrying the badge) and Exports. Review is not a setup page: it becomes Exceptions and stays here.
+- **One more entry, Setup**, below a rule in the rail and last in the phone bar. It holds the pages used mostly while setting Darkroom up: **People and devices** (the People page renamed; it holds the Google accounts and Pixels too), **Imports**, **Move photos**, **Browser** and **Immich check**. That is every page in `PAGES` and `UNLISTED` in `frontend/src/lib/nav.svelte.ts` today; none is left over. Immich check, unlisted today and reached only from Status, gets a place in the navigation here.
+- **Phone bottom bar:** Status, Exceptions, Exports, Setup. Four entries instead of seven, so each label fits on one line.
+- **Setup is a landing page**, not an expanding group in the rail. The phone bar has no room to expand a group, so a group would need a second pattern at phone width (a sheet or a menu), while one page that lists the five works the same at every width and has an address to link to. The page lists each one with its name and the intro line the page already has, and opens it. On a setup page the rail and the bar mark Setup as current, and the page starts with a "← Setup" link back.
+- **The address is `/manage`, not `/setup`:** `/setup` is the first-run wizard's (`SETUP_PATH` in `nav.svelte.ts`; `App.svelte` shows the wizard instead of the app there), so the landing page can't use it. The label stays "Setup".
+- **Every existing address keeps working.** The pages keep their own addresses (`/people`, `/imports`, `/transfer`, `/browser`, `/immich-check`), so bookmarks and links still open them; only where they are listed changes. The server already serves the app for any address without a dot (`darkroom/server/static.py`), so no server change is needed. `/review` opens Exceptions on Needs you, filtered to possible duplicates.
+- **Links into setup pages stay.** Status cards and alerts that point at a setup page (a running backfill to People, a camera move to Move photos, an import to Imports, a sign-in to Browser, "Open Immich check") keep their links and open the page directly, not the landing page.
+- **The pending badge** moves with Review's entry to Exceptions, in the rail and the bar, and counts what needs the owner (decision 1). Setup carries no badge: anything on a setup page that needs the owner is already a Status alert linking straight to it.
+
+![Setup, desktop](images/setup-desktop.png)
+![Setup, phone](images/setup-phone.png)
+
+The other mock-ups show the same navigation, with Exceptions or Status as the current entry. Before: the seven-entry rail and bar on [Status desktop](../../../screenshots/status-desktop.png) and [Status phone](../../../screenshots/status-phone.png).
+
 ## 3. Backend and API work each part needs
 
 | Part | Backend / API |
@@ -193,6 +211,7 @@ Everything uses the existing tokens, card, chip, button, label and table; no tok
 | Run now, immediately | A `run_requests` table (item kind and id, asked by, asked at, state `queued`/`running`/`done`/`failed`, step, outcome, result line; migration); `POST /api/exceptions/<kind>/<id>/run` and `POST /api/exceptions/run-all` (session auth, one open request per item, 202 with the id); `GET /api/exceptions/runs/<id>`; the `exceptions.run_now` job on its own thread in `jobs.py`, woken by an in-process event the handler sets (the server needs a handle on the scheduler, which it doesn't have today) with a two-second poll as the fallback; one-item entry points in `hold_apply`, `offset_release`, `same_shot_apply` and `backfill`, taking the same locks as the tick and clearing the item's back-off first. Tests: the request answers without running the step, a run never overlaps the tick on one receipt, the checks before a send are the same |
 | Accepted on finding | Call the `hold_automatic` decision in the transaction that records a `not_enriched` hold, at every place one is recorded, and queue a run request for its read-back; tests per path (import, kept, backfill, Live Photo halves) and that an owner's undo is still never overridden |
 | Hold steps first | Reorder the `steps` tuple in `finish_ready`; tests that the order is the new one and that finishing exports still happens in the same tick |
+| Navigation | None: the web app routes on its own, and the server already serves it for `/manage` |
 | Backfill actions | Per section 2.5: one-item backfill run (Check again), owner-declined outcome with undo, index the file again, capture time for backfill items, safe upload name, companion choice and split, send a half alone, accept or re-send a compound, send a new copy for `unusable`, set the source account, retry Pixel copies, send without companions. Each is a decision row the backfill reads, recorded with an event naming the item |
 
 ## 4. Order of the build pull requests
@@ -206,7 +225,7 @@ Everything uses the existing tokens, card, chip, button, label and table; no tok
 7. **Backfill and Pixel items in the list API**: backfill items split by `REVISIT`, `pixel_refused`, part entries waiting.
 8. **Thumbnails API**: `GET /api/exceptions/<kind>/<id>/thumb`.
 9. **Run now backend**: `run_requests` (migration), the routes, the `exceptions.run_now` job and the scheduler handle, one-item entry points; queue the read-back from accept on finding.
-10. **Exceptions page, Needs you** (UI): the page, tabs, filters, rows with thumbnails; Review's held section and pairs move here; nav change; make verify page and flow.
+10. **Exceptions page, Needs you** (UI): the page, tabs, filters, rows with thumbnails; Review's held section and pairs move here; Exceptions takes Review's place and badge in today's navigation, and `/review` opens it; make verify page and flow.
 11. **Darkroom is on it tab and Run now** (UI): grouped rows, Run now and Run all now with their results, the tick card.
 12. **Detail view** (UI): thumbnail, details with codes, timeline, Run now result; Recent events and Skip confirmations link to it.
 13. **Backfill actions, part 1**: Check again (one-item run) and Leave it out of Immich (owner-declined with undo), backend and buttons.
@@ -215,6 +234,7 @@ Everything uses the existing tokens, card, chip, button, label and table; no tok
 16. **Backfill actions, part 4**: `unusable` new copy, `not_in_immich` send, `no_source_account` account choice, `pixel_refused` retry, `export_unfinished` send without companions.
 17. **Consolidate Status**: the tiles, person cards without Pixel and Google rows, the backfill card without "need a look", the held card gone.
 18. **Consolidate People, Imports, Exports and Immich check**: the filtered links and the removed duplicates, one page per pull request if the diff is large.
+19. **Navigation: three pages and Setup** (UI): the rail and the phone bar with Status, Exceptions (with the badge) and Exports, then Setup; the Setup landing page at `/manage` listing People and devices, Imports, Move photos, Browser and Immich check; Setup marked current on those pages, with the "← Setup" link; People's label becomes "People and devices". Tests that every old address (`/people`, `/imports`, `/transfer`, `/browser`, `/immich-check`, `/review`) still opens its page, that `/setup` still opens the wizard, and that Status's links into setup pages still go straight there; make verify page for Setup and the navigation at both widths. It needs only pull request 10, so it can be built any time after it.
 
 ## 5. Decisions (owner, 2026-12-04)
 
@@ -231,5 +251,7 @@ The owner signed off the design ("design looks great") and answered the nine que
 9. Technical codes on the detail by default, or behind a toggle? **"show by default"**
 
 And one change: **"get rid of the 'copy for a bug report' thing. Just show the details of the error. No one is going to be filing a bug report - this is an application just for me"**. The button is gone; the detail shows the error's details.
+
+Navigation, the same day (section 2.7): the owner's words, **"For the redesign, maybe we could simplify the tabs a bit. Some of these tabs are tabs that only really get used at initial setup (imports, move photos, review?). Exports is visited far more often. After initial setup I'll probably never go back into several of the tabs"**, and, on the grouping the coordinating session proposed, **"Yeah that grouping sounds good"**. The name "Setup" and People under Setup were the coordinating session's recommendations, covered by that answer. Landing page rather than an expanding group, and the `/manage` address, are this design's choices (section 2.7).
 
 Not decided, and kept as the design says until the owner asks otherwise: part ingest still runs before the finishing steps in each tick (the decision moves the hold steps before "finish exports" only; accept on finding and Run now keep holds from waiting on it).
