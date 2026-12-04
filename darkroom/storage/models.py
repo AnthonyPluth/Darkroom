@@ -904,6 +904,25 @@ class ThirdCopyCheck(Base):
     reason: Mapped[str | None] = mapped_column(String)
 
 
+class TickAttempt(Base):
+    __tablename__ = "tick_attempts"
+    __table_args__ = (
+        CheckConstraint("outcome IS NULL OR outcome IN ('done', 'unchanged', 'failed', 'not_reached')", name="ck_tick_attempts_outcome"),
+        CheckConstraint("tries >= 0 AND (signature IS NULL) = (tries = 0) AND (signature IS NULL) = (next_try_at IS NULL)", name="ck_tick_attempts_wait"),
+        CheckConstraint("signature IS NULL OR length(signature) = 64", name="ck_tick_attempts_signature"),
+    )
+    kind: Mapped[str] = mapped_column(String, primary_key=True)
+    number: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    step: Mapped[str | None] = mapped_column(String)
+    outcome: Mapped[str | None] = mapped_column(String)
+    signature: Mapped[str | None] = mapped_column(String(64))
+    tries: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    last_try_at: Mapped[float | None] = mapped_column(Float)
+    next_try_at: Mapped[float | None] = mapped_column(Float)
+    tick_started_at: Mapped[float | None] = mapped_column(Float)
+    step_started_at: Mapped[float | None] = mapped_column(Float)
+
+
 class ReviewItem(Base):
     __tablename__ = "review_items"
     __table_args__ = (one_of("status", ("pending", "kept_both", "skipped", "undone"), "ck_review_items_status"),)
