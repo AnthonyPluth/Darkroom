@@ -9,8 +9,9 @@ from sqlalchemy import ColumnElement, RowMapping, Select, String, Subquery, and_
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.orm import Session, aliased
 
-from darkroom.domain import backfill, exports, hold_automatic, hold_resolutions, holds, immich_catalogue, managed_ingest, review, run_requests
+from darkroom.domain import backfill, backfill_decisions, exports, hold_automatic, hold_resolutions, holds, immich_catalogue, managed_ingest, review, run_requests
 from darkroom.domain.ingest import hold_apply, offset_release, same_shot_apply
+from darkroom.storage import db
 from darkroom.storage.models import (DedupeDecision, Event, Export, ImmichAsset, ManagedBackfillItem, ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportIntent,
                                      ManagedImportReceipt, ManagedSameShotHold, MediaItem, PixelCopy, PixelPerson, ReviewItem, TakeoutEntry,
                                      TickAttempt)
@@ -153,6 +154,8 @@ def hold_detail(opened: Session, receipt_id: int, now: float) -> dict[str, objec
 
 
 def detail(opened: Session, kind: str, item_id: int, now: float) -> dict[str, object]:
+    if kind == "backfill":
+        return backfill_detail(opened, item_id, now)
     if kind != "hold":
         raise NoSuchException(item_id)
     return hold_detail(opened, item_id, now)
@@ -171,6 +174,15 @@ PIXEL: Final = "pixel_"
 UNFINISHED_EXPORT: Final = "export_unfinished"
 SAME_SHOT: Final = "same_shot"
 BACKFILL_NEXT: Final = "Darkroom tries it again on the next backfill run."
+CHECK_AGAIN: Final = "check_again"
+LEAVE_OUT: Final = backfill_decisions.LEAVE_OUT
+UNDO: Final = "undo"
+BACKFILL_FINISHED: Final = {
+    "mapped": "Immich holds this photo now, so it needs nothing more.",
+    backfill.COVERED: "This video is the one inside its Live Photo's still, which Immich holds, so it is not sent on its own.",
+    DECLINED: DECLINED_CAUSE,
+    backfill.OWNER_DECLINED: "You chose to leave this photo out of Immich, so Darkroom does not send it. Undo puts it back where it was.",
+}
 PIXEL_NEXT: Final = "Darkroom tries again on the next sweep of the Pixel backlog."
 PIXEL_LATER: Final = "Darkroom reads it from Immich again a day after the last try."
 PIXEL_CAUSES: Final = {
@@ -405,13 +417,22 @@ def review_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict[s
             for number, person_id, export_id, path, since in found}
 
 
+def backfill_actions(reason: str | None, state: str) -> list[str]:
+    if state != "needs_you" or reason is None:
+        return []
+    return [action for action, offered in ((CHECK_AGAIN, backfill.CHECK_AGAIN), (LEAVE_OUT, backfill.LEAVE_OUT)) if reason in offered]
+
+
 def backfill_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict[str, object]]:
     row = ManagedBackfillItem
     found = opened.execute(select(row.id, row.reason, backfill_state(), row.person_id, MediaItem.export_id, MediaItem.path, row.since)
                            .join(MediaItem, MediaItem.id == row.item_id).outerjoin(Export, Export.id == MediaItem.export_id).where(row.id.in_(ids))).all()
-    return {number: plain_row("backfill", number, BACKFILL + str(reason), str(state), person_id, "backfill", export_id, path, since,
+    rows = {number: plain_row("backfill", number, BACKFILL + str(reason), str(state), person_id, "backfill", export_id, path, since,
                               group_next(BACKFILL + str(reason), str(state)))
             for number, reason, state, person_id, export_id, path, since in found}
+    for number, reason, state, *_ in found:
+        rows[number]["actions"] = backfill_actions(reason, str(state))
+    return rows
 
 
 def pixel_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict[str, object]]:
@@ -532,6 +553,8 @@ def run_view(opened: Session, request_id: int, now: float) -> dict[str, object]:
 def known(opened: Session, kind: str, item_id: int, now: float) -> bool:
     if listed(opened, kind, item_id):
         return True
+    if kind == "backfill":
+        return opened.get(ManagedBackfillItem, item_id) is not None
     if kind == "hold":
         try:
             hold_detail(opened, item_id, now)
@@ -539,3 +562,43 @@ def known(opened: Session, kind: str, item_id: int, now: float) -> bool:
             return False
         return True
     return False
+
+
+def backfill_detail(opened: Session, row_id: int, now: float) -> dict[str, object]:
+    row = ManagedBackfillItem
+    found = opened.execute(select(row, backfill_state(), MediaItem.export_id, MediaItem.path).join(MediaItem, MediaItem.id == row.item_id)
+                           .outerjoin(Export, Export.id == MediaItem.export_id).where(row.id == row_id).execution_options(populate_existing=True)).first()
+    if found is None:
+        raise NoSuchException(row_id)
+    item, retried_state, export_id, path = found
+    shown = listed(opened, "backfill", row_id)
+    decisions = backfill_decisions.of_item(opened, row_id)
+    if item.reason is not None:
+        state, kind, wrong = str(retried_state), BACKFILL + item.reason, wrong_for(BACKFILL + item.reason)
+    else:
+        state, kind, wrong = FINISHED, BACKFILL + item.outcome, BACKFILL_FINISHED.get(item.outcome, BACKFILL_FINISHED["mapped"])
+    actions = backfill_actions(item.reason, state) if shown else []
+    if item.outcome == backfill.OWNER_DECLINED and any(decision.undone_at is None for decision in decisions):
+        actions = [UNDO]
+    return {"kind": "backfill", "id": row_id, "type": kind, "state": state, "person_id": item.person_id, "source": "backfill", "export_id": export_id,
+            "name": review.name_of(path), "since": item.since, "wrong": wrong, "next": group_next(kind, state) if state != FINISHED else None,
+            "retried": state == "on_it", "actions": actions, "last_run": run_requests.latest(opened, "backfill", [row_id]).get(row_id),
+            "runs": run_requests.of_item(opened, "backfill", row_id),
+            "backfill": {"outcome": item.outcome, "reason": item.reason, "checked_at": item.checked_at, "listed": shown,
+                         "decisions": [backfill_decisions.view(decision) for decision in decisions]},
+            "step": dict(NO_STEP), "events": timeline(opened, backfill_decisions.subject_of(row_id))}
+
+
+def leave_out(opened: Session, row_id: int, person_id: int | None, now: float) -> dict[str, object]:
+    db.write_lock(opened)
+    if not listed(opened, "backfill", row_id):
+        raise NoSuchException(row_id)
+    backfill_decisions.leave_out(opened, row_id, person_id, now)
+    return backfill_detail(opened, row_id, now)
+
+
+def undo_leave_out(opened: Session, row_id: int, person_id: int | None, now: float) -> dict[str, object]:
+    if opened.get(ManagedBackfillItem, row_id) is None:
+        raise NoSuchException(row_id)
+    backfill_decisions.undo(opened, row_id, person_id, now)
+    return backfill_detail(opened, row_id, now)

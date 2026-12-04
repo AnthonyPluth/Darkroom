@@ -755,6 +755,7 @@
       "frontend": [],
       "tests": [
         "tests/test_every_route.py",
+        "tests/test_exceptions_backfill_actions.py",
         "tests/test_exceptions_detail.py",
         "tests/test_exceptions_list.py",
         "tests/test_exceptions_run.py",
@@ -798,6 +799,20 @@
       "tests": [
         "tests/test_every_route.py"
       ]
+    },
+    {
+      "route": "POST /api/exceptions/backfill/{id}/leave-out",
+      "auth": "session",
+      "handler": "darkroom.server.api.exceptions.leave_out",
+      "frontend": [],
+      "tests": []
+    },
+    {
+      "route": "POST /api/exceptions/backfill/{id}/undo",
+      "auth": "session",
+      "handler": "darkroom.server.api.exceptions.undo_leave_out",
+      "frontend": [],
+      "tests": []
     },
     {
       "route": "GET /api/exceptions/{kind}/{id}/thumb",

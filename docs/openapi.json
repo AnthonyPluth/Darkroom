@@ -856,6 +856,107 @@
         ],
         "type": "object"
       },
+      "ExceptionBackfill": {
+        "additionalProperties": false,
+        "properties": {
+          "checked_at": {
+            "type": "number"
+          },
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/ExceptionBackfillDecision"
+            },
+            "type": "array"
+          },
+          "listed": {
+            "type": "boolean"
+          },
+          "outcome": {
+            "enum": [
+              "mapped",
+              "exception",
+              "covered",
+              "declined",
+              "owner_declined"
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "checked_at",
+          "decisions",
+          "listed",
+          "outcome",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "ExceptionBackfillDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "leave_out"
+          },
+          "decided_at": {
+            "type": "number"
+          },
+          "decided_by": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "integer"
+          },
+          "prior_reason": {
+            "type": "string"
+          },
+          "undone_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "undone_by": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "decided_at",
+          "decided_by",
+          "id",
+          "prior_reason",
+          "undone_at",
+          "undone_by"
+        ],
+        "type": "object"
+      },
       "ExceptionCounts": {
         "additionalProperties": false,
         "properties": {
@@ -889,6 +990,18 @@
           "source",
           "state",
           "type"
+        ],
+        "type": "object"
+      },
+      "ExceptionDecided": {
+        "additionalProperties": false,
+        "properties": {
+          "exception": {
+            "$ref": "#/components/schemas/ExceptionDetail"
+          }
+        },
+        "required": [
+          "exception"
         ],
         "type": "object"
       },
@@ -1031,6 +1144,9 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "backfill": {
+            "$ref": "#/components/schemas/ExceptionBackfill"
           },
           "events": {
             "items": {
@@ -6692,6 +6808,48 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Exceptions"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/exceptions/backfill/{id}/leave-out": {
+      "post": {
+        "operationId": "leave_out",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExceptionDecided"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/exceptions/backfill/{id}/undo": {
+      "post": {
+        "operationId": "undo_leave_out",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExceptionDecided"
                 }
               }
             },

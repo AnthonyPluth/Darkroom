@@ -872,6 +872,24 @@ class ExceptionHold(TypedDict):
     enrichment_gap: EnrichmentGap | None
 
 
+class ExceptionBackfillDecision(TypedDict):
+    id: int
+    action: Literal["leave_out"]
+    prior_reason: str
+    decided_by: int | None
+    decided_at: float
+    undone_at: float | None
+    undone_by: int | None
+
+
+class ExceptionBackfill(TypedDict):
+    outcome: Literal["mapped", "exception", "covered", "declined", "owner_declined"]
+    reason: str | None
+    checked_at: float
+    listed: bool
+    decisions: list[ExceptionBackfillDecision]
+
+
 class ExceptionDetail(TypedDict):
     kind: ExceptionKind
     id: int
@@ -889,8 +907,13 @@ class ExceptionDetail(TypedDict):
     last_run: ExceptionRun | None
     runs: list[ExceptionRun]
     hold: NotRequired[ExceptionHold]
+    backfill: NotRequired[ExceptionBackfill]
     step: ExceptionStep
     events: list[ExceptionEvent]
+
+
+class ExceptionDecided(TypedDict):
+    exception: ExceptionDetail
 
 
 class TransferRecipient(TypedDict):
