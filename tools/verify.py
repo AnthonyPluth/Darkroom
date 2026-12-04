@@ -123,6 +123,22 @@ def wait_ready(url: str, server: subprocess.Popen[bytes], timeout: float = 60) -
     raise RuntimeError(f"the server wasn't answering at {url} after {timeout:.0f} seconds")
 
 
+def wait_ticked(log: str, server: subprocess.Popen[bytes], timeout: float = 120) -> None:
+    end = time.monotonic() + timeout
+    while True:
+        if server.poll() is not None:
+            raise RuntimeError(f"the server exited with code {server.returncode} before its first import tick finished")
+        try:
+            with open(log) as f:
+                if '"import tick finished"' in f.read():
+                    return
+        except OSError:
+            pass
+        if time.monotonic() >= end:
+            raise RuntimeError(f"the server's first import tick hadn't finished after {timeout:.0f} seconds")
+        time.sleep(0.2)
+
+
 def log_tail(path: str) -> str:
     try:
         with open(path) as f:
@@ -283,6 +299,7 @@ def start_instances(root: str, jobs: int, library: str) -> list[Instance]:
         for instance in started:
             try:
                 wait_ready(instance.url, instance.server)
+                wait_ticked(instance.log, instance.server)
             except RuntimeError as e:
                 raise RuntimeError(f"{e}\n{log_tail(instance.log)}") from e
     except BaseException:
