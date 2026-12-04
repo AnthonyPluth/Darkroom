@@ -96,6 +96,17 @@ describe("the Status page with the seeded data", () => {
     expect(items[2]).toHaveTextContent("Added jo-example.");
   });
 
+  it("links a recent event about one held photo to its detail", async () => {
+    const skip = { id: 9, time: 999, type: "managed_hold_resolved", subject: "receipt 12", detail: "unknown_offset skip" };
+    show({ ...routes, "GET /api/events": { events: [skip, ...someEvents] } });
+    const events = await screen.findByRole("region", { name: "Recent events" });
+    const link = within(events).getByRole("link", { name: "Managed hold resolved: receipt 12 (unknown_offset skip)." });
+    expect(link).toHaveAttribute("href", "/exceptions/hold/12");
+    expect(within(events).getAllByRole("link")).toHaveLength(1);
+    await userEvent.click(link);
+    expect(router.path).toBe("/exceptions/hold/12");
+  });
+
   it("notes when a person has no account or Pixel", async () => {
     const lonely = { ...seededStatus, alerts: [], people: [{ ...seededStatus.people[0], accounts: [], pixels: [] }] };
     show({ ...routes, "GET /api/status": lonely });

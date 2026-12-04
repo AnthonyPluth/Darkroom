@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { followLink } from "$lib/nav.svelte";
   import type { ExceptionDetail, ExceptionRow, PersonView } from "$lib/api-types";
   import { apiCall } from "$lib/contract";
   import { darkroomLine, holdButtons, photos, rowMeta, sinceLine, typeLabel, youLine } from "$lib/exceptions";
@@ -9,9 +10,9 @@
   import Chip from "./Chip.svelte";
   import HoldActions from "./HoldActions.svelte";
 
-  let { row, people, now, compare, expand, changed, expanding = false, run = null }: {
+  let { row, people, now, compare, expand, changed, expanding = false, run = null, details = null }: {
     row: ExceptionRow; people: readonly Pick<PersonView, "id" | "name">[]; now: number;
-    compare: (id: number) => void; expand: (row: ExceptionRow) => void; changed: () => void; expanding?: boolean; run?: RunView | null;
+    compare: (id: number) => void; expand: (row: ExceptionRow) => void; changed: () => void; expanding?: boolean; run?: RunView | null; details?: string | null;
   } = $props();
 
   const failures = ["still_differs", "still_unusable"];
@@ -132,6 +133,10 @@
     {:else if single && row.id !== null && (buttons.length || undoable || start)}
       <HoldActions id={row.id} hold={shape?.hold ?? (row.type as HoldShape["hold"])} facts={held?.facts ?? null} actions={buttons} {name} changed={decided}
         {start} {outcome} {undoable} factsReady={shape !== null} />
+    {/if}
+    {#if details !== null && single}
+      {@const address = details}
+      <a class="btn w-full md:w-auto" href={address} onclick={(event) => followLink(event, address)}>Details</a>
     {/if}
   </div>
 </li>
