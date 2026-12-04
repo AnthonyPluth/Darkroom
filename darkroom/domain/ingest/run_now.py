@@ -126,7 +126,7 @@ class Runner:
                 return self.finished(opened, request_id, "done", None, "nothing", gave_up, self.clock())
             if run_requests.start(opened, request_id, self.clock()) is None:
                 return None
-            return self.started(opened, request_id, kind, item_id)
+            return self.begun(opened, request_id, kind, item_id)
 
     @contextlib.contextmanager
     def claimed(self, opened: Session, kind: str, item_id: int) -> Iterator[tuple[str, str] | None]:
@@ -141,7 +141,7 @@ class Runner:
         with tick_steps.ITEMS.if_free(backfill.PERSON, person_id) as free:
             yield None if free else (WAITING_BATCH, GAVE_UP_BATCH)
 
-    def started(self, opened: Session, request_id: int, kind: str, item_id: int) -> str:
+    def begun(self, opened: Session, request_id: int, kind: str, item_id: int) -> str:
         with tick_steps.ITEMS.telling(lambda lock: run_requests.waiting(opened, request_id, WAITING_LINES.get(lock, WAITING_TICK))):
             try:
                 state, step, outcome, line = self.carried_out(opened, kind, item_id)
