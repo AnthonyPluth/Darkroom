@@ -1746,18 +1746,19 @@ def third_copy_sidecar(photos: Photos, person: str, relative: str) -> bool:
         return False
 
 
-def third_copy_state(photos: Photos, person: str, relative: str, sha1: str) -> tuple[bool, bool]:
+def third_copy_state(photos: Photos, person: str, relative: str, sha1: str) -> tuple[bool, bool, bool]:
     parts = third_copy_parts(photos, person, relative)
     with third_copy_folder(photos, parts) as folder:
         at_name = entry_at(parts[-1], folder) is not None
         try:
             private = os.open(third_claim_name(sha1, parts[-1]), NO_FOLLOW_FOLDER, dir_fd=folder)
         except FileNotFoundError:
-            return at_name, False
+            return at_name, False, False
         except OSError:
-            return at_name, True
+            return at_name, True, False
         try:
-            return at_name, bool(set(os.listdir(private)) - {CLAIMED_SIDECAR})
+            found = set(os.listdir(private))
+            return at_name, bool(found - {CLAIMED_SIDECAR}), CLAIMED_SIDECAR in found
         finally:
             os.close(private)
 

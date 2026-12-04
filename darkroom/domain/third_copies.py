@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any, Final
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from darkroom import config, dates, monitoring
@@ -73,6 +73,7 @@ REASONS: Final[dict[str, str]] = {
     "folder_unavailable": "the folder could not be opened, so a recorded removal stays pending until it can be",
     "claim_kept": "a file set aside for a recorded removal could not be put back, so the removal stays pending",
 }
+FOUND_GONE: Final = "found_gone"
 Readers = Callable[[Person], immich.ManagedReader]
 
 
@@ -94,6 +95,7 @@ class Planned:
 @dataclass
 class Report:
     removed: int = 0
+    gone: int = 0
     resumed: int = 0
     failed: int = 0
     candidates: int = 0
@@ -102,6 +104,7 @@ class Report:
 
     def add(self, other: Report) -> None:
         self.removed += other.removed
+        self.gone += other.gone
         self.resumed += other.resumed
         self.failed += other.failed
         self.candidates += other.candidates
@@ -222,7 +225,7 @@ def google_proof(opened: Session, person: Person, item: MediaItem) -> tuple[Dedu
 
 
 def later(export: Export, source: Export | None) -> bool:
-    if source is None:
+    if source is None or export.kind == "manual":
         return False
     confirming, placed = dates.instant_or_none(export.created_at), dates.instant_or_none(source.created_at)
     return confirming is not None and placed is not None and confirming > placed
@@ -452,8 +455,10 @@ def remove(opened: Session, settings: config.Settings, photos: Photos, person: P
     try:
         immich_refusal(reader, database_refusal(opened, person, settings, group, now))
         lock(opened, person)
-        if not still_proved(database_refusal(opened, person, settings, group, now), rows):
+        members = database_refusal(opened, person, settings, group, now)
+        if not still_proved(members, rows):
             raise Refused("file_changed")
+        immich_refusal(reader, members)
         if any(opened.get(ThirdCopyRemoval, row.id, populate_existing=True) is None or row.state != "pending" for row in rows):
             raise Refused("file_changed")
     except Refused as refused:
@@ -526,16 +531,22 @@ def resume(opened: Session, settings: config.Settings, photos: Photos, person: P
         except (paths.NotAThirdCopy, paths.OutsideRoot, OSError):
             report.refused["folder_unavailable"] += len(rows)
             return
-    present = [row for row, (at_name, claimed) in zip(rows, states, strict=True) if at_name or claimed]
-    for row, (at_name, claimed) in zip(rows, states, strict=True):
+    present = [row for row, (at_name, claimed, _) in zip(rows, states, strict=True) if at_name or claimed]
+    for row, (at_name, claimed, sidecar_aside) in zip(rows, states, strict=True):
         if at_name or claimed:
             continue
         item = None if row.item_id is None else opened.get(MediaItem, row.item_id)
         with contextlib.suppress(paths.NotAThirdCopy, paths.OutsideRoot, OSError):
             paths.drop_third_copy(photos, person.slug, row.path, row.sha1, None, item is not None and item.sidecar_json is not None)
         row.state, row.removed_at = "removed", now
-        report.removed += 1
-        events.record(opened, now, "third_copy_removed", person.slug, f"{folder_kind(row.path)} copy, Google tier {row.google_tier}, found gone after a restart")
+        if sidecar_aside:
+            report.removed += 1
+            events.record(opened, now, "third_copy_removed", person.slug, f"{folder_kind(row.path)} copy, Google tier {row.google_tier}, finished after a restart")
+        else:
+            row.reason = FOUND_GONE
+            report.gone += 1
+            events.record(opened, now, "third_copy_found_gone", person.slug,
+                          f"{folder_kind(row.path)} copy, Google tier {row.google_tier}: not at its name or set aside after a restart, so Darkroom may not have deleted it")
     opened.commit()
     if not present:
         return
@@ -563,7 +574,7 @@ def put_back(opened: Session, photos: Photos, person: Person, now: float, report
     held = []
     for row in list(pending):
         try:
-            at_name, claimed = paths.third_copy_state(photos, person.slug, row.path, row.sha1)
+            at_name, claimed, _ = paths.third_copy_state(photos, person.slug, row.path, row.sha1)
         except (paths.NotAThirdCopy, paths.OutsideRoot, OSError):
             report.refused["folder_unavailable"] += 1
             continue
@@ -675,7 +686,8 @@ def run_all(opened: Session, settings: config.Settings, photos: Photos, now: flo
     report = Report()
     readers = readers or reader_for(settings)
     budget = budget_for(settings, dry_run, checks)
-    query = select(Person).order_by(Person.id)
+    last = select(func.max(ThirdCopyCheck.checked_at)).where(ThirdCopyCheck.person_id == Person.id).scalar_subquery()
+    query = select(Person).order_by(last.is_not(None), last, Person.id)
     if slug is not None:
         query = query.where(Person.slug == slug)
     for person in list(opened.scalars(query)):
@@ -685,10 +697,11 @@ def run_all(opened: Session, settings: config.Settings, photos: Photos, now: flo
 
 def status_lines(opened: Session, settings: config.Settings) -> list[str]:
     counted = Counter(opened.scalars(select(ThirdCopyRemoval.state)))
+    gone = opened.scalar(select(func.count(ThirdCopyRemoval.id)).where(ThirdCopyRemoval.state == "removed", ThirdCopyRemoval.reason == FOUND_GONE)) or 0
     switch = "on" if settings.third_copy_removal else "off (set DARKROOM_THIRD_COPY_REMOVAL=1 to turn it on)"
     return [f"third-copy removal: {switch}", f"minimum age of both proofs: {config.third_copy_min_age_days(settings)} days",
             f"most files removed per run: {config.third_copy_per_run(settings)}",
-            f"recorded: {counted['removed']} removed, {counted['pending']} pending, {counted['refused']} refused at removal time"]
+            f"recorded: {counted['removed']} removed (of which {gone} found gone after a restart), {counted['pending']} pending, {counted['refused']} refused at removal time"]
 
 
 def report_lines(report: Report, dry_run: bool) -> list[str]:
@@ -697,7 +710,7 @@ def report_lines(report: Report, dry_run: bool) -> list[str]:
         lines.append(f"would remove: {len(report.planned)}")
         lines += [f"  item {planned.item_id} ({planned.folder}): Immich asset {planned.asset_id}, Google tier {planned.tier}" for planned in report.planned]
     else:
-        lines.append(f"removed: {report.removed} (of which finished after a restart: {report.resumed}), failed: {report.failed}")
+        lines.append(f"removed: {report.removed}, found gone after a restart: {report.gone}, failed: {report.failed}, recorded removals taken up again: {report.resumed}")
     lines.append(f"kept: {sum(report.refused.values())}")
     lines += [f"  {count} kept: {REASONS[reason]}" for reason, count in sorted(report.refused.items())]
     return lines

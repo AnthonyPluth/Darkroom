@@ -488,7 +488,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
                 monitoring.log("third copies not removed: the share check failed", reason=refused)
                 return
             report = third_copies.run_all(opened, current, share_photos, at)
-        monitoring.log("third copies removed", removed=report.removed, resumed=report.resumed, failed=report.failed, refused=sum(report.refused.values()))
+        monitoring.log("third copies removed", removed=report.removed, gone=report.gone, resumed=report.resumed, failed=report.failed, refused=sum(report.refused.values()))
 
     def tick_transfers(at: float) -> None:
         transfer_library.drop_expired_listings()
