@@ -1,6 +1,6 @@
 import type { ExceptionRow, ExceptionRun, ImportTick } from "./api-types";
 import { apiCall } from "./contract";
-import { ago, lasted, timeOfDay } from "./format";
+import { ago, lasted, timeOfDay, when } from "./format";
 
 export const RUNNABLE: readonly string[] = ["hold", "backfill"];
 export const polling = { ms: 2000 };
@@ -74,8 +74,14 @@ export function nextTry(due: number | null | undefined, now: number): string | n
   return left < 60 ? "Next try in under a minute." : `Next try in about ${lasted(left)}.`;
 }
 
-export function tickLine(tick: ImportTick): string {
-  const last = tick.finished_at === null ? null : `Last tick finished at ${timeOfDay(tick.finished_at)}, its hold steps first.`;
+function finishedOn(then: number, now: number): string {
+  const day = when(then, now);
+  if (day.startsWith("Today ")) return `at ${timeOfDay(then)}`;
+  return day.startsWith("Yesterday ") ? `yesterday ${timeOfDay(then)}` : day;
+}
+
+export function tickLine(tick: ImportTick, now: number): string {
+  const last = tick.finished_at === null ? null : `Last tick finished ${finishedOn(tick.finished_at, now)}, its hold steps first.`;
   if (tick.running) return last === null ? "A tick is running now, its hold steps first." : `${last} A tick is running now.`;
   return last === null ? "Next tick in under a minute." : `${last} Next tick in under a minute.`;
 }
@@ -103,21 +109,21 @@ export class RunWatch {
   }
 
   async follow(ids: readonly number[]): Promise<ExceptionRun[] | null> {
-    const ended: ExceptionRun[] = [];
-    for (const id of [...ids].sort((a, b) => a - b)) {
-      for (;;) {
+    const ended: Record<number, ExceptionRun> = {};
+    const order = [...ids].sort((a, b) => a - b);
+    let left = order;
+    for (;;) {
+      for (const id of left) {
         if (this.stopped) return null;
         const { run } = await apiCall<"GET /api/exceptions/runs/{id}">(`/api/exceptions/runs/${id}`, { failed: CHECK_FAILED });
         if (this.stopped) return null;
         this.note(run);
-        if (!isOpen(run)) {
-          ended.push(run);
-          break;
-        }
-        await sleep(polling.ms);
+        if (!isOpen(run)) ended[id] = run;
       }
+      left = left.filter((id) => !(id in ended));
+      if (!left.length) return order.flatMap((id) => ended[id] ?? []);
+      await sleep(polling.ms);
     }
-    return ended;
   }
 
   stop(): void {

@@ -74,9 +74,15 @@ describe("the lines a run gives", () => {
   });
 
   it("says when the last tick finished and whether one runs now", () => {
-    expect(tickLine({ running: false, finished_at: NOW - 300 })).toBe("Last tick finished at 11:55, its hold steps first. Next tick in under a minute.");
-    expect(tickLine({ running: true, finished_at: NOW - 300 })).toBe("Last tick finished at 11:55, its hold steps first. A tick is running now.");
-    expect(tickLine({ running: true, finished_at: null })).toBe("A tick is running now, its hold steps first.");
-    expect(tickLine({ running: false, finished_at: null })).toBe("Next tick in under a minute.");
+    expect(tickLine({ running: false, finished_at: NOW - 300 }, NOW)).toBe("Last tick finished at 11:55, its hold steps first. Next tick in under a minute.");
+    expect(tickLine({ running: true, finished_at: NOW - 300 }, NOW)).toBe("Last tick finished at 11:55, its hold steps first. A tick is running now.");
+    expect(tickLine({ running: true, finished_at: null }, NOW)).toBe("A tick is running now, its hold steps first.");
+    expect(tickLine({ running: false, finished_at: null }, NOW)).toBe("Next tick in under a minute.");
+  });
+
+  it("names the day of the last tick once it is not today, so a tick failing since then doesn't read as recent", () => {
+    expect(tickLine({ running: false, finished_at: NOW - 86_400 }, NOW)).toBe("Last tick finished yesterday 12:00, its hold steps first. Next tick in under a minute.");
+    expect(tickLine({ running: false, finished_at: NOW - 3 * 86_400 }, NOW)).toBe("Last tick finished Fri 12:00, its hold steps first. Next tick in under a minute.");
+    expect(tickLine({ running: true, finished_at: NOW - 30 * 86_400 }, NOW)).toBe("Last tick finished 16 May 12:00, its hold steps first. A tick is running now.");
   });
 });
