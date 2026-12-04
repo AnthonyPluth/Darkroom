@@ -42,6 +42,8 @@ describe("the lines a run gives", () => {
     expect(ranLine(run({ state: "running", result: "Waiting." }), NOW)).toBe("Waiting.");
     expect(ranLine(run({ state: "done", finished_at: NOW - 60, result: "Backfill: Immich holds it now." }), NOW)).toBe("Ran now, 1 minute ago: Backfill: Immich holds it now.");
     expect(ranLine(run({ state: "failed", result: "Stopped." }), NOW)).toBe("Ran now, 10 minutes ago: Stopped.");
+    expect(ranLine(run({ result: "Waiting for this person's backfill batch to finish." }), NOW)).toBe("Waiting for this person's backfill batch to finish.");
+    expect(ranLine(run({ state: "done", outcome: "nothing", finished_at: NOW, result: "Nothing to run now." }), NOW)).toBe("Nothing to run now.");
   });
 
   it("says at what time it ran, for the detail view, and nothing while it is open", () => {

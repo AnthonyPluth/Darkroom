@@ -306,13 +306,32 @@ class Items:
         try:
             yield
         finally:
-            with self.guard:
-                held = self.busy[key][1]
-                if held > 1:
-                    self.busy[key] = (me, held - 1)
-                else:
-                    del self.busy[key]
-                    self.guard.notify_all()
+            self.let_go(key, me)
+
+    @contextlib.contextmanager
+    def if_free(self, kind: str, number: int) -> Iterator[bool]:
+        key, me = (kind, number), threading.get_ident()
+        with self.guard:
+            owner = self.busy.get(key)
+            free = owner is None or owner[0] == me
+            if free:
+                self.busy[key] = (me, 1 if owner is None else owner[1] + 1)
+        if not free:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            self.let_go(key, me)
+
+    def let_go(self, key: tuple[str, int], me: int) -> None:
+        with self.guard:
+            held = self.busy[key][1]
+            if held > 1:
+                self.busy[key] = (me, held - 1)
+            else:
+                del self.busy[key]
+                self.guard.notify_all()
 
     def told_to_wait(self, kind: str) -> None:
         waiting: Callable[[str], None] | None = getattr(self.local, "waiting", None)

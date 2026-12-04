@@ -56,6 +56,29 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(request_of(world.world.opened, first.id), ("queued", None, None))
         self.assertEqual(world.receipt(receipt_id).metadata_hold, "unknown_offset")
 
+    def test_an_ask_that_loses_the_race_for_the_open_request_answers_it_and_keeps_the_rest_of_its_transaction(self):
+        world = TickWorld(self)
+        receipt_id, other_id = world.receipts[0], 77
+        first, _ = run_requests.queue(world.world.opened, run_requests.HOLD, receipt_id, None, NOW + 90)
+        world.world.opened.commit()
+        real, raced = run_requests.open_one, []
+
+        def missed(opened, kind, item_id):
+            if (kind, item_id) == (run_requests.HOLD, receipt_id) and not raced:
+                raced.append(1)
+                return None
+            return real(opened, kind, item_id)
+        with Session(world.world.engine, expire_on_commit=False) as opened, mock.patch.object(run_requests, "open_one", missed):
+            again, created = run_requests.queue(opened, run_requests.HOLD, receipt_id, None, NOW + 91)
+            other, other_created = run_requests.queue(opened, run_requests.BACKFILL, other_id, None, NOW + 91)
+            opened.commit()
+            self.assertEqual((again.id, created, other_created), (first.id, False, True))
+            other_number = other.id
+        self.assertEqual(raced, [1])
+        world.world.opened.expire_all()
+        rows = world.world.opened.execute(select(RunRequest.id, RunRequest.item_id, RunRequest.state).order_by(RunRequest.id)).all()
+        self.assertEqual(rows, [(first.id, receipt_id, "queued"), (other_number, other_id, "queued")])
+
     def test_a_finished_request_lets_a_new_one_be_queued(self):
         world = TickWorld(self)
         receipt_id = world.receipts[0]
@@ -266,6 +289,31 @@ class HoldRunTests(unittest.TestCase):
         self.assertEqual(world.receipt(receipt_id).state, "committed")
         self.assertEqual(request_of(world.world.opened, request_id)[0::2], ("done", "done"))
 
+    def test_a_request_that_waited_for_its_account_drops_the_waiting_line_once_it_starts_and_writes_it_once(self):
+        world = TickWorld(self)
+        receipt_id = world.receipts[0]
+        hold_resolutions.resolve(world.world.opened, receipt_id, "offset", -300, None, None, NOW + 50)
+        world.world.opened.commit()
+        request_id = asked(world.world.opened, run_requests.HOLD, receipt_id)
+        real, written, seen = run_requests.waiting, [], []
+
+        def counted(*args, **kwargs):
+            written.append(args[2])
+            return real(*args, **kwargs)
+        with OLD_RULE, run.account_lock(world.world.settings, world.export.account_id), mock.patch.object(run_requests, "waiting", counted):
+            for _ in range(3):
+                runner(world.world).drain(world.world.opened)
+        self.assertEqual(written, [run_now.WAITING_ACCOUNT])
+        real_hold = run_now.Runner.hold
+
+        def hold(runner_self, opened, number):
+            seen.append(result_of(opened, request_id))
+            return real_hold(runner_self, opened, number)
+        with OLD_RULE, mock.patch.object(run_now.Runner, "hold", hold):
+            runner(world.world).drain(world.world.opened)
+        self.assertEqual(seen, [None])
+        self.assertEqual(request_of(world.world.opened, request_id)[0::2], ("done", "done"))
+
     def test_a_request_whose_account_stays_busy_for_an_hour_did_not_start_and_says_so(self):
         world = TickWorld(self)
         receipt_id = world.receipts[0]
@@ -396,35 +444,54 @@ class BackfillRunTests(unittest.TestCase):
         receipt = world.opened.execute(select(ManagedImportReceipt).where(ManagedImportReceipt.source_sha1 == without.sha1)).scalar_one()
         self.assertEqual(receipt.state, "committed")
 
-    def test_a_backfill_run_waits_for_the_persons_batch(self):
-        world = BackfillWorld.seeded_world(self)
-        jo = world.jo()
-        jo.managed_backfill = backfill.ON
-        world.opened.commit()
-        lock = tick_steps.ITEMS.one_at_a_time(backfill.PERSON, jo.id)
-        lock.__enter__()
-        request_id = None
-        try:
-            item = world.google_only_item("IMG_5001.JPG")
-            backfill.note(world.opened, jo, item.id, "pending", NOW + 50)
-            row_id = world.opened.scalar(select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == item.id))
-            request_id = asked(world.opened, run_requests.BACKFILL, row_id)
+    def batch_held(self, world, person_id):
+        held, done = threading.Event(), threading.Event()
 
-            def ran():
-                with Session(world.engine, expire_on_commit=False) as opened:
-                    runner(world, backfill_tools=NO_PAUSE).drain(opened)
-            running = threading.Thread(target=ran)
-            running.start()
-            for _ in range(300):
-                if result_of(world.opened, request_id) == run_now.WAITING_BATCH:
-                    break
-                time.sleep(0.05)
-            self.assertEqual(result_of(world.opened, request_id), run_now.WAITING_BATCH)
-        finally:
-            lock.__exit__(None, None, None)
-        running.join(60)
-        self.assertEqual(request_of(world.opened, request_id)[0], "done")
+        def batch():
+            with tick_steps.ITEMS.one_at_a_time(backfill.PERSON, person_id):
+                held.set()
+                done.wait(60)
+        holder = threading.Thread(target=batch)
+        holder.start()
+        self.assertTrue(held.wait(30))
 
+        def free():
+            done.set()
+            holder.join(30)
+        self.addCleanup(free)
+        return free
+
+    def drained(self, world, **given):
+        def ran():
+            with Session(world.engine, expire_on_commit=False) as opened:
+                runner(world, backfill_tools=NO_PAUSE, **given).drain(opened)
+        running = threading.Thread(target=ran)
+        running.start()
+        running.join(20)
+        return not running.is_alive()
+
+    def test_a_running_batch_leaves_the_backfill_request_queued_and_the_next_request_runs_at_once(self):
+        world, row_id, request_id = self.backfilled()
+        other_id = asked(world.opened, run_requests.HOLD, 424242)
+        free = self.batch_held(world, world.jo().id)
+        self.assertTrue(self.drained(world), "the drain waited for the person's batch")
+        self.assertEqual(request_of(world.opened, request_id), ("queued", None, None))
+        self.assertEqual(result_of(world.opened, request_id), run_now.WAITING_BATCH)
+        self.assertEqual(request_of(world.opened, other_id), ("done", None, "nothing"))
+        world.opened.expire_all()
+        self.assertEqual(world.opened.execute(select(ManagedBackfillItem.reason).where(ManagedBackfillItem.id == row_id)).scalar_one(), "no_gps")
+        free()
+        self.assertTrue(self.drained(world))
+        self.assertEqual(request_of(world.opened, request_id), ("done", "backfill", "done"))
+
+    def test_a_backfill_request_whose_batch_runs_for_an_hour_did_not_start_and_says_so(self):
+        world, row_id, request_id = self.backfilled()
+        self.batch_held(world, world.jo().id)
+        self.assertTrue(self.drained(world, clock=lambda: NOW + 90 + run_now.ACCOUNT_WAIT))
+        self.assertEqual(request_of(world.opened, request_id), ("done", None, "nothing"))
+        self.assertEqual(result_of(world.opened, request_id), run_now.GAVE_UP_BATCH)
+        world.opened.expire_all()
+        self.assertEqual(world.opened.execute(select(ManagedBackfillItem.reason).where(ManagedBackfillItem.id == row_id)).scalar_one(), "no_gps")
 
     def backfilled(self):
         world = BackfillWorld.seeded_world(self)

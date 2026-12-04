@@ -51,6 +51,7 @@ WAITING_BATCH: Final = "Waiting for this person's backfill batch to finish."
 WAITING_LINES: Final = {tick_steps.RECEIPT: WAITING_TICK, backfill.PERSON: WAITING_BATCH}
 WAITING_ACCOUNT: Final = "Waiting for an import of this photo's Google account to finish."
 GAVE_UP_ACCOUNT: Final = "An import of this photo's Google account kept running for an hour, so this run did not start. Darkroom tries again on its next tick."
+GAVE_UP_BATCH: Final = "This person's backfill batch kept running for an hour, so this run did not start. Darkroom tries again on its next backfill run."
 ACCOUNT_WAIT: Final = 3600.0
 LINE: Final = 300
 
@@ -108,19 +109,39 @@ class Runner:
 
     def run_one(self, opened: Session, request_id: int) -> str | None:
         found = run_requests.one(opened, request_id)
-        asked = None if found is None or found.state != "queued" else (found.kind, found.item_id, found.asked_at)
+        asked = None if found is None or found.state != "queued" else (found.kind, found.item_id, found.asked_at, found.result)
         opened.rollback()
         if asked is None:
             return None
-        kind, item_id, asked_at = asked
-        busy = kind == run_requests.HOLD and self.account_busy(opened, item_id)
-        if busy and self.clock() - asked_at < ACCOUNT_WAIT:
-            run_requests.waiting(opened, request_id, WAITING_ACCOUNT, "queued")
-            return None
-        if run_requests.start(opened, request_id, self.clock()) is None:
-            return None
-        if busy:
-            return self.finished(opened, request_id, "done", None, "nothing", GAVE_UP_ACCOUNT, self.clock())
+        kind, item_id, asked_at, shown = asked
+        with self.claimed(opened, kind, item_id) as waits:
+            if waits is not None:
+                line, gave_up = waits
+                if self.clock() - asked_at < ACCOUNT_WAIT:
+                    if shown != line:
+                        run_requests.waiting(opened, request_id, line, "queued")
+                    return None
+                if run_requests.start(opened, request_id, self.clock()) is None:
+                    return None
+                return self.finished(opened, request_id, "done", None, "nothing", gave_up, self.clock())
+            if run_requests.start(opened, request_id, self.clock()) is None:
+                return None
+            return self.begun(opened, request_id, kind, item_id)
+
+    @contextlib.contextmanager
+    def claimed(self, opened: Session, kind: str, item_id: int) -> Iterator[tuple[str, str] | None]:
+        if kind == run_requests.HOLD:
+            yield (WAITING_ACCOUNT, GAVE_UP_ACCOUNT) if self.account_busy(opened, item_id) else None
+            return
+        person_id = opened.scalar(select(ManagedBackfillItem.person_id).where(ManagedBackfillItem.id == item_id))
+        opened.rollback()
+        if person_id is None:
+            yield None
+            return
+        with tick_steps.ITEMS.if_free(backfill.PERSON, person_id) as free:
+            yield None if free else (WAITING_BATCH, GAVE_UP_BATCH)
+
+    def begun(self, opened: Session, request_id: int, kind: str, item_id: int) -> str:
         with tick_steps.ITEMS.telling(lambda lock: run_requests.waiting(opened, request_id, WAITING_LINES.get(lock, WAITING_TICK))):
             try:
                 state, step, outcome, line = self.carried_out(opened, kind, item_id)
