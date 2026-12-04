@@ -281,6 +281,13 @@ class ScheduleCheckedBody(TypedDict):
     found: NotRequired[bool]
 
 
+class PixelQueue(TypedDict):
+    queued: int
+    placed: int
+    held: int
+    not_queueable: dict[str, int]
+
+
 class PixelView(TypedDict):
     id: int
     name: str
@@ -289,6 +296,7 @@ class PixelView(TypedDict):
     people_ids: list[int]
     last_sync: float | None
     created: float
+    queue: NotRequired[PixelQueue]
 
 
 class Pixels(TypedDict):

@@ -727,6 +727,9 @@ class ImmichAsset(Base):
     original_item_id: Mapped[int | None] = mapped_column(ForeignKey("media_items.id", ondelete="SET NULL"))
     seen_at: Mapped[float] = mapped_column(Float, nullable=False)
     queued_at: Mapped[float | None] = mapped_column(Float)
+    pixel_refusal: Mapped[str | None] = mapped_column(String)
+    pixel_checked_at: Mapped[float | None] = mapped_column(Float)
+    pixel_proved_at: Mapped[float | None] = mapped_column(Float)
 
 
 class DedupeDecision(Base):
