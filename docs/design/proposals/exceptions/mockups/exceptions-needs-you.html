@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exceptions, needs you (proposal)</title>
+<link rel="stylesheet" href="mock.css">
+</head>
+<body>
+<div class="app">
+  <aside class="rail">
+    <a class="brand" href="#"><i></i>Darkroom</a>
+    <nav aria-label="Main"><ul>
+      <li><a href="#">Status</a></li>
+      <li><a href="#">People</a></li>
+      <li><a href="#">Exports</a></li>
+      <li><a href="#">Imports</a></li>
+      <li><a href="#" aria-current="page">Exceptions<span class="badge">9</span></a></li>
+      <li><a href="#">Browser</a></li>
+      <li><a href="#">Move photos</a></li>
+    </ul></nav>
+    <p class="who">Signed in as<br><b>Avery Example</b></p>
+  </aside>
+  <header class="topbar"><a class="brand" href="#"><i></i>Darkroom</a><span class="btn">A</span></header>
+
+  <main class="main">
+    <div class="title">
+      <h1>Exceptions</h1>
+      <p class="muted">Photos Darkroom can't finish on its own, and what it is doing about the rest. Nothing here is removed until you decide.</p>
+    </div>
+
+    <nav class="tabset" aria-label="Exception state">
+      <a href="#" aria-current="page">Needs you <span class="chip warn"><i></i>9</span></a>
+      <a href="#">Darkroom is on it <span class="chip"><i></i>27</span></a>
+      <a href="#">Settled <span class="chip"><i></i>4</span></a>
+    </nav>
+
+    <section class="filters" aria-label="Filters">
+      <div class="filter-group">
+        <span class="label">Type</span>
+        <div class="pills" role="group" aria-label="Type">
+          <a class="btn" href="#" aria-pressed="true">All <span class="n">9</span></a>
+          <a class="btn" href="#">Missing time zone <span class="n">3</span></a>
+          <a class="btn" href="#">Possible duplicate <span class="n">3</span></a>
+          <a class="btn" href="#">Missing capture time <span class="n">1</span></a>
+          <a class="btn" href="#">Description can't be sent <span class="n">1</span></a>
+          <a class="btn" href="#">File changed on disk <span class="n">1</span></a>
+        </div>
+      </div>
+      <div class="selects">
+        <div class="filter-group">
+          <span class="label">Person</span>
+          <span class="input">Everyone (9) <span aria-hidden="true">⌄</span></span>
+        </div>
+        <div class="filter-group">
+          <span class="label">Source</span>
+          <span class="input">All sources (9) <span aria-hidden="true">⌄</span></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" aria-label="Needs you">
+      <div class="between"><h2>9 photos need you</h2><span class="muted small hide-phone">Oldest first</span></div>
+      <ul class="items">
+        <li class="item">
+          <div class="what">
+            <span class="name">IMG_1082.HEIC</span>
+            <span class="muted small">Avery Example · Import · export of 14 Jun, part 2</span>
+            <span class="muted small">Held since 2 days ago</span>
+          </div>
+          <div class="stack-3">
+            <span class="chip warn" style="align-self:flex-start"><i></i>Missing time zone</span>
+            <p>The photo's clock says 12 Sep 2026, 14:03, but not which time zone, and neither Google's time nor a place settles it.</p>
+            <dl class="lines">
+              <dt>Darkroom</dt><dd>Waits for you. It never guesses a time zone.</dd>
+              <dt>You</dt><dd>Supply the offset, or skip and keep the file as it is.</dd>
+            </dl>
+          </div>
+          <div class="actions">
+            <a class="btn btn-primary" href="#">Supply the offset</a>
+            <a class="btn" href="#">Skip</a>
+            <a class="btn" href="#">Details</a>
+          </div>
+        </li>
+        <li class="item">
+          <div class="what">
+            <span class="name">IMG_4101.JPG</span>
+            <span class="muted small">Avery Example · Import · export of 14 Jun, part 2</span>
+            <span class="muted small">Held since 2 days ago</span>
+          </div>
+          <div class="stack-3">
+            <span class="chip warn" style="align-self:flex-start"><i></i>Missing time zone</span>
+            <p>The photo's clock says 9 Jul 2016, 03:04, and Google says 6 May 2009, 07:08 UTC. They are too far apart to give a time zone.</p>
+            <dl class="lines">
+              <dt>Darkroom</dt><dd>Waits for you.</dd>
+              <dt>You</dt><dd>Use Google's time, supply the offset, or skip.</dd>
+            </dl>
+          </div>
+          <div class="actions">
+            <a class="btn btn-primary" href="#">Supply the offset</a>
+            <a class="btn" href="#">Use Google's time</a>
+            <a class="btn" href="#">Details</a>
+          </div>
+        </li>
+        <li class="item">
+          <div class="what">
+            <span class="name">IMG_0101.JPG</span>
+            <span class="muted small">Unmatched · Import · export of 15 Jun</span>
+            <span class="muted small">Waiting since today, 12:00</span>
+          </div>
+          <div class="stack-3">
+            <span class="chip warn" style="align-self:flex-start"><i></i>Possible duplicate</span>
+            <p>Looks like a photo already in Blair Example's library: same capture time and camera, and the export's copy is larger.</p>
+            <dl class="lines">
+              <dt>Darkroom</dt><dd>Keeps both files aside. Nothing is removed until you decide.</dd>
+              <dt>You</dt><dd>Compare the two, then keep both or reassign.</dd>
+            </dl>
+          </div>
+          <div class="actions">
+            <a class="btn btn-primary" href="#">Compare</a>
+            <a class="btn" href="#">Details</a>
+          </div>
+        </li>
+        <li class="item">
+          <div class="what">
+            <span class="name">IMG_5120.JPG</span>
+            <span class="muted small">Casey Example · Backfill</span>
+            <span class="muted small">Since 5 days ago</span>
+          </div>
+          <div class="stack-3">
+            <span class="chip warn" style="align-self:flex-start"><i></i>File changed on disk</span>
+            <p>The file's bytes are not the ones Darkroom recorded, so it is not sent to Immich.</p>
+            <dl class="lines">
+              <dt>Darkroom</dt><dd>Checks it again on each backfill run (next in about 12 minutes). It stays here until the file is the one recorded.</dd>
+              <dt>You</dt><dd>Nothing to press yet. Open Details to see both checksums' dates.</dd>
+            </dl>
+          </div>
+          <div class="actions">
+            <a class="btn" href="#">Details</a>
+          </div>
+        </li>
+        <li class="item">
+          <div class="what">
+            <span class="name">IMG_1074.HEIC</span>
+            <span class="muted small">Avery Example · Import · export of 14 Jun, part 2</span>
+            <span class="muted small">Held since 2 days ago</span>
+          </div>
+          <div class="stack-3">
+            <span class="chip warn" style="align-self:flex-start"><i></i>Description can't be sent</span>
+            <p>Google's description (46 characters) has characters that can't go into the file Immich reads, so nothing was sent.</p>
+            <dl class="lines">
+              <dt>Darkroom</dt><dd>Waits for you.</dd>
+              <dt>You</dt><dd>Send it without the description, or skip.</dd>
+            </dl>
+          </div>
+          <div class="actions">
+            <a class="btn btn-primary" href="#">Send without it</a>
+            <a class="btn" href="#">Skip</a>
+            <a class="btn" href="#">Details</a>
+          </div>
+        </li>
+      </ul>
+      <a class="btn" href="#" style="align-self:flex-start">Show 4 more</a>
+    </section>
+  </main>
+
+  <nav class="tabs" aria-label="Main tabs">
+    <a href="#">Status</a><a href="#">People</a><a href="#">Exports</a><a href="#">Imports</a>
+    <a href="#" aria-current="page">Exceptions<span class="badge">9</span></a><a href="#">Browser</a><a href="#">Move photos</a>
+  </nav>
+</div>
+</body>
+</html>

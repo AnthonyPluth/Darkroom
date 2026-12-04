@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exception detail (proposal)</title>
+<link rel="stylesheet" href="mock.css">
+</head>
+<body>
+<div class="app">
+  <aside class="rail">
+    <a class="brand" href="#"><i></i>Darkroom</a>
+    <nav aria-label="Main"><ul>
+      <li><a href="#">Status</a></li>
+      <li><a href="#">People</a></li>
+      <li><a href="#">Exports</a></li>
+      <li><a href="#">Imports</a></li>
+      <li><a href="#" aria-current="page">Exceptions<span class="badge">9</span></a></li>
+      <li><a href="#">Browser</a></li>
+      <li><a href="#">Move photos</a></li>
+    </ul></nav>
+    <p class="who">Signed in as<br><b>Avery Example</b></p>
+  </aside>
+  <header class="topbar"><a class="brand" href="#"><i></i>Darkroom</a><span class="btn">A</span></header>
+
+  <main class="main">
+    <a class="back" href="#">← Exceptions · Darkroom is on it</a>
+    <div class="title">
+      <div class="row"><h1 class="mono" style="font-size:1.25rem;line-height:1.75rem">IMG_2207.JPG</h1><span class="chip"><i></i>Accepting Immich's copy</span></div>
+      <p class="muted">Avery Example · Import · export of 14 Jun, part 2 · in progress for 52 minutes</p>
+    </div>
+
+    <div class="two">
+      <div class="stack-3">
+        <section class="card" aria-label="What is wrong">
+          <h2>What is wrong</h2>
+          <p>Immich already had this photo, so it kept its own copy. That copy lacks the capture time and the place that Google knows.</p>
+          <div class="next">
+            <span class="label">What Darkroom does next, by itself</span>
+            <p><b>Reads Immich's copy back</b> on the next import tick, in the step "hold resolutions". If the bytes still match, the hold clears and the missing capture time and place are kept for enrichment.</p>
+            <p class="muted small">Tried 3 times without a change, so it now waits 4 minutes between tries (next at about 10:10). A change to the photo is read at once.</p>
+            <div class="row"><a class="btn btn-primary" href="#">Run now</a><span class="muted small">Asks the import tick to try this photo first.</span></div>
+          </div>
+          <div class="next">
+            <span class="label">What you can do</span>
+            <p>Nothing is needed. To decide yourself instead: accept it as it is, or check again now.</p>
+            <div class="actions"><a class="btn" href="#">Accept as it is</a><a class="btn" href="#">Check again</a></div>
+          </div>
+        </section>
+
+        <section class="card" aria-label="Facts">
+          <h2>Facts</h2>
+          <dl class="facts">
+            <dt>Hold</dt><dd>Missing metadata in Immich <span class="muted mono xs">not_enriched</span></dd>
+            <dt>Fields that differ</dt><dd>Capture time, place</dd>
+            <dt>Immich capture time</dt><dd>Missing</dd>
+            <dt>Intended capture time</dt><dd>3 Mar 2026, 18:22 UTC</dd>
+            <dt>Copy in Immich</dt><dd>Already there (duplicate), bytes verified today 09:14</dd>
+            <dt>Receipt</dt><dd>Bytes verified <span class="muted mono xs">#4812 · bytes_verified</span></dd>
+            <dt>Sends</dt><dd>1</dd>
+            <dt>Decision</dt><dd>Accept, by Darkroom, today 10:02 (applying)</dd>
+            <dt>Enrichment gap</dt><dd class="muted">Recorded once the hold clears</dd>
+          </dl>
+          <a class="btn" href="#" style="align-self:flex-start">Copy details for a bug report</a>
+        </section>
+      </div>
+
+      <section class="card" aria-label="Timeline">
+        <div class="between"><h2>Timeline</h2><span class="muted small">Newest last</span></div>
+        <ol class="timeline">
+          <li><span class="dot ok"></span><div class="body"><span class="when">Today 09:12</span><span>Imported from the export of 14 Jun, part 2.</span></div></li>
+          <li><span class="dot ok"></span><div class="body"><span class="when">Today 09:14</span><span>Sent to Immich. Immich already had it; the bytes match.</span><code>upload duplicate · bytes_verified</code></div></li>
+          <li><span class="dot warn"></span><div class="body"><span class="when">Today 09:15</span><span>Read back: Immich's copy lacks the capture time and the place. Held.</span><code>held not_enriched</code></div></li>
+          <li><span class="dot warn"></span><div class="body"><span class="when">Today 09:16 to 09:58, 4 ticks</span><span>Import tick did not reach "automatic hold resolutions": "finish exports" used its 4 minutes each time.</span><code>step not reached · finish exports budget</code></div></li>
+          <li><span class="dot ok"></span><div class="body"><span class="when">Today 10:02</span><span>Accepted automatically, without you.</span><code>managed_hold_auto_recorded</code></div></li>
+          <li><span class="dot"></span><div class="body"><span class="when">Today 10:02, 10:03, 10:06</span><span>Read back from Immich: no change yet. Waiting longer each time.</span><code>hold resolutions · unchanged ×3</code></div></li>
+          <li><span class="dot next"></span><div class="body"><span class="when">Next, about 10:10</span><span>Read back again. Clears the hold if the bytes still match.</span></div></li>
+        </ol>
+      </section>
+    </div>
+  </main>
+
+  <nav class="tabs" aria-label="Main tabs">
+    <a href="#">Status</a><a href="#">People</a><a href="#">Exports</a><a href="#">Imports</a>
+    <a href="#" aria-current="page">Exceptions<span class="badge">9</span></a><a href="#">Browser</a><a href="#">Move photos</a>
+  </nav>
+</div>
+</body>
+</html>
