@@ -45,7 +45,7 @@ class LookupIndexTests(unittest.TestCase):
 
     def test_an_event_about_one_subject_is_found_through_its_index(self):
         self.assert_searched(lambda opened: cleanup.holds_verified(opened, Export(id=7)), "ix_events_subject_type")
-        self.assert_searched(lambda opened: pixel_folder.held_since(opened, PixelCopy(id=3, pixel_id=1)), "ix_events_subject_type")
+        self.assert_searched(lambda opened: pixel_folder.held_since(opened, PixelCopy(id=3, pixel_id=1)), "ix_events_subject")
 
     def test_the_copies_and_decisions_of_one_photo_are_found_through_their_indexes(self):
         self.assert_searched(lambda opened: pixel_source.still_sending(opened, 5), "ix_pixel_copies_item")
