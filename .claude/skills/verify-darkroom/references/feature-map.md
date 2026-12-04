@@ -36,10 +36,20 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Starts at:** `status`.
 - **Widths:** phone, desktop.
 - **Touches:** `a[href='/people'] >> visible=true`.
-- **Expects to see:** `Status`, `People`.
+- **Expects to see:** `Status`, `People and devices`.
 - **Drive it:** `tools/control flow open-people`; or `poetry run python tools/verify.py run --flow open-people`.
 - **What usually breaks:**
-  - Starts on Status and follows the navigation to People: the tab bar at phone width, the sidebar at desktop.
+  - Starts on Status and follows Status's own link into People and devices, which opens the page directly, not the Setup list. People is no longer in the navigation: it is under Setup (`/manage`).
+
+#### `setup-navigation`
+
+- **Starts at:** `status`; goes to: `/imports`, `/`.
+- **Widths:** phone, desktop.
+- **Touches:** `a[href='/manage'] >> visible=true`, `nav[aria-label='Setup pages'] a[href='/people']`, `a:has-text('← Setup')`, `a:has-text('Open Immich check')`, `a[href='/exceptions'] >> visible=true`.
+- **Expects to see:** `Status`, `Setup`, `People and devices`, `Immich check`, `Imports`, `Exceptions`.
+- **Drive it:** `tools/control flow setup-navigation`; or `poetry run python tools/verify.py run --flow setup-navigation`.
+- **What usually breaks:**
+  - The navigation is Status, Exceptions, Exports, then Setup: below a rule in the sidebar at desktop, last of four in the tab bar at phone width. A setup page marks Setup current (`a[href='/manage'][aria-current=page]`, the visible one of the two navigations) and starts with "← Setup".
 
 #### `status-in-progress`
 
@@ -111,7 +121,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 - **Starts at:** `people`.
 - **Widths:** phone, desktop.
-- **Expects to see:** `People`, `Sign in`.
+- **Expects to see:** `People and devices`, `Sign in`.
 - **Signs the demo member out** (`sign_out`): what follows is the sign-in page.
 - **Drive it:** `tools/control flow sign-out`; or `poetry run python tools/verify.py run --flow sign-out`.
 - **What usually breaks:**
