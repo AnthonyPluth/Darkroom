@@ -1213,7 +1213,8 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
             explain = "EXPLAIN QUERY PLAN"
             if self.engine.dialect.name == "postgresql":
-                connection.exec_driver_sql("SET LOCAL enable_seqscan = off")
+                for off in ("seqscan", "bitmapscan", "sort"):
+                    connection.exec_driver_sql(f"SET LOCAL enable_{off} = off")
                 explain = "EXPLAIN"
             plan = " ".join(str(row[-1]) for row in connection.exec_driver_sql(f"{explain} SELECT id FROM events WHERE subject = 'receipt 1' ORDER BY time, id"))
             self.assertRegex(plan, r"\bix_events_subject\b(?!_)")

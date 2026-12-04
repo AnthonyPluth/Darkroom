@@ -133,7 +133,8 @@ class ExceptionDetailTests(HoldsWorld):
         explain = "EXPLAIN QUERY PLAN"
         with self.engine.begin() as connection:
             if on_postgres():
-                connection.exec_driver_sql("SET LOCAL enable_seqscan = off")
+                for off in ("seqscan", "bitmapscan", "sort"):
+                    connection.exec_driver_sql(f"SET LOCAL enable_{off} = off")
                 explain = "EXPLAIN"
             for statement, parameters in statements:
                 plan = " ".join(str(row[-1]) for row in connection.exec_driver_sql(f"{explain} {statement}", parameters))
