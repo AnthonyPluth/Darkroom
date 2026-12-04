@@ -1,4 +1,4 @@
-import type { AccountState, AccountView, BrowserJobView, ExportPartDetail, ExportView, ImmichBackfillView, ImmichSwitchView, ImportFailure, ImportQueued, ImportView, PersonStatus, PixelSyncthing, SyncthingCard } from "./api-types";
+import type { AccountView, BrowserJobView, ExportPartDetail, ExportView, ImmichBackfillView, ImmichSwitchView, ImportFailure, ImportQueued, ImportView, PixelSyncthing, SyncthingCard } from "./api-types";
 import type { Tone } from "../components/Chip.svelte";
 import { ago, count, joined, lasted, onDay } from "./format";
 
@@ -6,10 +6,6 @@ export function sessionChip(state: string): { tone: Tone; label: string } {
   if (state === "ok") return { tone: "ok", label: "Session ok" };
   if (state === "needs_sign_in") return { tone: "bad", label: "Sign-in needed" };
   return { tone: "neutral", label: "Session not checked yet" };
-}
-
-export function needsAttention(person: PersonStatus): boolean {
-  return person.alerts.length > 0 || person.accounts.some((a: AccountState) => a.session_state === "needs_sign_in");
 }
 
 export function alertChip(kind: string): { tone: Tone; label: string } {

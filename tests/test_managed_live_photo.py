@@ -180,8 +180,8 @@ class KeepBothTests(unittest.TestCase):
         review_id = next(iter(self.reviewed(world, 4, 5).values()))
         intend = managed_metadata.intend
 
-        def no_offset(tags, google, kind, role="single", corrects=True):
-            found = intend(tags, google, kind, role, corrects)
+        def no_offset(tags, google, kind, role="single", corrects=True, name=None):
+            found = intend(tags, google, kind, role, corrects, name=name)
             return dataclasses.replace(found, hold="unknown_offset") if role == "live_video" else found
 
         with mock.patch.object(managed_metadata, "intend", no_offset), self.assertRaisesRegex(review.WrongState, "offset"):
@@ -275,8 +275,8 @@ class FinishTests(unittest.TestCase):
         world = LiveWorld(self)
         real = managed_metadata.intend
 
-        def video_unknown(tags, google, kind, role="single", corrects=True):
-            found = real(tags, google, kind, role, corrects)
+        def video_unknown(tags, google, kind, role="single", corrects=True, name=None):
+            found = real(tags, google, kind, role, corrects, name=name)
             return dataclasses.replace(found, hold="unknown_offset") if role == "live_video" else found
         with mock.patch.object(managed_metadata, "intend", video_unknown):
             world.run_live()

@@ -1,5 +1,4 @@
 import threading
-import time
 import unittest
 from unittest import mock
 
@@ -77,32 +76,39 @@ class CheckAgainTests(unittest.TestCase):
         self.assertEqual(result_of(world.opened, request_id), f"Backfill: {run_now.PHRASES['exception']}.")
         self.assertEqual((world.library(), world.uploads()), (before[0], []))
 
-    def test_a_check_again_asked_during_the_persons_batch_waits_for_it_refuses_leave_out_meanwhile_then_runs(self):
+    def test_a_check_again_asked_during_the_persons_batch_stays_queued_refuses_leave_out_meanwhile_then_runs(self):
         world, item, put_back = missing_photo(self)
         put_back()
         row_id = row_of(world, item.id).id
-        lock = tick_steps.ITEMS.one_at_a_time(backfill.PERSON, world.jo().id)
-        lock.__enter__()
-        try:
-            request_id = asked(world.opened, run_requests.BACKFILL, row_id, at=NOW + 290)
+        held, done = threading.Event(), threading.Event()
 
+        def batch():
+            with tick_steps.ITEMS.one_at_a_time(backfill.PERSON, world.ids["jo"]):
+                held.set()
+                done.wait(60)
+        holder = threading.Thread(target=batch)
+        holder.start()
+        self.addCleanup(lambda: (done.set(), holder.join(30)))
+        self.assertTrue(held.wait(30))
+
+        def drained():
             def ran():
                 with Session(world.engine, expire_on_commit=False) as opened:
                     runner(world, at=NOW + 300, backfill_tools=NO_PAUSE).drain(opened)
             running = threading.Thread(target=ran)
             running.start()
-            for _ in range(300):
-                if result_of(world.opened, request_id) == run_now.WAITING_BATCH:
-                    break
-                time.sleep(0.05)
-            self.assertEqual(result_of(world.opened, request_id), run_now.WAITING_BATCH)
-            with self.assertRaisesRegex(backfill_decisions.Conflict, "checking this photo again"):
-                backfill_decisions.leave_out(world.opened, row_id, None, NOW + 300)
-            world.opened.rollback()
-            self.assertEqual((row_of(world, item.id).outcome, row_of(world, item.id).reason), ("exception", "missing"))
-        finally:
-            lock.__exit__(None, None, None)
-        running.join(60)
+            running.join(30)
+            return not running.is_alive()
+        request_id = asked(world.opened, run_requests.BACKFILL, row_id, at=NOW + 290)
+        self.assertTrue(drained())
+        self.assertEqual((request_of(world.opened, request_id), result_of(world.opened, request_id)), (("queued", None, None), run_now.WAITING_BATCH))
+        with self.assertRaisesRegex(backfill_decisions.Conflict, "checking this photo again"):
+            backfill_decisions.leave_out(world.opened, row_id, None, NOW + 300)
+        world.opened.rollback()
+        self.assertEqual((row_of(world, item.id).outcome, row_of(world, item.id).reason), ("exception", "missing"))
+        done.set()
+        holder.join(30)
+        self.assertTrue(drained())
         self.assertEqual(request_of(world.opened, request_id), ("done", "backfill", "done"))
         self.assertEqual((row_of(world, item.id).outcome, row_of(world, item.id).reason), ("mapped", None))
         self.assertEqual(world.opened.scalar(select(func.count()).select_from(ManagedBackfillDecision)), 0)

@@ -1,9 +1,9 @@
 import type { ExceptionRow, ExceptionRun, ImportTick } from "./api-types";
 import { apiCall } from "./contract";
-import { ago, lasted, timeOfDay } from "./format";
+import { ago, lasted, timeOfDay, when } from "./format";
 
 export const RUNNABLE: readonly string[] = ["hold", "backfill"];
-export const polling = { ms: 2000 };
+export const polling = { ms: 2000, per: 20 };
 export const CHECK_FAILED = "Couldn't check on the run";
 export const RUN_FAILED = "Couldn't run it now";
 
@@ -44,13 +44,13 @@ export function failedRun(run: ExceptionRun): boolean {
 
 export function ranLine(run: ExceptionRun | null, now: number): string | null {
   if (run === null) return null;
-  if (isOpen(run)) return run.result;
+  if (isOpen(run) || run.outcome === "nothing") return run.result;
   return `Ran now, ${ago(run.finished_at ?? run.asked_at, now)}: ${run.result ?? ""}`;
 }
 
 export function ranAtLine(run: ExceptionRun | null): string | null {
   if (run === null) return null;
-  if (isOpen(run)) return run.result;
+  if (isOpen(run) || run.outcome === "nothing") return run.result;
   return `Ran now at ${timeOfDay(run.finished_at ?? run.asked_at)}: ${run.result ?? ""}`;
 }
 
@@ -74,8 +74,14 @@ export function nextTry(due: number | null | undefined, now: number): string | n
   return left < 60 ? "Next try in under a minute." : `Next try in about ${lasted(left)}.`;
 }
 
-export function tickLine(tick: ImportTick): string {
-  const last = tick.finished_at === null ? null : `Last tick finished at ${timeOfDay(tick.finished_at)}, its hold steps first.`;
+function finishedOn(then: number, now: number): string {
+  const day = when(then, now);
+  if (day.startsWith("Today ")) return `at ${timeOfDay(then)}`;
+  return day.startsWith("Yesterday ") ? `yesterday ${timeOfDay(then)}` : day;
+}
+
+export function tickLine(tick: ImportTick, now: number): string {
+  const last = tick.finished_at === null ? null : `Last tick finished ${finishedOn(tick.finished_at, now)}, its hold steps first.`;
   if (tick.running) return last === null ? "A tick is running now, its hold steps first." : `${last} A tick is running now.`;
   return last === null ? "Next tick in under a minute." : `${last} Next tick in under a minute.`;
 }
@@ -103,21 +109,22 @@ export class RunWatch {
   }
 
   async follow(ids: readonly number[]): Promise<ExceptionRun[] | null> {
-    const ended: ExceptionRun[] = [];
-    for (const id of [...ids].sort((a, b) => a - b)) {
-      for (;;) {
+    const ended: Record<number, ExceptionRun> = {};
+    const order = [...ids].sort((a, b) => a - b);
+    let left = order;
+    for (;;) {
+      const round = left.slice(0, polling.per);
+      for (const id of round) {
         if (this.stopped) return null;
         const { run } = await apiCall<"GET /api/exceptions/runs/{id}">(`/api/exceptions/runs/${id}`, { failed: CHECK_FAILED });
         if (this.stopped) return null;
         this.note(run);
-        if (!isOpen(run)) {
-          ended.push(run);
-          break;
-        }
-        await sleep(polling.ms);
+        if (!isOpen(run)) ended[id] = run;
       }
+      left = [...left.slice(round.length), ...round].filter((id) => !(id in ended));
+      if (!left.length) return order.flatMap((id) => ended[id] ?? []);
+      await sleep(polling.ms);
     }
-    return ended;
   }
 
   stop(): void {

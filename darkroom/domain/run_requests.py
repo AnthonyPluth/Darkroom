@@ -4,6 +4,7 @@ from collections.abc import Iterable
 from typing import Final
 
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from darkroom.storage import db
@@ -35,8 +36,15 @@ def queue(opened: Session, kind: str, item_id: int, person_id: int | None, now: 
     if found is not None:
         return found, False
     row = RunRequest(kind=kind, item_id=item_id, asked_by_person_id=person_id, asked_at=now, state="queued")
-    opened.add(row)
-    opened.flush()
+    try:
+        with opened.begin_nested():
+            opened.add(row)
+            opened.flush()
+    except IntegrityError:
+        found = open_one(opened, kind, item_id)
+        if found is None:
+            raise
+        return found, False
     return row, True
 
 
@@ -67,7 +75,7 @@ def next_queued(opened: Session, passed: Iterable[int] = ()) -> int | None:
 
 def start(opened: Session, request_id: int, now: float) -> RunRequest | None:
     db.write_lock(opened)
-    changed = opened.connection().execute(update(RunRequest).where(RunRequest.id == request_id, RunRequest.state == "queued").values(state="running", started_at=now))
+    changed = opened.connection().execute(update(RunRequest).where(RunRequest.id == request_id, RunRequest.state == "queued").values(state="running", started_at=now, result=None))
     if changed.rowcount != 1:
         opened.rollback()
         return None

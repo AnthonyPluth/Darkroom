@@ -71,8 +71,10 @@ class Scheduler:
 
     def guarded(self, job: Registered, now: float) -> None:
         began = time.monotonic()
+        ended = False
         try:
             job.run(now)
+            ended = True
         except OperationalError as error:
             if not db.is_busy(error):
                 monitoring.log("job failed", job=job.name, error=type(error).__name__)
@@ -82,7 +84,8 @@ class Scheduler:
             monitoring.log("job failed", job=job.name, error=type(error).__name__)
         finally:
             spent = time.monotonic() - began
-            job.finished = now + spent
+            if ended:
+                job.finished = now + spent
             self.report(job, spent)
 
     def report(self, job: Registered, seconds: float) -> None:

@@ -491,7 +491,7 @@ class Backfill:
         kind: managed_metadata.Kind = "VIDEO" if PurePosixPath(item.path).suffix.lower() in media.VIDEO_SUFFIXES else "IMAGE"
         borrowed = self.borrowed.get(item.id) if item.sidecar_json is None else None
         google = xmp.GoogleMetadata.of(item.sidecar_json if borrowed is None else borrowed)
-        intended = managed_metadata.intend(tags, google, kind, corrects=not item.sidecar_from_still and borrowed is None)
+        intended = managed_metadata.intend(tags, google, kind, corrects=not item.sidecar_from_still and borrowed is None, name=PurePosixPath(item.path).name)
         db.write_lock(self.opened)
         found = self.opened.execute(query).scalar_one_or_none()
         current = self.opened.get(MediaItem, item.id, populate_existing=True)
@@ -507,7 +507,7 @@ class Backfill:
                                        hold_facts=managed_metadata.held_facts(tags, google, intended), updated_at=self.now)
             self.opened.add(row)
             self.opened.flush()
-            managed_ingest.record_google_time(self.opened, row.id, intended, self.now)
+            managed_ingest.record_automatic_time(self.opened, row.id, intended, self.now)
             found = row.id
         self.opened.commit()
         return found
@@ -565,7 +565,7 @@ class Backfill:
         kind: managed_metadata.Kind = "IMAGE" if role == "live_still" else "VIDEO"
         borrowed = item.sidecar_from_still or (item.sidecar_json is None and still_sidecar is not None)
         sidecar = item.sidecar_json if item.sidecar_json is not None else still_sidecar
-        intended = managed_metadata.intend(tags, xmp.GoogleMetadata.of(sidecar), kind, role, corrects=not borrowed)
+        intended = managed_metadata.intend(tags, xmp.GoogleMetadata.of(sidecar), kind, role, corrects=not borrowed, name=PurePosixPath(item.path).name)
         return managed_compound.Planned(f"{SOURCE}{item.id}", role, item.sha1, item.bytes, intended)
 
     def drive_pair(self, intent: ManagedImportIntent, pair: backfill_live.Pair, items: tuple[MediaItem, MediaItem],
