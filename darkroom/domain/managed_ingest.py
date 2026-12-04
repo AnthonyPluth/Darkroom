@@ -17,7 +17,7 @@ from darkroom.domain.ingest import place, tick_steps, unpack
 from darkroom.domain.managed_upload import Report
 from darkroom.providers import exiftool, immich
 from darkroom.storage import db, paths
-from darkroom.storage.models import (Alert, DedupeDecision, Export, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution,
+from darkroom.storage.models import (Alert, DedupeDecision, Export, ManagedCompound, ManagedCompoundMember, ManagedCoveredEntry, ManagedHoldResolution,
                                      ManagedImportIntent, ManagedImportReceipt, Person, ReviewItem, TakeoutEntry)
 from darkroom.storage.paths import Photos
 
@@ -36,6 +36,8 @@ RELEASED_GOOGLE_TEXT: Final = "held before, Google's time used as the capture ti
 RELEASED_GOOGLE_TEXTS: Final = (RELEASED_GOOGLE_TEXT, "held with no clock before, Google's time used as UTC")
 LIVE_PARTIAL: Final = "live_partial: the Live Photo's other half is not available to keep"
 LIVE_UNREADABLE: Final = "the Live Photo's copies no longer match the export or could not be read"
+Motion = Callable[[Path], tuple[str, int] | None]
+Probed = tuple[tuple[str | None, int], tuple[str | None, int]]
 
 
 class Refused(RuntimeError):
@@ -104,10 +106,10 @@ def uploaded(opened: Session, export: Export) -> int:
 
 class Uploads:
     def __init__(self, opened: Session, photos: Photos, export: Export, intent: ManagedImportIntent, reader: immich.ManagedReader, now: float,
-                 pause: Callable[[float], None] | None = None) -> None:
+                 pause: Callable[[float], None] | None = None, motion: Motion | None = None) -> None:
         self.opened, self.photos, self.export, self.intent, self.reader = opened, photos, export, intent, reader
-        self.now, self.pause = now, pause or time.sleep
-        self.committed = self.held = self.pending = self.declined = 0
+        self.now, self.pause, self.motion = now, pause or time.sleep, motion or exiftool.embedded_video
+        self.committed = self.held = self.pending = self.declined = self.covered = 0
 
     def due(self, items: Sequence[Item]) -> list[tuple[Item, ...]]:
         if not managed_manifest.known(self.intent.resource_manifest):
@@ -202,9 +204,12 @@ class Uploads:
     def sending_pair(self, still: Item, video: Item, sources: dict[int, Path], tags: dict[int, dict[str, object] | None]) -> managed_metadata.Job:
         pair = still.pair
         still_tags, video_tags = tags[still.root.id], tags[video.root.id]
-        if pair is None or still_tags is None or video_tags is None or managed_compound.embedded_motion(still_tags):
+        if pair is not None and still_tags is not None and video_tags is not None and managed_compound.embedded_motion(still_tags):
+            yield from self.sending_motion(still, video, sources, tags)
+            return
+        if pair is None or still_tags is None or video_tags is None:
             self.held += 2
-            monitoring.log("a Live Photo is held", export=self.export.id, reason="embedded_motion" if still_tags and managed_compound.embedded_motion(still_tags) else "unreadable")
+            monitoring.log("a Live Photo is held", export=self.export.id, reason="unreadable")
             return
         planned_still = managed_compound.planned(pair.still, "live_still", still_tags, still.sidecar, False)
         planned_video = managed_compound.planned(pair.video, "live_video", video_tags, video.sidecar, video.borrowed)
@@ -227,6 +232,87 @@ class Uploads:
                     return immich.UploadSource(handles.enter_context(paths.open_inbox_file(self.photos, sources[item.root.id])), item.root.bytes, str(item.root.sha1))
                 return managed_metadata.Resource(receipt_id, original, Path(item.name).name)
             yield from self.frozen_steps(pair.key, resource(still_id, still), resource(video_id, video))
+
+    def sending_motion(self, still: Item, video: Item, sources: dict[int, Path], tags: dict[int, dict[str, object] | None]) -> managed_metadata.Job:
+        probed: Probed = ((still.root.sha1, still.root.bytes), (video.root.sha1, video.root.bytes))
+        found = self.motion_of(still, video, sources[still.root.id])
+        if found is None:
+            self.pending += 2
+            monitoring.log("a motion photo waits", export=self.export.id, reason="exiftool")
+            return
+        if found not in managed_compound.MOTIONS:
+            self.held += 2
+            monitoring.log("a Live Photo is held", export=self.export.id, reason=found)
+            return
+        yield from self.alone(still, sources[still.root.id], tags[still.root.id])
+        if found == managed_compound.COVERED:
+            self.mirror(still, video, probed)
+        else:
+            yield from self.alone(video, sources[video.root.id], tags[video.root.id])
+        monitoring.log("a motion photo's still went alone", export=self.export.id, motion=found)
+
+    def mirror(self, still: Item, video: Item, probed: Probed) -> None:
+        row = receipt_of(self.opened, self.intent, resource_key(still.root))
+        if row is not None and row.state == "committed":
+            covered = self.cover(still, video, probed)
+            self.covered += covered
+            self.held += not covered
+        elif row is not None and row.metadata_hold == DECLINED:
+            self.declined += 1
+        elif row is None or row.metadata_hold in TERMINAL or row.compound_key != row.resource_key:
+            self.held += 1
+        else:
+            self.pending += 1
+
+    def motion_of(self, still: Item, video: Item, source: Path) -> str | None:
+        try:
+            with paths.open_inbox_file(self.photos, source) as handle:
+                digest, identity = paths.fingerprint(handle)
+                if (digest, identity[2]) != (still.root.sha1, still.root.bytes) or still.root.bytes <= 0:
+                    return "changed"
+                handle.seek(0)
+                embedded = self.motion(paths.OPEN_FILES / str(handle.fileno()))
+        except (paths.OutsideRoot, FileNotFoundError, NotADirectoryError, IsADirectoryError):
+            return "missing"
+        except (exiftool.Missing, exiftool.Unreadable, OSError):
+            return None
+        return managed_compound.motion(embedded, (video.root.sha1, video.root.bytes))
+
+    def alone(self, item: Item, source: Path, tags: dict[str, object] | None) -> managed_metadata.Job:
+        row = receipt_of(self.opened, self.intent, resource_key(item.root))
+        if row is not None and row.state == "committed":
+            self.committed += 1
+        elif row is not None and row.metadata_hold == DECLINED:
+            self.declined += 1
+        elif row is not None and (row.metadata_hold == UNUSABLE or row.compound_key != row.resource_key):
+            self.held += 1
+        else:
+            yield from self.sending(item, source, tags)
+
+    def cover(self, still: Item, video: Item, probed: Probed) -> bool:
+        self.opened.commit()
+        db.write_lock(self.opened)
+        receipt = receipt_of(self.opened, self.intent, resource_key(still.root))
+        own = receipt_of(self.opened, self.intent, resource_key(video.root))
+        query = select(ManagedCoveredEntry).where(ManagedCoveredEntry.intent_id == self.intent.id, ManagedCoveredEntry.resource_key == resource_key(video.root))
+        done = self.opened.execute(query.execution_options(populate_existing=True)).scalar_one_or_none()
+        roots = [self.opened.get(TakeoutEntry, item.root.id, populate_existing=True) for item in (still, video)]
+        first, second = roots
+        (still_sha1, still_bytes), (video_sha1, video_bytes) = probed
+        if (receipt is None or own is not None or first is None or second is None or video_sha1 is None or video_bytes <= 0
+                or (first.sha1, first.bytes, second.sha1, second.bytes) != (still_sha1, still_bytes, video_sha1, video_bytes)
+                or receipt.state != "committed" or receipt.metadata_hold is not None or receipt.asset_id is None or receipt.compound_key != receipt.resource_key
+                or (receipt.source_sha1, receipt.expected_bytes) != (still_sha1, still_bytes)
+                or not wanted(self.opened, self.export, first) or not wanted(self.opened, self.export, second)
+                or (done is not None and (done.still_receipt_id, done.source_sha1, done.expected_bytes) != (receipt.id, video_sha1, video_bytes))):
+            self.opened.commit()
+            monitoring.log("a motion photo's video is not covered", export=self.export.id)
+            return False
+        if done is None:
+            self.opened.add(ManagedCoveredEntry(intent_id=self.intent.id, resource_key=resource_key(video.root), source_sha1=video_sha1, expected_bytes=video_bytes,
+                                                still_receipt_id=receipt.id, motion=managed_compound.COVERED, covered_at=self.now))
+        self.opened.commit()
+        return True
 
     def send_frozen(self, key: str, still: TakeoutEntry, still_resource: managed_metadata.Resource, video_resource: managed_metadata.Resource) -> str:
         return managed_metadata.drive(self.frozen_steps(key, still_resource, video_resource), self.pause)

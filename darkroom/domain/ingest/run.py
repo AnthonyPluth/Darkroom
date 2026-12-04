@@ -75,6 +75,7 @@ class Tools:
     write: xmp.Writer = exiftool.write_xmp
     immich: immich.Client | None = None
     notifier: alerts.Notifier | None = None
+    motion: managed_ingest.Motion = exiftool.embedded_video
 
 
 @dataclass
