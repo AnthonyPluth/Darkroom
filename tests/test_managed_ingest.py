@@ -12,9 +12,10 @@ from unittest import mock
 from sqlalchemy import select, update
 
 from darkroom.domain import hold_automatic, managed_ingest, managed_manifest, managed_metadata, managed_upload, review
-from darkroom.domain.ingest import cleanup, finish_export, part_free, place
+from darkroom.domain.ingest import cleanup, finish_export, hold_readback, part_free, place
 from darkroom.storage import secretbox
-from darkroom.storage.models import Alert, DedupeDecision, Export, ImportRun, ManagedCompound, ManagedImportIntent, ManagedImportReceipt, Person, ReviewItem, TakeoutEntry
+from darkroom.storage.models import (Alert, DedupeDecision, Export, ImportRun, ManagedCompound, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, Person,
+                                     ReviewItem, TakeoutEntry)
 from tests.fakes.immich import FakeAsset, FakePerson, extract
 from tests.fixtures import media as media_fixtures
 from tests.import_world import DAY, NOW, built
@@ -295,13 +296,34 @@ class UploadTests(unittest.TestCase):
         self.assertEqual((len(world.fake.requests()), world.receipts()[f"review:{held}"]), (seen, ("returned", "duplicate", "unusable")))
         self.assertEqual(len(world.opened.execute(select(Alert).where(Alert.key == f"managed:kept:{held}")).scalars().all()), 1)
 
+    def test_a_kept_photo_immich_already_has_without_googles_details_is_decided_when_it_is_held_and_committed_by_the_next_tick(self):
+        world = ManagedWorld.ran(self)[0]
+        held = world.opened.execute(select(ReviewItem.id)).scalar_one()
+        data = (world.root / str(world.opened.get(ReviewItem, held).hold_path)).read_bytes()
+        asset = FakeAsset(str(uuid.uuid4()), OWNER, data, name="IMG_9051.JPG", exif=extract(data, None))
+        world.fake.add_asset(asset)
+        review.resolve(world.opened, world.photos, held, "keep_both", NOW + 5, review.FileEffects())
+        world.opened.commit()
+        before, sent, assets = world.files(), len(world.fake.requests()), list(world.fake.state.assets)
+        with mock.patch.object(managed_ingest.time, "sleep"), no_leaks(self, KEY, SECRET, world.fake.url):
+            finish_export.finish_ready(world.opened, world.settings, NOW + 10, world.tools)
+        self.assertEqual(world.receipts()[f"review:{held}"], ("bytes_verified", "duplicate", "not_enriched"))
+        decided = world.opened.execute(select(ManagedHoldResolution.hold, ManagedHoldResolution.state, ManagedHoldResolution.decided_by_person_id)).all()
+        self.assertEqual([(hold, state, by) for hold, state, by in decided], [("not_enriched", "recorded", None)])
+        self.assertEqual(hold_automatic.due(world.opened), [])
+        with mock.patch.object(managed_ingest.time, "sleep"), mock.patch.object(hold_readback.time, "sleep"):
+            finish_export.finish_ready(world.opened, world.settings, NOW + 20, world.tools)
+        self.assertEqual(world.receipts()[f"review:{held}"], ("committed", "duplicate", None))
+        self.assertEqual([request for request in world.fake.requests()[sent:] if request[0] not in ("GET", "POST") or not ALLOWED.fullmatch(" ".join(request))], [])
+        self.assertEqual((world.files(), asset.exif, asset.sidecar, asset.trashed, world.fake.state.assets), (before, extract(data, None), None, False, assets))
+
     def test_a_kept_photo_that_never_shows_its_metadata_alerts_once_and_is_not_polled_again(self):
         world = ManagedWorld.ran(self)[0]
         held = world.opened.execute(select(ReviewItem.id)).scalar_one()
         review.resolve(world.opened, world.photos, held, "keep_both", NOW + 5, review.FileEffects())
         world.opened.commit()
         with (mock.patch.object(managed_ingest.time, "sleep"), mock.patch("tests.fakes.immich.extract", return_value={"dateTimeOriginal": None}),
-              mock.patch.object(hold_automatic, "record", return_value=0)):
+              mock.patch.object(hold_automatic, "record", return_value=0), mock.patch.object(hold_automatic, "on_finding", return_value=0)):
             for at in (NOW + 10, NOW + 3 * DAY):
                 finish_export.finish_ready(world.opened, world.settings, at, world.tools)
             seen = len(world.fake.requests())

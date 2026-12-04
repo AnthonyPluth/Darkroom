@@ -246,8 +246,8 @@ class HeartbeatTests(unittest.TestCase):
         self.assertEqual(events[-1], "import tick finished")
         self.assertTrue(lines[-1][1]["completed"])
         steps = [kwargs["step"] for event, kwargs in lines if event == "import tick step"]
-        finishing = ["finish exports", "unfinished exports", "kept photos", "automatic hold resolutions", "hold resolutions", "offset releases",
-                     "same-shot releases", "same-shot uploads", "release alerts"]
+        finishing = ["automatic hold resolutions", "hold resolutions", "offset releases", "same-shot releases", "same-shot uploads", "finish exports",
+                     "unfinished exports", "kept photos", "release alerts"]
         self.assertEqual(steps, ["whole exports", "freeing zips", "part ingest", "finishing exports", *(f"finishing exports: {name}" for name in finishing)])
         started = [(kwargs["export"], kwargs["part"], kwargs["resumed"]) for event, kwargs in lines if event == "part ingest started"]
         self.assertEqual(started, [(export.id, 1, False), (export.id, 2, False), (export.id, 3, False)])

@@ -117,8 +117,31 @@ class IsolationTests(unittest.TestCase):
         world = TickWorld(self)
         seen = []
         world.tick(NOW + 100, beat=seen.append)
-        self.assertEqual(seen, ["finish exports", "unfinished exports", "kept photos", "automatic hold resolutions", "hold resolutions", "offset releases",
-                                "same-shot releases", "same-shot uploads", "release alerts"])
+        self.assertEqual(seen, ["automatic hold resolutions", "hold resolutions", "offset releases", "same-shot releases", "same-shot uploads",
+                                "finish exports", "unfinished exports", "kept photos", "release alerts"])
+
+    def test_the_hold_steps_are_done_before_finish_exports_starts_and_finish_exports_still_runs_in_the_same_tick(self):
+        world = TickWorld(self)
+        released = world.receipts[0]
+        seen = []
+        finishing = finish_export.finish_exports
+
+        def finish_exports(*args, **kwargs):
+            seen.append(world.receipt(released).state)
+            return finishing(*args, **kwargs)
+
+        with mock.patch.object(finish_export, "finish_exports", side_effect=finish_exports):
+            world.tick(NOW + 100)
+        self.assertEqual(seen, ["committed"])
+
+    def test_a_tick_stopped_inside_finish_exports_has_already_done_the_hold_steps(self):
+        class Stopped(BaseException):
+            pass
+
+        world = TickWorld(self)
+        with mock.patch.object(finish_export, "finish_exports", side_effect=Stopped), self.assertRaises(Stopped):
+            world.tick(NOW + 100)
+        self.assertEqual(world.receipt(world.receipts[0]).state, "committed")
 
     def test_the_tick_logs_counts_and_receipt_numbers_only(self):
         world = TickWorld(self)
