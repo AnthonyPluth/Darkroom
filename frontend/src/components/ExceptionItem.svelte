@@ -74,7 +74,7 @@
   <div class="flex min-w-0 flex-col gap-3">
     <div class="self-start"><Chip tone={row.state === "needs_you" ? "warn" : "neutral"} label={typeLabel(row.type)} /></div>
     <p>{row.wrong}</p>
-    {#if detailFailed && row.state === "needs_you"}
+    {#if detailFailed}
       <FormError message="Couldn't load this photo's details. Reload the page to try again." />
     {/if}
     {#if shown.length}

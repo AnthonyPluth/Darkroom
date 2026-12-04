@@ -3,13 +3,13 @@
   import { actGet, ignoreFailure } from "$lib/act";
   import { apiCall } from "$lib/contract";
   import {
-    addressOf, BASE, compareAddress, countAddress, emptyLine, filtersOf, groupAddress, groupKey, heading, listAddress, PAST_DECISIONS, personOptions, SHOWN_AT_FIRST, sourceOptions, stateLabels, STATES, sum, typeOptions,
+    PAST_THE_LAST_PAGE, addressOf, BASE, compareAddress, countAddress, emptyLine, filtersOf, groupAddress, groupKey, heading, listAddress, PAST_DECISIONS, personOptions, SHOWN_AT_FIRST, sourceOptions, stateLabels, STATES, sum, typeOptions,
     type ExceptionState, type Filters,
   } from "$lib/exceptions";
   import { nowSeconds } from "$lib/format";
   import { Loader } from "$lib/loader.svelte";
   import { followLink, router } from "$lib/nav.svelte";
-  import { refreshPending, reservePending, showPending } from "$lib/pending.svelte";
+  import { refreshPending, releasePending, reservePending, showPending } from "$lib/pending.svelte";
   import Chip from "../components/Chip.svelte";
   import ComparePair from "../components/ComparePair.svelte";
   import ExceptionItem from "../components/ExceptionItem.svelte";
@@ -18,7 +18,7 @@
 
   const backAddress = `${BASE}?type=possible_duplicate`;
 
-  type Expanded = { rows: ExceptionRow[]; page: number; more: boolean; stale: boolean };
+  type Expanded = { rows: ExceptionRow[]; page: number; more: boolean; stale: boolean; total: number };
 
   const filters = $derived(filtersOf(router.search));
   const filtered = $derived(filters.type !== null || filters.person !== null || filters.source !== null);
@@ -33,14 +33,18 @@
     const wanted = filtersOf(router.search);
     const unfiltered = wanted.type === null && wanted.person === null && wanted.source === null;
     const generation = unfiltered ? reservePending() : null;
-    const [list, people, tabs] = await Promise.all([
-      apiCall<"GET /api/exceptions">(listAddress(wanted), { failed: "Couldn't load the exceptions" }),
-      apiCall<"GET /api/people">("/api/people", { failed: "Couldn't load the people" }),
-      wanted.type === null ? null : apiCall<"GET /api/exceptions">(countAddress({ ...wanted, type: null }), { failed: "Couldn't load the exceptions" }),
-    ]);
-    return { list, tabs: (tabs ?? list).counts.state, people: people.people, now: nowSeconds(), generation };
-  }, (data) => {
-    if (data.generation !== null) showPending(data.generation, data.list.counts.state.needs_you ?? 0);
+    try {
+      const [list, people, tabs] = await Promise.all([
+        apiCall<"GET /api/exceptions">(listAddress(wanted), { failed: "Couldn't load the exceptions" }),
+        apiCall<"GET /api/people">("/api/people", { failed: "Couldn't load the people" }),
+        wanted.type === null ? null : apiCall<"GET /api/exceptions">(countAddress({ ...wanted, type: null }), { failed: "Couldn't load the exceptions" }),
+      ]);
+      if (generation !== null) showPending(generation, list.counts.state.needs_you ?? 0);
+      return { list, tabs: (tabs ?? list).counts.state, people: people.people, now: nowSeconds() };
+    } catch (failure) {
+      if (generation !== null) releasePending(generation);
+      throw failure;
+    }
   });
 
   const tabCounts = $derived(loader.current.kind === "ready" ? loader.current.data.tabs : null);
@@ -73,6 +77,14 @@
     if (found !== null && tabs !== null && started === loads && loader.current.kind === "ready") {
       loader.current = { kind: "ready", data: { ...loader.current.data, tabs: tabs.counts.state, list: { ...loader.current.data.list, counts: found.counts, total: found.total } } };
     }
+    const groups = loader.current.kind === "ready" ? loader.current.data.list.rows.filter((row) => row.id === null && expanded[groupKey(row)]) : [];
+    for (const group of groups) {
+      const sized = await actGet(() => apiCall<"GET /api/exceptions">(groupAddress(group, PAST_THE_LAST_PAGE)), { onError: ignoreFailure });
+      const open = expanded[groupKey(group)];
+      if (sized !== null && open && started === loads) {
+        expanded = { ...expanded, [groupKey(group)]: { ...open, total: sized.total, more: (open.page + 1) * sized.page_size < sized.total } };
+      }
+    }
   }
 
   async function expand(row: ExceptionRow, page = 0): Promise<void> {
@@ -98,7 +110,7 @@
       }
     }
     const last = pages[pages.length - 1];
-    expanded = { ...expanded, [key]: { rows, page, more: (page + 1) * last.page_size < last.total, stale: false } };
+    expanded = { ...expanded, [key]: { rows, page, more: (page + 1) * last.page_size < last.total, stale: false, total: last.total } };
   }
 
   type Shown = { row: ExceptionRow; group: ExceptionRow | null };
@@ -205,7 +217,7 @@
           {#each list.rows.filter((row) => row.id === null && expanded[groupKey(row)]?.more) as group (groupKey(group))}
             {@const open = expanded[groupKey(group)]}
             {#if showAll || shown.length <= SHOWN_AT_FIRST}
-              <button type="button" class="btn self-start" disabled={opening !== null} onclick={() => expand(group, open.page + 1)}>Show more of the {group.count}</button>
+              <button type="button" class="btn self-start" disabled={opening !== null} onclick={() => expand(group, open.page + 1)}>Show more of the {open.total}</button>
             {/if}
           {/each}
           {#if !showAll && shown.length > SHOWN_AT_FIRST}

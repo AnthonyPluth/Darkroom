@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { apiCall } from "./contract";
-import { pending, refreshPending, reservePending, showPending } from "./pending.svelte";
+import { pending, refreshPending, releasePending, reservePending, showPending } from "./pending.svelte";
 
 vi.mock("./contract", () => ({ apiCall: vi.fn() }));
 
@@ -21,6 +21,19 @@ describe("refreshPending", () => {
   beforeEach(() => {
     vi.mocked(apiCall).mockReset();
     showPending(reservePending(), 0);
+  });
+
+  it("counts again when the latest load gives back its turn, and leaves a newer one alone", async () => {
+    const calls = deferredCalls();
+    const held = reservePending();
+    releasePending(held);
+    expect(calls).toHaveLength(1);
+    calls[0].resolve(6);
+    await vi.waitFor(() => expect(pending.count).toBe(6));
+    const older = reservePending();
+    reservePending();
+    releasePending(older);
+    expect(calls).toHaveLength(1);
   });
 
   it("shows the count the server answers", async () => {
