@@ -227,3 +227,10 @@ it("sends Use Google’s time with no offset or time of the owner’s, and it is
   expect(await screen.findByText("Saved; it goes to Immich on the next import tick.")).toBeInTheDocument();
   expect(server.sent("POST /api/holds/8/resolve")[0].body).toEqual({ action: "use_google" });
 });
+
+it("shows the server’s refusal of Use Google’s time and keeps the button", async () => {
+  show({ "POST /api/holds/7/resolve": reply(422, { error: "this hold can’t be resolved that way" }) }, { actions: ["offset", "use_google", "skip"] });
+  await userEvent.click(await screen.findByRole("button", { name: "Use Google’s time" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("this hold can’t be resolved that way");
+  expect(screen.getByRole("button", { name: "Use Google’s time" })).toBeEnabled();
+});

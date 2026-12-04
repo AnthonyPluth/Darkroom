@@ -3,7 +3,7 @@
   import { actGet, ignoreFailure } from "$lib/act";
   import { apiCall } from "$lib/contract";
   import {
-    addressOf, BASE, compareAddress, countAddress, emptyLine, filtersOf, groupAddress, groupKey, heading, listAddress, personOptions, SHOWN_AT_FIRST, sourceOptions, stateLabels, STATES, sum, typeOptions,
+    addressOf, BASE, compareAddress, countAddress, emptyLine, filtersOf, groupAddress, groupKey, heading, listAddress, PAST_DECISIONS, personOptions, SHOWN_AT_FIRST, sourceOptions, stateLabels, STATES, sum, typeOptions,
     type ExceptionState, type Filters,
   } from "$lib/exceptions";
   import { nowSeconds } from "$lib/format";
@@ -18,7 +18,7 @@
 
   const backAddress = `${BASE}?type=possible_duplicate`;
 
-  type Expanded = { rows: ExceptionRow[]; page: number; more: boolean };
+  type Expanded = { rows: ExceptionRow[]; page: number; more: boolean; stale: boolean };
 
   const filters = $derived(filtersOf(router.search));
   const filtered = $derived(filters.type !== null || filters.person !== null || filters.source !== null);
@@ -28,16 +28,17 @@
   let groupError = $state("");
 
   const loader = new Loader(async () => {
-    const generation = reservePending();
     const wanted = filtersOf(router.search);
+    const unfiltered = wanted.type === null && wanted.person === null && wanted.source === null;
+    const generation = unfiltered ? reservePending() : null;
     const [list, people, tabs] = await Promise.all([
       apiCall<"GET /api/exceptions">(listAddress(wanted), { failed: "Couldn't load the exceptions" }),
       apiCall<"GET /api/people">("/api/people", { failed: "Couldn't load the people" }),
       wanted.type === null ? null : apiCall<"GET /api/exceptions">(countAddress({ ...wanted, type: null }), { failed: "Couldn't load the exceptions" }),
     ]);
-    return { list, tabs: (tabs ?? list).counts.state, people: people.people, now: nowSeconds(), generation, unfiltered: wanted.type === null && wanted.person === null && wanted.source === null };
+    return { list, tabs: (tabs ?? list).counts.state, people: people.people, now: nowSeconds(), generation };
   }, (data) => {
-    if (data.unfiltered) showPending(data.generation, data.list.counts.state.needs_you ?? 0);
+    if (data.generation !== null) showPending(data.generation, data.list.counts.state.needs_you ?? 0);
   });
 
   const tabCounts = $derived(loader.current.kind === "ready" ? loader.current.data.tabs : null);
@@ -61,6 +62,7 @@
 
   async function recount(): Promise<void> {
     void refreshPending();
+    expanded = Object.fromEntries(Object.entries(expanded).map(([key, open]) => [key, { ...open, stale: true }]));
     if (loader.current.kind !== "ready") return;
     const found = await actGet(() => apiCall<"GET /api/exceptions">(countAddress(filters)), { onError: ignoreFailure });
     const tabs = filters.type === null ? found : await actGet(() => apiCall<"GET /api/exceptions">(countAddress({ ...filters, type: null })), { onError: ignoreFailure });
@@ -73,12 +75,26 @@
     const key = groupKey(row);
     opening = key;
     groupError = "";
-    const found = await actGet(() => apiCall<"GET /api/exceptions">(groupAddress(row, page), { failed: "Couldn't load these photos" }), { onError: (m) => (groupError = m) });
+    const before = expanded[key];
+    const pages = await actGet(async () => {
+      const found: Exceptions[] = [];
+      for (let next = before?.stale ? 0 : page; next <= page; next++) {
+        found.push(await apiCall<"GET /api/exceptions">(groupAddress(row, next), { failed: "Couldn't load these photos" }));
+      }
+      return found;
+    }, { onError: (m) => (groupError = m) });
     opening = null;
-    if (found === null) return;
-    const before = expanded[key]?.rows ?? [];
-    const rows = [...before, ...found.rows];
-    expanded = { ...expanded, [key]: { rows, page, more: found.rows.length === found.page_size && rows.length < row.count } };
+    if (pages === null) return;
+    const rows = [...(before?.rows ?? [])];
+    const seen: Record<string, boolean> = Object.fromEntries(rows.map((member) => [keyOf(member), true]));
+    for (const member of pages.flatMap((found) => found.rows)) {
+      if (!seen[keyOf(member)]) {
+        seen[keyOf(member)] = true;
+        rows.push(member);
+      }
+    }
+    const last = pages[pages.length - 1];
+    expanded = { ...expanded, [key]: { rows, page, more: (page + 1) * last.page_size < last.total, stale: false } };
   }
 
   type Shown = { row: ExceptionRow; group: ExceptionRow | null };
@@ -193,6 +209,9 @@
           {/if}
         {/if}
       </section>
+      {#if filters.type === "possible_duplicate"}
+        <a class="inline-flex min-h-11 items-center self-start font-semibold underline" href={PAST_DECISIONS} onclick={(event) => followLink(event, PAST_DECISIONS)}>Past decisions</a>
+      {/if}
     {/if}
   </div>
 {/if}

@@ -19,6 +19,7 @@ describe("the exceptions page's words", () => {
     expect(filtersOf("?state=on_it&type=x&person=2&source=pixel&compare=4")).toEqual({ state: "on_it", type: "x", person: "2", source: "pixel", compare: 4 });
     expect(filtersOf("?state=bad&person=jo&source=bad&compare=-1")).toEqual({ state: "needs_you", type: null, person: null, source: null, compare: null });
     expect(filtersOf("?person=none").person).toBe("none");
+    expect([filtersOf("?compare").compare, filtersOf("?compare=0").compare, filtersOf("").compare]).toEqual([0, null, null]);
     expect(addressOf({ state: "needs_you", type: null, person: null, source: null })).toBe("/exceptions");
   });
 

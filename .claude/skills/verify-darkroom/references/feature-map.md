@@ -195,7 +195,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 - **Starts at:** `exceptions`.
 - **Widths:** phone, desktop.
-- **Touches:** `li:has-text('IMG_0101.JPG') button:has-text('Compare')`, `a:has-text('← Exceptions')`.
+- **Touches:** `li:has-text('IMG_0101.JPG') button:has-text('Compare')`, `a:has-text('← Exceptions')`, `a:has-text('Past decisions')`.
 - **Expects to see:** `Possible duplicates`, `Likely re-encode`, `In library`, `From export`.
 - **Drive it:** `tools/control flow exceptions-compare`; or `poetry run python tools/verify.py run --flow exceptions-compare`.
 

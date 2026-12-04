@@ -12,6 +12,9 @@
     { "wait_for": "section[aria-label='Past decisions']" },
     { "screenshot": "pair" },
     { "click": "a:has-text('← Exceptions')" },
-    { "wait_for": "[role=group][aria-labelledby=type-filter] button[aria-pressed=true]:has-text('Possible duplicate')" }
+    { "wait_for": "[role=group][aria-labelledby=type-filter] button[aria-pressed=true]:has-text('Possible duplicate')" },
+    { "click": "a:has-text('Past decisions')" },
+    { "wait_for": "section[aria-label='Past decisions']" },
+    { "expect_text": { "selector": "h1", "text": "Possible duplicates" } }
   ]
 }
