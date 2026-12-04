@@ -67,7 +67,7 @@ def next_queued(opened: Session, passed: Iterable[int] = ()) -> int | None:
 
 def start(opened: Session, request_id: int, now: float) -> RunRequest | None:
     db.write_lock(opened)
-    changed = opened.connection().execute(update(RunRequest).where(RunRequest.id == request_id, RunRequest.state == "queued").values(state="running", started_at=now))
+    changed = opened.connection().execute(update(RunRequest).where(RunRequest.id == request_id, RunRequest.state == "queued").values(state="running", started_at=now, result=None))
     if changed.rowcount != 1:
         opened.rollback()
         return None
