@@ -1757,7 +1757,7 @@ def third_copy_state(photos: Photos, person: str, relative: str, sha1: str) -> t
         except OSError:
             return at_name, True
         try:
-            return at_name, bool(os.listdir(private))
+            return at_name, bool(set(os.listdir(private)) - {CLAIMED_SIDECAR})
         finally:
             os.close(private)
 

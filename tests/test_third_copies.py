@@ -913,6 +913,20 @@ class EveryRefusal(World):
     def test_a_version_of_another_size(self):
         self.kept_for_version(lambda item: {"bytes": item.bytes + 1})
 
+    def test_a_version_in_an_external_library(self):
+        item = self.photo()
+        stored = self.version(item)
+        self.assertIs(third_copies.mapped_version(self.opened, self.jo, item), stored)
+        external = ManagedAssetVersion(**{column.key: getattr(stored, column.key) for column in ManagedAssetVersion.__table__.columns} | {"library_id": "lib-jo"})
+        real = self.opened.get
+
+        def get(model, key, **options):
+            return external if model is ManagedAssetVersion else real(model, key, **options)
+
+        with mock.patch.object(self.opened, "get", side_effect=get), self.assertRaises(third_copies.Refused) as refused:
+            third_copies.mapped_version(self.opened, self.jo, item)
+        self.assertEqual(refused.exception.reason, "version_not_verified")
+
     def test_immich_asset_of_someone_else(self):
         item = self.photo()
         self.asset(item).owner_id = OTHER
@@ -994,6 +1008,43 @@ class Sidecars(World):
         report = self.remove()
         self.assertEqual((report.removed, report.resumed), (1, 1))
         self.assertEqual(os.listdir(self.root / "jo/google-only/2024"), [])
+
+    def crash_after_the_sidecar_is_set_aside(self, item):
+        real = paths.unlink_claimed
+
+        def crash_on_the_sidecar(private, claim, expected):
+            if claim == paths.CLAIMED_SIDECAR:
+                raise KeyboardInterrupt
+            real(private, claim, expected)
+
+        with mock.patch.object(paths, "unlink_claimed", side_effect=crash_on_the_sidecar), self.assertRaises(KeyboardInterrupt):
+            self.remove()
+        self.opened.rollback()
+        self.assertFalse(self.on_disk(item) or self.sidecar(item).exists())
+        self.assertEqual([row.state for row in self.removals()], ["pending"])
+
+    def assert_finished(self, item):
+        self.assertEqual([row.state for row in self.removals()], ["removed"])
+        self.assertFalse(self.on_disk(item) or self.sidecar(item).exists())
+        self.assertEqual(os.listdir(self.root / "jo/google-only/2024"), [])
+        self.assertEqual(self.opened.scalars(select(Event.type).where(Event.type.like("third_copy%"))).all(), ["third_copy_removed"])
+
+    def test_a_crash_after_the_sidecar_is_set_aside_is_recorded_as_removed(self):
+        item = self.takeout_copy()
+        self.crash_after_the_sidecar_is_set_aside(item)
+        report = self.remove()
+        self.assertEqual((report.removed, report.resumed, sum(report.refused.values())), (1, 1, 0))
+        self.assert_finished(item)
+
+    def test_with_removal_off_a_crash_after_the_sidecar_is_set_aside_stays_pending_until_it_is_on(self):
+        item = self.takeout_copy()
+        self.crash_after_the_sidecar_is_set_aside(item)
+        report = self.remove(third_copy_removal=False)
+        self.assertEqual((report.removed, report.refused["removal_off"]), (0, 0))
+        self.assertEqual([row.state for row in self.removals()], ["pending"])
+        self.assertFalse(self.on_disk(item))
+        self.assertEqual(self.remove().removed, 1)
+        self.assert_finished(item)
 
     def test_a_sidecar_whose_photo_is_back_at_the_name_stays_when_a_removal_is_finished(self):
         item = self.takeout_copy()
