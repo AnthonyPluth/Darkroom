@@ -3,7 +3,7 @@ import uuid
 
 from sqlalchemy import delete, func, select
 
-from darkroom.domain import backfill, backfill_decisions, managed_compound
+from darkroom.domain import backfill_decisions, managed_compound
 from darkroom.storage.models import Event, ManagedBackfillDecision, ManagedCompound, MediaItem, RunRequest
 from tests.fakes.immich import FakeAsset
 from tests.import_world import NOW
