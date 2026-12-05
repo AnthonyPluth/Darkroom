@@ -1266,6 +1266,11 @@ def keys(path: PurePosixPath) -> tuple[str, set[str]] | None:
 OTHER: Final = {"still": "video", "video": "still"}
 
 
+def named_together(one: PurePosixPath, other: PurePosixPath) -> bool:
+    mine, theirs = keys(one), keys(other)
+    return mine is not None and theirs is not None and theirs[0] == OTHER[mine[0]] and one.parent == other.parent and bool(mine[1] & theirs[1])
+
+
 class Companions:
     def __init__(self) -> None:
         self.named: set[tuple[str, object, str, str]] = set()

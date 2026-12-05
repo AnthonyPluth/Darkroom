@@ -1,6 +1,7 @@
 import unittest
 import uuid
 from datetime import datetime
+from pathlib import PurePosixPath
 from unittest import mock
 
 from sqlalchemy import delete, event, func, select, update
@@ -889,3 +890,52 @@ class AloneSinglePhotoTests(unittest.TestCase):
         self.assertEqual((outcome(world, STILL), [asset.data for asset in world.fake.state.assets if asset.name == STILL], linked_assets(world)),
                          (("mapped", None), [edited], []))
         self.assertEqual(path.read_bytes(), edited)
+
+
+B_STILL, B_VIDEO, B_OTHER = "IMG_3003.HEIC", "IMG_3003.MOV", "IMG_3003.MP4"
+
+
+def two_groups(builder):
+    ambiguous(builder)
+    builder.live_photo("IMG_3003", part=0)
+    builder.video(B_OTHER)
+
+
+def names_of(found):
+    return sorted(str(companion["name"]) for companion in found)
+
+
+class OneGroupTests(unittest.TestCase):
+    def test_send_separately_and_the_companions_stay_within_the_photos_own_group_in_a_shared_year_folder(self):
+        world = BackfillWorld(self)
+        world.run_managed(two_groups, parts=1)
+        world.backfill()
+        self.assertEqual(world.report(), {"live_ambiguous": [STILL, VIDEO, OTHER, B_STILL, B_VIDEO, B_OTHER]})
+        folders = {str(PurePosixPath(source).parent) for source in world.opened.scalars(select(DedupeDecision.source_path).where(DedupeDecision.source_path.is_not(None)))}
+        self.assertEqual(len(folders), 1)
+        rows = {name: row_id(world, name) for name in (STILL, VIDEO, OTHER, B_STILL, B_VIDEO, B_OTHER)}
+        for asked, expected in ((STILL, [VIDEO, OTHER]), (VIDEO, [STILL]), (B_STILL, [B_VIDEO, B_OTHER]), (B_OTHER, [B_STILL])):
+            with self.subTest(asked=asked):
+                self.assertEqual(names_of(backfill_decisions.companions_of(world.opened, rows[asked])), sorted(expected))
+                self.assertEqual(names_of(exceptions.backfill_detail(world.opened, rows[asked], NOW + 300)["backfill"]["companions"]), sorted(expected))
+                world.opened.rollback()
+        for other in (B_VIDEO, B_OTHER):
+            with self.subTest(other=other), self.assertRaisesRegex(backfill_decisions.Conflict, "can't be this one's companion"):
+                exceptions.companion(world.opened, rows[STILL], rows[other], None, NOW + 300)
+            world.opened.rollback()
+        exceptions.split(world.opened, rows[STILL], None, NOW + 300)
+        world.opened.commit()
+        decided = set(world.opened.scalars(select(ManagedBackfillDecision.backfill_item_id)))
+        queued = set(world.opened.scalars(select(RunRequest.item_id)))
+        self.assertEqual((decided, queued), ({rows[STILL], rows[VIDEO], rows[OTHER]}, {rows[STILL], rows[VIDEO], rows[OTHER]}))
+        listed = exceptions.backfill_rows(world.opened, [rows[name] for name in (B_STILL, B_VIDEO, B_OTHER)], NOW + 310)
+        for name in (B_STILL, B_VIDEO, B_OTHER):
+            with self.subTest(name=name):
+                self.assertEqual(listed[rows[name]]["actions"][:2], ["companion", "split"])
+                self.assertEqual(exceptions.backfill_detail(world.opened, rows[name], NOW + 310)["actions"][:2], ["companion", "split"])
+                world.opened.rollback()
+        self.assertEqual(names_of(backfill_decisions.companions_of(world.opened, rows[B_STILL])), [B_VIDEO, B_OTHER])
+        exceptions.companion(world.opened, rows[B_STILL], rows[B_VIDEO], None, NOW + 320)
+        world.opened.commit()
+        self.assertEqual(backfill.live_choices(world.opened, [world.google_only_item(B_STILL).id]),
+                         {world.google_only_item(B_STILL).id: backfill.Choice("companion", world.google_only_item(B_VIDEO).id)})
