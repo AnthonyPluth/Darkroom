@@ -939,3 +939,37 @@ class OneGroupTests(unittest.TestCase):
         world.opened.commit()
         self.assertEqual(backfill.live_choices(world.opened, [world.google_only_item(B_STILL).id]),
                          {world.google_only_item(B_STILL).id: backfill.Choice("companion", world.google_only_item(B_VIDEO).id)})
+
+
+class NewLiveAtRunTests(unittest.TestCase):
+    def held_again(self, world, still_row, before, uploads, kept):
+        self.assertEqual((world.report(), len(world.uploads()), world.library()), ({"compound_conflict": [STILL, VIDEO]}, uploads, before))
+        self.assertEqual(world.opened.scalar(select(ManagedCompound.hold)), managed_compound.CONFLICT)
+        self.assertEqual([method for method, _ in immich_writes(world) if method != "POST"], [])
+        self.assertEqual(sorted((asset.name, asset.trashed) for asset in world.fake.state.assets), kept)
+        self.assertEqual(linked_assets(world), [])
+        self.assertEqual(backfill_decisions.live_offers(world.opened, still_row), ["accept_parts", "new_live"])
+
+    def test_a_new_live_photo_stays_held_when_its_trashed_half_is_restored_before_the_run(self):
+        world, trashed = trashed_world(self)
+        still_row = row_id(world, STILL)
+        before, uploads = world.library(), len(world.uploads())
+        kept = [*((asset.name, asset.trashed) for asset in world.fake.state.assets if asset is not trashed), (trashed.name, False)]
+        backfill_decisions.new_live(world.opened, still_row, None, NOW + 200)
+        world.opened.commit()
+        trashed.trashed = False
+        drained(world)
+        self.held_again(world, still_row, before, uploads, sorted(kept))
+
+    def test_a_new_live_photo_stays_held_when_immich_gains_a_copy_of_a_half_before_the_run(self):
+        world, trashed = trashed_world(self)
+        world.fake.state.assets.remove(trashed)
+        still_row = row_id(world, STILL)
+        before, uploads = world.library(), len(world.uploads())
+        backfill_decisions.new_live(world.opened, still_row, None, NOW + 200)
+        world.opened.commit()
+        gained = FakeAsset(str(uuid.uuid4()), OWNER, world.data(world.google_only_item(VIDEO)), kind="VIDEO")
+        world.fake.add_asset(gained)
+        kept = sorted((asset.name, asset.trashed) for asset in world.fake.state.assets)
+        drained(world)
+        self.held_again(world, still_row, before, uploads, kept)
