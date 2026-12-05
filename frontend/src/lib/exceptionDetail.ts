@@ -13,7 +13,8 @@ export type Moment = { at: number; when: string; text: string; code: string | nu
 const OPEN_DECISION: readonly ExceptionDecision["state"][] = ["recorded", "applied"];
 const DECLINED = "In Immich’s trash";
 const STEP_SECONDS_WORDS = "4 minutes";
-const TICK_EVENTS = ["managed_hold_resolved", "managed_hold_applied", "managed_hold_undone", "managed_hold_auto_recorded", "backfill_left_out", "backfill_left_out_undone"];
+const TICK_EVENTS = ["managed_hold_resolved", "managed_hold_applied", "managed_hold_undone", "managed_hold_auto_recorded", "backfill_left_out", "backfill_left_out_undone",
+  "backfill_send_as_is", "backfill_capture_time", "backfill_safe_name"];
 const LEFT_OUT = "backfill_owner_declined";
 
 const backfillOutcomes: Record<ExceptionBackfill["outcome"], string> = {
@@ -147,6 +148,15 @@ function copyInImmich(receipt: ExceptionReceipt, now: number): Fact | null {
   return { label: "Copy in Immich", value: `${sent}${verified}`, code: `upload_outcome ${receipt.upload_outcome}` };
 }
 
+function sentWith(decision: ExceptionBackfillDecision): Fact | null {
+  if (decision.action === "capture_time" && decision.taken_local !== null) {
+    return { label: "Capture time sent", value: `${decision.taken_local.replace("T", " ")} ${offset(decision.offset_minutes)}`, code: "XMP" };
+  }
+  if (decision.action === "safe_name" && decision.upload_name !== null) return { label: "Name sent", value: decision.upload_name, code: "the file keeps its name" };
+  if (decision.action === "send_as_is" && decision.sha1 !== null) return { label: "Checksum now", value: decision.sha1, code: `was ${decision.prior_sha1 ?? "unknown"}` };
+  return null;
+}
+
 function backfillFacts(backfill: ExceptionBackfill, people: People, now: number): Fact[] {
   const facts: Fact[] = [{ label: "Outcome", value: backfillOutcomes[backfill.outcome], code: backfill.outcome }];
   if (backfill.reason !== null) facts.push({ label: "Reason", value: typeLabel(`backfill_${backfill.reason}`), code: backfill.reason });
@@ -158,6 +168,8 @@ function backfillFacts(backfill: ExceptionBackfill, people: People, now: number)
       label: "Decision", value: [backfillLabels[decision.action], `by ${nameOf(people, decision.decided_by)}`, day(decision.decided_at, now), ...undone].join(", "),
       code: [decision.action, `was ${decision.prior_reason}`, ...(decision.undone_at === null ? [] : ["undone"])].join(" · "),
     });
+    const sent = sentWith(decision);
+    if (sent) facts.push(sent);
   }
   return facts;
 }
@@ -228,8 +240,13 @@ function decisionMoments(decision: ExceptionDecision, people: People, now: numbe
   return found;
 }
 
+const decidedWords: Record<ExceptionBackfillDecision["action"], string> = {
+  leave_out: "left it out of Immich.", send_as_is: "chose to send the file as it is now.", capture_time: "supplied the capture time.", safe_name: "chose to send it under a safe name.",
+};
+
 function leftOutMoments(decision: ExceptionBackfillDecision, people: People, now: number): Moment[] {
-  const found = [moment(decision.decided_at, now, `${capitalized(nameOf(people, decision.decided_by))} left it out of Immich.`, `${decision.action} · ${decision.prior_reason}`, "neutral")];
+  const text = `${capitalized(nameOf(people, decision.decided_by))} ${decidedWords[decision.action]}`;
+  const found = [moment(decision.decided_at, now, text, `${decision.action} · ${decision.prior_reason}`, "neutral")];
   if (decision.undone_at !== null) found.push(moment(decision.undone_at, now, `${capitalized(nameOf(people, decision.undone_by))} undid it: back in Needs you.`, "undone", "neutral"));
   return found;
 }

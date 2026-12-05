@@ -1,13 +1,14 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { followLink } from "$lib/nav.svelte";
-  import type { ExceptionDetail, ExceptionRow, PersonView } from "$lib/api-types";
+  import type { ExceptionDetail, ExceptionRow, ExceptionSent, PersonView } from "$lib/api-types";
   import { apiCall } from "$lib/contract";
   import { backfillLabels, darkroomLine, holdButtons, photos, rowMeta, sinceLine, typeLabel, youLine } from "$lib/exceptions";
   import { holdFacts, isHoldAction, type HoldShape } from "$lib/holds";
   import { failedRun, isOpen, nextTry, ranLine, type RunView } from "$lib/runs.svelte";
   import FormError from "../forms/FormError.svelte";
   import BackfillActions from "./BackfillActions.svelte";
+  import BackfillSend from "./BackfillSend.svelte";
   import Chip from "./Chip.svelte";
   import HoldActions from "./HoldActions.svelte";
 
@@ -69,6 +70,13 @@
     backfillNow = found;
     detailFailed = false;
     changed();
+  }
+
+  async function backfillSent(reply: ExceptionSent): Promise<void> {
+    backfillDecided(reply.exception);
+    if (!run) return;
+    await run.follow(reply.run);
+    void load();
   }
 
   async function runNow(): Promise<void> {
@@ -135,6 +143,9 @@
     </dl>
   </div>
   <div class="flex min-w-0 flex-col gap-2 md:max-w-80 md:flex-row md:flex-wrap md:justify-end">
+    {#if backfillOne && row.id !== null && row.state === "needs_you"}
+      <BackfillSend id={row.id} offered={backfillOffered} sent={backfillSent} blocked={run?.busy ?? false} />
+    {/if}
     {#if run && (row.state === "on_it" || checking)}
       <button type="button" class="btn w-full md:w-auto" disabled={run.busy} onclick={runNow}>{row.state === "on_it" ? "Run now" : backfillLabels.check_again}</button>
     {/if}

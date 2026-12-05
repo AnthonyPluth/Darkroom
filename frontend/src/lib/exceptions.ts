@@ -179,21 +179,32 @@ function sentence(words: string[]): string {
   return `${joined.charAt(0).toUpperCase()}${joined.slice(1)}.`;
 }
 
-export const BACKFILL_ACTIONS = ["check_again", "leave_out"] as const;
+export const BACKFILL_SENDS = ["send_as_is", "capture_time", "safe_name"] as const;
+export const BACKFILL_ACTIONS = [...BACKFILL_SENDS, "check_again", "leave_out"] as const;
 export type BackfillAction = (typeof BACKFILL_ACTIONS)[number];
-export const backfillLabels: Record<BackfillAction, string> = { check_again: "Check again", leave_out: "Leave it out of Immich" };
+export type BackfillSend = (typeof BACKFILL_SENDS)[number];
+export const backfillLabels: Record<BackfillAction, string> = {
+  send_as_is: "Send it as it is now", capture_time: "Supply the capture time", safe_name: "Send under a safe name", check_again: "Check again", leave_out: "Leave it out of Immich",
+};
 const checkAgainWords: Record<string, string> = { backfill_missing: "check again after putting it back", backfill_changed: "check again after putting the old one back" };
+const backfillWords: Record<Exclude<BackfillAction, "check_again">, string> = {
+  send_as_is: "send the file as it is now", capture_time: "supply the capture time", safe_name: "send it under a safe name", leave_out: "leave it out of Immich",
+};
 
 export function backfillButtons(row: Pick<Described, "kind" | "state" | "actions">): BackfillAction[] {
   return row.state === "needs_you" && row.kind === "backfill" ? BACKFILL_ACTIONS.filter((action) => row.actions.includes(action)) : [];
 }
 
+export function backfillSend(actions: readonly string[]): BackfillSend | null {
+  return BACKFILL_SENDS.find((action) => actions.includes(action)) ?? null;
+}
+
 export function checkable(row: Pick<Described, "kind" | "state" | "actions"> & { id: number | null }): boolean {
-  return row.id !== null && backfillButtons(row).includes("check_again");
+  return row.id !== null && backfillButtons(row).some((action) => action === "check_again" || backfillSend([action]) !== null);
 }
 
 function backfillYou(row: Described): string | null {
-  const words = backfillButtons(row).map((action) => action === "leave_out" ? "leave it out of Immich" : (checkAgainWords[row.type] ?? "check again"));
+  const words = backfillButtons(row).map((action) => action === "check_again" ? (checkAgainWords[row.type] ?? "check again") : backfillWords[action]);
   return words.length ? sentence(words) : null;
 }
 

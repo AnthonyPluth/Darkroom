@@ -192,7 +192,7 @@ describe("the timeline", () => {
 });
 
 const leftOut = (extra: Partial<ExceptionBackfillDecision> = {}): ExceptionBackfillDecision => ({
-  id: 5, action: "leave_out", prior_reason: "missing", decided_by: 2, decided_at: NOW - 600, undone_at: null, undone_by: null, ...extra,
+  id: 5, action: "leave_out", prior_reason: "missing", decided_by: 2, decided_at: NOW - 600, undone_at: null, undone_by: null, sha1: null, prior_sha1: null, offset_minutes: null, taken_local: null, upload_name: null, ...extra,
 });
 const backfillItem: ExceptionDetail = {
   kind: "backfill", id: 12, type: "backfill_missing", state: "needs_you", person_id: 2, source: "backfill", export_id: null, name: "IMG_5120.JPG", since: NOW - 432_000,

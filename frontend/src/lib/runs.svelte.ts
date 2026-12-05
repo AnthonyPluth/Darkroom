@@ -9,6 +9,7 @@ export const RUN_FAILED = "Couldn't run it now";
 
 export type RunView = {
   latest: ExceptionRun | null; busy: boolean; error: string; last: string | null; start: () => Promise<void>; resume: () => Promise<void>;
+  follow: (run: ExceptionRun) => Promise<void>;
 };
 
 const RANK: Record<ExceptionRun["state"], number> = { queued: 0, running: 1, done: 2, failed: 2 };
