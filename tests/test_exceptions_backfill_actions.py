@@ -1,6 +1,6 @@
 import unittest
 
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from darkroom.domain import backfill, backfill_decisions, demo, exceptions, run_requests
@@ -139,6 +139,42 @@ class BackfillActionsApiTests(ExceptionsOfEveryKindWorld):
         with Session(self.engine) as opened:
             return (len(opened.scalars(select(ManagedBackfillDecision)).all()), len(opened.scalars(select(RunRequest)).all()),
                     opened.get(MediaItem, 4).sha1)
+
+    def earlier(self, reason, actions, looked):
+        with Session(self.engine) as opened:
+            opened.execute(delete(ManagedBackfillDecision))
+            opened.execute(delete(RunRequest))
+            opened.execute(update(MediaItem).where(MediaItem.id == 4).values(sha1=SHA1))
+            opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.id == MISSING).values(checked_at=150.0 if looked else 50.0))
+            for action in actions:
+                values = {"send_as_is": {"prior_sha1": "0" * 40, "prior_bytes": 5, "sha1": SHA1, "bytes": 5},
+                          "capture_time": {"offset_minutes": 120, "taken_local": "2019-09-04T08:30:15"}, "safe_name": {"upload_name": "generated_backfill-canary-4.jpg"},
+                          "leave_out": {"undone_at": 90.0}}[action]
+                opened.add(ManagedBackfillDecision(backfill_item_id=MISSING, action=action, prior_reason=reason, prior_since=1.0, decided_at=80.0 if action == "leave_out" else 100.0,
+                                                   **values))
+            opened.commit()
+
+    def test_where_a_send_is_offered_after_earlier_decisions_list_detail_and_route_agree(self):
+        bodies = {"send_as_is": None, "capture_time": {"offset_minutes": 120, "taken_local": "2019-09-04T08:30:15"}, "safe_name": None}
+        histories = ((), ("send_as_is",), ("capture_time",), ("safe_name",), ("leave_out",), ("safe_name", "send_as_is"), ("safe_name", "capture_time"),
+                     ("send_as_is", "capture_time"), ("leave_out", "safe_name", "send_as_is", "capture_time"))
+        for reason, asked in (("changed", "send_as_is"), ("unreadable", "capture_time"), ("name_refused", "safe_name")):
+            for history in histories:
+                for looked in (False, True):
+                    with self.subTest(reason=reason, history=history, looked=looked):
+                        self.needing(reason, path="jo/google-only/generated\\backfill-canary-4.jpg").write_bytes(b"generated-file-canary-now")
+                        self.earlier(reason, history, looked)
+                        pending = (reason == "name_refused" and "safe_name" in history) or (reason == "changed" and "send_as_is" in history and not looked)
+                        expected = ([] if pending else [asked]) + (["check_again"] if reason in backfill.CHECK_AGAIN or pending else []) + ["leave_out"]
+                        self.assertEqual(self.rows("?state=needs_you&source=backfill")[("backfill", MISSING)]["actions"], expected)
+                        self.assertEqual(self.call("GET", f"/api/exceptions/backfill/{MISSING}")[1]["actions"], expected)
+                        for other in set(bodies) - {asked}:
+                            self.assertEqual(self.sends(other.replace("_", "-"), bodies[other]), (409, {"error": backfill_decisions.NOT_SENDABLE}))
+                        status, body = self.sends(asked.replace("_", "-"), bodies[asked])
+                        self.assertEqual((status, body) if pending else (status, body["exception"]["backfill"]["decisions"][-1]["action"]),
+                                         (409, {"error": backfill_decisions.CHOSEN}) if pending else (202, asked))
+                        self.assertEqual(self.sends(asked.replace("_", "-"), bodies[asked]), (409, {"error": backfill_decisions.CHOSEN if pending else backfill_decisions.RUNNING}))
+                        self.assertEqual(self.recorded()[:2], (len(history) + (0 if pending else 1), 0 if pending else 1))
 
     def test_the_new_routes_need_a_signed_in_session(self):
         for path in ("send-as-is", "capture-time", "safe-name"):

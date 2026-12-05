@@ -627,3 +627,36 @@ class ASendWhoseFileChangedAgainTests(unittest.TestCase):
             exceptions.send_as_is(world.opened, row_id, seen, None, NOW + 320)
         world.opened.rollback()
         self.assertEqual(world.count(ManagedBackfillDecision), 1)
+
+
+class EachDecisionStandsWhenALaterOneSendsTests(unittest.TestCase):
+    def test_a_safe_name_then_the_file_as_it_is_now_then_the_owners_time_all_go_with_the_one_upload(self):
+        world, item, renamed = refused_name_photo(self)
+        row_id = row_of(world, item.id).id
+        old = renamed.read_bytes()
+        edited = old + b"edited"
+        renamed.write_bytes(edited)
+        exceptions.safe_name(world.opened, row_id, None, NOW + 200)
+        world.opened.commit()
+        drained(world)
+        self.assertEqual((row_of(world, item.id).outcome, row_of(world, item.id).reason, world.uploads()), ("exception", "changed", []))
+        self.assertEqual(exceptions.backfill_rows(world.opened, [row_id], NOW + 310)[row_id]["actions"], ["send_as_is", "check_again", "leave_out"])
+        self.assertEqual(exceptions.backfill_detail(world.opened, row_id, NOW + 310)["actions"], ["send_as_is", "check_again", "leave_out"])
+        world.opened.rollback()
+        seen = exceptions.file_now(world.opened, world.photos, row_id)
+        world.opened.rollback()
+        exceptions.send_as_is(world.opened, row_id, seen, None, NOW + 320)
+        world.opened.commit()
+        drained(world, at=NOW + 400, tools=UNREADABLE)
+        self.assertEqual((row_of(world, item.id).outcome, row_of(world, item.id).reason, world.uploads()), ("exception", "unreadable", []))
+        self.assertEqual(exceptions.backfill_detail(world.opened, row_id, NOW + 410)["actions"], ["capture_time", "check_again", "leave_out"])
+        world.opened.rollback()
+        exceptions.capture_time(world.opened, row_id, 120, "2019-09-04T08:30:15", None, NOW + 420)
+        world.opened.commit()
+        drained(world, at=NOW + 500, tools=UNREADABLE)
+        self.assertEqual((row_of(world, item.id).outcome, len(world.uploads()), renamed.read_bytes()), ("mapped", 1, edited))
+        self.assertEqual([(asset.name, asset.data) for asset in world.fake.state.assets if asset.data in (old, edited)], [("IMG_5001.JPG", edited)])
+        sidecars = [asset.sidecar for asset in world.fake.state.assets if asset.sidecar is not None]
+        self.assertTrue(any(b"2019-09-04T08:30:15+02:00" in sidecar for sidecar in sidecars), sidecars)
+        self.assertEqual([decision.action for decision in world.opened.scalars(select(ManagedBackfillDecision).order_by(ManagedBackfillDecision.id))],
+                         ["safe_name", "send_as_is", "capture_time"])
