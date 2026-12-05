@@ -579,6 +579,14 @@ def ever_runnable(opened: Session, kind: str, item_id: int) -> bool:
     return False
 
 
+def pictured(opened: Session, kind: str, item_id: int) -> bool:
+    if listed(opened, kind, item_id):
+        return True
+    if kind != "backfill" or opened.get(ManagedBackfillItem, item_id) is None:
+        return False
+    return bool(backfill_decisions.of_item(opened, item_id) or run_requests.of_item(opened, "backfill", item_id))
+
+
 def backfill_detail(opened: Session, row_id: int, now: float) -> dict[str, object]:
     row = ManagedBackfillItem
     found = opened.execute(select(row, backfill_state(), MediaItem.export_id, MediaItem.path).join(MediaItem, MediaItem.id == row.item_id)
