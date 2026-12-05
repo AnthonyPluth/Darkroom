@@ -13,6 +13,7 @@ from tests import test_transfer_start
 
 DETAIL_KEYS = ROW_KEYS - {"count", "ids"} | {"runs", "backfill", "step", "events"}
 MISSING = 3
+RECEIPT = 90
 
 
 class BackfillActionsApiTests(ExceptionsOfEveryKindWorld):
@@ -111,7 +112,7 @@ class BackfillActionsApiTests(ExceptionsOfEveryKindWorld):
         with Session(self.engine) as opened:
             run_requests.start(opened, made["id"], 10.0)
             run_requests.finish(opened, made["id"], "done", "backfill", "unchanged", "Backfill: tried again; it still needs a look.", 11.0)
-            opened.add(ManagedImportReceipt(intent_id=2, resource_key=f"{backfill.KEY}4", compound_key=f"{backfill.KEY}4", source_sha1=SHA1, expected_bytes=5,
+            opened.add(ManagedImportReceipt(id=RECEIPT, intent_id=2, resource_key=f"{backfill.KEY}4", compound_key=f"{backfill.KEY}4", source_sha1=SHA1, expected_bytes=5,
                                             expected_metadata="{}", updated_at=1.0))
             opened.commit()
         self.assertEqual(self.call("POST", f"/api/exceptions/backfill/{MISSING}/leave-out"), (409, {"error": backfill_decisions.MAY_BE_SENT}))
@@ -196,6 +197,17 @@ class BackfillActionsApiTests(ExceptionsOfEveryKindWorld):
         self.assertEqual(self.call("GET", f"/api/exceptions/backfill/{MISSING}")[1]["actions"], ["send_as_is", "check_again", "leave_out"])
         self.assertEqual(self.sends("send-as-is")[0], 202)
         self.assertEqual(self.recorded()[:2], (1, 1))
+
+    def test_a_takeout_copy_outside_the_persons_google_only_folder_is_offered_no_send_and_the_route_refuses_one(self):
+        bodies = {"send_as_is": None, "capture_time": {"offset_minutes": 120, "taken_local": "2019-09-04T08:30:15"}, "safe_name": None}
+        for reason, asked in (("changed", "send_as_is"), ("unreadable", "capture_time"), ("name_refused", "safe_name")):
+            for path in ("jo/originals/immich/generated\\backfill-canary-4.jpg", "kim/google-only/generated\\backfill-canary-4.jpg"):
+                with self.subTest(reason=reason, path=path):
+                    self.needing(reason, path=path).write_bytes(b"generated-file-canary-now")
+                    self.assertNotIn(asked, self.rows("?state=needs_you&source=backfill")[("backfill", MISSING)]["actions"])
+                    self.assertNotIn(asked, self.call("GET", f"/api/exceptions/backfill/{MISSING}")[1]["actions"])
+                    self.assertEqual(self.sends(asked.replace("_", "-"), bodies[asked]), (409, {"error": backfill_decisions.NOT_SENDABLE}))
+                    self.assertEqual(self.recorded()[:2], (0, 0))
 
     def test_the_new_routes_need_a_signed_in_session(self):
         for path in ("send-as-is", "capture-time", "safe-name"):
@@ -301,7 +313,7 @@ class BackfillActionsApiTests(ExceptionsOfEveryKindWorld):
     def test_a_listed_photo_that_may_already_be_in_immich_offers_check_again_but_not_leave_out(self):
         with Session(self.engine) as opened:
             item_id = opened.get(ManagedBackfillItem, MISSING).item_id
-            opened.add(ManagedImportReceipt(intent_id=2, resource_key=f"{backfill.KEY}{item_id}", compound_key=f"{backfill.KEY}{item_id}", source_sha1=SHA1,
+            opened.add(ManagedImportReceipt(id=RECEIPT, intent_id=2, resource_key=f"{backfill.KEY}{item_id}", compound_key=f"{backfill.KEY}{item_id}", source_sha1=SHA1,
                                             expected_bytes=5, expected_metadata="{}", updated_at=1.0))
             opened.commit()
             self.assertTrue(backfill.copied(opened, item_id))
@@ -316,7 +328,7 @@ class BackfillActionsApiTests(ExceptionsOfEveryKindWorld):
                 with Session(self.engine) as opened:
                     item_id = opened.get(ManagedBackfillItem, MISSING).item_id
                     if not backfill.copied(opened, item_id):
-                        opened.add(ManagedImportReceipt(intent_id=2, resource_key=f"{backfill.KEY}{item_id}", compound_key=f"{backfill.KEY}{item_id}", source_sha1=SHA1,
+                        opened.add(ManagedImportReceipt(id=RECEIPT, intent_id=2, resource_key=f"{backfill.KEY}{item_id}", compound_key=f"{backfill.KEY}{item_id}", source_sha1=SHA1,
                                                         expected_bytes=5, expected_metadata="{}", updated_at=1.0))
                         opened.commit()
                 expected = [action for action in ("check_again",) if reason in backfill.CHECK_AGAIN]

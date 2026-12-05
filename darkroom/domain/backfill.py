@@ -1131,8 +1131,28 @@ def paired(opened: Session, person: Person, item: MediaItem) -> bool:
 
 
 def live_half(opened: Session, person: Person, item: MediaItem) -> bool:
-    member = select(ManagedCompoundMember.id).where(ManagedCompoundMember.resource_key == f"{SOURCE}{item.id}")
-    return opened.execute(member.limit(1)).first() is not None or paired(opened, person, item)
+    return item.id in live_of(opened, [(person, item)])
+
+
+def live_of(opened: Session, wanted: Sequence[tuple[Person, MediaItem]]) -> set[int]:
+    keys = {f"{SOURCE}{item.id}": item.id for _person, item in wanted}
+    if not keys:
+        return set()
+    halves = {keys[key] for key in opened.scalars(select(ManagedCompoundMember.resource_key).where(ManagedCompoundMember.resource_key.in_(sorted(keys))))}
+    people: dict[int, tuple[Person, list[MediaItem]]] = {}
+    for person, item in wanted:
+        people.setdefault(person.id, (person, []))[1].append(item)
+    for person, mine in people.values():
+        folders = sorted({str(PurePosixPath(item.path).parent) for item in mine})
+        own = (MediaItem.person_id == person.id, known_contents(), google_only(person), transfer_ledger.not_transferred(person.id, MediaItem.sha1))
+        nearby = or_(*(MediaItem.path.startswith(f"{folder}/", autoescape=True) for folder in folders))
+        beside = opened.scalars(select(MediaItem).where(*own, nearby).order_by(MediaItem.id)).all()
+        for folder in folders:
+            here = [source for source in beside if str(PurePosixPath(source.path).parent) == folder]
+            halves |= live_halves(opened, person, here, [item for item in mine if str(PurePosixPath(item.path).parent) == folder])
+        ids = {item.id for item in mine}
+        halves |= set(backfill_live.frozen(opened, person.id, str(person.immich_user_id), sorted(ids)).holds) & ids
+    return halves
 
 
 def receipt_query(intent: ManagedImportIntent, item: MediaItem) -> Select[int]:

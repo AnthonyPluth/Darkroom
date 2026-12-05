@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from darkroom.domain import backfill, backfill_decisions, exceptions, managed_backfill_command, retention_gate, run_requests, third_copies
 from darkroom.domain.ingest import run_now, tick_steps
 from darkroom.storage.models import (DedupeDecision, Event, ManagedAssetVersion, ManagedBackfillDecision, ManagedBackfillItem, ManagedImportIntent, ManagedImportReceipt,
-                                     MediaItem, PixelCopy, RunRequest)
+                                     MediaItem, Person, PixelCopy, RunRequest)
 from tests.import_world import NOW
 from tests.privacy import no_leaks
 from tests.test_backfill import MOTION_STILL, MOTION_VIDEO, NO_PAUSE, PHONE, BackfillWorld, live_only, motion_same, sha1, single_photo
@@ -660,3 +660,37 @@ class EachDecisionStandsWhenALaterOneSendsTests(unittest.TestCase):
         self.assertTrue(any(b"2019-09-04T08:30:15+02:00" in sidecar for sidecar in sidecars), sidecars)
         self.assertEqual([decision.action for decision in world.opened.scalars(select(ManagedBackfillDecision).order_by(ManagedBackfillDecision.id))],
                          ["safe_name", "send_as_is", "capture_time"])
+
+
+class ALivePhotoHalfIsOfferedNoSendTests(unittest.TestCase):
+    def test_a_changed_still_paired_with_its_video_is_offered_no_send_and_the_route_refuses_one(self):
+        world = BackfillWorld.ran(self, live_only, 1)[0]
+        still = world.google_only_item("IMG_3001.HEIC")
+        path = world.root / still.path
+        path.write_bytes(path.read_bytes() + b"edited")
+        world.backfill()
+        row = row_of(world, still.id)
+        self.assertEqual((row.outcome, row.reason, row.motion), ("exception", "changed", None))
+        self.assertTrue(backfill.live_half(world.opened, world.opened.get(Person, row.person_id), still))
+        self.assertEqual(exceptions.backfill_rows(world.opened, [row.id], NOW + 310)[row.id]["actions"], ["check_again", "leave_out"])
+        self.assertEqual(exceptions.backfill_detail(world.opened, row.id, NOW + 310)["actions"], ["check_again", "leave_out"])
+        world.opened.rollback()
+        seen = exceptions.file_now(world.opened, world.photos, row.id)
+        world.opened.rollback()
+        with self.assertRaisesRegex(backfill_decisions.Conflict, "half of a Live Photo"):
+            exceptions.send_as_is(world.opened, row.id, seen, None, NOW + 320)
+        world.opened.rollback()
+        for action in (lambda: exceptions.capture_time(world.opened, row.id, 120, "2019-09-04T08:30:15", None, NOW + 320),
+                       lambda: exceptions.safe_name(world.opened, row.id, None, NOW + 320)):
+            with self.assertRaisesRegex(backfill_decisions.Conflict, "offered only"):
+                action()
+            world.opened.rollback()
+        self.assertEqual(world.count(ManagedBackfillDecision), 0)
+        for reason in backfill_decisions.OFFERED_FOR.values():
+            world.opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.id == row.id).values(reason=reason))
+            world.opened.commit()
+            with self.subTest(reason=reason):
+                self.assertEqual([action for action in exceptions.backfill_rows(world.opened, [row.id], NOW + 330)[row.id]["actions"]
+                                  if action in backfill_decisions.OFFERED_FOR], [])
+                self.assertEqual([action for action in exceptions.backfill_detail(world.opened, row.id, NOW + 330)["actions"] if action in backfill_decisions.OFFERED_FOR], [])
+                world.opened.rollback()

@@ -80,10 +80,10 @@ def removing(opened: Session, item_ids: list[int]) -> set[int]:
     return {item_id for row in rows for item_id in row if item_id in item_ids} | {item_id for item_id in gone if item_id in item_ids}
 
 
-def sent_as_it_is_now(opened: Session, item: MediaItem) -> bool:
-    found = select(ManagedBackfillDecision.id).join(ManagedBackfillItem, ManagedBackfillItem.id == ManagedBackfillDecision.backfill_item_id).where(
-        ManagedBackfillItem.item_id == item.id, ManagedBackfillDecision.action == "send_as_is")
-    return opened.execute(found.limit(1)).first() is not None
+def sent_as_it_is_now(opened: Session, person: Person, item_id: int | None = None) -> set[int]:
+    found = (select(ManagedBackfillItem.item_id).join(ManagedBackfillDecision, ManagedBackfillDecision.backfill_item_id == ManagedBackfillItem.id)
+             .join(MediaItem, MediaItem.id == ManagedBackfillItem.item_id).where(MediaItem.person_id == person.id, ManagedBackfillDecision.action == "send_as_is"))
+    return set(opened.scalars(found if item_id is None else found.where(ManagedBackfillItem.item_id == item_id)))
 
 
 def placed_takeouts(opened: Session, person: Person) -> list[MediaItem]:
@@ -93,13 +93,14 @@ def placed_takeouts(opened: Session, person: Person) -> list[MediaItem]:
 
 
 def google_only(opened: Session, person: Person) -> list[tuple[MediaItem, DedupeDecision]]:
-    return [(item, decision) for item in placed_takeouts(opened, person) if (decision := removable_takeout(opened, person, item)) is not None]
+    sent = sent_as_it_is_now(opened, person)
+    return [(item, decision) for item in placed_takeouts(opened, person) if (decision := removable_takeout(opened, person, item, sent)) is not None]
 
 
-def removable_takeout(opened: Session, person: Person, item: MediaItem) -> DedupeDecision | None:
+def removable_takeout(opened: Session, person: Person, item: MediaItem, sent: set[int] | None = None) -> DedupeDecision | None:
     if item.person_id != person.id or item.source != "takeout" or not item.path.startswith(f"{person.slug}/google-only/"):
         return None
-    if sent_as_it_is_now(opened, item):
+    if item.id in (sent_as_it_is_now(opened, person, item.id) if sent is None else sent):
         return None
     decisions = decisions_of(opened, item)
     matched = opened.execute(select(DedupeDecision.id).where(DedupeDecision.matched_item_id == item.id).limit(1)).first()
