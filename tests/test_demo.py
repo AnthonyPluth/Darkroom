@@ -219,7 +219,7 @@ class SeededDemo(unittest.TestCase):
         self.assertEqual((summary["kept_in_immich"], summary["undo_until"]), (True, None))
         self.assertEqual((waiting["kept_in_immich"], waiting["undo_until"]), (False, None))
 
-    def test_darkroom_is_on_it_with_a_saved_decision_that_ran_now_a_minute_ago_on_receipt_9_which_make_verify_opens(self):
+    def test_darkroom_is_on_it_with_a_saved_decision_that_ran_now_a_minute_ago(self):
         with db.session(self.engine) as opened:
             listed = exceptions.listing(opened, exceptions.Wanted(state="on_it", type="decision"), True, 0, NOON)
         (row,) = listed["rows"]

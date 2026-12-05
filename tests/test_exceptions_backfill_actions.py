@@ -236,6 +236,34 @@ class BackfillActionsApiTests(ExceptionsOfEveryKindWorld):
         self.assertEqual(status, 200, body)
         self.assertEqual([decision["action"] for decision in body["exception"]["backfill"]["decisions"]], ["safe_name", "leave_out"])
 
+    def test_a_listed_photo_that_may_already_be_in_immich_offers_check_again_but_not_leave_out(self):
+        with Session(self.engine) as opened:
+            item_id = opened.get(ManagedBackfillItem, MISSING).item_id
+            opened.add(ManagedImportReceipt(intent_id=2, resource_key=f"{backfill.KEY}{item_id}", compound_key=f"{backfill.KEY}{item_id}", source_sha1=SHA1,
+                                            expected_bytes=5, expected_metadata="{}", updated_at=1.0))
+            opened.commit()
+            self.assertTrue(backfill.copied(opened, item_id))
+        self.assertEqual(self.rows("?state=needs_you&source=backfill")[("backfill", MISSING)]["actions"], ["check_again"])
+        self.assertEqual(self.call("GET", f"/api/exceptions/backfill/{MISSING}")[1]["actions"], ["check_again"])
+        self.assertEqual(self.call("POST", f"/api/exceptions/backfill/{MISSING}/leave-out"), (409, {"error": backfill_decisions.MAY_BE_SENT}))
+
+    def test_a_listed_photo_that_may_already_be_in_immich_is_offered_no_send(self):
+        for reason, path in (("changed", "send-as-is"), ("unreadable", "capture-time"), ("name_refused", "safe-name")):
+            with self.subTest(reason=reason):
+                self.needing(reason, path="jo/google-only/generated\\backfill-canary-4.jpg").write_bytes(b"generated-file-canary-now")
+                with Session(self.engine) as opened:
+                    item_id = opened.get(ManagedBackfillItem, MISSING).item_id
+                    if not backfill.copied(opened, item_id):
+                        opened.add(ManagedImportReceipt(intent_id=2, resource_key=f"{backfill.KEY}{item_id}", compound_key=f"{backfill.KEY}{item_id}", source_sha1=SHA1,
+                                                        expected_bytes=5, expected_metadata="{}", updated_at=1.0))
+                        opened.commit()
+                expected = [action for action in ("check_again",) if reason in backfill.CHECK_AGAIN]
+                self.assertEqual(self.rows("?state=needs_you&source=backfill")[("backfill", MISSING)]["actions"], expected)
+                self.assertEqual(self.call("GET", f"/api/exceptions/backfill/{MISSING}")[1]["actions"], expected)
+                self.assertEqual(self.sends(path, {"offset_minutes": 120, "taken_local": "2019-09-04T08:30:15"} if path == "capture-time" else None),
+                                 (409, {"error": backfill_decisions.MAY_BE_SENT}))
+        self.assertEqual(self.recorded()[:2], (0, 0))
+
     def test_a_run_of_a_left_out_photo_stays_readable_from_its_detail(self):
         made = self.call("POST", f"/api/exceptions/backfill/{MISSING}/run")[1]["run"]
         with Session(self.engine) as opened:

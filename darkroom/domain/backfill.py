@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO, Final
 
-from sqlalchemy import ColumnElement, Select, and_, exists, false, func, or_, select, update
+from sqlalchemy import ColumnElement, Select, String, and_, exists, false, func, or_, select, union, update
 from sqlalchemy.orm import Session, aliased
 
 from darkroom import config, monitoring
@@ -146,12 +146,19 @@ def due(opened: Session) -> list[Person]:
 
 
 def copied(opened: Session, item_id: int) -> bool:
-    mapped = select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == item_id, ManagedBackfillItem.outcome.in_(SETTLED)).limit(1)
+    return item_id in copied_of(opened, [item_id])
+
+
+def copied_of(opened: Session, item_ids: Sequence[int]) -> set[int]:
+    keys = {f"{prefix}{item_id}": item_id for item_id in item_ids for prefix in (KEY, SOURCE)}
+    if not keys:
+        return set()
     may_be_sent = or_(ManagedImportReceipt.state != "prepared", ManagedImportReceipt.metadata_hold.is_(None),
                       ManagedImportReceipt.metadata_hold.not_in(managed_metadata.HELD_BEFORE_UPLOAD))
-    receipt = (select(ManagedImportReceipt.id).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
-               .where(ManagedImportIntent.kind == KIND, ManagedImportReceipt.resource_key.in_((f"{KEY}{item_id}", f"{SOURCE}{item_id}")), may_be_sent).limit(1))
-    return opened.execute(mapped).first() is not None or opened.execute(receipt).first() is not None
+    mapped = select(ManagedBackfillItem.item_id.cast(String)).where(ManagedBackfillItem.item_id.in_(set(keys.values())), ManagedBackfillItem.outcome.in_(SETTLED))
+    receipts = (select(ManagedImportReceipt.resource_key).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
+                .where(ManagedImportIntent.kind == KIND, ManagedImportReceipt.resource_key.in_(keys), may_be_sent))
+    return {keys[found] if found in keys else int(found) for found in opened.scalars(union(mapped, receipts))}
 
 
 def exceptions(opened: Session, person_id: int) -> dict[str, list[int]]:
@@ -205,8 +212,7 @@ def live_choices(opened: Session, item_ids: Collection[int]) -> dict[int, Choice
                           .order_by(decision.id)).all()
     found: dict[int, Choice] = {}
     for item_id, action, partner_id in rows:
-        if action in OWNER_ALONE or item_id not in found or found[item_id].action not in OWNER_ALONE:
-            found[item_id] = Choice(action, partner_id if action == OWNER_COMPANION else None)
+        found[item_id] = Choice(action, partner_id if action == OWNER_COMPANION else None)
     return found
 
 
@@ -227,7 +233,7 @@ def chosen_pairs(choices: dict[int, Choice], sources: dict[int, MediaItem]) -> d
     found = {}
     for item_id, choice in choices.items():
         partner = choice.partner
-        if choice.action != OWNER_COMPANION or partner is None or choices.get(partner) != Choice(OWNER_COMPANION, item_id):
+        if choice.action != OWNER_COMPANION or partner is None:
             continue
         mine, theirs = sources.get(item_id), sources.get(partner)
         pair = None if mine is None or theirs is None else chosen_pair(mine, theirs)
@@ -1100,10 +1106,8 @@ class Backfill:
         choices = live_choices(self.opened, pending_ids)
         choices |= live_choices(self.opened, {choice.partner for choice in choices.values() if choice.partner is not None} - choices.keys())
         alone = {item_id for item_id, choice in choices.items() if choice.action in OWNER_ALONE}
-        chosen = self.chosen = {item_id: pair for item_id, pair in chosen_pairs(choices, sources).items() if item_id not in frozen.pairs}
-        decided = alone | chosen.keys()
-        recorded = (backfill_live.recorded(self.opened, self.person.id, halves - frozen.holds.keys() - decided, sources.keys() - decided) if halves
-                    else backfill_live.Groups({}, {}))
+        chosen = self.chosen = chosen_pairs(choices, sources)
+        recorded = backfill_live.recorded(self.opened, self.person.id, halves - frozen.holds.keys(), sources.keys()) if halves else backfill_live.Groups({}, {})
         pairs = recorded.pairs | chosen | frozen.pairs
         for item in waiting:
             if item.id in self.handled:
@@ -1170,8 +1174,6 @@ def takeout_held(opened: Session, person: Person, item: MediaItem) -> bool:
     own = (MediaItem.person_id == person.id, known_contents(), google_only(person), transfer_ledger.not_transferred(person.id, MediaItem.sha1))
     if opened.scalar(select(MediaItem.id).where(MediaItem.id == item.id, *own)) is None:
         return True
-    if alone_chosen(opened, item.id):
-        return False
     alone = select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == item.id, ManagedBackfillItem.person_id == person.id,
                                                  ManagedBackfillItem.motion.is_not(None), ManagedBackfillItem.outcome != COVERED)
     if opened.execute(alone.limit(1)).first() is not None:

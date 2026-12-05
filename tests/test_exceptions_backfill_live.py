@@ -3,13 +3,13 @@ import unittest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from darkroom.domain import backfill_decisions, demo, exceptions
+from darkroom.domain import backfill, backfill_decisions, demo, exceptions
 from darkroom.server import routes
-from darkroom.storage.models import Event, ManagedBackfillDecision, RunRequest
+from darkroom.storage.models import Event, ManagedBackfillDecision, ManagedBackfillItem, ManagedImportReceipt, RunRequest
 from tests.privacy import no_leaks
 from tests import test_exceptions_backfill_actions as actions, test_transfer_start
 from tests.test_exceptions_list import ExceptionsOfEveryKindWorld
-from tests.test_managed_holds import COORDINATE, DESCRIPTION, OWNER
+from tests.test_managed_holds import COORDINATE, DESCRIPTION, OWNER, SHA1
 
 LIVE_PATHS = ("companion", "split", "half-alone", "accept-parts", "new-live-photo")
 
@@ -99,6 +99,22 @@ class BackfillLiveChoicesApiTests(ExceptionsOfEveryKindWorld):
         self.assertEqual(self.call("POST", f"/api/exceptions/backfill/{actions.MISSING}/companion", raw=b"[")[0], 400)
         self.assertEqual(self.decided(), ([], 0))
 
+    def test_a_listed_photo_that_may_already_be_in_immich_is_offered_only_the_choice_about_what_immich_holds(self):
+        with Session(self.engine) as opened:
+            item_id = opened.get(ManagedBackfillItem, actions.MISSING).item_id
+            opened.add(ManagedImportReceipt(intent_id=2, resource_key=f"{backfill.KEY}{item_id}", compound_key=f"{backfill.KEY}{item_id}", source_sha1=SHA1,
+                                            expected_bytes=5, expected_metadata="{}", updated_at=1.0))
+            opened.commit()
+        for reason, offered, refused in (("live_partial", ["check_again"], "half-alone"), ("live_ambiguous", ["check_again"], "split"),
+                                         ("compound_conflict", ["accept_parts", "check_again"], None)):
+            with self.subTest(reason=reason):
+                self.needing(reason)
+                self.assertEqual(self.rows("?state=needs_you&source=backfill")[("backfill", actions.MISSING)]["actions"], offered)
+                self.assertEqual(self.call("GET", f"/api/exceptions/backfill/{actions.MISSING}")[1]["actions"], offered)
+                if refused is not None:
+                    self.assertEqual(self.sends(refused), (409, {"error": backfill_decisions.MAY_BE_SENT}))
+        self.assertEqual(self.decided(), ([], 0))
+        self.assertEqual(self.sends("accept-parts")[0], 202)
 
 class DemoLiveUnclearTests(unittest.TestCase):
     setUp = test_transfer_start.DemoServerTests.setUp
