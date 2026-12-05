@@ -1,6 +1,6 @@
-import type { ExceptionRow, PersonView } from "./api-types";
+import type { ExceptionRow, Exceptions, PersonView } from "./api-types";
 import { actionLabels, holdLabels, isHoldAction } from "./holds";
-import { when } from "./format";
+import { count, when } from "./format";
 
 export type ExceptionState = ExceptionRow["state"];
 export type Described = Pick<ExceptionRow, "kind" | "type" | "actions" | "next" | "since" | "person_id" | "source" | "export_id"> & { state: ExceptionState | "finished"; count?: number };
@@ -10,6 +10,7 @@ export const STATES: readonly ExceptionState[] = ["needs_you", "on_it"];
 export const SOURCES: readonly ExceptionSource[] = ["import", "kept", "backfill", "pixel"];
 export const SHOWN_AT_FIRST = 5;
 export const BASE = "/exceptions";
+export const POSSIBLE_DUPLICATE = "possible_duplicate";
 
 export const stateLabels: Record<ExceptionState, string> = { needs_you: "Needs you", on_it: "Darkroom is on it" };
 export const sourceLabels: Record<ExceptionSource, string> = { import: "Import", kept: "Kept from Review", backfill: "Backfill", pixel: "Pixel" };
@@ -67,7 +68,7 @@ export function typeLabel(type: string): string {
   return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
 }
 
-export type Filters = { state: ExceptionState; type: string | null; person: string | null; source: ExceptionSource | null; compare: number | null };
+export type Filters = { state: ExceptionState; type: string | null; person: string | null; source: ExceptionSource | null; exportId?: number | null; compare: number | null };
 
 function isState(value: string | null): value is ExceptionState {
   return value !== null && (STATES as readonly string[]).includes(value);
@@ -83,12 +84,14 @@ export function filtersOf(search: string): Filters {
   const source = params.get("source");
   const person = params.get("person");
   const asked = params.get("compare");
+  const exported = params.get("export");
   const compare = asked === "" ? 0 : Number(asked);
   return {
     state: isState(state) ? state : "needs_you",
     type: params.get("type") || null,
     person: person === "none" || /^\d+$/.test(person ?? "") ? person : null,
     source: isSource(source) ? source : null,
+    exportId: /^\d+$/.test(exported ?? "") ? Number(exported) : null,
     compare: asked !== null && Number.isInteger(compare) && (compare > 0 || asked === "") ? compare : null,
   };
 }
@@ -99,6 +102,7 @@ function query(filters: Omit<Filters, "compare">, always: boolean, extra: Record
   if (filters.type) params.set("type", filters.type);
   if (filters.person) params.set("person", filters.person);
   if (filters.source) params.set("source", filters.source);
+  if (filters.exportId != null) params.set("export", String(filters.exportId));
   for (const [key, value] of Object.entries(extra)) params.set(key, value);
   return params.toString();
 }
@@ -108,14 +112,41 @@ export function addressOf(filters: Omit<Filters, "compare">): string {
   return found ? `${BASE}?${found}` : BASE;
 }
 
-export const PAST_DECISIONS = `${BASE}?compare`;
+export function exportLine(exportId: number): string {
+  return `Only the photos of Takeout export #${exportId}.`;
+}
+
+export function duplicatesOf(exportId: number): string {
+  return addressOf({ state: "needs_you", type: POSSIBLE_DUPLICATE, person: null, source: null, exportId });
+}
+
+export type Tally = { needsYou: number; onIt: number };
+export const UNCOUNTED = "Couldn't count them here. Open in Exceptions";
+
+export function tallyOf(needsYou: Pick<Exceptions, "counts"> | null, onIt: Pick<Exceptions, "counts"> | null, personId: number): Tally | null {
+  if (needsYou === null || onIt === null) return null;
+  return { needsYou: needsYou.counts.person[String(personId)] ?? 0, onIt: onIt.counts.person[String(personId)] ?? 0 };
+}
+
+export function backfillLink(personId: number, tally: Tally | null): { text: string; path: string } | null {
+  const total = tally === null ? null : tally.needsYou + tally.onIt;
+  if (total === 0) return null;
+  const state: ExceptionState = tally !== null && tally.needsYou === 0 ? "on_it" : "needs_you";
+  const path = addressOf({ state, type: null, person: String(personId), source: "backfill" });
+  return { text: total === null ? UNCOUNTED : `${count(total, "exception")}, open in Exceptions`, path };
+}
 
 export function detailAddress(kind: string, id: number, filters: Omit<Filters, "compare">): string {
   return `${BASE}/${kind}/${id}?${query(filters, true)}`;
 }
 
-export function compareAddress(id: number): string {
-  return `${BASE}?compare=${id}`;
+export function compareAddress(id: number | null, filters: Omit<Filters, "compare">): string {
+  const found = query(filters, false);
+  return `${BASE}?compare${id === null ? "" : `=${id}`}${found ? `&${found}` : ""}`;
+}
+
+export function backFromCompare(filters: Omit<Filters, "compare">): string {
+  return addressOf({ ...filters, type: filters.type ?? POSSIBLE_DUPLICATE });
 }
 
 export function listAddress(filters: Omit<Filters, "compare">): `/api/exceptions?${string}` {
@@ -128,9 +159,9 @@ export function countAddress(filters: Omit<Filters, "compare">): `/api/exception
   return `/api/exceptions?${query(filters, true, { grouped: "0", page: String(PAST_THE_LAST_PAGE) })}`;
 }
 
-export function groupAddress(row: ExceptionRow, page: number): `/api/exceptions?${string}` {
+export function groupAddress(row: ExceptionRow, page: number, exportId: number | null = null): `/api/exceptions?${string}` {
   const person = row.person_id === null ? "none" : String(row.person_id);
-  return `/api/exceptions?${query({ state: row.state, type: row.type, person, source: row.source }, true, { grouped: "0", page: String(page) })}`;
+  return `/api/exceptions?${query({ state: row.state, type: row.type, person, source: row.source, exportId }, true, { grouped: "0", page: String(page) })}`;
 }
 
 export function groupKey(row: ExceptionRow): string {

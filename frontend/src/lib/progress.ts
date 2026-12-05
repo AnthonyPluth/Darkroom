@@ -1,4 +1,4 @@
-import type { ExportView, ImportView } from "./api-types";
+import type { ExportView } from "./api-types";
 
 export type Progress = { title: string; detail: string | null; percent: number | null };
 
@@ -42,9 +42,4 @@ export function exportProgress(item: ExportView): Progress | null {
     detail: `${whole.format(part.entries_done)} of ${whole.format(part.entries)} items, ${parts}`,
     percent: total > 0 ? percentOf(item.parts_ingested + inside, total) : null,
   };
-}
-
-export function runProgress(run: ImportView): Progress | null {
-  if (run.status !== "running" || run.phase === null) return null;
-  return phaseProgress(run.phase, run.phase_done, run.phase_total);
 }

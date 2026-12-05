@@ -31,11 +31,12 @@ def wanted_of(request: Request) -> tuple[exceptions.Wanted, bool, int]:
     source = one_of(request, "source", exceptions.SOURCES)
     unmatched = first_query(request, "person") == "none"
     person = None if unmatched else whole(request, "person")
+    export = whole(request, "export")
     grouped = one_of(request, "grouped", ("0", "1")) != "0"
     page = whole(request, "page", MAX_PAGE)
     if grouped and page is not None:
         raise BadQuery("page is only for grouped=0")
-    return exceptions.Wanted(state, kind, person, unmatched, source), grouped, page or 0
+    return exceptions.Wanted(state, kind, person, unmatched, source, export), grouped, page or 0
 
 
 def list_exceptions(request: Request) -> Annotated[Response, contract.Exceptions]:
