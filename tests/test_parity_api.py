@@ -129,16 +129,45 @@ class ReportTests(ParityApiCase):
         self.assertEqual(status, 200)
         section = next(section for section in found["sections"] if section["group"] == "backfill")
         by_code = {line["code"]: line for line in section["lines"]}
-        self.assertIsNone(by_code["same_shot"]["link"])
-        self.assertEqual(by_code["export_unfinished"]["link"], {"path": "/exports", "label": "Exports"})
-        self.assertIsNone(by_code["live_partial"]["link"])
+        self.assertEqual({code: line["link"] for code, line in by_code.items()}, {
+            "export_unfinished": {"path": "/exceptions?state=on_it&type=backfill_export_unfinished&person=1", "label": "Exceptions"},
+            "live_partial": {"path": "/exceptions?type=backfill_live_partial&person=1", "label": "Exceptions"},
+            "same_shot": {"path": "/exceptions?type=backfill_same_shot&person=1", "label": "Exceptions"}})
+        for line in section["lines"]:
+            with self.subTest(code=line["code"]):
+                listed = self.get("/api" + line["link"]["path"] + ("&" if "?" in line["link"]["path"] else "?") + "grouped=0")[1]
+                self.assertEqual(listed["total"], line["count"])
         self.assertEqual(by_code["live_partial"]["text"], managed_parity_view.CODE_TEXT["live_partial"])
         self.assertEqual(by_code["export_unfinished"]["text"], managed_parity_view.GROUP_CODE_TEXT[("backfill", "export_unfinished")])
         self.assertEqual((section["count"], found["exception_total"] >= 3), (3, True))
-        self.assertEqual(
-            {code: managed_parity_view.LINKS[code][0] for code in ("unknown_offset", "review_pending", "resolution_recorded")},
-            {"unknown_offset": "/exceptions", "review_pending": "/exceptions?type=possible_duplicate", "resolution_recorded": "/exceptions?state=on_it"},
-        )
+
+    def test_each_line_with_photos_in_exceptions_links_there_filtered_by_its_reason_its_tab_and_the_person(self):
+        tabs = {"backfill_pending": "on_it", "backfill_missing": "needs_you", "unknown_offset": "needs_you", "not_enriched": "on_it"}
+        links = {(group, code): managed_parity_view.link_of(group, code, 7, tabs) for group, code in (
+            ("backfill", "pending"), ("backfill", "missing"), ("backfill", "changed"), ("held", "unknown_offset"), ("held", "not_settled"), ("held", "mismatch"),
+            ("pending enrichment", "pending_enrichment"), ("review", "review_pending"), ("holds", "resolution_recorded"), ("exports", "export_unfinished"),
+            ("exports", "entry_unsettled"), ("exports", "no_receipt"), ("in progress", "in_progress"), ("compounds", "compound_open"), ("compounds", "compound_held:live_partial"),
+            ("unmapped", "unmapped_phone"))}
+        self.assertEqual({key: None if link is None else link.path for key, link in links.items()}, {
+            ("backfill", "pending"): "/exceptions?state=on_it&type=backfill_pending&person=7",
+            ("backfill", "missing"): "/exceptions?type=backfill_missing&person=7",
+            ("backfill", "changed"): "/exceptions?person=7&source=backfill",
+            ("held", "unknown_offset"): "/exceptions?type=unknown_offset&person=7",
+            ("held", "not_settled"): "/exceptions?type=not_settled&person=7",
+            ("held", "mismatch"): None,
+            ("pending enrichment", "pending_enrichment"): "/exceptions?state=on_it&type=not_enriched&person=7",
+            ("review", "review_pending"): "/exceptions?type=possible_duplicate&person=7",
+            ("holds", "resolution_recorded"): "/exceptions?state=on_it&person=7",
+            ("exports", "export_unfinished"): "/exports",
+            ("exports", "entry_unsettled"): "/exports",
+            ("exports", "no_receipt"): None,
+            ("in progress", "in_progress"): None,
+            ("compounds", "compound_open"): None,
+            ("compounds", "compound_held:live_partial"): None,
+            ("unmapped", "unmapped_phone"): None})
+        self.assertEqual({link.label for link in links.values() if link is not None and link.path != "/exports"}, {"Exceptions"})
+        self.assertEqual(managed_parity_view.link_of("backfill", "missing").path, "/exceptions?type=backfill_missing")
+        self.assertEqual(managed_parity_view.link_of("backfill", "something_new"), None)
 
 
 class CapTests(ParityApiCase):

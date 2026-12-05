@@ -4,19 +4,18 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
+from urllib.parse import urlencode
 
 from sqlalchemy.orm import Session
 
-from darkroom.domain import managed_parity_command
+from darkroom.domain import backfill, exceptions, holds, managed_parity_command
 from darkroom.providers import immich
 from darkroom.storage.models import Person
 
 WEB_LIMIT: Final = 200
 TTL_SECONDS: Final = 60.0
 UNKNOWN: Final = "Held for a reason this version of Darkroom does not know"
-REVIEW_PAGE: Final = ("/exceptions?type=possible_duplicate", "Exceptions")
-EXCEPTIONS_PAGE: Final = ("/exceptions", "Exceptions")
-IN_PROGRESS_PAGE: Final = ("/exceptions?state=on_it", "Exceptions")
+EXCEPTIONS: Final = "Exceptions"
 EXPORTS_PAGE: Final = ("/exports", "Exports")
 
 MISMATCH_TEXT: Final[dict[str, str]] = {
@@ -92,13 +91,11 @@ GROUP_CODE_TEXT: Final[dict[tuple[str, str], str]] = {
     ("backfill", "export_unfinished"): "Its Google export failed or expired before it was imported",
     ("backfill", "same_shot"): "Held by an earlier version as a same shot; the next run uploads it like any other photo",
 }
-LINKS: Final[dict[str, tuple[str, str]]] = {
-    "resolution_recorded": IN_PROGRESS_PAGE,
-    "review_pending": REVIEW_PAGE,
-    "export_unfinished": EXPORTS_PAGE,
-    "entry_unsettled": EXPORTS_PAGE,
-    **{code: EXCEPTIONS_PAGE for code in ("unknown_offset", "no_instant", "unwritable", "not_enriched", "pending_enrichment", "not_settled", "unusable")},
-}
+ELSEWHERE: Final[dict[tuple[str, str], tuple[str, str]]] = {("exports", "export_unfinished"): EXPORTS_PAGE, ("exports", "entry_unsettled"): EXPORTS_PAGE}
+TYPE_OF: Final[dict[tuple[str, str], str]] = {("review", "review_pending"): exceptions.POSSIBLE_DUPLICATE, ("pending enrichment", "pending_enrichment"): "not_enriched",
+                                              **{("held", hold): hold for hold in holds.ACTIONS},
+                                              **{("backfill", reason): exceptions.BACKFILL + reason for reason in backfill.REASONS}}
+IN_FLIGHT: Final = ("holds", "resolution_recorded")
 
 
 Key = tuple[int, str, str]
@@ -155,17 +152,39 @@ def describe(group: str, code: str) -> str:
     return GROUP_CODE_TEXT.get((group, code)) or CODE_TEXT.get(code) or UNKNOWN
 
 
-def link_of(code: str) -> Link | None:
-    found = LINKS.get(code.split(":", 1)[0] if code.startswith("compound_held") else code)
-    return None if found is None else Link(*found)
+def exceptions_path(state: str, kind: str | None, person_id: int | None, source: str | None = None) -> str:
+    query = urlencode([(key, value) for key, value in (("state", None if state == "needs_you" else state), ("type", kind),
+                                                       ("person", None if person_id is None else str(person_id)), ("source", source)) if value is not None])
+    return f"/exceptions?{query}" if query else "/exceptions"
 
 
-def build(found: managed_parity_command.Facts, at: float) -> View:
+def tabs_of(opened: Session, person_id: int) -> dict[str, str]:
+    found: dict[str, str] = {}
+    for state in reversed(exceptions.STATES):
+        counts, _ = exceptions.counted(opened, exceptions.everything(), exceptions.Wanted(state, person=person_id))
+        found.update({kind: state for kind, number in counts["type"].items() if number})
+    return found
+
+
+def link_of(group: str, code: str, person_id: int | None = None, tabs: dict[str, str] | None = None) -> Link | None:
+    if (group, code) in ELSEWHERE:
+        return Link(*ELSEWHERE[(group, code)])
+    if (group, code) == IN_FLIGHT:
+        return Link(exceptions_path("on_it", None, person_id), EXCEPTIONS)
+    kind = TYPE_OF.get((group, code))
+    if kind is None:
+        return None
+    if tabs is not None and kind not in tabs and group == "backfill":
+        return Link(exceptions_path("needs_you", None, person_id, "backfill"), EXCEPTIONS)
+    return Link(exceptions_path((tabs or {}).get(kind, "needs_you"), kind, person_id), EXCEPTIONS)
+
+
+def build(found: managed_parity_command.Facts, at: float, person_id: int | None = None, tabs: dict[str, str] | None = None) -> View:
     report = found.report
     mismatches = tuple(Line(code, MISMATCH_TEXT.get(code, UNKNOWN), count) for code, count in sorted(report.mismatches.items()))
     grouped: dict[str, list[Line]] = {}
     for row in found.listed:
-        grouped.setdefault(row.group, []).append(Line(row.code, describe(row.group, row.code), row.count, link_of(row.code)))
+        grouped.setdefault(row.group, []).append(Line(row.code, describe(row.group, row.code), row.count, link_of(row.group, row.code, person_id, tabs)))
     sections = tuple(Section(group, EXCEPTION_TITLE.get(group, group), sum(line.count for line in lines), tuple(lines)) for group, lines in grouped.items())
     return View(found.receipts, found.versions, found.compounds, found.backfill_on, found.imports_state, sum(report.checked.values()), sum(report.verified.values()),
                 report.capped is not None, report.stopped is not None, len(report.bad), mismatches, found.left() if found.waiting is None else found.waiting, sections, at)
