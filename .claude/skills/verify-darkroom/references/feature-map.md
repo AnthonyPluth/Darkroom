@@ -273,6 +273,16 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Expects to see:** `Darkroom is on it`, `its hold steps first`, `Ran now, `, `Ran now, just now: Saved decision: its person or Immich account changed, so nothing was sent.`, `Ran now, just now: 1 unchanged.`.
 - **Drive it:** `tools/control flow exceptions-run-now`; or `poetry run python tools/verify.py run --flow exceptions-run-now`.
 
+## exceptions-export (`exceptions-export`)
+
+- **Reach it:** `/exceptions?type=possible_duplicate&export=1`; control `tools/control goto exceptions-export`.
+- **Drive it:** `tools/control goto exceptions-export`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="exceptions-export"`.
+
+## compare-export (`compare-export`)
+
+- **Reach it:** `/exceptions?compare=1&type=possible_duplicate&export=1`; control `tools/control goto compare-export`.
+- **Drive it:** `tools/control goto compare-export`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="compare-export"`.
+
 ## exception-detail (`exception-detail`)
 
 - **Reach it:** `/exceptions/hold/9`; control `tools/control goto exception-detail`.
