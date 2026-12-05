@@ -1,0 +1,257 @@
+import unittest
+import uuid
+
+from sqlalchemy import delete, func, select
+
+from darkroom.domain import backfill, backfill_decisions, managed_compound
+from darkroom.storage.models import Event, ManagedBackfillDecision, ManagedCompound, MediaItem, RunRequest
+from tests.fakes.immich import FakeAsset
+from tests.import_world import NOW
+from tests.privacy import no_leaks
+from tests.test_backfill import NO_PAUSE, OWNER, BackfillWorld, live_only
+from tests.test_backfill_actions import immich_writes, row_of
+from tests.test_managed_ingest import KEY, SECRET
+from tests.test_run_now import request_of, result_of, runner
+
+STILL, VIDEO, OTHER = "IMG_3001.HEIC", "IMG_3001.MOV", "IMG_3001.MP4"
+
+
+def ambiguous(builder):
+    builder.live_photo("IMG_3001", part=0)
+    builder.video(OTHER)
+
+
+def one_half_each(world):
+    def build(builder):
+        still = builder.image_bytes(".HEIC")
+        world.original("jo", "IMG_3002.HEIC", still)
+        builder.photo("IMG_3002.HEIC", data=still, part=0)
+        builder.add("IMG_3002.MOV", builder.video_bytes(), "Photos from 2019", 0, "json", None, None, "")
+        builder.manifest.live_pairs["IMG_3002.MOV"] = "IMG_3002.HEIC"
+    return build
+
+
+def ambiguous_world(test):
+    world = BackfillWorld(test)
+    world.run_managed(ambiguous, parts=1)
+    world.backfill()
+    test.assertEqual(world.report(), {"live_ambiguous": [STILL, VIDEO, OTHER]})
+    return world
+
+
+def trashed_world(test):
+    world = BackfillWorld.ran(test, live_only, 1)[0]
+    video = world.google_only_item(VIDEO)
+    asset = FakeAsset(str(uuid.uuid4()), OWNER, world.data(video), kind="VIDEO", trashed=True)
+    world.fake.add_asset(asset)
+    world.backfill()
+    test.assertEqual(world.report(), {"compound_conflict": [STILL, VIDEO]})
+    return world, asset
+
+
+def drained(world, at=NOW + 300):
+    runner(world, at=at, backfill_tools=NO_PAUSE).drain(world.opened)
+    world.opened.expire_all()
+
+
+def row_id(world, name):
+    return row_of(world, world.google_only_item(name).id).id
+
+
+def outcome(world, name):
+    row = row_of(world, world.google_only_item(name).id)
+    return row.outcome, row.reason
+
+
+def assets(world, trashed=None):
+    return sorted((VIDEO if asset is trashed else asset.name, asset.kind, asset.live_video_id is not None, asset.visibility, asset.trashed) for asset in world.fake.state.assets)
+
+
+def live_events(world):
+    world.opened.expire_all()
+    return world.opened.execute(select(Event.type, Event.subject, Event.detail).where(Event.type.in_([kind for kind, _ in backfill_decisions.LIVE_EVENTS.values()]))
+                                .order_by(Event.id)).all()
+
+
+class ChooseTheCompanionTests(unittest.TestCase):
+    def test_the_chosen_pair_goes_as_one_live_photo_and_the_video_left_over_offers_only_a_separate_send(self):
+        world = ambiguous_world(self)
+        before = world.library()
+        still_row, video_row, other_row = (row_id(world, name) for name in (STILL, VIDEO, OTHER))
+        self.assertEqual([found["id"] for found in backfill_decisions.companions_of(world.opened, still_row)], [video_row, other_row])
+        self.assertEqual([found["name"] for found in backfill_decisions.companions_of(world.opened, video_row)], [STILL])
+        self.assertEqual(backfill_decisions.live_offers(world.opened, still_row), ["companion", "split"])
+        with no_leaks(self, KEY, SECRET, world.fake.url, "IMG_3001"):
+            _decision, run = backfill_decisions.companion(world.opened, still_row, video_row, None, NOW + 200)
+            world.opened.commit()
+            drained(world)
+        self.assertEqual(request_of(world.opened, run.id), ("done", "backfill", "done"))
+        self.assertEqual((outcome(world, STILL), outcome(world, VIDEO), outcome(world, OTHER)), (("mapped", None), ("mapped", None), ("exception", "live_ambiguous")))
+        still = next(asset for asset in world.fake.state.assets if asset.name == STILL)
+        video = next(asset for asset in world.fake.state.assets if asset.name == VIDEO)
+        self.assertEqual((still.live_video_id, video.visibility, len(world.fake.state.assets)), (video.id, "hidden", 2))
+        self.assertEqual((backfill_decisions.companions_of(world.opened, other_row), backfill_decisions.live_offers(world.opened, other_row)), ([], ["split"]))
+        self.assertEqual([(kind, subject) for kind, subject, _ in live_events(world)],
+                         [("backfill_companion", f"backfill {still_row}"), ("backfill_companion", f"backfill {video_row}")])
+        _decision, run = backfill_decisions.split(world.opened, other_row, None, NOW + 400)
+        world.opened.commit()
+        drained(world, NOW + 500)
+        self.assertEqual(outcome(world, OTHER), ("mapped", None))
+        self.assertEqual(assets(world), [(STILL, "IMAGE", True, "timeline", False), (VIDEO, "VIDEO", False, "hidden", False), (OTHER, "VIDEO", False, "timeline", False)])
+        self.assertEqual((world.library(), [method for method, _ in immich_writes(world) if method != "POST"]), (before, []))
+
+    def test_a_companion_from_elsewhere_twice_or_while_a_run_is_open_is_refused_and_records_nothing(self):
+        world = ambiguous_world(self)
+        still_row, video_row, other_row = (row_id(world, name) for name in (STILL, VIDEO, OTHER))
+        for chosen in (still_row, 999_999):
+            with self.subTest(chosen=chosen), self.assertRaisesRegex(backfill_decisions.Conflict, "can't be this one's companion"):
+                backfill_decisions.companion(world.opened, still_row, chosen, None, NOW + 200)
+            world.opened.rollback()
+        with self.assertRaisesRegex(backfill_decisions.Conflict, "can't be this one's companion"):
+            backfill_decisions.companion(world.opened, video_row, other_row, None, NOW + 200)
+        world.opened.rollback()
+        backfill_decisions.companion(world.opened, still_row, video_row, None, NOW + 200)
+        world.opened.commit()
+        for row, refused in ((still_row, "checking this photo again"), (video_row, "already chose")):
+            with self.subTest(row=row), self.assertRaisesRegex(backfill_decisions.Conflict, refused):
+                backfill_decisions.companion(world.opened, row, other_row, None, NOW + 210)
+            world.opened.rollback()
+        self.assertEqual(world.opened.scalar(select(func.count()).select_from(ManagedBackfillDecision)), 2)
+        self.assertEqual(world.opened.scalar(select(func.count()).select_from(RunRequest)), 1)
+
+    def test_a_companion_whose_pair_changes_before_the_run_sends_nothing(self):
+        world = ambiguous_world(self)
+        still_row, video_row = row_id(world, STILL), row_id(world, VIDEO)
+        backfill_decisions.companion(world.opened, still_row, video_row, None, NOW + 200)
+        world.opened.commit()
+        video = world.google_only_item(VIDEO)
+        video.sha1 = "f" * 40
+        world.opened.commit()
+        drained(world)
+        self.assertEqual((world.uploads(), world.opened.scalar(select(func.count()).select_from(ManagedCompound))), ([], 0))
+
+
+class SendSeparatelyTests(unittest.TestCase):
+    def test_splitting_from_the_still_sends_it_and_every_candidate_alone_with_nothing_linked_or_hidden(self):
+        world = ambiguous_world(self)
+        before = world.library()
+        still_row = row_id(world, STILL)
+        with no_leaks(self, KEY, SECRET, world.fake.url, "IMG_3001"):
+            backfill_decisions.split(world.opened, still_row, None, NOW + 200)
+            world.opened.commit()
+            drained(world)
+        self.assertEqual({name: outcome(world, name) for name in (STILL, VIDEO, OTHER)}, dict.fromkeys((STILL, VIDEO, OTHER), ("mapped", None)))
+        self.assertEqual(assets(world), [(STILL, "IMAGE", False, "timeline", False), (VIDEO, "VIDEO", False, "timeline", False),
+                                         (OTHER, "VIDEO", False, "timeline", False)])
+        self.assertEqual((world.library(), world.opened.scalar(select(func.count()).select_from(ManagedCompound))), (before, 0))
+        self.assertEqual(len(live_events(world)), 3)
+        world.backfill(at=NOW + 600)
+        self.assertEqual((world.report(), len(world.uploads())), ({}, 3))
+
+
+class SendTheHalfAloneTests(unittest.TestCase):
+    def test_the_half_that_is_here_is_sent_alone_and_the_original_beside_it_is_untouched(self):
+        world = BackfillWorld(self)
+        world.run_managed(one_half_each(world), parts=1)
+        world.backfill()
+        self.assertEqual(world.report(), {"live_partial": ["IMG_3002.MOV"]})
+        before = world.library()
+        row = row_id(world, "IMG_3002.MOV")
+        self.assertEqual(backfill_decisions.live_offers(world.opened, row), ["half_alone"])
+        backfill_decisions.half_alone(world.opened, row, None, NOW + 200)
+        world.opened.commit()
+        with self.assertRaisesRegex(backfill_decisions.Conflict, "checking this photo again"):
+            backfill_decisions.half_alone(world.opened, row, None, NOW + 210)
+        world.opened.rollback()
+        drained(world)
+        self.assertEqual((outcome(world, "IMG_3002.MOV"), world.report()), (("mapped", None), {}))
+        self.assertEqual(assets(world), [("IMG_3002.MOV", "VIDEO", False, "timeline", False)])
+        self.assertEqual(world.library(), before)
+        with self.assertRaisesRegex(backfill_decisions.Conflict, "offered only"):
+            backfill_decisions.half_alone(world.opened, row, None, NOW + 400)
+
+
+class CompoundConflictTests(unittest.TestCase):
+    def test_accepting_immichs_parts_leaves_the_trashed_half_in_the_trash_and_sends_the_other_alone(self):
+        world, trashed = trashed_world(self)
+        before = world.library()
+        still_row, video_row = row_id(world, STILL), row_id(world, VIDEO)
+        self.assertEqual(backfill_decisions.live_offers(world.opened, still_row), ["accept_parts", "new_live"])
+        with no_leaks(self, KEY, SECRET, world.fake.url, "IMG_3001"):
+            _decision, run = backfill_decisions.accept_parts(world.opened, still_row, None, NOW + 200)
+            world.opened.commit()
+            drained(world)
+        self.assertEqual((outcome(world, STILL), outcome(world, VIDEO)), (("mapped", None), ("declined", None)))
+        self.assertEqual(assets(world, trashed), [(STILL, "IMAGE", False, "timeline", False), (VIDEO, "VIDEO", False, "timeline", True)])
+        self.assertEqual((trashed.trashed, world.library()), (True, before))
+        self.assertEqual([method for method, _ in immich_writes(world) if method != "POST"], [])
+        self.assertEqual([subject for _, subject, _ in live_events(world)], [f"backfill {still_row}", f"backfill {video_row}"])
+        self.assertEqual(world.opened.scalar(select(func.count()).select_from(RunRequest)), 2)
+        self.assertEqual(result_of(world.opened, run.id), "Backfill: Immich holds it now.")
+
+    def test_a_new_live_photo_is_checked_again_and_stays_held_while_immich_still_has_the_trashed_half(self):
+        world, trashed = trashed_world(self)
+        still_row = row_id(world, STILL)
+        uploads = len(world.uploads())
+        backfill_decisions.new_live(world.opened, still_row, None, NOW + 200)
+        world.opened.commit()
+        self.assertIsNone(world.opened.scalar(select(ManagedCompound.hold)))
+        drained(world)
+        self.assertEqual((world.report(), len(world.uploads()), trashed.trashed), ({"compound_conflict": [STILL, VIDEO]}, uploads, True))
+        self.assertEqual(world.opened.scalar(select(ManagedCompound.hold)), managed_compound.CONFLICT)
+        self.assertEqual(backfill_decisions.live_offers(world.opened, still_row), ["accept_parts", "new_live"])
+
+    def test_a_new_live_photo_goes_linked_once_immich_no_longer_holds_the_trashed_half(self):
+        world, trashed = trashed_world(self)
+        before = world.library()
+        world.fake.state.assets.remove(trashed)
+        backfill_decisions.new_live(world.opened, row_id(world, VIDEO), None, NOW + 200)
+        world.opened.commit()
+        drained(world)
+        self.assertEqual((outcome(world, STILL), outcome(world, VIDEO)), (("mapped", None), ("mapped", None)))
+        self.assertEqual(assets(world), [(STILL, "IMAGE", True, "timeline", False), (VIDEO, "VIDEO", False, "hidden", False)])
+        self.assertEqual((world.library(), [method for method, _ in immich_writes(world) if method != "POST"]), (before, []))
+
+    def test_once_accepted_no_other_live_choice_is_taken_and_a_pair_with_nothing_held_cannot_be_sent_again(self):
+        world, _trashed = trashed_world(self)
+        still_row, video_row = row_id(world, STILL), row_id(world, VIDEO)
+        backfill_decisions.accept_parts(world.opened, still_row, None, NOW + 200)
+        world.opened.commit()
+        with self.assertRaisesRegex(backfill_decisions.Conflict, "checking this photo again"):
+            backfill_decisions.new_live(world.opened, video_row, None, NOW + 205)
+        world.opened.rollback()
+        world.opened.execute(delete(RunRequest))
+        world.opened.commit()
+        for action in (backfill_decisions.accept_parts, backfill_decisions.new_live):
+            with self.subTest(action=action.__name__), self.assertRaisesRegex(backfill_decisions.Conflict, "already chose"):
+                action(world.opened, video_row, None, NOW + 210)
+            world.opened.rollback()
+        self.assertEqual((backfill_decisions.live_offers(world.opened, video_row), world.opened.scalar(select(ManagedCompound.hold))), ([], "compound_conflict"))
+        self.assertEqual(world.opened.scalar(select(func.count()).select_from(ManagedBackfillDecision)), 2)
+
+    def test_send_as_a_new_live_photo_is_refused_once_nothing_of_the_pair_is_held(self):
+        world, _trashed = trashed_world(self)
+        still_row = row_id(world, STILL)
+        compound = world.opened.scalars(select(ManagedCompound)).one()
+        self.assertTrue(managed_compound.release_conflict(world.opened, compound.id))
+        world.opened.commit()
+        self.assertEqual(backfill_decisions.live_offers(world.opened, still_row), ["accept_parts"])
+        with self.assertRaisesRegex(backfill_decisions.Conflict, "holds no Live Photo of this pair"):
+            backfill_decisions.new_live(world.opened, still_row, None, NOW + 220)
+        world.opened.rollback()
+        self.assertFalse(managed_compound.release_conflict(world.opened, compound.id))
+
+
+class OfferedOnlyTests(unittest.TestCase):
+    def test_each_live_choice_is_refused_for_another_reason_and_records_nothing(self):
+        world = ambiguous_world(self)
+        still_row = row_id(world, STILL)
+        for action in (backfill_decisions.half_alone, backfill_decisions.accept_parts, backfill_decisions.new_live):
+            with self.subTest(action=action.__name__), self.assertRaisesRegex(backfill_decisions.Conflict, "offered only"):
+                action(world.opened, still_row, None, NOW + 200)
+            world.opened.rollback()
+        with self.assertRaises(backfill_decisions.NoSuchItem):
+            backfill_decisions.split(world.opened, 999_999, None, NOW + 200)
+        world.opened.rollback()
+        self.assertEqual((world.opened.scalar(select(func.count()).select_from(ManagedBackfillDecision)), live_events(world)), (0, []))
+        self.assertEqual(world.opened.scalar(select(func.count()).select_from(MediaItem)), 3)

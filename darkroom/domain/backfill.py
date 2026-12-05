@@ -7,14 +7,14 @@ import math
 import os
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO, Final
 
 from sqlalchemy import ColumnElement, Select, and_, exists, false, func, or_, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from darkroom import config, monitoring
 from darkroom.domain import (alerts, backfill_live, events, immich_reconcile, managed_compound, managed_ingest, managed_manifest, managed_metadata,
@@ -52,6 +52,9 @@ CHECK_AGAIN: Final = ("missing", "changed", "unreadable", "live_ambiguous", "liv
 LEAVE_OUT: Final = ("missing", "changed", "unreadable", "name_refused", "live_partial", "unusable")
 OWNER_TIME: Final = "capture_time"
 OWNER_NAME: Final = "safe_name"
+OWNER_COMPANION: Final = "companion"
+OWNER_ALONE: Final = ("split", "half_alone", "accept_parts")
+OWNER_NEW_LIVE: Final = "new_live"
 CHUNK: Final = 1024 * 1024
 LIVE_SECONDS: Final = 1.0
 MOVED: Final = "moved"
@@ -186,6 +189,58 @@ def decided(opened: Session, item_id: int, action: str) -> ManagedBackfillDecisi
                           .order_by(ManagedBackfillDecision.id.desc()).limit(1).execution_options(populate_existing=True)).first()
 
 
+@dataclass(frozen=True)
+class Choice:
+    action: str
+    partner: int | None = None
+
+
+def live_choices(opened: Session, item_ids: Collection[int]) -> dict[int, Choice]:
+    if not item_ids:
+        return {}
+    decision, partner = ManagedBackfillDecision, aliased(ManagedBackfillItem)
+    rows = opened.execute(select(ManagedBackfillItem.item_id, decision.action, partner.item_id).select_from(decision)
+                          .join(ManagedBackfillItem, ManagedBackfillItem.id == decision.backfill_item_id).outerjoin(partner, partner.id == decision.companion_id)
+                          .where(ManagedBackfillItem.item_id.in_(sorted(item_ids)), decision.action.in_((OWNER_COMPANION, *OWNER_ALONE)), decision.undone_at.is_(None))
+                          .order_by(decision.id)).all()
+    found: dict[int, Choice] = {}
+    for item_id, action, partner_id in rows:
+        if action in OWNER_ALONE or item_id not in found or found[item_id].action not in OWNER_ALONE:
+            found[item_id] = Choice(action, partner_id if action == OWNER_COMPANION else None)
+    return found
+
+
+def alone_chosen(opened: Session, item_id: int) -> bool:
+    found = live_choices(opened, [item_id]).get(item_id)
+    return found is not None and found.action in OWNER_ALONE
+
+
+def chosen_pair(still: MediaItem, video: MediaItem) -> backfill_live.Pair | None:
+    if not (is_still(PurePosixPath(still.path)) and is_video(PurePosixPath(video.path))):
+        still, video = video, still
+    if not (is_still(PurePosixPath(still.path)) and is_video(PurePosixPath(video.path))) or still.export_id is None or still.export_id != video.export_id:
+        return None
+    return backfill_live.Pair(still.id, video.id, still.export_id)
+
+
+def chosen_pairs(choices: dict[int, Choice], sources: dict[int, MediaItem]) -> dict[int, backfill_live.Pair]:
+    found = {}
+    for item_id, choice in choices.items():
+        partner = choice.partner
+        if choice.action != OWNER_COMPANION or partner is None or choices.get(partner) != Choice(OWNER_COMPANION, item_id):
+            continue
+        mine, theirs = sources.get(item_id), sources.get(partner)
+        pair = None if mine is None or theirs is None else chosen_pair(mine, theirs)
+        if pair is not None:
+            found[item_id] = pair
+    return found
+
+
+def owner_paired(opened: Session, pair: backfill_live.Pair) -> bool:
+    choices = live_choices(opened, pair.items)
+    return choices.get(pair.still) == Choice(OWNER_COMPANION, pair.video) and choices.get(pair.video) == Choice(OWNER_COMPANION, pair.still)
+
+
 def owner_values(opened: Session, item_id: int) -> managed_metadata.OwnerValues | None:
     found = decided(opened, item_id, OWNER_TIME)
     if found is None or found.offset_minutes is None or found.taken_local is None:
@@ -302,6 +357,7 @@ class Backfill:
         self.awaiting: dict[int, int] = {}
         self.motions: dict[int, tuple[int, str, tuple[tuple[str, int], tuple[str, int]]]] = {}
         self.borrowed: dict[int, str] = {}
+        self.chosen: dict[int, backfill_live.Pair] = {}
         self.base, self.began = now, tools.clock()
 
     def mapped(self, item: MediaItem, version: ManagedAssetVersion, reason: str | None, receipt_id: int | None, queue: bool) -> None:
@@ -705,6 +761,8 @@ class Backfill:
                 return True
             if any(copied(self.opened, item.id) for item in items):
                 return False
+            if self.chosen.get(pair.still) == pair:
+                return owner_paired(self.opened, pair)
             check = backfill_live.recorded(self.opened, self.person.id, pair.items, pair.items, pair.export)
             return check.pairs.get(pair.still) == pair
 
@@ -759,6 +817,14 @@ class Backfill:
             row = self.row_of(item.id)
             if row is None or row.outcome not in SETTLED:
                 self.takeout(item)
+
+    def chosen_alone(self, item: MediaItem, pair: backfill_live.Pair | None, sources: dict[int, MediaItem]) -> None:
+        self.handled.add(item.id)
+        still, video = (None, None) if pair is None else (sources.get(pair.still), sources.get(pair.video))
+        if still is not None and video is not None:
+            self.alone((still, video), [item])
+        else:
+            self.takeout(item)
 
     def copied_pair(self, items: tuple[MediaItem, MediaItem]) -> None:
         try:
@@ -1031,8 +1097,14 @@ class Backfill:
         sources = {item.id: item for item in takeouts}
         pending_ids = {item.id for item in pending}
         frozen = backfill_live.frozen(self.opened, self.person.id, self.owner_id, pending_ids) if pending else backfill_live.Groups({}, {})
-        recorded = backfill_live.recorded(self.opened, self.person.id, halves - frozen.holds.keys(), sources.keys()) if halves else backfill_live.Groups({}, {})
-        pairs = recorded.pairs | frozen.pairs
+        choices = live_choices(self.opened, pending_ids)
+        choices |= live_choices(self.opened, {choice.partner for choice in choices.values() if choice.partner is not None} - choices.keys())
+        alone = {item_id for item_id, choice in choices.items() if choice.action in OWNER_ALONE}
+        chosen = self.chosen = {item_id: pair for item_id, pair in chosen_pairs(choices, sources).items() if item_id not in frozen.pairs}
+        decided = alone | chosen.keys()
+        recorded = (backfill_live.recorded(self.opened, self.person.id, halves - frozen.holds.keys() - decided, sources.keys() - decided) if halves
+                    else backfill_live.Groups({}, {}))
+        pairs = recorded.pairs | chosen | frozen.pairs
         for item in waiting:
             if item.id in self.handled:
                 continue
@@ -1043,6 +1115,8 @@ class Backfill:
                 self.exception(item, "export_unfinished")
             elif item.export_id is not None and seen != IMPORTED:
                 continue
+            elif item.id in alone:
+                self.chosen_alone(item, pairs.get(item.id), sources)
             elif (pair := pairs.get(item.id)) is not None:
                 still, video = (sources.get(half) for half in pair.items)
                 if still is None or video is None:
@@ -1096,6 +1170,8 @@ def takeout_held(opened: Session, person: Person, item: MediaItem) -> bool:
     own = (MediaItem.person_id == person.id, known_contents(), google_only(person), transfer_ledger.not_transferred(person.id, MediaItem.sha1))
     if opened.scalar(select(MediaItem.id).where(MediaItem.id == item.id, *own)) is None:
         return True
+    if alone_chosen(opened, item.id):
+        return False
     alone = select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == item.id, ManagedBackfillItem.person_id == person.id,
                                                  ManagedBackfillItem.motion.is_not(None), ManagedBackfillItem.outcome != COVERED)
     if opened.execute(alone.limit(1)).first() is not None:
