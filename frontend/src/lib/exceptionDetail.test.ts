@@ -44,6 +44,8 @@ describe("the way back to the list", () => {
     const from = detailAddress("hold", 7, { state: "on_it", type: "readback", person: "1", source: null }).split("?")[1];
     expect(backTo(`?${from}`, "needs_you")).toEqual({ href: "/exceptions?state=on_it&type=readback&person=1", label: "← Exceptions · Darkroom is on it" });
     expect(backTo("?state=needs_you", "on_it")).toEqual({ href: "/exceptions", label: "← Exceptions · Needs you" });
+    const exported = detailAddress("hold", 7, { state: "needs_you", type: "possible_duplicate", person: null, source: null, exportId: 9 }).split("?")[1];
+    expect(backTo(`?${exported}`, "needs_you").href).toBe("/exceptions?type=possible_duplicate&export=9");
   });
 
   it("goes to the photo's own tab when opened from elsewhere, and to Exceptions when it is finished or not known yet", () => {

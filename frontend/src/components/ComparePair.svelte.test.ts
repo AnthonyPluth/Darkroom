@@ -132,6 +132,39 @@ describe("the current pair", () => {
     expect(server.calls.filter((call) => !call.key.startsWith("GET "))).toEqual([]);
   });
 
+  it("opened for one export, counts and moves on only within that export's pairs after a decision", async () => {
+    const third: ReviewSummary = { ...pending, id: 9, export_id: 1, name: "IMG_4000.jpg", library_name: "IMG_4000.HEIC" };
+    let left = [pending, third];
+    const server = serve(routes({
+      "GET /api/review?status=pending": { reviews: [pending, { ...pending, id: 8, export_id: 2 }, third], pending: 3, before: 0 },
+      "GET /api/review?status=pending&export=1": () => ({ reviews: left, pending: left.length, before: 0 }),
+      "GET /api/review?status=kept_both&export=1": { reviews: [kept], pending: 1, before: 0 },
+      "POST /api/review/7/resolve": () => {
+        left = [third];
+        return { review: { ...pending, status: "kept_both" } };
+      },
+      "GET /api/review/9": { ...detail, review: third, library: { ...detail.library!, name: "IMG_4000.HEIC" } },
+    }));
+    vi.stubGlobal("fetch", server.mock);
+    render(ComparePair, { start: 1, exportId: 1 });
+    expect(await screen.findByRole("heading", { name: "Pair 1 of 2" })).toBeInTheDocument();
+    expect(screen.getByText("2 pairs look like the same photo saved twice. Nothing is removed until you decide.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Keep both" }));
+    expect(await screen.findByText("IMG_4000.HEIC")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Pair 1 of 1" })).toBeInTheDocument();
+    expect(server.sent("GET /api/review?status=pending")).toEqual([]);
+    expect(server.sent("GET /api/review/8")).toEqual([]);
+    expect(server.sent("GET /api/review?status=kept_both")).toEqual([]);
+  });
+
+  it("says when an export has no decisions yet", async () => {
+    const server = serve(routes({ "GET /api/review?status=pending&export=2": { reviews: [], pending: 0, before: 0 }, "GET /api/review?status=kept_both&export=2": { reviews: [], pending: 0, before: 0 } }));
+    vi.stubGlobal("fetch", server.mock);
+    render(ComparePair, { start: 0, exportId: 2 });
+    expect(await screen.findByText("No decisions for Takeout export #2 yet.")).toBeInTheDocument();
+    expect(screen.getByText("No pair from Takeout export #2 is waiting. Pairs that look like the same photo saved twice show up here.")).toBeInTheDocument();
+  });
+
   it("shows why an action was refused", async () => {
     show({ "POST /api/review/7/resolve": reply(409, { error: "this pair is already decided; undo that decision first" }) });
     await userEvent.click(await screen.findByRole("button", { name: "Keep both" }));

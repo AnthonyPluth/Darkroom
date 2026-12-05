@@ -95,8 +95,8 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 - **Starts at:** `people`.
 - **Widths:** phone, desktop.
-- **Touches:** `button[aria-label='Start backfill for Blair Example']`.
-- **Expects to see:** `New Takeout exports are imported the old way`, `One half of the Live Photo is missing`, `Switching on`, `On for 3 days.`, `so the backfill cannot be turned on`, `New Takeout exports go to Immich.`.
+- **Touches:** `button[aria-label='Start backfill for Blair Example']`, `section[aria-label='Immich, Avery Example'] a:has-text('open in Exceptions')`.
+- **Expects to see:** `New Takeout exports are imported the old way`, `exceptions, open in Exceptions`, `Switching on`, `On for 3 days.`, `so the backfill cannot be turned on`, `New Takeout exports go to Immich.`, `Exceptions`, `Avery Example · Backfill`.
 - **Console errors it expects:** `409`.
 - **Drive it:** `tools/control flow people-immich`; or `poetry run python tools/verify.py run --flow people-immich`.
 
@@ -197,7 +197,8 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 - **Starts at:** `imports`; goes to: `/exports`, `/`.
 - **Widths:** phone, desktop.
-- **Expects to see:** `Finishing: Sending to Immich`, `1,200 of 4,000`, `Importing part 3`, `812 of 1,488 items, 3 of 8 parts`, `Part 3 of 8`.
+- **Touches:** `a[href^='/exceptions?type=possible_duplicate&export='] >> visible=true`.
+- **Expects to see:** `Importing`, `Only the photos of Takeout export #`, `Possible duplicate`, `Importing part 3`, `812 of 1,488 items, 3 of 8 parts`, `Part 3 of 8`, `1,200 of 4,000`.
 - **Drive it:** `tools/control flow import-progress`; or `poetry run python tools/verify.py run --flow import-progress`.
 
 ## Exceptions (`exceptions`)
@@ -288,6 +289,16 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Expects to see:** `Darkroom is on it`, `its hold steps first`, `Ran now, `, `Ran now, just now: Saved decision: its person or Immich account changed, so nothing was sent.`, `Ran now, just now: 1 unchanged.`.
 - **Drive it:** `tools/control flow exceptions-run-now`; or `poetry run python tools/verify.py run --flow exceptions-run-now`.
 
+## exceptions-export (`exceptions-export`)
+
+- **Reach it:** `/exceptions?type=possible_duplicate&export=1`; control `tools/control goto exceptions-export`.
+- **Drive it:** `tools/control goto exceptions-export`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="exceptions-export"`.
+
+## compare-export (`compare-export`)
+
+- **Reach it:** `/exceptions?compare=1&type=possible_duplicate&export=1`; control `tools/control goto compare-export`.
+- **Drive it:** `tools/control goto compare-export`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="compare-export"`.
+
 ## exception-detail (`exception-detail`)
 
 - **Reach it:** `/exceptions/hold/9`; control `tools/control goto exception-detail`.
@@ -377,8 +388,8 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 - **Starts at:** `immich-check`; goes to: `/immich-check`.
 - **Widths:** phone, desktop.
-- **Touches:** `a[href='/exceptions'] >> visible=true >> nth=-1`, `button:has-text('Check again')`.
-- **Expects to see:** `Immich check`, `1`, `Immich has no such photo that you can read`, `The time zone is not known`, `Exceptions`, `Immich stopped answering partway through`, `no Immich user and key saved, so there is nothing to compare`.
+- **Touches:** `article[aria-label='Held photos'] a[href^='/exceptions?type=unknown_offset&person=']`, `button:has-text('Check again')`.
+- **Expects to see:** `Immich check`, `1`, `Immich has no such photo that you can read`, `The time zone is not known`, `Exceptions`, `Missing time zone`, `Immich stopped answering partway through`, `no Immich user and key saved, so there is nothing to compare`.
 - **Drive it:** `tools/control flow immich-check`; or `poetry run python tools/verify.py run --flow immich-check`.
 
 ## Setup (`manage`)

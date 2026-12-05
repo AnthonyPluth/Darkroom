@@ -62,9 +62,12 @@ describe("import runs", () => {
     expect(rows[0]).toHaveTextContent("311");
     expect(rows[0]).toHaveTextContent("37");
     expect(rows[0]).toHaveTextContent("Jo Example 2");
-    await userEvent.click(within(rows[0]).getByRole("link", { name: "4" }));
+    const sent = within(rows[0]).getByRole("link", { name: /^4 sent to review from Export of/ });
+    expect(sent).toHaveTextContent(/^4$/);
+    expect(sent).toHaveAttribute("href", "/exceptions?type=possible_duplicate&export=2");
+    await userEvent.click(sent);
     expect(router.path).toBe("/exceptions");
-    expect(router.search).toBe("?type=possible_duplicate");
+    expect(router.search).toBe("?type=possible_duplicate&export=2");
   });
 
   it("says a run that stopped early is not counted yet, never 0", async () => {
@@ -77,35 +80,30 @@ describe("import runs", () => {
     expect(within(row).getAllByText("Not counted yet")).toHaveLength(5);
   });
 
-  it("shows a running run's phase and count in a bar, and none on a finished or failed run", async () => {
+  it("marks a running run Importing with its counts and no progress bar, which Status and Exports show", async () => {
     const running: ImportView = { ...done, id: 4, export_id: 3, status: "running", stage: "deduped", finished: null, phase: "send_to_immich", phase_done: 1200, phase_total: 4000 };
-    const stale: ImportView = { ...failed, phase: "decide", phase_done: 3, phase_total: 9 };
-    show({ "GET /api/imports": { imports: [running, done, stale] } });
+    show({ "GET /api/imports": { imports: [running, done] } });
     const table = await screen.findByRole("table", { name: "Import runs" });
-    const bars = within(table).getAllByRole("progressbar");
-    expect(bars).toHaveLength(1);
-    expect(bars[0]).toHaveAttribute("aria-valuenow", "30");
-    expect(bars[0]).toHaveAccessibleName(/progress$/);
-    expect(within(table).getByText("Finishing: Sending to Immich")).toBeInTheDocument();
-    expect(within(table).getByText("1,200 of 4,000")).toBeInTheDocument();
-    expect(screen.getAllByRole("progressbar", { hidden: true })).toHaveLength(2);
+    const rows = within(table).getAllByRole("row").slice(1);
+    expect(within(rows[0]).getByText("Importing")).toBeInTheDocument();
+    expect(within(rows[0]).getAllByText("Not counted yet")).toHaveLength(5);
+    expect(within(rows[1]).queryByText("Importing")).not.toBeInTheDocument();
+    expect(screen.queryByRole("progressbar", { hidden: true })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Finishing|1,200 of 4,000/)).not.toBeInTheDocument();
+    expect(within(screen.getAllByRole("article")[0]).getByText("Importing")).toBeInTheDocument();
   });
 
-  it("reloads the runs on a timer, so a bar advances and a finished run loses it, and stops when the page is destroyed", async () => {
+  it("reloads the runs on a timer, so a finished run loses its Importing chip, and stops when the page is destroyed", async () => {
     const running: ImportView = { ...done, id: 4, export_id: 3, status: "running", stage: "deduped", finished: null, phase: "decide", phase_done: 10, phase_total: 100 };
     let runs = [running];
     const server = show({ "GET /api/imports": () => ({ imports: runs }) });
     const table = await screen.findByRole("table", { name: "Import runs" });
-    expect(within(table).getByText("10 of 100")).toBeInTheDocument();
-    runs = [{ ...running, phase_done: 60 }];
-    vi.advanceTimersByTime(10_000);
-    expect(await within(table).findByText("60 of 100")).toBeInTheDocument();
-    expect(screen.getAllByText("60 of 100")).toHaveLength(2);
+    expect(within(table).getByText("Importing")).toBeInTheDocument();
     runs = [{ ...running, status: "done", phase: null, phase_done: null, phase_total: null, finished: NOW }];
     vi.advanceTimersByTime(10_000);
-    await waitFor(() => expect(screen.queryByRole("progressbar", { hidden: true })).not.toBeInTheDocument());
+    await waitFor(() => expect(within(table).queryByText("Importing")).not.toBeInTheDocument());
     const sent = server.sent("GET /api/imports").length;
-    expect(sent).toBe(3);
+    expect(sent).toBe(2);
     server.unmount();
     vi.advanceTimersByTime(30_000);
     expect(server.sent("GET /api/imports")).toHaveLength(sent);
@@ -115,7 +113,7 @@ describe("import runs", () => {
     show();
     const cards = await screen.findAllByRole("article");
     expect(within(cards[0]).getByText("Sent to review")).toBeInTheDocument();
-    expect(within(cards[0]).getByRole("link", { name: "Review the 4" })).toBeInTheDocument();
+    expect(within(cards[0]).getByRole("link", { name: "Review the 4" })).toHaveAttribute("href", "/exceptions?type=possible_duplicate&export=2");
     expect(within(cards[1]).queryByRole("link")).not.toBeInTheDocument();
   });
 

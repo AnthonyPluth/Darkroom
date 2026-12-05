@@ -229,7 +229,7 @@ TYPES: Final = {**dict.fromkeys(holds.ACTIONS, "hold"), DECISION: "hold", READ_B
                 **{BACKFILL + reason: "backfill" for reason in backfill.REASONS}, **{PIXEL + reason: "pixel" for reason in immich_catalogue.REFUSALS},
                 **dict.fromkeys(PART_ENTRY, "part_entry")}
 FACETS: Final = ("state", "type", "person", "source")
-Item = Select[str, int, str, str, int | None, str, float]
+Item = Select[str, int, str, str, int | None, str, float, int | None]
 
 
 @dataclass(frozen=True)
@@ -239,6 +239,7 @@ class Wanted:
     person: int | None = None
     unmatched: bool = False
     source: str | None = None
+    export: int | None = None
 
 
 def text(value: str) -> ColumnElement[str]:
@@ -257,7 +258,7 @@ def hold_items() -> Item:
     state = case((OpenResolution.id.is_(None), text("needs_you")), else_=text("on_it"))
     since = func.coalesce(OpenResolution.decided_at, ManagedImportReceipt.updated_at)
     return (select(text("hold").label("kind"), ManagedImportReceipt.id.label("id"), kind.label("type"), state.label("state"), ManagedImportIntent.person_id.label("person_id"),
-                   source.label("source"), since.label("since"))
+                   source.label("source"), since.label("since"), ManagedImportIntent.export_id.label("export_id"))
             .select_from(ManagedImportReceipt).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
             .outerjoin(OpenResolution, and_(OpenResolution.receipt_id == ManagedImportReceipt.id, OpenResolution.state.in_(hold_resolutions.OPEN)))
             .where(*hold_listed(OpenResolution.id.is_not(None))))
@@ -265,7 +266,8 @@ def hold_items() -> Item:
 
 def review_items() -> Item:
     return (select(text("review").label("kind"), ReviewItem.id.label("id"), text(POSSIBLE_DUPLICATE).label("type"), text("needs_you").label("state"),
-                   DedupeDecision.person_id.label("person_id"), text("import").label("source"), DedupeDecision.decided_at.label("since"))
+                   DedupeDecision.person_id.label("person_id"), text("import").label("source"), DedupeDecision.decided_at.label("since"),
+                   DedupeDecision.export_id.label("export_id"))
             .select_from(ReviewItem).join(DedupeDecision, DedupeDecision.id == ReviewItem.decision_id).where(ReviewItem.status == "pending"))
 
 
@@ -289,7 +291,7 @@ def backfill_items() -> Item:
                                        ManagedImportReceipt.resource_key.in_((text(holds.BACKFILL_SINGLE) + item_id, text(holds.BACKFILL_HALF) + item_id))),
                                    *hold_listed(opened_decision))
     return (select(text("backfill").label("kind"), row.id.label("id"), (text(BACKFILL) + row.reason).label("type"), backfill_state().label("state"),
-                   row.person_id.label("person_id"), text("backfill").label("source"), row.since.label("since"))
+                   row.person_id.label("person_id"), text("backfill").label("source"), row.since.label("since"), MediaItem.export_id.label("export_id"))
             .select_from(row).join(MediaItem, MediaItem.id == row.item_id).outerjoin(Export, Export.id == MediaItem.export_id)
             .where(row.reason.is_not(None), ~shown_as_hold))
 
@@ -302,21 +304,23 @@ def not_on_every_pixel() -> ColumnElement[bool]:
 def pixel_items() -> Item:
     asset = ImmichAsset
     return (select(text("pixel").label("kind"), asset.id.label("id"), (text(PIXEL) + asset.pixel_refusal).label("type"), text("on_it").label("state"),
-                   asset.person_id.label("person_id"), text("pixel").label("source"), func.coalesce(asset.pixel_checked_at, asset.seen_at).label("since"))
-            .select_from(asset).where(asset.pixel_refusal.is_not(None), asset.status.in_((immich_catalogue.CATALOGED, "stored")), asset.original_item_id.is_not(None),
+                   asset.person_id.label("person_id"), text("pixel").label("source"), func.coalesce(asset.pixel_checked_at, asset.seen_at).label("since"),
+                   MediaItem.export_id.label("export_id"))
+            .select_from(asset).join(MediaItem, MediaItem.id == asset.original_item_id).where(asset.pixel_refusal.is_not(None), asset.status.in_((immich_catalogue.CATALOGED, "stored")), asset.original_item_id.is_not(None),
                                       not_on_every_pixel()))
 
 
 def part_entry_items() -> Item:
     entry = TakeoutEntry
     return (select(text("part_entry").label("kind"), entry.id.label("id"), entry.outcome.label("type"), text("on_it").label("state"),
-                   Export.owner_person_id.label("person_id"), text("import").label("source"), entry.listed_at.label("since"))
+                   Export.owner_person_id.label("person_id"), text("import").label("source"), entry.listed_at.label("since"), entry.export_id.label("export_id"))
             .select_from(entry).join(Export, Export.id == entry.export_id)
             .where(entry.kind == "media", entry.outcome.in_(tuple(PART_ENTRY)), Export.status.not_in(backfill.ENDED)))
 
 
-def everything() -> Subquery:
-    return union_all(*(items() for items in ITEMS)).subquery("exception_items")
+def everything(export: int | None = None) -> Subquery:
+    found = union_all(*(items() for items in ITEMS)).subquery("exception_items")
+    return found if export is None else select(found).where(found.c.export_id == export).subquery("export_items")
 
 
 def filters(items: Subquery, wanted: Wanted) -> list[ColumnElement[bool]]:
@@ -535,7 +539,7 @@ def grouped_rows(opened: Session, chosen: Subquery, now: float) -> list[dict[str
 
 
 def listing(opened: Session, wanted: Wanted, grouped: bool, page: int, now: float) -> dict[str, object]:
-    items = everything()
+    items = everything(wanted.export)
     counts, total = counted(opened, items, wanted)
     chosen = select(items).where(*filters(items, wanted)).subquery("chosen")
     rows = grouped_rows(opened, chosen, now) if grouped else page_of(opened, chosen, page, now)

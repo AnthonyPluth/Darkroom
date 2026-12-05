@@ -75,8 +75,8 @@ export function backTo(search: string, state: ExceptionDetail["state"] | null): 
   const filters = filtersOf(search);
   const tab: ExceptionState | null = fromList ? filters.state : state === "needs_you" || state === "on_it" ? state : null;
   if (tab === null) return { href: BASE, label: "← Exceptions" };
-  const kept = fromList ? filters : { type: null, person: null, source: null };
-  return { href: addressOf({ state: tab, type: kept.type, person: kept.person, source: kept.source }), label: `← Exceptions · ${stateLabels[tab]}` };
+  const kept = fromList ? filters : { type: null, person: null, source: null, exportId: null };
+  return { href: addressOf({ state: tab, type: kept.type, person: kept.person, source: kept.source, exportId: kept.exportId }), label: `← Exceptions · ${stateLabels[tab]}` };
 }
 
 export function openDecision(detail: ExceptionDetail): ExceptionDecision | null {

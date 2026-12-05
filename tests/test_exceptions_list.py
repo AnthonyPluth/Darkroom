@@ -305,6 +305,24 @@ class ExceptionsOfEveryKindTests(ExceptionsOfEveryKindWorld):
                            "next": {"step": "part_ingest", "sentence": exceptions.PART_ENTRY["waiting_export"][1], "due_at": None}, "retried": True, "actions": [],
                            "last_run": None, "count": 4, "ids": [20, 21, 22, 23]}])
 
+    def test_the_export_filter_keeps_only_the_photos_of_that_export_and_counts_only_them(self):
+        kinds = set()
+        for state in exceptions.STATES:
+            everything = self.listed(f"?state={state}&grouped=0")["rows"]
+            for export_id in (1, 2):
+                with self.subTest(state=state, export=export_id):
+                    body = self.listed(f"?state={state}&grouped=0&export={export_id}")
+                    expected = [(row["kind"], row["id"]) for row in everything if row["export_id"] == export_id]
+                    kinds.update(kind for kind, _ in expected)
+                    self.assertEqual([(row["kind"], row["id"]) for row in body["rows"]], expected)
+                    self.assertEqual((body["total"], sum(body["counts"]["type"].values())), (len(expected), len(expected)))
+        self.assertEqual(kinds, set(exceptions.KINDS))
+        duplicates = self.listed("?type=possible_duplicate&export=1")
+        self.assertEqual(([(row["kind"], row["id"]) for row in duplicates["rows"]], duplicates["counts"]["state"]), ([("review", 2), ("review", 3)], {"needs_you": 2}))
+        self.assertEqual((self.listed("?type=possible_duplicate&export=2")["total"], self.listed("?export=9")["rows"]), (0, []))
+        status, body = self.call("GET", "/api/exceptions?export=x")
+        self.assertEqual((status, body), (400, {"error": "export must be a whole number"}))
+
     def test_every_kind_keeps_the_number_of_queries_constant_and_names_no_coordinate(self):
         def counted(query):
             seen = []

@@ -4,19 +4,20 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
+from urllib.parse import urlencode
 
+from sqlalchemy import String, literal, or_, select
+from sqlalchemy import cast as sql_cast
 from sqlalchemy.orm import Session
 
-from darkroom.domain import managed_parity_command
+from darkroom.domain import backfill, exceptions, holds, managed_parity, managed_parity_command
 from darkroom.providers import immich
-from darkroom.storage.models import Person
+from darkroom.storage.models import DedupeDecision, ManagedBackfillItem, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, Person, ReviewItem
 
 WEB_LIMIT: Final = 200
 TTL_SECONDS: Final = 60.0
 UNKNOWN: Final = "Held for a reason this version of Darkroom does not know"
-REVIEW_PAGE: Final = ("/exceptions?type=possible_duplicate", "Exceptions")
-EXCEPTIONS_PAGE: Final = ("/exceptions", "Exceptions")
-IN_PROGRESS_PAGE: Final = ("/exceptions?state=on_it", "Exceptions")
+EXCEPTIONS: Final = "Exceptions"
 EXPORTS_PAGE: Final = ("/exports", "Exports")
 
 MISMATCH_TEXT: Final[dict[str, str]] = {
@@ -92,16 +93,22 @@ GROUP_CODE_TEXT: Final[dict[tuple[str, str], str]] = {
     ("backfill", "export_unfinished"): "Its Google export failed or expired before it was imported",
     ("backfill", "same_shot"): "Held by an earlier version as a same shot; the next run uploads it like any other photo",
 }
-LINKS: Final[dict[str, tuple[str, str]]] = {
-    "resolution_recorded": IN_PROGRESS_PAGE,
-    "review_pending": REVIEW_PAGE,
-    "export_unfinished": EXPORTS_PAGE,
-    "entry_unsettled": EXPORTS_PAGE,
-    **{code: EXCEPTIONS_PAGE for code in ("unknown_offset", "no_instant", "unwritable", "not_enriched", "pending_enrichment", "not_settled", "unusable")},
-}
+ELSEWHERE: Final[dict[tuple[str, str], tuple[str, str]]] = {("exports", "export_unfinished"): EXPORTS_PAGE, ("exports", "entry_unsettled"): EXPORTS_PAGE}
+TYPE_OF: Final[dict[tuple[str, str], str]] = {("review", "review_pending"): exceptions.POSSIBLE_DUPLICATE, ("pending enrichment", "pending_enrichment"): "not_enriched",
+                                              **{("held", hold): hold for hold in holds.ACTIONS},
+                                              **{("backfill", reason): exceptions.BACKFILL + reason for reason in backfill.REASONS}}
+IN_FLIGHT: Final = ("holds", "resolution_recorded")
 
 
 Key = tuple[int, str, str]
+
+
+Spot = tuple[str, str, str | None]
+
+
+@dataclass(frozen=True)
+class Tabs:
+    spots: dict[tuple[str, str], tuple[Spot, ...]]
 
 
 def key_of(person: Person) -> Key:
@@ -155,17 +162,71 @@ def describe(group: str, code: str) -> str:
     return GROUP_CODE_TEXT.get((group, code)) or CODE_TEXT.get(code) or UNKNOWN
 
 
-def link_of(code: str) -> Link | None:
-    found = LINKS.get(code.split(":", 1)[0] if code.startswith("compound_held") else code)
-    return None if found is None else Link(*found)
+def exceptions_path(state: str, kind: str | None, person_id: int | None, source: str | None = None) -> str:
+    query = urlencode([(key, value) for key, value in (("state", None if state == "needs_you" else state), ("type", kind),
+                                                       ("person", None if person_id is None else str(person_id)), ("source", source)) if value is not None])
+    return f"/exceptions?{query}" if query else "/exceptions"
 
 
-def build(found: managed_parity_command.Facts, at: float) -> View:
+def tabs_of(opened: Session, person_id: int) -> Tabs:
+    items = exceptions.everything()
+    where = {(str(kind), int(number)): (str(state), str(found), None if source is None else str(source))
+             for kind, number, state, found, source in opened.execute(select(items.c.kind, items.c.id, items.c.state, items.c.type, items.c.source)
+                                                                     .where(items.c.person_id == person_id, items.c.id.is_not(None)))}
+    photos: dict[tuple[str, str], set[tuple[str, int]]] = {}
+    for key, photo in photos_of(opened, person_id):
+        photos.setdefault(key, set()).add(photo)
+    return Tabs({key: tuple(sorted({where[photo] for photo in found if photo in where}, key=str)) for key, found in photos.items()})
+
+
+def photos_of(opened: Session, person_id: int) -> list[tuple[tuple[str, str], tuple[str, int]]]:
+    row, receipt, intent = ManagedBackfillItem, ManagedImportReceipt, ManagedImportIntent
+    item_id = sql_cast(row.item_id, String)
+    keys = (literal(holds.BACKFILL_SINGLE, String) + item_id, literal(holds.BACKFILL_HALF, String) + item_id)
+    found: list[tuple[tuple[str, str], tuple[str, int]]] = []
+    found += [(("backfill", str(reason)), ("backfill", number))
+              for number, reason in opened.execute(select(row.id, row.reason).where(row.person_id == person_id, row.reason.is_not(None)))]
+    found += [(("backfill", str(reason)), ("hold", number))
+              for reason, number in opened.execute(select(row.reason, receipt.id).join(receipt, or_(receipt.id == row.receipt_id, receipt.resource_key.in_(keys)))
+                                                   .where(row.person_id == person_id, row.reason.is_not(None)))]
+    found += [(("pending enrichment", "pending_enrichment") if hold == "not_enriched" else ("held", str(hold)), ("hold", number))
+              for number, hold in opened.execute(select(receipt.id, receipt.metadata_hold).join(intent, intent.id == receipt.intent_id)
+                                                 .where(intent.person_id == person_id, intent.kind == "import", receipt.state != managed_parity.RECEIPT_COMMITTED,
+                                                        receipt.metadata_hold.is_not(None), managed_parity.not_declined()))]
+    found += [(IN_FLIGHT, ("hold", number))
+              for number in opened.scalars(select(ManagedHoldResolution.receipt_id).join(receipt, receipt.id == ManagedHoldResolution.receipt_id)
+                                           .join(intent, intent.id == receipt.intent_id).where(intent.person_id == person_id, ManagedHoldResolution.state == "recorded"))]
+    found += [(("review", "review_pending"), ("review", number))
+              for number in opened.scalars(select(ReviewItem.id).join(DedupeDecision, DedupeDecision.id == ReviewItem.decision_id)
+                                           .where(DedupeDecision.person_id == person_id, ReviewItem.status == "pending"))]
+    return found
+
+
+def narrowest(spots: tuple[Spot, ...], person_id: int | None) -> Link:
+    state = next(state for state in exceptions.STATES if any(spot[0] == state for spot in spots))
+    here = [spot for spot in spots if spot[0] == state]
+    kinds, sources = {spot[1] for spot in here}, {spot[2] for spot in here}
+    return Link(exceptions_path(state, kinds.pop() if len(kinds) == 1 else None, person_id, sources.pop() if len(sources) == 1 else None), EXCEPTIONS)
+
+
+def link_of(group: str, code: str, person_id: int | None = None, tabs: Tabs | None = None) -> Link | None:
+    if (group, code) in ELSEWHERE:
+        return Link(*ELSEWHERE[(group, code)])
+    if tabs is not None:
+        spots = tabs.spots.get((group, code), ())
+        return narrowest(spots, person_id) if spots else None
+    if (group, code) == IN_FLIGHT:
+        return Link(exceptions_path("on_it", None, person_id), EXCEPTIONS)
+    kind = TYPE_OF.get((group, code))
+    return None if kind is None else Link(exceptions_path("needs_you", kind, person_id), EXCEPTIONS)
+
+
+def build(found: managed_parity_command.Facts, at: float, person_id: int | None = None, tabs: Tabs | None = None) -> View:
     report = found.report
     mismatches = tuple(Line(code, MISMATCH_TEXT.get(code, UNKNOWN), count) for code, count in sorted(report.mismatches.items()))
     grouped: dict[str, list[Line]] = {}
     for row in found.listed:
-        grouped.setdefault(row.group, []).append(Line(row.code, describe(row.group, row.code), row.count, link_of(row.code)))
+        grouped.setdefault(row.group, []).append(Line(row.code, describe(row.group, row.code), row.count, link_of(row.group, row.code, person_id, tabs)))
     sections = tuple(Section(group, EXCEPTION_TITLE.get(group, group), sum(line.count for line in lines), tuple(lines)) for group, lines in grouped.items())
     return View(found.receipts, found.versions, found.compounds, found.backfill_on, found.imports_state, sum(report.checked.values()), sum(report.verified.values()),
                 report.capped is not None, report.stopped is not None, len(report.bad), mismatches, found.left() if found.waiting is None else found.waiting, sections, at)
