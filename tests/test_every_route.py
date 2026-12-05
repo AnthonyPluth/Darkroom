@@ -14,12 +14,12 @@ PEOPLE_AND_STATUS_ROUTES = {
     "GET /api/people", "POST /api/people", "PATCH /api/people/{id}", "DELETE /api/people/{id}",
     "GET /api/accounts", "POST /api/accounts", "PATCH /api/accounts/{id}", "DELETE /api/accounts/{id}",
     "POST /api/accounts/{id}/connect", "POST /api/accounts/{id}/schedule", "POST /api/accounts/{id}/schedule/checked", "POST /api/accounts/{id}/schedule/renew", "GET /api/browser/view",
-    "GET /api/pixels", "POST /api/pixels", "PATCH /api/pixels/{id}", "DELETE /api/pixels/{id}", "GET /api/status", "GET /api/version", "GET /api/retention", "GET /api/events", "POST /api/demo/syncthing", "POST /api/demo/immich", "POST /api/demo/transfers", "POST /api/demo/parity", "GET /api/parity",
+    "GET /api/pixels", "POST /api/pixels", "PATCH /api/pixels/{id}", "DELETE /api/pixels/{id}", "GET /api/status", "GET /api/version", "GET /api/retention", "GET /api/events", "POST /api/demo/syncthing", "POST /api/demo/immich", "POST /api/demo/transfers", "POST /api/demo/parity", "POST /api/demo/backfill", "GET /api/parity",
     "POST /api/pixels/{id}/pair", "POST /api/pixels/{id}/release-folder", "GET /api/pairing/device", "GET /api/pairing/waiting",
     "GET /api/immich/people", "POST /api/people/{id}/managed-backfill",
 }
 REVIEW_AND_IMPORT_ROUTES = {
-    "GET /api/holds", "POST /api/holds/{id}/resolve", "POST /api/holds/{id}/undo", "GET /api/exceptions", "GET /api/exceptions/{kind}/{id}", "GET /api/exceptions/{kind}/{id}/thumb", "POST /api/exceptions/{kind}/{id}/run", "POST /api/exceptions/backfill/{id}/leave-out", "POST /api/exceptions/backfill/{id}/undo", "POST /api/exceptions/run-all", "GET /api/exceptions/runs/{id}", "GET /api/imports", "GET /api/imports/tick", "GET /api/imports/{id}", "POST /api/exports/{id}/import", "POST /api/exports/{id}/retry-download", "GET /api/review", "GET /api/review/{id}",
+    "GET /api/holds", "POST /api/holds/{id}/resolve", "POST /api/holds/{id}/undo", "GET /api/exceptions", "GET /api/exceptions/{kind}/{id}", "GET /api/exceptions/{kind}/{id}/thumb", "POST /api/exceptions/{kind}/{id}/run", "POST /api/exceptions/backfill/{id}/leave-out", "POST /api/exceptions/backfill/{id}/undo", "POST /api/exceptions/backfill/{id}/send-as-is", "POST /api/exceptions/backfill/{id}/capture-time", "POST /api/exceptions/backfill/{id}/safe-name", "POST /api/exceptions/run-all", "GET /api/exceptions/runs/{id}", "GET /api/imports", "GET /api/imports/tick", "GET /api/imports/{id}", "POST /api/exports/{id}/import", "POST /api/exports/{id}/retry-download", "GET /api/review", "GET /api/review/{id}",
     "GET /api/review/{id}/thumb/{side}", "POST /api/review/{id}/resolve", "POST /api/review/{id}/undo", "GET /api/decisions",
     "POST /api/decisions/{id}/reverse", "GET /api/media", "POST /api/media/{id}/reassign",
 }

@@ -62,6 +62,22 @@ def transfers_state(request: Annotated[Request, contract.DemoTransfersBody]) -> 
     return json_response({"ok": True})
 
 
+def backfill_state(request: Annotated[Request, contract.DemoBackfillBody]) -> Annotated[Response, contract.Ok]:
+    if not demo_allowed(request.settings):
+        return error_response(NOT_DEMO, 404)
+    try:
+        body = validate.json_object(request.body, limit=MAX_BODY)
+        state = validate.text(body, "state", limit=40)
+    except validate.Invalid as error:
+        return error_response(str(error), 400)
+    if state not in demo.BACKFILL_STATES:
+        return error_response(f"state must be one of {', '.join(demo.BACKFILL_STATES)}", 400)
+    with db.session(engine_of(request), writing=True) as opened:
+        if not demo.reset_changed_on_disk(opened, now()):
+            return error_response(NOT_DEMO, 404)
+    return json_response({"ok": True})
+
+
 def parity_state(request: Annotated[Request, contract.DemoParityBody]) -> Annotated[Response, contract.Ok]:
     if not demo_allowed(request.settings):
         return error_response(NOT_DEMO, 404)

@@ -805,7 +805,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0062")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0083")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0084")
             for table, _, point, _ in columns:
                 self.assertIsNone(connection.exec_driver_sql(f"SELECT {point} FROM {table}").scalar_one())
             config.attributes["connection"] = connection
@@ -852,7 +852,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0063")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0083")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0084")
             config.attributes["connection"] = connection
             command.downgrade(config, "0063")
             self.assertEqual(connection.exec_driver_sql("SELECT status, hold_path FROM review_items").one(), ("pending", "_inbox/jo/review/export-1/a.jpg"))
@@ -1496,6 +1496,63 @@ class MigrationTests(unittest.TestCase):
         self.assertNotIn("managed_backfill_decisions", inspect(self.engine).get_table_names())
         with self.assertRaises(IntegrityError), self.engine.begin() as connection:
             connection.exec_driver_sql(left_out.format(reason="NULL"))
+        db.migrate(self.engine)
+
+    def test_0084_the_owners_backfill_sends_keep_their_values_in_shape_and_are_kept_on_undo(self):
+        self.start_at("0083")
+        config = db.alembic_config(self.engine)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
+            for number in (1, 2, 3):
+                connection.exec_driver_sql("INSERT INTO media_items (id, person_id, source, path, sha1, bytes, indexed_at) "
+                                           f"VALUES ({number}, 1, 'takeout', 'jo/google-only/{number}.jpg', 'ab', 7, 1.0)")
+                connection.exec_driver_sql("INSERT INTO managed_backfill_items (id, person_id, item_id, outcome, reason, checked_at, since) "
+                                           f"VALUES ({number}, 1, {number}, 'exception', 'changed', 1.0, 1.0)")
+            connection.exec_driver_sql("INSERT INTO managed_backfill_decisions (backfill_item_id, action, prior_reason, prior_since, decided_by_person_id, decided_at, "
+                                       "undone_at, undone_by_person_id) VALUES (1, 'leave_out', 'changed', 1.0, 1, 2.0, 3.0, 1)")
+            before = snapshot(connection, ("people", "media_items", "managed_backfill_items", "managed_backfill_decisions"), " ORDER BY id")
+        db.migrate(self.engine)
+        decision = ("INSERT INTO managed_backfill_decisions (backfill_item_id, action, prior_reason, prior_since, decided_at, undone_at, prior_sha1, prior_bytes, "
+                    "sha1, bytes, offset_minutes, taken_local, upload_name) VALUES ({item}, '{action}', 'changed', 1.0, 2.0, {undone}, {prior_sha1}, {prior_bytes}, "
+                    "{sha1}, {bytes}, {offset}, {taken}, {name})")
+        empty = {"item": 1, "undone": "NULL", "prior_sha1": "NULL", "prior_bytes": "NULL", "sha1": "NULL", "bytes": "NULL", "offset": "NULL", "taken": "NULL",
+                 "name": "NULL"}
+        sent = empty | {"action": "send_as_is", "prior_sha1": "'ab'", "prior_bytes": "7", "sha1": "'" + "c" * 40 + "'", "bytes": "9"}
+        timed = empty | {"action": "capture_time", "offset": "-480", "taken": "'2019-09-04T08:30:15'"}
+        named = empty | {"action": "safe_name", "name": "'IMG_1.JPG'"}
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+            for good in (sent, timed, named, sent | {"item": 2}, timed, empty | {"action": "leave_out"}):
+                connection.exec_driver_sql(decision.format(**good))
+        for label, statement in (("a second open leave out", decision.format(**empty | {"action": "leave_out"})),
+                                 ("an invented action", decision.format(**empty | {"action": "forget", "item": 3})),
+                                 ("a send without its new checksum", decision.format(**sent | {"sha1": "NULL", "item": 3})),
+                                 ("a send with a short checksum", decision.format(**sent | {"sha1": "'ab'", "item": 3})),
+                                 ("an empty send", decision.format(**sent | {"bytes": "0", "item": 3})),
+                                 ("a send without what it replaced", decision.format(**sent | {"prior_sha1": "NULL", "item": 3})),
+                                 ("a time without its offset", decision.format(**timed | {"offset": "NULL", "item": 3})),
+                                 ("an offset off the quarter hour", decision.format(**timed | {"offset": "7", "item": 3})),
+                                 ("an offset past the date line", decision.format(**timed | {"offset": "900", "item": 3})),
+                                 ("a time of the wrong shape", decision.format(**timed | {"taken": "'2019-09-04'", "item": 3})),
+                                 ("a name without a name", decision.format(**named | {"name": "''", "item": 3})),
+                                 ("a leave out carrying a name", decision.format(**empty | {"action": "leave_out", "name": "'x.jpg'", "item": 3})),
+                                 ("a send carrying a time", decision.format(**sent | {"offset": "60", "taken": "'2019-09-04T08:30:15'", "item": 3})),
+                                 ("an undone send", decision.format(**sent | {"undone": "5.0", "item": 3}))):
+            with self.subTest(label), self.assertRaises(IntegrityError), self.engine.begin() as connection:
+                connection.exec_driver_sql(statement)
+        with self.assertRaisesRegex(RuntimeError, "decisions to send backfill photos are kept"), self.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0083")
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("DELETE FROM managed_backfill_decisions WHERE action != 'leave_out'")
+            connection.exec_driver_sql("DELETE FROM managed_backfill_decisions WHERE undone_at IS NULL")
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0083")
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+        with self.assertRaises(IntegrityError), self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO managed_backfill_decisions (backfill_item_id, action, prior_reason, prior_since, decided_at) "
+                                       "VALUES (1, 'send_as_is', 'changed', 1.0, 2.0)")
         db.migrate(self.engine)
 
     def test_0054_retention_attestations_hold_one_active_record_of_each_kind_in_its_shape_and_keep_them_on_undo(self):

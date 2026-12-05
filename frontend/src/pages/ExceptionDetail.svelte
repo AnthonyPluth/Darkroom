@@ -1,11 +1,11 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
-  import type { ExceptionDetail, PersonView } from "$lib/api-types";
+  import type { ExceptionDetail, ExceptionSent, PersonView } from "$lib/api-types";
   import { ApiError } from "$lib/api";
   import { actGet } from "$lib/act";
   import { apiCall } from "$lib/contract";
   import { backTo, chipOf, detailFacts, metaLine, openDecision, runHint, stepLine, timelineOf, youText, type Moment } from "$lib/exceptionDetail";
-  import { backfillLabels, darkroomLine } from "$lib/exceptions";
+  import { backfillLabels, backfillSend, darkroomLine } from "$lib/exceptions";
   import { nowSeconds } from "$lib/format";
   import { actionLabels, isHoldAction, type HoldShape } from "$lib/holds";
   import { Loader } from "$lib/loader.svelte";
@@ -13,6 +13,7 @@
   import { refreshPending } from "$lib/pending.svelte";
   import { RunWatch, askRun, failedRun, isOpen, ranAtLine, runnable } from "$lib/runs.svelte";
   import BackfillActions from "../components/BackfillActions.svelte";
+  import BackfillSend from "../components/BackfillSend.svelte";
   import Chip from "../components/Chip.svelte";
   import HoldActions from "../components/HoldActions.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
@@ -88,6 +89,13 @@
     void watchRun(() => askRun(current.kind, current.id, watch));
   }
 
+  function sent(reply: ExceptionSent): void {
+    askedHere = true;
+    watch.note(reply.run);
+    changed();
+    void watchRun(async () => reply.run.id);
+  }
+
   function changed(): void {
     void refreshPending();
     void loader.load(true);
@@ -123,9 +131,10 @@
     {@const facts = detailFacts(detail, people, now)}
     {@const backfillItem = detail.kind === "backfill"}
     {@const checks = backfillItem && detail.state === "needs_you" && detail.actions.includes("check_again")}
+    {@const sends = backfillItem && detail.state === "needs_you" && backfillSend(detail.actions) !== null}
     {@const decides = backfillItem && (detail.actions.includes("leave_out") || detail.actions.includes("undo"))}
     {@const ranHere = backfillItem && !canRun}
-    {@const ranShown = ranHere && (checks || askedHere)}
+    {@const ranShown = ranHere && (checks || sends || askedHere)}
     {@const moments = timelineOf(detail, people, now)}
     <div class="flex flex-col gap-1">
       <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
@@ -163,7 +172,7 @@
               {/if}
             </div>
           {/if}
-          {#if you || actions.length || undoable || checks || decides || (ranShown && (result || runError))}
+          {#if you || actions.length || undoable || sends || checks || decides || (ranShown && (result || runError))}
             <div class="flex flex-col gap-1.5 rounded-lg border border-line bg-canvas p-3">
               <span class="label">What you can do</span>
               {#if you}
@@ -178,8 +187,13 @@
                   </div>
                 {/key}
               {/if}
-              {#if checks || decides}
+              {#if sends || checks || decides}
                 <div class="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-start">
+                  {#if sends}
+                    {#key `${detail.state}-${detail.backfill?.decisions.length ?? 0}`}
+                      <BackfillSend id={detail.id} offered={detail.actions} {sent} blocked={running} />
+                    {/key}
+                  {/if}
                   {#if checks}
                     <button type="button" class="btn w-full md:w-auto" disabled={running} onclick={() => runNow(detail)}>{backfillLabels.check_again}</button>
                   {/if}

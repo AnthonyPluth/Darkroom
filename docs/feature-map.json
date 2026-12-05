@@ -197,6 +197,16 @@
       ]
     },
     {
+      "route": "POST /api/demo/backfill",
+      "auth": "session",
+      "handler": "darkroom.server.api.demo.backfill_state",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_exceptions_backfill_actions.py"
+      ]
+    },
+    {
       "route": "GET /api/people",
       "auth": "session",
       "handler": "darkroom.server.api.people.list_people",
@@ -841,6 +851,39 @@
       "handler": "darkroom.server.api.exceptions.undo_leave_out",
       "frontend": [
         "frontend/src/components/BackfillActions.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /api/exceptions/backfill/{id}/send-as-is",
+      "auth": "session",
+      "handler": "darkroom.server.api.exceptions.send_as_is",
+      "frontend": [
+        "frontend/src/components/BackfillSend.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /api/exceptions/backfill/{id}/capture-time",
+      "auth": "session",
+      "handler": "darkroom.server.api.exceptions.capture_time",
+      "frontend": [
+        "frontend/src/components/BackfillSend.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /api/exceptions/backfill/{id}/safe-name",
+      "auth": "session",
+      "handler": "darkroom.server.api.exceptions.safe_name",
+      "frontend": [
+        "frontend/src/components/BackfillSend.svelte"
       ],
       "tests": [
         "tests/test_every_route.py"

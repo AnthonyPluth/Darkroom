@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor, within } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExceptionDecision, ExceptionDetail, ExceptionRow, ExceptionRun, Exceptions as ExceptionList } from "$lib/api-types";
@@ -874,7 +874,7 @@ const missingDetail: ExceptionDetail = {
 const leftOut: ExceptionDetail = {
   ...missingDetail, type: "backfill_owner_declined", state: "finished", actions: ["undo"], wrong: "You chose to leave this photo out of Immich, so Darkroom does not send it.",
   backfill: { outcome: "owner_declined", reason: null, checked_at: NOW - 600, listed: false,
-    decisions: [{ id: 1, action: "leave_out", prior_reason: "missing", decided_by: jo.id, decided_at: NOW, undone_at: null, undone_by: null }] },
+    decisions: [{ id: 1, action: "leave_out", prior_reason: "missing", decided_by: jo.id, decided_at: NOW, undone_at: null, undone_by: null, sha1: null, prior_sha1: null, offset_minutes: null, taken_local: null, upload_name: null }] },
 };
 const backfillRun = (extra: Partial<ExceptionRun> = {}) => run({ id: 70, kind: "backfill", item_id: 4, ...extra });
 const mapped = "Backfill: Immich holds it now.";
@@ -1015,5 +1015,91 @@ describe("a backfill photo's actions", () => {
     late(new Response(JSON.stringify(missingDetail), { status: 200 }));
     await new Promise((done) => setTimeout(done, 20));
     expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Undo"]);
+  });
+});
+
+const changedRow: ExceptionRow = {
+  ...missing, type: "backfill_changed", wrong: "The file in Blair's folder no longer has the bytes Darkroom recorded, so it was not sent to Immich.",
+  actions: ["send_as_is", "check_again", "leave_out"],
+};
+const changedDetail: ExceptionDetail = { ...missingDetail, ...changedRow, id: 4, backfill: { ...missingDetail.backfill!, reason: "changed" } };
+const sentDecision = {
+  id: 2, action: "send_as_is" as const, prior_reason: "changed", decided_by: jo.id, decided_at: NOW, undone_at: null, undone_by: null, sha1: "b".repeat(40), prior_sha1: "a".repeat(40),
+  offset_minutes: null, taken_local: null, upload_name: null,
+};
+
+describe("a backfill photo the owner sends", () => {
+  it("offers Send it as it is now first, then Check again, Leave it out and Details, and says so", async () => {
+    show({ "GET /api/exceptions": listing([changedRow]), "GET /api/exceptions/backfill/4": changedDetail });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    expect(within(row).getByText("File changed on disk")).toBeInTheDocument();
+    expect(within(row).getByText("Send the file as it is now, check again after putting the old one back, or leave it out of Immich.")).toBeInTheDocument();
+    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Send it as it is now", "Check again", "Leave it out of Immich"]);
+    expect(within(row).getByRole("button", { name: "Send it as it is now" })).toHaveClass("btn-primary");
+    expect(within(row).getByRole("link", { name: "Details" })).toBeInTheDocument();
+  });
+
+  it("sends it as it is now, follows the run it queued and counts again", async () => {
+    let total = 1;
+    const server = show({
+      "GET /api/exceptions?state=needs_you": () => listing([changedRow], { total }),
+      "GET /api/exceptions?state=needs_you&grouped=0&page=99999": () => listing([], { total, counts: { ...counts, state: { needs_you: total, on_it: 5 } } }),
+      "GET /api/exceptions/backfill/4": { ...changedDetail, type: "backfill_mapped", state: "finished", actions: [] },
+      "POST /api/exceptions/backfill/4/send-as-is": () => {
+        total = 0;
+        return reply(202, { exception: { ...changedDetail, backfill: { ...changedDetail.backfill!, decisions: [sentDecision] } }, run: backfillRun() });
+      },
+      "GET /api/exceptions/runs/70": polled([backfillRun({ state: "running", result: "Waiting for this person's backfill batch to finish." }),
+        backfillRun({ state: "done", step: "backfill", outcome: "done", finished_at: NOW, result: mapped })]),
+    });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    await userEvent.click(within(row).getByRole("button", { name: "Send it as it is now" }));
+    expect(await within(row).findByText(`Ran now, just now: ${mapped}`)).toBeInTheDocument();
+    expect(server.sent("POST /api/exceptions/backfill/4/send-as-is")).toHaveLength(1);
+    expect(server.sent("POST /api/exceptions/backfill/4/run")).toHaveLength(0);
+    await waitFor(() => expect(pending.count).toBe(0));
+    await waitFor(() => expect(within(row).queryByRole("button")).not.toBeInTheDocument());
+  });
+
+  it("supplies the capture time through a form and checks what it sends", async () => {
+    const unreadable: ExceptionRow = { ...changedRow, type: "backfill_unreadable", actions: ["capture_time", "check_again", "leave_out"] };
+    const server = show({
+      "GET /api/exceptions": listing([unreadable]),
+      "GET /api/exceptions/backfill/4": { ...changedDetail, ...unreadable },
+      "POST /api/exceptions/backfill/4/capture-time": reply(202, { exception: { ...changedDetail, ...unreadable }, run: backfillRun() }),
+      "GET /api/exceptions/runs/70": { run: backfillRun({ state: "done", step: "backfill", outcome: "done", finished_at: NOW, result: mapped }) },
+    });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    expect(within(row).getByText("Supply the capture time, check again, or leave it out of Immich.")).toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("button", { name: "Supply the capture time" }));
+    const form = within(row).getByRole("group", { name: "Supply the capture time" });
+    await userEvent.click(within(row).getByRole("button", { name: "Send with this time" }));
+    expect(await within(row).findByRole("alert")).toHaveTextContent("Enter a date from 1 Jan 1900 through tomorrow");
+    expect(server.sent("POST /api/exceptions/backfill/4/capture-time")).toHaveLength(0);
+    await fireEvent.input(within(form).getByLabelText("Date"), { target: { value: "2019-09-04" } });
+    await fireEvent.input(within(form).getByLabelText("Local time"), { target: { value: "08:30:15" } });
+    await userEvent.selectOptions(within(form).getByLabelText("Sign"), "+");
+    await userEvent.clear(within(form).getByLabelText("Hours"));
+    await userEvent.type(within(form).getByLabelText("Hours"), "2");
+    await userEvent.click(within(row).getByRole("button", { name: "Send with this time" }));
+    expect(await within(row).findByText(`Ran now, just now: ${mapped}`)).toBeInTheDocument();
+    expect(server.sent("POST /api/exceptions/backfill/4/capture-time").map((request) => request.body)).toEqual([{ offset_minutes: 120, taken_local: "2019-09-04T08:30:15" }]);
+    expect(within(row).queryByRole("group", { name: "Supply the capture time" })).not.toBeInTheDocument();
+  });
+
+  it("sends under a safe name, and shows a refusal and keeps the button", async () => {
+    const refused: ExceptionRow = { ...changedRow, type: "backfill_name_refused", actions: ["safe_name", "leave_out"] };
+    const refusal = "Darkroom is checking this photo again now. Wait for that run to finish, then decide.";
+    const server = show({
+      "GET /api/exceptions": listing([refused]),
+      "GET /api/exceptions/backfill/4": { ...changedDetail, ...refused },
+      "POST /api/exceptions/backfill/4/safe-name": reply(409, { error: refusal }),
+    });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    expect(within(row).getByText("Send it under a safe name, or leave it out of Immich.")).toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("button", { name: "Send under a safe name" }));
+    expect(await within(row).findByRole("alert")).toHaveTextContent(`${refusal} Reload the page to see where it is now.`);
+    expect(within(row).getByRole("button", { name: "Send under a safe name" })).toBeEnabled();
+    expect(server.sent("POST /api/exceptions/backfill/4/safe-name")).toHaveLength(1);
   });
 });

@@ -21,8 +21,9 @@ from darkroom.domain import (alerts, browser_jobs, events, index, managed_backfi
                              renewal, share_check, thumbs, transfer_cameras, transport, transport_status)
 from darkroom.providers import immich, syncthing
 from darkroom.storage import db
-from darkroom.storage.models import (Alert, BrowserJob, DedupeDecision, Export, ExportPart, GoogleAccount, ImportRun, ManagedAssetVersion, ManagedBackfillItem, ManagedHoldResolution, ManagedImportIntent,
-                                     ManagedImportReceipt, MediaItem, Person, Pixel, PixelPerson, PixelTransport, ReviewItem, RunRequest, TakeoutEntry, Transfer, TransferCameraMove, TransferHiddenCamera, TransferItem)
+from darkroom.storage.models import (Alert, BrowserJob, DedupeDecision, Event, Export, ExportPart, GoogleAccount, ImportRun, ManagedAssetVersion, ManagedBackfillDecision,
+                                     ManagedBackfillItem, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, MediaItem, Person, Pixel, PixelPerson, PixelTransport,
+                                     ReviewItem, RunRequest, TakeoutEntry, Transfer, TransferCameraMove, TransferHiddenCamera, TransferItem)
 from darkroom.storage.paths import Photos, write_once
 
 register_heif_opener()
@@ -454,6 +455,9 @@ DEMO_SEALED_KEY = "demo-placeholder-not-a-sealed-key"
 IMMICH_USERS: dict[str, str] = {"avery": "00000000-0000-4000-8000-0000000000a1", "blair": "00000000-0000-4000-8000-0000000000b2", "casey": "00000000-0000-4000-8000-0000000000c3"}
 BACKFILL_EXCEPTIONS: tuple[tuple[str, int], ...] = (("live_partial", 2), ("missing", 1))
 BACKFILL_LEFT = 12
+CHANGED_ON_DISK = "IMG_5120.JPG"
+CHANGED_SHA1 = f"{5120:040x}"
+BACKFILL_STATES: tuple[str, ...] = ("changed",)
 
 
 def seed_immich_controls(opened: Session, people: dict[str, Person], now: float) -> None:
@@ -478,6 +482,31 @@ def seed_immich_controls(opened: Session, people: dict[str, Person], now: float)
     for number in range(BACKFILL_LEFT):
         opened.add(MediaItem(person_id=avery.id, source="takeout", path=f"{avery.slug}/google-only/Demo/IMG_{5101 + number}.JPG", sha1=f"{5101 + number:040x}",
                              bytes=1000, gps_source="none", time_source="sidecar", indexed_at=now))
+
+
+def seed_changed_on_disk(opened: Session, photos: Photos, avery: Person, now: float) -> None:
+    folder = photos.inside(avery.slug, "google-only", "Demo")
+    folder.mkdir(parents=True, exist_ok=True)
+    create_only(folder / CHANGED_ON_DISK, b"demo: a file edited after Darkroom recorded it", now - DAY)
+    item = MediaItem(person_id=avery.id, source="takeout", path=f"{avery.slug}/google-only/Demo/{CHANGED_ON_DISK}", sha1=CHANGED_SHA1, bytes=1000,
+                     gps_source="none", time_source="sidecar", indexed_at=now)
+    opened.add(item)
+    opened.flush()
+    opened.add(ManagedBackfillItem(person_id=avery.id, item_id=item.id, outcome="exception", reason="changed", checked_at=now - 2 * HOUR, since=now - 5 * DAY))
+
+
+def reset_changed_on_disk(opened: Session, now: float) -> bool:
+    db.write_lock(opened)
+    item = opened.scalars(select(MediaItem).where(MediaItem.source == "takeout", MediaItem.path.endswith(f"/google-only/Demo/{CHANGED_ON_DISK}"))).first()
+    row = None if item is None else opened.scalars(select(ManagedBackfillItem).where(ManagedBackfillItem.item_id == item.id)).first()
+    if item is None or row is None:
+        return False
+    opened.execute(delete(ManagedBackfillDecision).where(ManagedBackfillDecision.backfill_item_id == row.id))
+    opened.execute(delete(RunRequest).where(RunRequest.kind == "backfill", RunRequest.item_id == row.id))
+    opened.execute(delete(Event).where(Event.subject == f"backfill {row.id}"))
+    item.sha1, item.bytes = CHANGED_SHA1, 1000
+    row.outcome, row.reason, row.receipt_id, row.version_id, row.checked_at, row.since = "exception", "changed", None, None, now - 2 * HOUR, now - 5 * DAY
+    return True
 
 
 IMMICH_STATES: tuple[str, ...] = ("not_ready", "pausing", "on")
@@ -693,6 +722,7 @@ def seed(opened: Session, photos: Photos, settings: Settings, today: date) -> Su
     seed_failed_items(opened, now)
     seed_kept_in_immich(opened, people, now)
     seed_immich_controls(opened, people, now)
+    seed_changed_on_disk(opened, photos, people["avery"], now)
     seed_waiting_files(opened, people, now)
     seed_transfers(opened, people, now)
     events.record(opened, now - 3 * HOUR, transport.RECOVERED, transport.SUBJECT)

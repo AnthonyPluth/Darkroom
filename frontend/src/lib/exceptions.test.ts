@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ExceptionRow } from "./api-types";
-import { addressOf, backfillButtons, darkroomLine, emptyLine, filtersOf, heading, personLabel, sinceLine, sourceOptions, typeLabel, youLine } from "./exceptions";
+import { addressOf, backfillButtons, backfillSend, checkable, darkroomLine, emptyLine, filtersOf, heading, personLabel, sinceLine, sourceOptions, typeLabel, youLine } from "./exceptions";
 
 const row: ExceptionRow = {
   kind: "hold", id: 1, type: "no_instant", state: "needs_you", person_id: 1, source: "import", export_id: null, name: "a.jpg", since: 0,
@@ -47,6 +47,17 @@ describe("the exceptions page's words", () => {
     expect(backfillButtons({ ...missing, actions: ["leave_out", "something_new", "check_again"] })).toEqual(["check_again", "leave_out"]);
     expect(backfillButtons({ ...missing, kind: "hold", actions: ["skip"] })).toEqual([]);
     expect(backfillButtons({ ...missing, state: "on_it" })).toEqual([]);
+  });
+
+  it("puts the owner's send first, says what it does, and follows its run even where Check again is not offered", () => {
+    const changed: ExceptionRow = { ...row, kind: "backfill", type: "backfill_changed", source: "backfill", actions: ["leave_out", "check_again", "send_as_is"] };
+    expect(backfillButtons(changed)).toEqual(["send_as_is", "check_again", "leave_out"]);
+    expect(youLine(changed)).toBe("Send the file as it is now, check again after putting the old one back, or leave it out of Immich.");
+    expect(youLine({ ...changed, type: "backfill_unreadable", actions: ["capture_time", "check_again", "leave_out"] })).toBe("Supply the capture time, check again, or leave it out of Immich.");
+    const named = { ...changed, type: "backfill_name_refused", actions: ["safe_name", "leave_out"] };
+    expect(youLine(named)).toBe("Send it under a safe name, or leave it out of Immich.");
+    expect([backfillSend(changed.actions), backfillSend(named.actions), backfillSend(["check_again", "leave_out"])]).toEqual(["send_as_is", "safe_name", null]);
+    expect([checkable(named), checkable({ ...named, actions: ["leave_out"] }), checkable({ ...named, id: null }), checkable({ ...named, state: "on_it" })]).toEqual([true, false, false, false]);
   });
 
   it("counts photos in the heading and says why the list is empty", () => {

@@ -156,6 +156,10 @@ class DemoTransfersBody(TypedDict):
     state: Literal["seeded", "moves_unreadable"]
 
 
+class DemoBackfillBody(TypedDict):
+    state: Literal["changed"]
+
+
 class DemoImmichBody(TypedDict):
     person: str
     state: Literal["not_ready", "pausing", "on"]
@@ -885,12 +889,17 @@ class ExceptionHold(TypedDict):
 
 class ExceptionBackfillDecision(TypedDict):
     id: int
-    action: Literal["leave_out"]
+    action: Literal["leave_out", "send_as_is", "capture_time", "safe_name"]
     prior_reason: str
     decided_by: int | None
     decided_at: float
     undone_at: float | None
     undone_by: int | None
+    sha1: str | None
+    prior_sha1: str | None
+    offset_minutes: int | None
+    taken_local: str | None
+    upload_name: str | None
 
 
 class ExceptionBackfill(TypedDict):
@@ -925,6 +934,16 @@ class ExceptionDetail(TypedDict):
 
 class ExceptionDecided(TypedDict):
     exception: ExceptionDetail
+
+
+class ExceptionSent(TypedDict):
+    exception: ExceptionDetail
+    run: ExceptionRun
+
+
+class ExceptionCaptureTimeBody(TypedDict):
+    offset_minutes: int
+    taken_local: str
 
 
 class TransferRecipient(TypedDict):
