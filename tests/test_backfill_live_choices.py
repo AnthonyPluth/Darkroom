@@ -6,7 +6,7 @@ from unittest import mock
 
 from sqlalchemy import delete, event, func, select, update
 
-from darkroom.domain import (backfill, backfill_decisions, backfill_live, exceptions, managed_compound, media, retention_gate, run_requests, takeout_copies, third_copies,
+from darkroom.domain import (backfill, backfill_decisions, backfill_live, exceptions, managed_compound, managed_upload, media, retention_gate, run_requests, takeout_copies, third_copies,
                              xmp)
 from darkroom.storage.models import (DedupeDecision, DuplicateRemoval, Event, ManagedBackfillDecision, ManagedBackfillItem, ManagedCompound,
                                      ManagedImportIntent, ManagedImportReceipt, MediaItem, Person, RunRequest)
@@ -973,3 +973,96 @@ class NewLiveAtRunTests(unittest.TestCase):
         kept = sorted((asset.name, asset.trashed) for asset in world.fake.state.assets)
         drained(world)
         self.held_again(world, still_row, before, uploads, kept)
+
+
+def chosen_during_the_check(world, choose):
+    asked = managed_upload.any_trashed
+
+    def check(reader, sha1s):
+        found = asked(reader, sha1s)
+        choose()
+        world.opened.commit()
+        return found
+    return mock.patch.object(managed_upload, "any_trashed", side_effect=check)
+
+
+class NewLiveDuringSinglesTests(unittest.TestCase):
+    def held(self):
+        world = BackfillWorld.ran(self, live_only, 1)[0]
+        kept = FakeAsset(str(uuid.uuid4()), OWNER, world.data(world.google_only_item(VIDEO)), kind="VIDEO")
+        world.fake.add_asset(kept)
+        with mock.patch.object(backfill.Backfill, "conflict_alone", return_value=managed_compound.CONFLICT):
+            world.backfill()
+        self.assertEqual(world.report(), {"compound_conflict": [STILL, VIDEO]})
+        world.opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.reason == managed_compound.CONFLICT).values(receipt_id=None))
+        world.opened.commit()
+        return world, row_id(world, STILL), kept
+
+    def singles(self, world):
+        return world.opened.scalar(select(func.count()).select_from(ManagedImportReceipt).where(ManagedImportReceipt.resource_key.like(f"{backfill.KEY}%")))
+
+    def sent(self, world, kept):
+        return [(asset.name, asset.live_video_id) for asset in world.fake.state.assets if asset is not kept]
+
+    def test_a_new_live_photo_chosen_while_the_run_checks_the_held_pair_for_singles_sends_neither_half_alone(self):
+        world, still_row, kept = self.held()
+        before, uploads = world.library(), len(world.uploads())
+        with chosen_during_the_check(world, lambda: backfill_decisions.new_live(world.opened, still_row, None, NOW + 250)):
+            world.backfill(at=NOW + 300)
+        world.opened.expire_all()
+        self.assertEqual((world.report(), len(world.uploads()), self.sent(world, kept), self.singles(world)), ({"compound_conflict": [STILL, VIDEO]}, uploads, [], 0))
+        self.assertEqual((world.library(), [method for method, _ in immich_writes(world) if method != "POST"]), (before, []))
+        self.assertTrue(backfill.new_live_chosen(world.opened, [world.google_only_item(STILL).id, world.google_only_item(VIDEO).id]))
+        drained(world, NOW + 400)
+        self.assertEqual((world.report(), len(world.uploads()), self.sent(world, kept), self.singles(world)), ({"compound_conflict": [STILL, VIDEO]}, uploads, [], 0))
+        self.assertEqual(world.opened.scalar(select(ManagedCompound.hold)), managed_compound.CONFLICT)
+        self.assertEqual(backfill_decisions.live_offers(world.opened, still_row), ["accept_parts", "new_live"])
+
+    def test_a_new_live_photo_chosen_after_a_half_got_its_receipt_sends_that_half_neither(self):
+        world, still_row, kept = self.held()
+        before, uploads = world.library(), len(world.uploads())
+        made = backfill.Backfill.receipt
+
+        def receipt(run, intent, item, handle):
+            found = made(run, intent, item, handle)
+            if not backfill.new_live_chosen(world.opened, [item.id]):
+                backfill_decisions.new_live(world.opened, still_row, None, NOW + 250)
+                world.opened.commit()
+            return found
+        with mock.patch.object(backfill.Backfill, "receipt", receipt):
+            world.backfill(at=NOW + 300)
+        world.opened.expire_all()
+        self.assertEqual((world.report(), len(world.uploads()), self.sent(world, kept), world.library()), ({"compound_conflict": [STILL, VIDEO]}, uploads, [], before))
+        drained(world, NOW + 400)
+        self.assertEqual((world.report(), len(world.uploads()), self.sent(world, kept), world.library()), ({"compound_conflict": [STILL, VIDEO]}, uploads, [], before))
+        self.assertEqual(world.opened.scalar(select(ManagedCompound.hold)), managed_compound.CONFLICT)
+
+    def test_accepting_immichs_parts_after_a_new_live_photo_still_sends_the_halves_alone(self):
+        world, still_row, kept = self.held()
+        before = world.library()
+        with chosen_during_the_check(world, lambda: backfill_decisions.new_live(world.opened, still_row, None, NOW + 250)):
+            world.backfill(at=NOW + 300)
+        world.opened.execute(delete(RunRequest))
+        world.opened.commit()
+        backfill_decisions.accept_parts(world.opened, still_row, None, NOW + 350)
+        world.opened.commit()
+        drained(world, NOW + 400)
+        self.assertEqual((outcome(world, STILL), self.sent(world, kept), world.library()), (("mapped", None), [(STILL, None)], before))
+
+    def test_immichs_parts_accepted_after_a_new_live_photo_while_the_run_checks_the_pair_are_sent_alone_in_that_run(self):
+        world, still_row, kept = self.held()
+        before = world.library()
+
+        def both():
+            backfill_decisions.new_live(world.opened, still_row, None, NOW + 250)
+            world.opened.execute(delete(RunRequest))
+            backfill_decisions.accept_parts(world.opened, still_row, None, NOW + 260)
+        with chosen_during_the_check(world, both):
+            world.backfill(at=NOW + 300)
+        self.assertEqual((outcome(world, STILL), self.sent(world, kept), world.library()), (("mapped", None), [(STILL, None)], before))
+
+    def test_a_held_pair_nobody_chose_for_is_still_sent_as_singles(self):
+        world, _still_row, kept = self.held()
+        before = world.library()
+        world.backfill(at=NOW + 300)
+        self.assertEqual((outcome(world, STILL), self.sent(world, kept), world.library()), (("mapped", None), [(STILL, None)], before))

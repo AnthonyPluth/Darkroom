@@ -187,6 +187,8 @@ TEXTS = {
     backfill.REMOVING: WAITING.format("Darkroom is removing a copy of it now."),
     backfill.MAY_BE_SENT: ENDED.format("Immich may already hold it from another upload."),
 }
+TRIED = ("Darkroom stopped sending the photo your hold decision is for after an upload whose outcome is unknown, so Immich may already hold it. {} "
+         "Darkroom sends nothing more for it and keeps your decision as it is. Check the photo in Immich.")
 UNREADABLE = "Darkroom could not read the photo's copy to apply the hold resolution. It keeps the copy and tries again."
 
 
@@ -255,6 +257,42 @@ class GateRefusalTests(unittest.TestCase):
                 self.assertEqual((messages(world, resolution_id), state(world, phone.id)), ([TEXTS[backfill.IN_IMMICH]], ("exception", "pending")))
                 world.backfill(at=NOW + 600)
                 self.assertEqual((len(world.fake.state.assets) - before, state(world, phone.id)), (0, settled))
+
+    def test_an_ending_refusal_after_an_upload_whose_outcome_is_unknown_alerts_at_once_restores_nothing_and_immichs_state_never_stops_that_upload(self):
+        lost = lambda method, path, slug: 503 if (method, path) == ("POST", "/api/assets") else None
+        for reason in (reason for reason, (_sentence, ends) in backfill.GATE.items() if ends):
+            with self.subTest(reason=reason):
+                world, _phone, receipt_id = held_phone(self, "send_to_immich")
+                resolution_id = resolve(world, receipt_id)
+                world.fake.state.intercept = lost
+                tick(world)
+                world.fake.state.intercept = None
+                receipt = world.opened.get(ManagedImportReceipt, receipt_id)
+                self.assertEqual((outcome(world, resolution_id, receipt_id), receipt.send_attempts > 0), (("applied", "outcome_unknown"), True))
+                sent, before = receipt.expected_metadata, len(world.uploads())
+                with mock.patch.object(backfill, "refusal", return_value=reason):
+                    tick(world, NOW + 600)
+                    if reason in backfill.AFTER_SEND:
+                        self.assertEqual((outcome(world, resolution_id, receipt_id), messages(world, resolution_id)), (("applied", "committed"), []))
+                        continue
+                    self.assertEqual(len(messages(world, resolution_id)), 1)
+                    tick(world, NOW + 2 * DAY)
+                self.assertEqual((len(world.uploads()) - before, outcome(world, resolution_id, receipt_id)), (0, ("applied", "outcome_unknown")))
+                self.assertEqual(world.opened.get(ManagedImportReceipt, receipt_id).expected_metadata, sent)
+                self.assertEqual(messages(world, resolution_id), [TRIED.format(backfill.GATE[reason][0][:1].upper() + backfill.GATE[reason][0][1:])])
+                self.assertEqual(world.opened.scalars(select(Alert.key).where(Alert.key.like("managed:resolution-%"))).all(), [f"managed:resolution-refused:{resolution_id}"])
+
+    def test_a_transferred_photo_whose_hold_decision_ends_is_left_as_it_was_and_raises_no_stuck_alert(self):
+        world, phone, receipt_id = held_phone(self, "send_to_immich")
+        held_row = state(world, phone.id)
+        record_transfer(world.opened, phone)
+        world.opened.commit()
+        resolution_id = resolve(world, receipt_id)
+        tick(world)
+        self.assertEqual((outcome(world, resolution_id, receipt_id), messages(world, resolution_id)), (("superseded", "prepared"), [TEXTS[backfill.NOT_OWNED]]))
+        self.assertEqual(state(world, phone.id), held_row)
+        backfill.alert_stuck(world.opened, world.settings, world.opened.get(Person, phone.person_id), NOW + 3 * DAY, None)
+        self.assertEqual(world.opened.scalars(select(Alert.key).where(Alert.key.like("managed:backfill:%:stuck:%"))).all(), [])
 
     def test_a_removal_that_starts_while_a_send_is_held_stops_it_until_the_removal_ends(self):
         world, phone, receipt_id = held_phone(self, "send_to_immich")

@@ -64,7 +64,7 @@ def backfill_source(opened: Session, photos: Photos, stack: ExitStack, receipt: 
         raise UnreadableSource
     if (item.sha1, item.bytes) != (receipt.source_sha1, receipt.expected_bytes):
         raise NotSendable(backfill.CHANGED)
-    if (refused := backfill.refusal(opened, person, item, receipt.id)) is not None:
+    if (refused := backfill.checked(opened, person, item, receipt.id)) is not None:
         raise NotSendable(refused)
     if not phone and backfill.takeout_held(opened, person, item):
         raise UnreadableSource
@@ -305,8 +305,8 @@ def apply_one(opened: Session, settings: config.Settings, photos: Photos, row: M
 
 
 def alert_waiting(opened: Session, settings: config.Settings, row: ManagedHoldResolution, receipt: ManagedImportReceipt, now: float, tools: run.Tools,
-                  reason: str, message: str) -> None:
-    if now - row.decided_at < hold_resolutions.DAY_SECONDS:
+                  reason: str, message: str, at_once: bool = False) -> None:
+    if not at_once and now - row.decided_at < hold_resolutions.DAY_SECONDS:
         return
     db.write_lock(opened)
     current = opened.get(ManagedHoldResolution, row.id, populate_existing=True)
@@ -324,17 +324,19 @@ def not_sendable(opened: Session, settings: config.Settings, row: ManagedHoldRes
     if not ends:
         alert_waiting(opened, settings, row, receipt, now, tools, "refused", f"{WAITING_TEXT} {sentence[:1].upper()}{sentence[1:]} {WAITING_AFTER}")
         return "not_sendable"
-    if hold_resolutions.supersede(opened, row.id, now):
-        db.write_lock(opened)
-        intent = opened.get(ManagedImportIntent, receipt.intent_id, populate_existing=True)
-        person = None if intent is None else opened.get(Person, intent.person_id, populate_existing=True)
-        item_id = holds.backfill_item(receipt.resource_key)
-        if person is not None and item_id is not None:
-            backfill.reopen(opened, person, item_id, now)
-        about = alerts.NOBODY if intent is None else alerts.person(intent.person_id)
-        managed_ingest.once(opened, settings, f"managed:resolution-refused:{row.id}", f"receipt {receipt.id}",
-                            f"{ENDED_TEXT} {sentence[:1].upper()}{sentence[1:]} {ENDED_AFTER}", now, tools.notifier, about)
-        opened.commit()
+    if not hold_resolutions.supersede(opened, row.id, now):
+        alert_waiting(opened, settings, row, receipt, now, tools, "refused", f"{TRIED_TEXT} {sentence[:1].upper()}{sentence[1:]} {TRIED_AFTER}", at_once=True)
+        return "not_sendable"
+    db.write_lock(opened)
+    intent = opened.get(ManagedImportIntent, receipt.intent_id, populate_existing=True)
+    person = None if intent is None else opened.get(Person, intent.person_id, populate_existing=True)
+    item_id = holds.backfill_item(receipt.resource_key)
+    if person is not None and item_id is not None and reason != backfill.NOT_OWNED:
+        backfill.reopen(opened, person, item_id, now)
+    about = alerts.NOBODY if intent is None else alerts.person(intent.person_id)
+    managed_ingest.once(opened, settings, f"managed:resolution-refused:{row.id}", f"receipt {receipt.id}",
+                        f"{ENDED_TEXT} {sentence[:1].upper()}{sentence[1:]} {ENDED_AFTER}", now, tools.notifier, about)
+    opened.commit()
     return "ended"
 
 
@@ -342,6 +344,8 @@ WAITING_TEXT: Final = "Darkroom has not sent the photo your hold decision is for
 WAITING_AFTER: Final = "Your decision stays, and Darkroom tries again."
 ENDED_TEXT: Final = "Darkroom did not send the photo your hold decision was for."
 ENDED_AFTER: Final = "Your decision is closed and the photo is held again, so you can decide again in Exceptions."
+TRIED_TEXT: Final = "Darkroom stopped sending the photo your hold decision is for after an upload whose outcome is unknown, so Immich may already hold it."
+TRIED_AFTER: Final = "Darkroom sends nothing more for it and keeps your decision as it is. Check the photo in Immich."
 DONE: Final = ("verified", "sent")
 REST: Final = "resolution"
 

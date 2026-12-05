@@ -17,7 +17,7 @@ from sqlalchemy import ColumnElement, Select, String, and_, exists, false, func,
 from sqlalchemy.orm import Session, aliased
 
 from darkroom import config, monitoring
-from darkroom.domain import (alerts, backfill_live, copy_removals, events, immich_reconcile, managed_compound, managed_ingest, managed_manifest, managed_metadata,
+from darkroom.domain import (alerts, backfill_live, copy_removals, events, hold_resolutions, immich_reconcile, managed_compound, managed_ingest, managed_manifest, managed_metadata,
                              managed_upload, media, pixel_folder, pixel_source, same_shot, transfer_ledger, xmp)
 from darkroom.domain.ingest import pairing, tick_steps
 from darkroom.domain.managed_upload import Report
@@ -77,6 +77,8 @@ OFF: Final = "off"
 NOT_OWNED: Final = "not_owned"
 NOT_CHOSEN: Final = "not_chosen"
 CHANGED: Final = "changed_bytes"
+NEW_LIVE_CHOSEN: Final = "new_live_chosen"
+AFTER_SEND: Final = (IN_IMMICH, HELD_TWICE, MAY_BE_SENT)
 GATE: Final = {
     OFF: ("backfill is turned off for this person.", False),
     NOT_OWNED: ("the photo is no longer in this person's folder, or it was moved to another person.", True),
@@ -88,6 +90,7 @@ GATE: Final = {
     IN_IMMICH: ("Immich holds a copy of it now.", True),
     REMOVING: ("Darkroom is removing a copy of it now.", False),
     MAY_BE_SENT: ("Immich may already hold it from another upload.", True),
+    NEW_LIVE_CHOSEN: ("you chose to send it with its other half as a new Live Photo.", True),
 }
 STUCK_SECONDS: Final = 24 * 3600.0
 BATCH: Final = 1000
@@ -253,6 +256,10 @@ def live_choices(opened: Session, item_ids: Collection[int]) -> dict[int, Choice
 
 def new_live_chosen(opened: Session, item_ids: Collection[int]) -> bool:
     return any(decided(opened, item_id, OWNER_NEW_LIVE) is not None for item_id in item_ids)
+
+
+def pair_refusal(opened: Session, item_id: int) -> str | None:
+    return NEW_LIVE_CHOSEN if decided(opened, item_id, OWNER_NEW_LIVE) is not None and not alone_chosen(opened, item_id) else None
 
 
 def alone_chosen(opened: Session, item_id: int) -> bool:
@@ -433,6 +440,7 @@ class Backfill:
         self.awaiting: dict[int, int] = {}
         self.motions: dict[int, tuple[int, str, tuple[tuple[str, int], tuple[str, int]]]] = {}
         self.borrowed: dict[int, str] = {}
+        self.unpaired: set[int] = set()
         self.chosen: dict[int, backfill_live.Pair] = {}
         self.base, self.began = now, tools.clock()
 
@@ -597,10 +605,10 @@ class Backfill:
             self.exception(item, reason)
 
     def refusal(self, item: MediaItem) -> str | None:
-        return refusal(self.opened, self.person, item, own_receipt(self.opened, self.person, item))
+        return checked(self.opened, self.person, item, own_receipt(self.opened, self.person, item))
 
     def still_sendable(self, item: MediaItem, receipt_id: int) -> bool:
-        return gate(self.opened, self.person, item.id, item.sha1, item.bytes, receipt_id) is None
+        return gate(self.opened, self.person, item.id, item.sha1, item.bytes, receipt_id, item.id in self.unpaired) is None
 
     def phone_problem(self, item: MediaItem, assets: Sequence[ImmichAsset]) -> str | None:
         stored = [asset for asset in assets if asset.status == "stored"]
@@ -667,6 +675,9 @@ class Backfill:
                               or left_out(self.opened, [item.id])):
             self.opened.commit()
             raise Moved("the photo changed while the backfill ran")
+        if found is None and item.id in self.unpaired and pair_refusal(self.opened, item.id) is not None:
+            self.opened.commit()
+            raise Moved("a new Live Photo was chosen while the backfill ran")
         if found is None:
             key = f"{KEY}{item.id}"
             row = ManagedImportReceipt(intent_id=intent.id, resource_key=key, compound_key=key, source_sha1=item.sha1, expected_bytes=item.bytes,
@@ -945,7 +956,11 @@ class Backfill:
             return "pending"
         if trashed:
             return managed_compound.CONFLICT
-        self.alone(items, items)
+        self.unpaired.update(pair.items)
+        try:
+            self.alone(items, items)
+        finally:
+            self.unpaired.difference_update(pair.items)
         return None
 
     def motion_pair(self, items: tuple[MediaItem, MediaItem], motion: str) -> None:
@@ -1368,7 +1383,17 @@ def refusal(opened: Session, person: Person, item: MediaItem, besides: int | Non
     return None if None in found else found[0]
 
 
-def gate(opened: Session, person: Person, item_id: int, sha1: str, size: int, besides: int | None) -> str | None:
+def tried(opened: Session, receipt_id: int | None) -> bool:
+    receipt = None if receipt_id is None else opened.get(ManagedImportReceipt, receipt_id, populate_existing=True)
+    return receipt is not None and not hold_resolutions.unsent(receipt)
+
+
+def checked(opened: Session, person: Person, item: MediaItem, besides: int | None = None) -> str | None:
+    found = refusal(opened, person, item, besides)
+    return None if found in AFTER_SEND and tried(opened, besides) else found
+
+
+def gate(opened: Session, person: Person, item_id: int, sha1: str, size: int, besides: int | None, unpaired: bool = False) -> str | None:
     opened.commit()
     db.write_lock(opened)
     current = opened.get(Person, person.id, populate_existing=True)
@@ -1378,7 +1403,7 @@ def gate(opened: Session, person: Person, item_id: int, sha1: str, size: int, be
     elif (item.sha1, item.bytes) != (sha1, size):
         found = CHANGED
     else:
-        found = refusal(opened, current, item, besides)
+        found = checked(opened, current, item, besides) or (pair_refusal(opened, item.id) if unpaired else None)
     opened.commit()
     return found
 
