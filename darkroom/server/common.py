@@ -58,6 +58,7 @@ class Request:
     client: str = ""
     worker_socket: bool = False
     wake: Callable[[], None] | None = None
+    tick: Callable[[], Mapping[str, object]] | None = None
 
 
 @dataclass(frozen=True)

@@ -69,6 +69,7 @@ ROUTES: tuple[Route, ...] = (
     Route("POST", "/api/exports/{id}/import", imports.request, "session"),
     Route("POST", "/api/exports/{id}/retry-download", exports.retry_download, "session"),
     Route("GET", "/api/imports", imports.list_imports, "session"),
+    Route("GET", "/api/imports/tick", imports.tick, "session"),
     Route("GET", "/api/imports/{id}", imports.import_one, "session"),
     Route("GET", "/api/review", review.list_reviews, "session"),
     Route("GET", "/api/review/{id}", review.review_one, "session"),

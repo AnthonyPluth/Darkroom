@@ -225,6 +225,21 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Expects to see:** `Exceptions`, `Needs you`, `Google capture time`, `Skipped. Darkroom is keeping the copy.`, `Saved; it goes to Immich on the next import tick.`, `Waiting for a sidecar`.
 - **Drive it:** `tools/control flow exceptions-needs-you`; or `poetry run python tools/verify.py run --flow exceptions-needs-you`.
 
+## exceptions-on-it (`exceptions-on-it`)
+
+- **Reach it:** `/exceptions?state=on_it`; control `tools/control goto exceptions-on-it`.
+- **Drive it:** `tools/control goto exceptions-on-it`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="exceptions-on-it"`.
+
+### Flows on exceptions-on-it
+
+#### `exceptions-run-now`
+
+- **Starts at:** `exceptions-on-it`.
+- **Widths:** phone, desktop.
+- **Touches:** `li:has-text('IMG_2210.JPG') button:has-text('Run now')`, `section[aria-labelledby=tick-heading] button:has-text('Run all now')`.
+- **Expects to see:** `Darkroom is on it`, `its hold steps first`, `Ran now, `, `Ran now, just now: Saved decision: its person or Immich account changed, so nothing was sent.`, `Ran now, just now: 1 unchanged.`.
+- **Drive it:** `tools/control flow exceptions-run-now`; or `poetry run python tools/verify.py run --flow exceptions-run-now`.
+
 ## Browser (`browser`)
 
 - **Reach it:** the navigation's Setup (`/manage`), then Browser, at `/browser`; control `tools/control goto browser`.

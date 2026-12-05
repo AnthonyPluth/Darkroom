@@ -42,6 +42,10 @@ export function when(then: number, now: number): string {
   return `${dayMonth.format(new Date(then * 1000))} ${time}`;
 }
 
+export function timeOfDay(then: number): string {
+  return clock.format(new Date(then * 1000));
+}
+
 export function onDay(then: number): string {
   return dayMonthYear.format(new Date(then * 1000));
 }

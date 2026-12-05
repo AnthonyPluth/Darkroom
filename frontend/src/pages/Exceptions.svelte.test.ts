@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { render, screen, waitFor, within } from "@testing-library/svelte";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ExceptionDecision, ExceptionDetail, ExceptionRow, Exceptions as ExceptionList } from "$lib/api-types";
+import type { ExceptionDecision, ExceptionDetail, ExceptionRow, ExceptionRun, Exceptions as ExceptionList } from "$lib/api-types";
 import { router } from "$lib/nav.svelte";
 import { pending, refreshPending } from "$lib/pending.svelte";
+import { polling } from "$lib/runs.svelte";
 import { jo, reply, sam, serve } from "../test/server";
 import Exceptions from "./Exceptions.svelte";
 
@@ -45,14 +46,15 @@ function show(routes: Record<string, unknown> = {}, at = "/exceptions") {
     "GET /api/exceptions": listing([pair, hold, backfill]),
     "GET /api/people": { people: [jo, sam] },
     "GET /api/exceptions/hold/7": detail,
+    "GET /api/imports/tick": { running: false, finished_at: NOW - 300 },
     ...routes,
   });
   vi.stubGlobal("fetch", server.mock);
-  render(Exceptions);
-  return server;
+  return { ...server, ...render(Exceptions) };
 }
 
 beforeEach(() => {
+  polling.ms = 1;
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date(NOW * 1000));
   pending.count = 0;
@@ -407,6 +409,57 @@ describe("a large group of held photos", () => {
     expect(within(screen.getByRole("listitem", { name: "IMG_1.HEIC" })).getByRole("status")).toHaveTextContent("Skipped.");
   });
 
+  it("still reaches the 101st photo of a group of 101 through Show more after one on the first page was decided", async () => {
+    const all = Array.from({ length: 101 }, (_, index) => ({ ...hold, id: index + 1, name: `IMG_${index + 1}.HEIC`, ids: [index + 1] }));
+    let left = all;
+    const group = { ...hold, id: null, name: null, count: 101, ids: [1, 2, 3, 4, 5] };
+    const address = "/api/exceptions?state=needs_you&type=unknown_offset&person=1&source=import&grouped=0";
+    show({
+      "GET /api/exceptions?state=needs_you": listing([group]),
+      [`GET ${address}&page=0`]: () => listing(left.slice(0, 100), { grouped: false, total: left.length }),
+      [`GET ${address}&page=1`]: () => listing(left.slice(100, 200), { grouped: false, page: 1, total: left.length }),
+      [`GET ${address}&page=99999`]: () => listing([], { grouped: false, page: 99999, total: left.length }),
+      "POST /api/holds/1/resolve": () => {
+        left = all.slice(1);
+        return { resolution: { id: 1, receipt_id: 1, hold: "unknown_offset", action: "skip", offset_minutes: null, taken_local: null, state: "recorded", result: null, decided_by_person_id: 1, decided_at: NOW, applied_at: null, undone_at: null, can_undo: true } };
+      },
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Show the 101" }));
+    const first = await screen.findByRole("listitem", { name: "IMG_1.HEIC" });
+    await userEvent.click(within(first).getByRole("button", { name: "Skip" }));
+    expect(await within(first).findByRole("status")).toHaveTextContent("Skipped.");
+    await userEvent.click(screen.getByRole("button", { name: "Show 95 more" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Show more of the 100" }));
+    expect(await screen.findByRole("listitem", { name: "IMG_101.HEIC" })).toBeInTheDocument();
+    expect(screen.getAllByRole("listitem", { name: /^IMG_\d+\.HEIC$/ })).toHaveLength(101);
+  });
+
+  it("still reaches the 101st photo of a group of 101 through Show more after Run all now took one off the list", async () => {
+    const all = Array.from({ length: 101 }, (_, index) => ({ ...hold, id: index + 1, type: "readback", state: "on_it" as const, actions: [], name: `IMG_${index + 1}.HEIC`, ids: [index + 1] }));
+    let left = all;
+    const group = { ...all[0], id: null, name: null, count: 101, ids: [1, 2, 3, 4, 5] };
+    const address = "/api/exceptions?state=on_it&type=readback&person=1&source=import&grouped=0";
+    show({
+      "GET /api/exceptions?state=on_it": listing([group], { state: "on_it" }),
+      [`GET ${address}&page=0`]: () => listing(left.slice(0, 100), { state: "on_it", grouped: false, total: left.length }),
+      [`GET ${address}&page=1`]: () => listing(left.slice(100, 200), { state: "on_it", grouped: false, page: 1, total: left.length }),
+      [`GET ${address}&page=99999`]: () => listing([], { state: "on_it", grouped: false, page: 99999, total: left.length }),
+      "POST /api/exceptions/run-all": reply(202, { ids: [500] }),
+      "GET /api/exceptions/runs/500": () => {
+        left = all.slice(1);
+        return { run: { id: 500, kind: "hold", item_id: 1, state: "done", asked_by: 1, asked_at: NOW, started_at: NOW, finished_at: NOW, step: "hold resolutions", outcome: "done", result: "Saved decision: Immich's copy was read back and matches." } };
+      },
+    }, "/exceptions?state=on_it");
+    await userEvent.click(await screen.findByRole("button", { name: "Show the 101" }));
+    await screen.findByRole("listitem", { name: "IMG_1.HEIC" });
+    const card = screen.getByRole("region", { name: "Import tick" });
+    await userEvent.click(within(card).getByRole("button", { name: "Run all now" }));
+    expect(await within(card).findByText("Ran now, just now: 1 done.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Show 95 more" }));
+    await userEvent.click(await screen.findByRole("button", { name: /^Show more of the 10[01]$/ }));
+    expect(await screen.findByRole("listitem", { name: "IMG_101.HEIC" })).toBeInTheDocument();
+  });
+
   it("counts the group again after a photo in it was decided", async () => {
     const all = Array.from({ length: 150 }, (_, index) => ({ ...hold, id: index + 1, name: `IMG_${index + 1}.HEIC`, ids: [index + 1] }));
     let left = all;
@@ -465,5 +518,326 @@ describe("Darkroom is on it", () => {
   it("says when Darkroom has nothing in progress", async () => {
     show({ "GET /api/exceptions?state=on_it&source=pixel": listing([], { state: "on_it" }) }, "/exceptions?state=on_it&source=pixel");
     expect(await screen.findByText("Nothing matches these filters.")).toBeInTheDocument();
+  });
+});
+
+const readBack: ExceptionRow = {
+  ...hold, id: 7, type: "readback", state: "on_it", wrong: "A decision was saved for this photo, and Darkroom is reading Immich's copy back to check it.",
+  next: { step: "read_back", sentence: "Darkroom reads Immich's copy back in the import tick's hold steps.", due_at: null }, retried: true, actions: [],
+};
+const pendingItem: ExceptionRow = {
+  ...hold, kind: "backfill", id: 4, type: "backfill_pending", state: "on_it", person_id: sam.id, source: "backfill", export_id: null, name: "IMG_5120.JPG",
+  wrong: "Immich could not be reached.", next: { step: "backfill", sentence: "Darkroom tries it again on the next backfill run.", due_at: null }, retried: true, actions: [], ids: [4],
+};
+const refused: ExceptionRow = {
+  ...pendingItem, kind: "pixel", id: 8, type: "pixel_changed", source: "pixel", name: "IMG_7001.JPG", ids: [8],
+  next: { step: "pixel_sweep", sentence: "Darkroom reads it from Immich again a day after the last try.", due_at: NOW + 1800 },
+};
+const skippedRow: ExceptionRow = { ...readBack, id: 11, type: "skipped", name: "IMG_1111.HEIC", ids: [11], actions: ["undo"], next: { step: "kept", sentence: "Nothing until you undo the skip.", due_at: null } };
+const backfillGroup: ExceptionRow = { ...pendingItem, id: null, name: null, count: 16, ids: [21, 22, 23, 24] };
+
+const run = (extra: Partial<ExceptionRun> = {}): ExceptionRun => ({
+  id: 50, kind: "hold", item_id: 7, state: "queued", asked_by: jo.id, asked_at: NOW, started_at: null, finished_at: null, step: null, outcome: null, result: null, ...extra,
+});
+const sentToImmich = "Saved decision: sent to Immich and checked.";
+const waitingLine = "Waiting for the import tick to finish with this photo.";
+
+function onIt(rows: ExceptionRow[], routes: Record<string, unknown> = {}) {
+  return show({ "GET /api/exceptions?state=on_it": listing(rows, { state: "on_it" }), "GET /api/exceptions/hold/7": { ...detail, ...readBack, id: 7 }, ...routes }, "/exceptions?state=on_it");
+}
+
+function polled(answers: ExceptionRun[]) {
+  let asked = 0;
+  return () => ({ run: answers[Math.min(asked++, answers.length - 1)] });
+}
+
+describe("Darkroom is on it, Run now", () => {
+  it("shows the import tick card with Run all now, and Run now only on rows the server can run", async () => {
+    onIt([readBack, pendingItem, refused, skippedRow, waiting]);
+    const card = await screen.findByRole("region", { name: "Import tick" });
+    expect(within(card).getByText("Last tick finished at 11:55, its hold steps first. Next tick in under a minute.")).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "Run all now" })).toBeEnabled();
+    expect(within(screen.getByRole("listitem", { name: "IMG_1082.HEIC" })).getByRole("button", { name: "Run now" })).toBeInTheDocument();
+    expect(within(screen.getByRole("listitem", { name: "IMG_5120.JPG" })).getByRole("button", { name: "Run now" })).toBeInTheDocument();
+    expect(within(screen.getByRole("listitem", { name: "IMG_7001.JPG" })).queryByRole("button", { name: "Run now" })).not.toBeInTheDocument();
+    expect(within(screen.getByRole("listitem", { name: "IMG_1111.HEIC" })).queryByRole("button", { name: "Run now" })).not.toBeInTheDocument();
+    expect(within(screen.getByRole("listitem", { name: "5 photos" })).queryByRole("button", { name: "Run now" })).not.toBeInTheDocument();
+  });
+
+  it("says when the next try is due where the server says", async () => {
+    onIt([refused]);
+    const row = await screen.findByRole("listitem", { name: "IMG_7001.JPG" });
+    expect(within(row).getByText("Darkroom reads it from Immich again a day after the last try. Next try in about 30 minutes.")).toBeInTheDocument();
+  });
+
+  it("says when the hold's step next tries it, from its tick memory", async () => {
+    onIt([readBack], { "GET /api/exceptions/hold/7": { ...detail, ...readBack, id: 7, step: { ...detail.step, last_step: "hold resolutions", outcome: "unchanged", tries: 3, next_try_at: NOW + 40 } } });
+    const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
+    expect(await within(row).findByText("Darkroom reads Immich's copy back in the import tick's hold steps. Next try in under a minute.")).toBeInTheDocument();
+  });
+
+  it("says a tick is running when the scheduler says so", async () => {
+    onIt([readBack], { "GET /api/imports/tick": { running: true, finished_at: NOW - 300 } });
+    const card = await screen.findByRole("region", { name: "Import tick" });
+    expect(within(card).getByText("Last tick finished at 11:55, its hold steps first. A tick is running now.")).toBeInTheDocument();
+  });
+
+  it("queues the photo's step, polls the run until it ends, then shows the server's result line and counts again", async () => {
+    const server = onIt([readBack], {
+      "POST /api/exceptions/hold/7/run": reply(202, { run: run() }),
+      "GET /api/exceptions/runs/50": polled([run({ state: "running", result: waitingLine }), run({ state: "done", outcome: "done", finished_at: NOW, result: sentToImmich })]),
+      "GET /api/exceptions?state=on_it&grouped=0&page=99999": listing([], { state: "on_it", total: 0, counts: { ...counts, state: { needs_you: 3, on_it: 0 } } }),
+    });
+    const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
+    await userEvent.click(within(row).getByRole("button", { name: "Run now" }));
+    expect(await within(row).findByText(`Ran now, just now: ${sentToImmich}`)).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Run now" })).toBeEnabled();
+    expect(server.sent("POST /api/exceptions/hold/7/run")).toHaveLength(1);
+    expect(server.sent("GET /api/exceptions/runs/50")).toHaveLength(2);
+    await waitFor(() => expect(within(screen.getByRole("navigation", { name: "Exception state" })).getByRole("link", { name: "Darkroom is on it 0" })).toBeInTheDocument());
+    await waitFor(() => expect(server.sent("GET /api/exceptions/hold/7").length).toBeGreaterThan(1));
+  });
+
+  it("shows the waiting line while the run waits, with the button off", async () => {
+    let finish = false;
+    onIt([readBack], {
+      "POST /api/exceptions/hold/7/run": reply(202, { run: run() }),
+      "GET /api/exceptions/runs/50": () => ({ run: finish ? run({ state: "done", outcome: "unchanged", finished_at: NOW, result: "Saved decision: nothing changed." }) : run({ state: "running", result: waitingLine }) }),
+    });
+    const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
+    await userEvent.click(within(row).getByRole("button", { name: "Run now" }));
+    expect(await within(row).findByText(waitingLine)).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Run now" })).toBeDisabled();
+    finish = true;
+    expect(await within(row).findByText("Ran now, just now: Saved decision: nothing changed.")).toBeInTheDocument();
+  });
+
+  it("shows a queued run's waiting line for a running backfill batch, and a run that never started without saying it ran", async () => {
+    const batch = "Waiting for this person's backfill batch to finish.";
+    const gaveUp = "This person's backfill batch kept running for an hour, so this run did not start. Darkroom tries again on its next backfill run.";
+    let finish = false;
+    onIt([pendingItem], {
+      "POST /api/exceptions/backfill/4/run": reply(202, { run: run({ kind: "backfill", item_id: 4 }) }),
+      "GET /api/exceptions/runs/50": () => ({
+        run: finish ? run({ kind: "backfill", item_id: 4, state: "done", outcome: "nothing", started_at: NOW, finished_at: NOW, result: gaveUp })
+          : run({ kind: "backfill", item_id: 4, result: batch }),
+      }),
+    });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    await userEvent.click(within(row).getByRole("button", { name: "Run now" }));
+    expect(await within(row).findByText(batch)).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Run now" })).toBeDisabled();
+    finish = true;
+    const line = await within(row).findByText(gaveUp);
+    expect(line).not.toHaveAttribute("data-failed");
+    expect(within(row).queryByText(/Ran now/)).not.toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Run now" })).toBeEnabled();
+  });
+
+  it("shows a failed run's line as a failure, and the server's refusal when it won't run", async () => {
+    const failed = "The run stopped with an error before it finished. Darkroom tries again on its next tick.";
+    onIt([readBack, pendingItem], {
+      "POST /api/exceptions/hold/7/run": reply(202, { run: run() }),
+      "GET /api/exceptions/runs/50": { run: run({ state: "failed", outcome: "failed", finished_at: NOW, result: failed }) },
+      "POST /api/exceptions/backfill/4/run": reply(409, { error: "Darkroom has no step to run now for this kind of photo." }),
+    });
+    const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
+    await userEvent.click(within(row).getByRole("button", { name: "Run now" }));
+    expect(await within(row).findByText(`Ran now, just now: ${failed}`)).toHaveAttribute("data-failed", "true");
+    const other = screen.getByRole("listitem", { name: "IMG_5120.JPG" });
+    await userEvent.click(within(other).getByRole("button", { name: "Run now" }));
+    expect(await within(other).findByRole("alert")).toHaveTextContent("Darkroom has no step to run now for this kind of photo.");
+    expect(within(other).getByRole("button", { name: "Run now" })).toBeEnabled();
+  });
+
+  it("says so when the run can't be checked on", async () => {
+    onIt([readBack], { "POST /api/exceptions/hold/7/run": reply(202, { run: run() }), "GET /api/exceptions/runs/50": reply(500, {}) });
+    const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
+    await userEvent.click(within(row).getByRole("button", { name: "Run now" }));
+    expect(await within(row).findByRole("alert")).toHaveTextContent("Couldn't check on the run (500)");
+    expect(within(row).getByRole("button", { name: "Run now" })).toBeEnabled();
+  });
+
+  it("shows the result of a row's last run from the list, and follows one still open", async () => {
+    const backfillLine = "Backfill: tried again; Darkroom tries again on the next backfill run.";
+    const earlier: ExceptionRow = { ...pendingItem, last_run: run({ id: 40, kind: "backfill", item_id: 4, state: "done", outcome: "unchanged", finished_at: NOW - 120, result: backfillLine }) };
+    const open: ExceptionRow = { ...readBack, last_run: run({ state: "running" }) };
+    const server = onIt([open, earlier], { "GET /api/exceptions/runs/50": polled([run({ state: "running" }), run({ state: "done", outcome: "done", finished_at: NOW, result: sentToImmich })]) });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    expect(within(row).getByText(`Ran now, 2 minutes ago: ${backfillLine}`)).toBeInTheDocument();
+    const following = screen.getByRole("listitem", { name: "IMG_1082.HEIC" });
+    expect(within(following).getByRole("button", { name: "Run now" })).toBeDisabled();
+    expect(await within(following).findByText(`Ran now, just now: ${sentToImmich}`)).toBeInTheDocument();
+    expect(server.sent("POST /api/exceptions/hold/7/run")).toHaveLength(0);
+  });
+
+  it("stops asking about a run once the page is gone", async () => {
+    let asked = 0;
+    const view = onIt([readBack], {
+      "POST /api/exceptions/hold/7/run": reply(202, { run: run() }),
+      "GET /api/exceptions/runs/50": () => {
+        asked += 1;
+        return { run: run({ state: "running" }) };
+      },
+    });
+    polling.ms = 30;
+    const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
+    await userEvent.click(within(row).getByRole("button", { name: "Run now" }));
+    await waitFor(() => expect(asked).toBeGreaterThan(0));
+    view.unmount();
+    const then = asked;
+    await new Promise((done) => setTimeout(done, 120));
+    expect(asked).toBe(then);
+  });
+
+  it("never lets an older answer about a run replace a newer one", async () => {
+    let late: (answer: Response) => void = () => undefined;
+    const server = onIt([readBack], { "POST /api/exceptions/hold/7/run": reply(202, { run: run() }), "POST /api/exceptions/run-all": reply(202, { ids: [50] }) });
+    let asked = 0;
+    const plain = server.mock.getMockImplementation()!;
+    server.mock.mockImplementation((url: string, init: RequestInit = {}) => {
+      if (url !== "/api/exceptions/runs/50") return plain(url, init);
+      asked += 1;
+      if (asked === 1) return new Promise<Response>((resolve) => { late = resolve; });
+      return Promise.resolve(new Response(JSON.stringify({ run: run({ state: "done", outcome: "done", finished_at: NOW, result: sentToImmich }) }), { status: 200 }));
+    });
+    const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
+    await userEvent.click(within(row).getByRole("button", { name: "Run now" }));
+    await waitFor(() => expect(asked).toBe(1));
+    await userEvent.click(screen.getByRole("button", { name: "Run all now" }));
+    expect(await within(row).findByText(`Ran now, just now: ${sentToImmich}`)).toBeInTheDocument();
+    late(new Response(JSON.stringify({ run: run({ state: "running", result: waitingLine }) }), { status: 200 }));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(within(row).getByText(`Ran now, just now: ${sentToImmich}`)).toBeInTheDocument();
+    expect(within(row).queryByText(waitingLine)).not.toBeInTheDocument();
+  });
+
+  it("runs a group's photos on its Run now and says how their runs went", async () => {
+    const ended = (id: number, item: number, outcome: ExceptionRun["outcome"]) =>
+      run({ id, kind: "backfill", item_id: item, state: outcome === "failed" ? "failed" : "done", outcome, finished_at: NOW - 30, result: "Backfill: nothing changed." });
+    const routes: Record<string, unknown> = {};
+    for (const [id, item, outcome] of [[61, 21, "done"], [62, 22, "unchanged"], [63, 23, "unchanged"], [64, 24, "failed"]] as const) {
+      routes[`POST /api/exceptions/backfill/${item}/run`] = reply(202, { run: run({ id, kind: "backfill", item_id: item }) });
+      routes[`GET /api/exceptions/runs/${id}`] = { run: ended(id, item, outcome) };
+    }
+    const server = onIt([backfillGroup], routes);
+    const group = await screen.findByRole("listitem", { name: "16 photos" });
+    expect(within(group).getAllByRole("button").map((button) => button.textContent)).toEqual(["Run now", "Show the 16"]);
+    await userEvent.click(within(group).getByRole("button", { name: "Run now" }));
+    expect(await within(group).findByText("Last run")).toBeInTheDocument();
+    expect(within(group).getByText("just now: 1 done, 2 unchanged, 1 failed.")).toBeInTheDocument();
+    expect(server.sent("POST /api/exceptions/backfill/24/run")).toHaveLength(1);
+  });
+
+  it("follows the group's runs it queued when a later one is refused, and shows both", async () => {
+    const server = onIt([backfillGroup], {
+      "POST /api/exceptions/backfill/21/run": reply(202, { run: run({ id: 61, kind: "backfill", item_id: 21 }) }),
+      "GET /api/exceptions/runs/61": { run: run({ id: 61, kind: "backfill", item_id: 21, state: "done", outcome: "done", started_at: NOW - 40, finished_at: NOW - 30, result: "Backfill: Immich holds it now." }) },
+      "POST /api/exceptions/backfill/22/run": reply(409, { error: "Darkroom has no step to run now for this photo." }),
+    });
+    const group = await screen.findByRole("listitem", { name: "16 photos" });
+    await userEvent.click(within(group).getByRole("button", { name: "Run now" }));
+    expect(await within(group).findByText("just now: 1 done.")).toBeInTheDocument();
+    expect(within(group).getByRole("alert")).toHaveTextContent("Darkroom has no step to run now for this photo.");
+    expect(server.sent("GET /api/exceptions/runs/61")).toHaveLength(1);
+    expect(server.sent("POST /api/exceptions/backfill/23/run")).toHaveLength(0);
+    expect(within(group).getByRole("button", { name: "Run now" })).toBeEnabled();
+  });
+
+  it("shows only the refusal when a group's first run is refused", async () => {
+    onIt([backfillGroup], { "POST /api/exceptions/backfill/21/run": reply(409, { error: "Darkroom has no step to run now for this photo." }) });
+    const group = await screen.findByRole("listitem", { name: "16 photos" });
+    await userEvent.click(within(group).getByRole("button", { name: "Run now" }));
+    expect(await within(group).findByRole("alert")).toHaveTextContent("Darkroom has no step to run now for this photo.");
+    expect(within(group).queryByText("Last run")).not.toBeInTheDocument();
+  });
+
+  it("queues everything on Run all now, keeps the buttons off until every run ends, then says how they went", async () => {
+    let finish = false;
+    const server = onIt([readBack, pendingItem], {
+      "POST /api/exceptions/run-all": reply(202, { ids: [50, 51] }),
+      "GET /api/exceptions/runs/50": { run: run({ state: "done", outcome: "done", finished_at: NOW, result: sentToImmich }) },
+      "GET /api/exceptions/runs/51": () => ({ run: finish ? run({ id: 51, kind: "backfill", item_id: 4, state: "done", outcome: "nothing", finished_at: NOW, result: "Nothing to run now." }) : run({ id: 51, kind: "backfill", item_id: 4, state: "running" }) }),
+    });
+    const card = await screen.findByRole("region", { name: "Import tick" });
+    await userEvent.click(within(card).getByRole("button", { name: "Run all now" }));
+    expect(await within(screen.getByRole("listitem", { name: "IMG_1082.HEIC" })).findByText(`Ran now, just now: ${sentToImmich}`)).toBeInTheDocument();
+    await waitFor(() => expect(within(screen.getByRole("listitem", { name: "IMG_5120.JPG" })).getByRole("button", { name: "Run now" })).toBeDisabled());
+    expect(within(card).getByRole("button", { name: "Run all now" })).toBeDisabled();
+    finish = true;
+    expect(await within(card).findByText("Ran now, just now: 1 done, 1 with nothing to run.")).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "Run all now" })).toBeEnabled();
+    expect(server.sent("POST /api/exceptions/run-all")).toHaveLength(1);
+  });
+
+  it("shows a later run's result on Run all now while an earlier one still waits for a busy account", async () => {
+    const busy = "Waiting for an import of this photo's Google account to finish.";
+    let finish = false;
+    onIt([readBack, pendingItem], {
+      "POST /api/exceptions/run-all": reply(202, { ids: [50, 51] }),
+      "GET /api/exceptions/runs/50": () => ({ run: finish ? run({ state: "done", outcome: "done", started_at: NOW, finished_at: NOW, result: sentToImmich }) : run({ result: busy }) }),
+      "GET /api/exceptions/runs/51": { run: run({ id: 51, kind: "backfill", item_id: 4, state: "done", outcome: "done", started_at: NOW, finished_at: NOW, result: "Backfill: Immich holds it now." }) },
+    });
+    const card = await screen.findByRole("region", { name: "Import tick" });
+    await userEvent.click(within(card).getByRole("button", { name: "Run all now" }));
+    expect(await within(screen.getByRole("listitem", { name: "IMG_5120.JPG" })).findByText("Ran now, just now: Backfill: Immich holds it now.")).toBeInTheDocument();
+    expect(within(screen.getByRole("listitem", { name: "IMG_1082.HEIC" })).getByText(busy)).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "Run all now" })).toBeDisabled();
+    finish = true;
+    expect(await within(card).findByText("Ran now, just now: 2 done.")).toBeInTheDocument();
+  });
+
+  it("reads the import tick again every 10 seconds, and keeps the last one when a read fails", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    let answer: unknown = { running: true, finished_at: NOW - 300 };
+    const server = onIt([readBack], { "GET /api/imports/tick": () => answer });
+    const card = await screen.findByRole("region", { name: "Import tick" });
+    expect(within(card).getByText("Last tick finished at 11:55, its hold steps first. A tick is running now.")).toBeInTheDocument();
+    answer = reply(500, { error: "down" });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(within(card).getByText("Last tick finished at 11:55, its hold steps first. A tick is running now.")).toBeInTheDocument();
+    expect(screen.getByRole("listitem", { name: "IMG_1082.HEIC" })).toBeInTheDocument();
+    answer = { running: false, finished_at: NOW - 60 };
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await within(card).findByText("Last tick finished at 11:59, its hold steps first. Next tick in under a minute.")).toBeInTheDocument();
+    const asked = server.sent("GET /api/imports/tick").length;
+    cleanup();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(server.sent("GET /api/imports/tick")).toHaveLength(asked);
+  });
+
+  it("reads the import tick again when Run all now ends", async () => {
+    let answer: unknown = { running: true, finished_at: NOW - 300 };
+    onIt([readBack], {
+      "GET /api/imports/tick": () => answer,
+      "POST /api/exceptions/run-all": reply(202, { ids: [50] }),
+      "GET /api/exceptions/runs/50": () => {
+        answer = { running: false, finished_at: NOW - 60 };
+        return { run: run({ state: "done", outcome: "done", started_at: NOW, finished_at: NOW, result: sentToImmich }) };
+      },
+    });
+    const card = await screen.findByRole("region", { name: "Import tick" });
+    await userEvent.click(within(card).getByRole("button", { name: "Run all now" }));
+    expect(await within(card).findByText("Last tick finished at 11:59, its hold steps first. Next tick in under a minute.")).toBeInTheDocument();
+  });
+
+  it("says so when Run all now is refused", async () => {
+    onIt([readBack], { "POST /api/exceptions/run-all": reply(500, { error: "down" }) });
+    const card = await screen.findByRole("region", { name: "Import tick" });
+    await userEvent.click(within(card).getByRole("button", { name: "Run all now" }));
+    expect(await within(card).findByRole("alert")).toHaveTextContent("down");
+  });
+
+  it("offers a retry when the import tick can't be read", async () => {
+    onIt([readBack], { "GET /api/imports/tick": reply(500, { error: "down" }) });
+    expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
+
+  it("shows no tick card and no Run now on Needs you", async () => {
+    const server = show();
+    await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
+    expect(screen.queryByRole("region", { name: "Import tick" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Run now" })).not.toBeInTheDocument();
+    expect(server.sent("GET /api/imports/tick")).toHaveLength(0);
   });
 });

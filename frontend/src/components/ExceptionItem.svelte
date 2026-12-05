@@ -4,13 +4,14 @@
   import { apiCall } from "$lib/contract";
   import { darkroomLine, holdButtons, photos, rowMeta, sinceLine, typeLabel, youLine } from "$lib/exceptions";
   import { holdFacts, isHoldAction, type HoldShape } from "$lib/holds";
+  import { failedRun, isOpen, nextTry, ranLine, type RunView } from "$lib/runs.svelte";
   import FormError from "../forms/FormError.svelte";
   import Chip from "./Chip.svelte";
   import HoldActions from "./HoldActions.svelte";
 
-  let { row, people, now, compare, expand, changed, expanding = false }: {
+  let { row, people, now, compare, expand, changed, expanding = false, run = null }: {
     row: ExceptionRow; people: readonly Pick<PersonView, "id" | "name">[]; now: number;
-    compare: (id: number) => void; expand: (row: ExceptionRow) => void; changed: () => void; expanding?: boolean;
+    compare: (id: number) => void; expand: (row: ExceptionRow) => void; changed: () => void; expanding?: boolean; run?: RunView | null;
   } = $props();
 
   const failures = ["still_differs", "still_unusable"];
@@ -31,6 +32,9 @@
   const start = $derived(detail?.state === "on_it" && latest && !failures.includes(latest.result ?? "") ? latest : null);
   const outcome = $derived(detail?.state === "needs_you" && latest && failures.includes(latest.result ?? "") ? latest : null);
   const you = $derived(youLine(row));
+  const runLine = $derived(run ? ranLine(run.latest, now) : null);
+  const runFailed = $derived(run?.latest ? !isOpen(run.latest) && failedRun(run.latest) : false);
+  const tryLine = $derived(row.state === "on_it" ? nextTry(detail?.step.next_try_at ?? row.next?.due_at, now) : null);
   const labelId = $derived(`exception-${row.kind}-${row.id ?? `group-${row.type}-${row.person_id ?? "none"}-${row.source}`}`);
 
   let turns = 0;
@@ -53,8 +57,15 @@
     void load();
   }
 
+  async function runNow(): Promise<void> {
+    if (!run) return;
+    await run.start();
+    void load();
+  }
+
   onMount(() => {
     void load();
+    if (run?.latest && isOpen(run.latest)) void run.resume().then(load);
   });
 </script>
 
@@ -79,6 +90,12 @@
   <div class="flex min-w-0 flex-col gap-3">
     <div class="self-start"><Chip tone={row.state === "needs_you" ? "warn" : "neutral"} label={typeLabel(row.type)} /></div>
     <p>{row.wrong}</p>
+    {#if runLine}
+      <p role="status" class="border-l-3 pl-2.5 text-sm {runFailed ? 'border-danger' : 'border-ok'}" data-failed={runFailed ? "true" : undefined}>{runLine}</p>
+    {/if}
+    {#if run?.error}
+      <FormError message={run.error} />
+    {/if}
     {#if detailFailed}
       <FormError message="Couldn't load this photo's details. Reload the page to try again." />
     {/if}
@@ -92,7 +109,11 @@
     {/if}
     <dl class="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-1 md:grid-cols-[7rem_minmax(0,1fr)]">
       <dt class="text-sm text-ink-muted">{row.state === "on_it" ? "Next" : "Darkroom"}</dt>
-      <dd>{darkroomLine(row)}</dd>
+      <dd>{darkroomLine(row)}{tryLine ? ` ${tryLine}` : ""}</dd>
+      {#if run?.last}
+        <dt class="text-sm text-ink-muted">Last run</dt>
+        <dd>{run.last}</dd>
+      {/if}
       {#if you}
         <dt class="text-sm text-ink-muted">You</dt>
         <dd>{you}</dd>
@@ -100,6 +121,9 @@
     </dl>
   </div>
   <div class="flex min-w-0 flex-col gap-2 md:max-w-80 md:flex-row md:flex-wrap md:justify-end">
+    {#if run}
+      <button type="button" class="btn w-full md:w-auto" disabled={run.busy} onclick={runNow}>Run now</button>
+    {/if}
     {#if group}
       <button type="button" class="btn w-full md:w-auto" disabled={expanding} onclick={() => expand(row)}>Show the {row.count}</button>
     {:else if row.kind === "review" && row.state === "needs_you" && row.id !== null}

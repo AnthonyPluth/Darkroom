@@ -94,6 +94,8 @@ class RunTests(unittest.TestCase):
         migrated.assert_called_once()
         built.return_value.stop.assert_called_once()
         self.assertIs(made.call_args.kwargs["engine"], engine.return_value)
+        self.assertEqual(made.call_args.kwargs["wake"], built.return_value.wake)
+        self.assertEqual(made.call_args.kwargs["tick"], built.return_value.import_tick)
 
     def test_serve_refuses_to_start_when_no_auth_is_misused(self):
         for values in ({"DARKROOM_ALLOW_NO_AUTH": "1", "DARKROOM_HOST": "0.0.0.0"},

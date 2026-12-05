@@ -41,6 +41,7 @@ class Registered:
     noted: float | None = None
     describe: Describe | None = None
     reported: bool = False
+    finished: float | None = None
 
 
 class Scheduler:
@@ -70,8 +71,10 @@ class Scheduler:
 
     def guarded(self, job: Registered, now: float) -> None:
         began = time.monotonic()
+        ended = False
         try:
             job.run(now)
+            ended = True
         except OperationalError as error:
             if not db.is_busy(error):
                 monitoring.log("job failed", job=job.name, error=type(error).__name__)
@@ -80,7 +83,10 @@ class Scheduler:
         except Exception as error:
             monitoring.log("job failed", job=job.name, error=type(error).__name__)
         finally:
-            self.report(job, time.monotonic() - began)
+            spent = time.monotonic() - began
+            if ended:
+                job.finished = now + spent
+            self.report(job, spent)
 
     def report(self, job: Registered, seconds: float) -> None:
         first = not job.reported
@@ -117,6 +123,12 @@ class Scheduler:
         job.noted = now
         monitoring.log("job still running", job=job.name, seconds=round(now - job.started), **(job.describe() if job.describe is not None else {}))
 
+    def import_tick(self) -> dict[str, object]:
+        job = self.jobs.get(IMPORT_JOB)
+        if job is None:
+            return {"running": False, "finished_at": None}
+        return {"running": job.worker is not None and job.worker.is_alive(), "finished_at": job.finished}
+
     def run_one(self, name: str, now: float) -> None:
         self.jobs[name].run(now)
 
@@ -150,6 +162,7 @@ INDEX_SECONDS = 3600.0
 INDEX_FIRST_AFTER_SECONDS = 120.0
 SESSION_RECHECK_SECONDS = 3600.0
 BROWSER_LEASE_TICK_SECONDS = 60.0
+IMPORT_JOB = "imports"
 IMPORT_TICK_SECONDS = 60.0
 IMPORT_WATCH_SECONDS = 60.0
 EXPORT_CHECK_TICK_SECONDS = 600.0
@@ -550,7 +563,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
     scheduler.every("alerts.push", PUSH_TICK_SECONDS, send_pushes, now=now, own_thread=True)
     scheduler.every("sessions.recheck", SESSION_RECHECK_SECONDS, tick_sessions, now=now)
     scheduler.every("browser.leases", BROWSER_LEASE_TICK_SECONDS, expire_browser_leases, now=now)
-    scheduler.every("imports", IMPORT_TICK_SECONDS, run_imports, now=now, own_thread=True, describe=beat.fields)
+    scheduler.every(IMPORT_JOB, IMPORT_TICK_SECONDS, run_imports, now=now, own_thread=True, describe=beat.fields)
     scheduler.every("exceptions.run_now", RUN_NOW_SECONDS, run_now_requests, now=now, own_thread=True)
     scheduler.every("imports.watch", IMPORT_WATCH_SECONDS, watch_imports, first_after=IMPORT_WATCH_SECONDS, now=now)
     scheduler.every("exports.check", EXPORT_CHECK_TICK_SECONDS, check_exports, now=now)

@@ -3034,6 +3034,29 @@
         ],
         "type": "object"
       },
+      "ImportTick": {
+        "additionalProperties": false,
+        "properties": {
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "running": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "finished_at",
+          "running"
+        ],
+        "type": "object"
+      },
       "ImportView": {
         "additionalProperties": false,
         "properties": {
@@ -7010,6 +7033,27 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Imports"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/imports/tick": {
+      "get": {
+        "operationId": "tick",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportTick"
                 }
               }
             },
