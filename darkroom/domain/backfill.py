@@ -571,15 +571,7 @@ class Backfill:
         return row is not None and item.id in single_files(self.opened, [(row, item, self.person)])
 
     def still_sendable(self, item: MediaItem) -> bool:
-        self.opened.commit()
-        db.write_lock(self.opened)
-        current = self.opened.get(MediaItem, item.id, populate_existing=True)
-        export = None if current is None or current.export_id is None else self.opened.get(Export, current.export_id, populate_existing=True)
-        sendable = (current is not None and owned(self.opened, self.person, current)
-                    and (not phone_original(self.person, current) or self.single(current))
-                    and (export is None or export.status == IMPORTED or self.alone_ready(current)))
-        self.opened.commit()
-        return sendable
+        return gate(self.opened, self.person, item.id, item.sha1, item.bytes)
 
     def alone_ready(self, item: MediaItem) -> bool:
         row = self.row_of(item.id)
@@ -1279,6 +1271,34 @@ def owned(opened: Session, person: Person, item: MediaItem) -> bool:
     folder = immich_originals(person) if phone_original(person, item) else google_only(person)
     own = (MediaItem.person_id == person.id, known_contents(), folder, transfer_ledger.not_transferred(person.id, MediaItem.sha1))
     return opened.scalar(select(MediaItem.id).where(MediaItem.id == item.id, *own)) is not None
+
+
+def row_for(opened: Session, person: Person, item_id: int) -> ManagedBackfillItem | None:
+    return opened.execute(select(ManagedBackfillItem).where(ManagedBackfillItem.item_id == item_id, ManagedBackfillItem.person_id == person.id)
+                          .execution_options(populate_existing=True)).scalar_one_or_none()
+
+
+def sendable(opened: Session, person: Person, item: MediaItem) -> bool:
+    if person.managed_backfill != ON or not owned(opened, person, item):
+        return False
+    row = row_for(opened, person, item.id)
+    if phone_original(person, item) and (row is None or not any(decided(opened, item.id, action) is not None for action in OWNER_SENDS)
+                                         or item.id not in single_files(opened, [(row, item, person)])):
+        return False
+    if item.export_id is None:
+        return True
+    export = opened.get(Export, item.export_id, populate_existing=True)
+    return export is not None and (export.status == IMPORTED or (row is not None and alone_after(opened, item.id, export) and alone_ready(row, item, person)))
+
+
+def gate(opened: Session, person: Person, item_id: int, sha1: str, size: int) -> bool:
+    opened.commit()
+    db.write_lock(opened)
+    current = opened.get(Person, person.id, populate_existing=True)
+    item = opened.get(MediaItem, item_id, populate_existing=True)
+    found = current is not None and item is not None and (item.sha1, item.bytes) == (sha1, size) and sendable(opened, current, item)
+    opened.commit()
+    return found
 
 
 def takeout_held(opened: Session, person: Person, item: MediaItem) -> bool:

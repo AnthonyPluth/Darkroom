@@ -57,11 +57,7 @@ def backfill_source(opened: Session, photos: Photos, stack: ExitStack, receipt: 
     if (person.managed_backfill != backfill.ON or item is None or (item.source != "takeout" and not phone) or item.person_id != intent.person_id
             or item.export_id != intent.export_id or (item.sha1, item.bytes) != (receipt.source_sha1, receipt.expected_bytes) or item.sidecar_from_still):
         raise UnreadableSource
-    if item.export_id is not None:
-        export = opened.get(Export, item.export_id, populate_existing=True)
-        if export is None or (export.status != backfill.IMPORTED and not backfill.alone_after(opened, item.id, export)):
-            raise UnreadableSource
-    if not backfill.owned(opened, person, item) or (not phone and backfill.takeout_held(opened, person, item)):
+    if not backfill.sendable(opened, person, item) or (not phone and backfill.takeout_held(opened, person, item)):
         raise UnreadableSource
     handle = stack.enter_context(paths.open_library_file(photos, person.slug, item.path, backfill.read_folders(person, item)))
     return Source(handle, Path(item.path).name, item.sidecar_json, item=item)
@@ -98,6 +94,8 @@ def send(opened: Session, reader: immich.ManagedReader, source: Source, receipt:
         source.handle.seek(0)
         return immich.UploadSource(source.handle, receipt.expected_bytes, receipt.source_sha1)
 
+    if holds.source_of(receipt.resource_key) == "backfill" or source.item is not None:
+        backfilled(opened, source, receipt, intent)
     report = managed_metadata.complete_receipt(opened, reader, managed_metadata.Resource(receipt.id, original, source.filename), now, time.sleep,
                                                polls=polls[0], last=polls[1])
     if report.outcome == "verified":
@@ -105,6 +103,12 @@ def send(opened: Session, reader: immich.ManagedReader, source: Source, receipt:
     if report.outcome == "pending":
         managed_ingest.gave_up(opened, managed_upload.fresh(opened, receipt.id), now)
     return report.outcome == "verified"
+
+
+def backfilled(opened: Session, source: Source, receipt: ManagedImportReceipt, intent: ManagedImportIntent) -> None:
+    person = opened.get(Person, intent.person_id, populate_existing=True)
+    if source.item is None or person is None or not backfill.gate(opened, person, source.item.id, receipt.source_sha1, receipt.expected_bytes):
+        raise UnreadableSource
 
 
 def revisit(opened: Session, receipt: ManagedImportReceipt, intent: ManagedImportIntent, person: Person, hold: str | None, now: float) -> None:
