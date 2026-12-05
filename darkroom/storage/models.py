@@ -487,7 +487,9 @@ BACKFILL_DECLINED = "outcome != 'declined' OR (reason IS NULL AND version_id IS 
 BACKFILL_OWNER_DECLINED = "outcome != 'owner_declined' OR (reason IS NULL AND version_id IS NULL)"
 BACKFILL_DECISION_OPEN = "undone_at IS NULL AND action = 'leave_out'"
 BACKFILL_DECISION_LIVE = ("companion", "split", "half_alone", "accept_parts", "new_live")
-BACKFILL_DECISION_ACTIONS = ("leave_out", "send_as_is", "capture_time", "safe_name", *BACKFILL_DECISION_LIVE)
+BACKFILL_DECISION_MORE = ("send_new", "send_to_immich", "source_account", "off_pixels", "retry_pixels", "send_alone")
+BACKFILL_DECISION_ACTIONS = ("leave_out", "send_as_is", "capture_time", "safe_name", *BACKFILL_DECISION_LIVE, *BACKFILL_DECISION_MORE)
+BACKFILL_DECISION_ACCOUNT = "(action = 'source_account' AND account_id IS NOT NULL) OR (action != 'source_account' AND account_id IS NULL)"
 BACKFILL_DECISION_COMPANION = ("(action = 'companion' AND companion_id IS NOT NULL AND companion_id != backfill_item_id) OR "
                                "(action != 'companion' AND companion_id IS NULL)")
 BACKFILL_DECISION_SENT = ("(action = 'send_as_is' AND prior_sha1 IS NOT NULL AND prior_bytes IS NOT NULL AND sha1 IS NOT NULL AND length(sha1) = 40 "
@@ -535,6 +537,7 @@ class ManagedBackfillDecision(Base):
         CheckConstraint(BACKFILL_DECISION_TIME, name="ck_managed_backfill_decisions_time"),
         CheckConstraint(BACKFILL_DECISION_NAME, name="ck_managed_backfill_decisions_name"),
         CheckConstraint(BACKFILL_DECISION_COMPANION, name="ck_managed_backfill_decisions_companion"),
+        CheckConstraint(BACKFILL_DECISION_ACCOUNT, name="ck_managed_backfill_decisions_account"),
         Index("ix_managed_backfill_decisions_item", "backfill_item_id", "id"),
         Index("uq_managed_backfill_decisions_open", "backfill_item_id", unique=True, sqlite_where=text(BACKFILL_DECISION_OPEN),
               postgresql_where=text(BACKFILL_DECISION_OPEN)),
@@ -556,6 +559,7 @@ class ManagedBackfillDecision(Base):
     taken_local: Mapped[str | None] = mapped_column(String)
     upload_name: Mapped[str | None] = mapped_column(String)
     companion_id: Mapped[int | None] = mapped_column(ForeignKey("managed_backfill_items.id", ondelete="CASCADE"))
+    account_id: Mapped[int | None] = mapped_column(ForeignKey("google_accounts.id", ondelete="CASCADE"))
 
 
 class ManagedEnrichmentGap(Base):
