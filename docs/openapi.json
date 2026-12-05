@@ -589,7 +589,8 @@
           "state": {
             "enum": [
               "changed",
-              "live"
+              "live",
+              "account"
             ]
           }
         },
@@ -960,6 +961,16 @@
       "ExceptionBackfillDecision": {
         "additionalProperties": false,
         "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "account_id": {
             "anyOf": [
               {
@@ -1100,6 +1111,7 @@
           }
         },
         "required": [
+          "account",
           "account_id",
           "action",
           "companion",

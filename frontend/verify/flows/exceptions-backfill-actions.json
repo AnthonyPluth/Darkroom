@@ -11,7 +11,7 @@
     { "screenshot": "checked" },
     { "click": "li:has-text('IMG_0003.MOV') button:has-text('Leave it out of Immich')" },
     { "expect_text": { "selector": "li:has-text('IMG_0003.MOV')", "text": "Left out of Immich. Darkroom keeps the file as it is." } },
-    { "expect_text": { "selector": "#exceptions-heading", "text": "5 photos need you" } },
+    { "expect_text": { "selector": "#exceptions-heading", "text": "6 photos need you" } },
     { "screenshot": "left-out" },
     { "click": "li:has-text('IMG_0003.MOV') a:has-text('Details')" },
     { "expect_text": { "selector": "h1", "text": "IMG_0003.MOV" } },
@@ -24,7 +24,7 @@
     { "expect_text": { "selector": "section[aria-labelledby=details-heading]", "text": "was missing · undone" } },
     { "screenshot": "detail-undone" },
     { "click": "a:has-text('← Exceptions')" },
-    { "expect_text": { "selector": "#exceptions-heading", "text": "6 photos need you" } },
+    { "expect_text": { "selector": "#exceptions-heading", "text": "7 photos need you" } },
     { "wait_for": "li:has-text('IMG_0003.MOV') button:has-text('Leave it out of Immich')" }
   ]
 }

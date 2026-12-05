@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ExceptionRow } from "./api-types";
-import { addressOf, backfillButtons, backfillLive, backfillSend, checkable, darkroomLine, emptyLine, filtersOf, heading, personLabel, sinceLine, sourceOptions, typeLabel, youLine } from "./exceptions";
+import { addressOf, backfillButtons, backfillLive, backfillMore, backfillSend, checkable, darkroomLine, emptyLine, filtersOf, heading, personLabel, sinceLine, sourceOptions, typeLabel, youLine } from "./exceptions";
 
 const row: ExceptionRow = {
   kind: "hold", id: 1, type: "no_instant", state: "needs_you", person_id: 1, source: "import", export_id: null, name: "a.jpg", since: 0,
@@ -68,6 +68,16 @@ describe("the exceptions page's words", () => {
     expect(youLine(partial)).toBe("Send the half that is here alone, or leave it out of Immich.");
     expect([backfillLive(conflict.actions), backfillLive(["split", "companion"]), backfillLive(["leave_out"])]).toEqual([["accept_parts", "new_live"], ["companion", "split"], []]);
     expect([checkable(partial), checkable({ ...partial, actions: ["leave_out"] }), checkable({ ...partial, state: "on_it" })]).toEqual([true, false, false]);
+  });
+
+  it("puts the owner's last backfill choices first and follows the runs that send or move copies", () => {
+    const unknown: ExceptionRow = { ...row, kind: "backfill", type: "backfill_no_source_account", source: "backfill", actions: ["off_pixels", "source_account"] };
+    expect(backfillButtons(unknown)).toEqual(["source_account", "off_pixels"]);
+    expect(youLine(unknown)).toBe("Choose the Google account it came from, or leave it off the Pixels.");
+    expect(youLine({ ...unknown, type: "backfill_pixel_refused", actions: ["check_again", "retry_pixels"] })).toBe("Retry moving the Pixel copies, or check again.");
+    expect([backfillMore(unknown.actions), backfillMore(["leave_out", "send_new", "check_again"]), backfillMore(["check_again"])]).toEqual([["source_account", "off_pixels"], ["send_new"], []]);
+    expect([checkable(unknown), checkable({ ...unknown, actions: ["off_pixels"] }), checkable({ ...unknown, actions: ["retry_import"] }), checkable({ ...unknown, actions: ["send_alone"] })])
+      .toEqual([true, false, false, true]);
   });
 
   it("counts photos in the heading and says why the list is empty", () => {

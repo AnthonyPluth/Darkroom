@@ -1,0 +1,29 @@
+{
+  "name": "exceptions-backfill-account",
+  "page": "exceptions",
+  "steps": [
+    { "select": { "selector": "select#source-filter", "index": 2 } },
+    { "wait_for": "select#source-filter:has(option[value=backfill]:checked)" },
+    { "expect_text": { "selector": "li:has-text('IMG_5140.JPG')", "text": "Choose the Google account it came from, or leave it off the Pixels." } },
+    { "wait_for": "li:has-text('IMG_5140.JPG') button.btn-primary:has-text('Choose the Google account')" },
+    { "screenshot": "unknown" },
+    { "click": "li:has-text('IMG_5140.JPG') a:has-text('Details')" },
+    { "expect_text": { "selector": "h1", "text": "IMG_5140.JPG" } },
+    { "click": "section[aria-labelledby=wrong-heading] button:has-text('Choose the Google account')" },
+    { "wait_for": "section[aria-labelledby=wrong-heading] fieldset:has-text('avery.photos@example.com') input[type=radio]" },
+    { "screenshot": "detail-account" },
+    { "click": "section[aria-labelledby=wrong-heading] label:has-text('avery.photos@example.com')" },
+    { "click": "section[aria-labelledby=wrong-heading] button:has-text('Use this account')" },
+    { "expect_text": { "selector": "section[aria-labelledby=timeline-heading]", "text": "chose the Google account it came from." } },
+    { "expect_text": { "selector": "section[aria-labelledby=details-heading]", "text": "avery.photos@example.com" } },
+    { "screenshot": "detail-chosen" },
+    { "demo_post": { "path": "/api/demo/backfill", "body": { "state": "account" } } },
+    { "reload": true },
+    { "click": "section[aria-labelledby=wrong-heading] button:has-text('Leave it off the Pixels')" },
+    { "expect_text": { "selector": "section[aria-labelledby=timeline-heading]", "text": "chose to leave it off the Pixels." } },
+    { "screenshot": "detail-off-pixels" },
+    { "demo_post": { "path": "/api/demo/backfill", "body": { "state": "account" } } },
+    { "click": "a:has-text('← Exceptions')" },
+    { "wait_for": "li:has-text('IMG_5140.JPG') button.btn-primary:has-text('Choose the Google account'):not([disabled])" }
+  ]
+}

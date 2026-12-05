@@ -16,7 +16,7 @@
     { "goto": "/" },
     { "click": "article[aria-label='Avery Example'] a[href^='/exceptions?person=']" },
     { "expect_text": { "selector": "h1", "text": "Exceptions" } },
-    { "expect_text": { "selector": "main", "text": "12 photos need you" } },
+    { "expect_text": { "selector": "main", "text": "13 photos need you" } },
     { "screenshot": "person" }
   ]
 }

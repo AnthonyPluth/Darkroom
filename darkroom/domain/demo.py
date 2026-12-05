@@ -459,7 +459,9 @@ CHANGED_ON_DISK = "IMG_5120.JPG"
 CHANGED_SHA1 = f"{5120:040x}"
 LIVE_UNCLEAR = ("IMG_5130.HEIC", "IMG_5130.MOV")
 LIVE_FOLDER = "Takeout/Google Photos/Photos from 2019"
-BACKFILL_STATES: tuple[str, ...] = ("changed", "live")
+NO_ACCOUNT = "IMG_5140.JPG"
+NO_ACCOUNT_SHA1 = f"{5140:040x}"
+BACKFILL_STATES: tuple[str, ...] = ("changed", "live", "account")
 
 
 def seed_immich_controls(opened: Session, people: dict[str, Person], now: float) -> None:
@@ -540,7 +542,36 @@ def reset_live_unclear(opened: Session, now: float) -> bool:
     return True
 
 
+def seed_no_account(opened: Session, photos: Photos, avery: Person, now: float) -> None:
+    folder = photos.inside(avery.slug, "google-only", "Demo")
+    folder.mkdir(parents=True, exist_ok=True)
+    create_only(folder / NO_ACCOUNT, b"demo: a photo sent to Immich whose Google account Darkroom doesn't know", now - 40 * DAY)
+    item = MediaItem(person_id=avery.id, source="takeout", path=f"{avery.slug}/google-only/Demo/{NO_ACCOUNT}", sha1=NO_ACCOUNT_SHA1, bytes=1000,
+                     gps_source="none", time_source="sidecar", indexed_at=now)
+    version = ManagedAssetVersion(person_id=avery.id, owner_id=IMMICH_USERS["avery"], asset_id="demo-asset-no-account", sha1=NO_ACCOUNT_SHA1, bytes=1000, kind="IMAGE",
+                                  metadata_snapshot="{}", seen_at=now - 3 * DAY)
+    opened.add_all([item, version])
+    opened.flush()
+    opened.add(ManagedBackfillItem(person_id=avery.id, item_id=item.id, outcome="mapped", reason="no_source_account", version_id=version.id, checked_at=now - 3 * DAY,
+                                   since=now - 3 * DAY))
+
+
+def reset_no_account(opened: Session, now: float) -> bool:
+    db.write_lock(opened)
+    item = opened.scalars(select(MediaItem).where(MediaItem.source == "takeout", MediaItem.path.endswith(f"/google-only/Demo/{NO_ACCOUNT}"))).first()
+    row = None if item is None else opened.scalars(select(ManagedBackfillItem).where(ManagedBackfillItem.item_id == item.id)).first()
+    if item is None or row is None:
+        return False
+    opened.execute(delete(ManagedBackfillDecision).where(ManagedBackfillDecision.backfill_item_id == row.id))
+    opened.execute(delete(RunRequest).where(RunRequest.kind == "backfill", RunRequest.item_id == row.id))
+    opened.execute(delete(Event).where(Event.subject == f"backfill {row.id}"))
+    row.outcome, row.reason, row.checked_at, row.since = "mapped", "no_source_account", now - 3 * DAY, now - 3 * DAY
+    return True
+
+
 def reset_backfill(opened: Session, state: str, now: float) -> bool:
+    if state == "account":
+        return reset_no_account(opened, now)
     return reset_live_unclear(opened, now) if state == "live" else reset_changed_on_disk(opened, now)
 
 
@@ -759,6 +790,7 @@ def seed(opened: Session, photos: Photos, settings: Settings, today: date) -> Su
     seed_immich_controls(opened, people, now)
     seed_changed_on_disk(opened, photos, people["avery"], now)
     seed_live_unclear(opened, photos, people["avery"], now)
+    seed_no_account(opened, photos, people["avery"], now)
     seed_waiting_files(opened, people, now)
     seed_transfers(opened, people, now)
     events.record(opened, now - 3 * HOUR, transport.RECOVERED, transport.SUBJECT)

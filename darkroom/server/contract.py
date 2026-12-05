@@ -157,7 +157,7 @@ class DemoTransfersBody(TypedDict):
 
 
 class DemoBackfillBody(TypedDict):
-    state: Literal["changed", "live"]
+    state: Literal["changed", "live", "account"]
 
 
 class DemoImmichBody(TypedDict):
@@ -904,6 +904,7 @@ class ExceptionBackfillDecision(TypedDict):
     companion_id: int | None
     companion: str | None
     account_id: int | None
+    account: str | None
 
 
 class ExceptionCompanion(TypedDict):

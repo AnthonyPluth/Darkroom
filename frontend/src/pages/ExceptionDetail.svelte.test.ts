@@ -225,14 +225,14 @@ describe("a photo's detail", () => {
 const missingItem: Detail = {
   kind: "backfill", id: 12, type: "backfill_missing", state: "needs_you", person_id: sam.id, source: "backfill", export_id: null, name: "IMG_5120.JPG", since: NOW - 3600,
   wrong: "The file is not a plain file in the folder any more.", next: null, retried: false, actions: ["check_again", "leave_out"], last_run: null, runs: [],
-  backfill: { outcome: "exception", reason: "missing", checked_at: NOW - 600, listed: true, companions: [], decisions: [] },
+  backfill: { outcome: "exception", reason: "missing", checked_at: NOW - 600, listed: true, companions: [], accounts: [], decisions: [] },
   step: { last_step: null, outcome: null, tries: null, last_try_at: null, next_try_at: null, tick_started_at: null, step_started_at: null }, events: [],
 };
 const leftOutItem: Detail = {
   ...missingItem, type: "backfill_owner_declined", state: "finished", actions: ["undo"], since: NOW - 60,
   wrong: "You chose to leave this photo out of Immich, so Darkroom does not send it. Undo puts it back where it was.",
-  backfill: { outcome: "owner_declined", reason: null, checked_at: NOW - 600, listed: false, companions: [],
-    decisions: [{ id: 1, action: "leave_out", prior_reason: "missing", decided_by: jo.id, decided_at: NOW - 60, undone_at: null, undone_by: null, sha1: null, prior_sha1: null, offset_minutes: null, taken_local: null, upload_name: null, companion_id: null, companion: null }] },
+  backfill: { outcome: "owner_declined", reason: null, checked_at: NOW - 600, listed: false, companions: [], accounts: [],
+    decisions: [{ id: 1, action: "leave_out", prior_reason: "missing", decided_by: jo.id, decided_at: NOW - 60, undone_at: null, undone_by: null, sha1: null, prior_sha1: null, offset_minutes: null, taken_local: null, upload_name: null, companion_id: null, companion: null, account_id: null, account: null }] },
   events: [{ id: 9, time: NOW - 60, type: "backfill_left_out", detail: "missing" }],
 };
 const backfillRun = (extra: Partial<ExceptionRun> = {}): ExceptionRun => run({ id: 70, kind: "backfill", item_id: 12, ...extra });
@@ -323,7 +323,7 @@ const changedItem: Detail = {
 };
 const ownerDecision = (extra: Partial<NonNullable<Detail["backfill"]>["decisions"][number]>) => ({
   id: 2, action: "send_as_is" as const, prior_reason: "changed", decided_by: jo.id, decided_at: NOW - 30, undone_at: null, undone_by: null, sha1: null, prior_sha1: null,
-  offset_minutes: null, taken_local: null, upload_name: null, companion_id: null, companion: null, ...extra,
+  offset_minutes: null, taken_local: null, upload_name: null, companion_id: null, companion: null, account_id: null, account: null, ...extra,
 });
 
 describe("a backfill photo the owner sends, from its detail", () => {
@@ -472,5 +472,55 @@ describe("a backfill Live Photo the owner chooses for, from its detail", () => {
     expect(await screen.findByText(`Ran now at ${timeOfDay(NOW)}: Backfill: Immich holds it now.`)).toBeInTheDocument();
     expect(within(screen.getByRole("region", { name: "Timeline" })).getByText("Jo Example accepted Immich’s parts as they are.")).toBeInTheDocument();
     expect(server.sent("POST /api/exceptions/backfill/12/accept-parts")).toHaveLength(1);
+  });
+});
+
+describe("a backfill photo's last choices, from its detail", () => {
+  const unknown: Detail = { ...changedItem, type: "backfill_no_source_account", actions: ["source_account", "off_pixels"],
+    backfill: { ...changedItem.backfill!, outcome: "mapped", reason: "no_source_account", accounts: [{ id: 2, email: "work@x.test" }] } };
+
+  it("chooses the Google account, follows its run, and shows the account in the details and the timeline", async () => {
+    const decided: Detail = { ...unknown, type: "backfill_mapped", state: "finished", actions: [], backfill: { ...unknown.backfill!, reason: null, accounts: [],
+      decisions: [ownerDecision({ action: "source_account", prior_reason: "no_source_account", account_id: 2, account: "work@x.test" })] },
+      events: [{ id: 9, time: NOW - 30, type: "backfill_source_account", detail: "fixed" }] };
+    let current = unknown;
+    const server = show({
+      "GET /api/exceptions/backfill/12": () => current,
+      "POST /api/exceptions/backfill/12/source-account": () => {
+        current = decided;
+        return reply(202, { exception: decided, run: backfillRun() });
+      },
+      "GET /api/exceptions/runs/70": { run: backfillRun({ state: "done", step: "backfill", outcome: "done", started_at: NOW, finished_at: NOW, result: "Backfill: Immich holds it now." }) },
+    }, "/exceptions/backfill/12");
+    const wrong = await screen.findByRole("region", { name: "What is wrong" });
+    expect(within(wrong).getAllByRole("button").map((button) => button.textContent)).toEqual(["Choose the Google account", "Leave it off the Pixels"]);
+    await userEvent.click(within(wrong).getByRole("button", { name: "Choose the Google account" }));
+    await userEvent.click(screen.getByRole("radio", { name: "work@x.test" }));
+    await userEvent.click(screen.getByRole("button", { name: "Use this account" }));
+    await waitFor(() => expect(server.sent("POST /api/exceptions/backfill/12/source-account").map((request) => request.body)).toEqual([{ account_id: 2 }]));
+    const details = within(await screen.findByRole("region", { name: "Details" }));
+    expect(await details.findByText("Google account")).toBeInTheDocument();
+    expect(details.getByText("work@x.test")).toBeInTheDocument();
+    const timeline = within(screen.getByRole("region", { name: "Timeline" }));
+    expect(timeline.getByText("Jo Example chose the Google account it came from.")).toBeInTheDocument();
+    expect(timeline.queryByText(/Backfill source account/)).not.toBeInTheDocument();
+  });
+
+  it("leaves it off the Pixels and shows it finished", async () => {
+    const finished: Detail = { ...unknown, type: "backfill_mapped", state: "finished", wrong: "Immich holds this photo, and you chose to leave it off the Pixels.", actions: [],
+      backfill: { ...unknown.backfill!, reason: null, accounts: [], decisions: [ownerDecision({ action: "off_pixels", prior_reason: "no_source_account" })] },
+      events: [{ id: 9, time: NOW - 30, type: "backfill_off_pixels", detail: "fixed" }] };
+    let current = unknown;
+    const server = show({
+      "GET /api/exceptions/backfill/12": () => current,
+      "POST /api/exceptions/backfill/12/off-pixels": () => {
+        current = finished;
+        return { exception: finished };
+      },
+    }, "/exceptions/backfill/12");
+    await userEvent.click(await screen.findByRole("button", { name: "Leave it off the Pixels" }));
+    expect(await screen.findByText("Immich holds this photo, and you chose to leave it off the Pixels.")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Timeline" })).getByText("Jo Example chose to leave it off the Pixels.")).toBeInTheDocument();
+    expect(server.sent("POST /api/exceptions/backfill/12/off-pixels")).toHaveLength(1);
   });
 });

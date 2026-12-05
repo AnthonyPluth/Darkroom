@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session, aliased
 from darkroom.domain import backfill, backfill_decisions, exports, hold_automatic, hold_resolutions, holds, immich_catalogue, managed_ingest, review, run_requests
 from darkroom.domain.ingest import hold_apply, offset_release, same_shot_apply, tick_steps
 from darkroom.storage import db
-from darkroom.storage.models import (DedupeDecision, Event, Export, ImmichAsset, ManagedBackfillDecision, ManagedBackfillItem, ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportIntent,
+from darkroom.storage.models import (DedupeDecision, Event, Export, GoogleAccount, ImmichAsset, ManagedBackfillDecision, ManagedBackfillItem, ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportIntent,
                                      ManagedImportReceipt, ManagedSameShotHold, MediaItem, PixelCopy, PixelPerson, ReviewItem, TakeoutEntry,
                                      TickAttempt)
 from darkroom.storage.paths import Photos
@@ -608,6 +608,13 @@ def companion_names(opened: Session, decisions: Sequence[ManagedBackfillDecision
     return {number: PurePosixPath(path).name for number, path in found}
 
 
+def account_emails(opened: Session, decisions: Sequence[ManagedBackfillDecision]) -> dict[int, str]:
+    wanted = {decision.account_id for decision in decisions if decision.account_id is not None}
+    if not wanted:
+        return {}
+    return {number: email for number, email in opened.execute(select(GoogleAccount.id, GoogleAccount.email).where(GoogleAccount.id.in_(wanted))).all()}
+
+
 def backfill_detail(opened: Session, row_id: int, now: float) -> dict[str, object]:
     row = ManagedBackfillItem
     found = opened.execute(select(row, backfill_state(), MediaItem.export_id, MediaItem.path, MediaItem.source).join(MediaItem, MediaItem.id == row.item_id)
@@ -624,7 +631,7 @@ def backfill_detail(opened: Session, row_id: int, now: float) -> dict[str, objec
     live = live_offers(opened, row_id, item.reason, state) if shown else []
     more = more_offers(opened, row_id, item.reason, state) if shown else []
     actions = backfill_actions(item.reason, state, source, item.motion, path, backfill_decisions.chosen_for(opened, row_id), live, more) if shown else []
-    names = companion_names(opened, decisions)
+    names, emails = companion_names(opened, decisions), account_emails(opened, decisions)
     if state == FINISHED and item.outcome == "mapped" and backfill.off_pixels(opened, item.item_id):
         wrong = backfill_decisions.OFF_TEXT
     if item.outcome == backfill.OWNER_DECLINED and any(decision.undone_at is None for decision in decisions):
@@ -634,7 +641,8 @@ def backfill_detail(opened: Session, row_id: int, now: float) -> dict[str, objec
             "retried": state == "on_it", "actions": actions, "last_run": run_requests.latest(opened, "backfill", [row_id]).get(row_id),
             "runs": run_requests.of_item(opened, "backfill", row_id),
             "backfill": {"outcome": item.outcome, "reason": item.reason, "checked_at": item.checked_at, "listed": shown,
-                         "decisions": [backfill_decisions.view(decision) | {"companion": names.get(decision.companion_id or 0)} for decision in decisions],
+                         "decisions": [backfill_decisions.view(decision) | {"companion": names.get(decision.companion_id or 0), "account": emails.get(decision.account_id or 0)}
+                                       for decision in decisions],
                          "companions": backfill_decisions.companions_of(opened, row_id) if backfill_decisions.COMPANION in live else [],
                          "accounts": backfill_decisions.account_choices(opened, item.person_id) if backfill_decisions.SOURCE_ACCOUNT in more else []},
             "step": dict(NO_STEP), "events": timeline(opened, backfill_decisions.subject_of(row_id))}

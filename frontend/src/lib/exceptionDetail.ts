@@ -15,7 +15,7 @@ const DECLINED = "In Immich’s trash";
 const STEP_SECONDS_WORDS = "4 minutes";
 const TICK_EVENTS = ["managed_hold_resolved", "managed_hold_applied", "managed_hold_undone", "managed_hold_auto_recorded", "backfill_left_out", "backfill_left_out_undone",
   "backfill_send_as_is", "backfill_capture_time", "backfill_safe_name", "backfill_companion", "backfill_split", "backfill_half_alone", "backfill_accept_parts",
-  "backfill_new_live"];
+  "backfill_new_live", "backfill_send_new", "backfill_send_to_immich", "backfill_source_account", "backfill_off_pixels", "backfill_retry_pixels", "backfill_send_alone"];
 const LEFT_OUT = "backfill_owner_declined";
 
 const backfillOutcomes: Record<ExceptionBackfill["outcome"], string> = {
@@ -156,6 +156,9 @@ function sentWith(decision: ExceptionBackfillDecision): Fact | null {
   if (decision.action === "safe_name" && decision.upload_name !== null) return { label: "Name sent", value: decision.upload_name, code: "the file keeps its name" };
   if (decision.action === "send_as_is" && decision.sha1 !== null) return { label: "Checksum now", value: decision.sha1, code: `was ${decision.prior_sha1 ?? "unknown"}` };
   if (decision.action === "companion" && decision.companion !== null) return { label: "Paired with", value: decision.companion, code: `backfill ${decision.companion_id ?? "unknown"}` };
+  if (decision.action === "source_account" && decision.account_id !== null) {
+    return { label: "Google account", value: decision.account ?? "An account Darkroom no longer has", code: `account ${decision.account_id}` };
+  }
   return null;
 }
 
@@ -246,6 +249,8 @@ const decidedWords: Record<ExceptionBackfillDecision["action"], string> = {
   leave_out: "left it out of Immich.", send_as_is: "chose to send the file as it is now.", capture_time: "supplied the capture time.", safe_name: "chose to send it under a safe name.",
   companion: "chose its companion.", split: "chose to send the still and the video as separate items.", half_alone: "chose to send the half that is here alone.",
   accept_parts: "accepted Immich’s parts as they are.", new_live: "chose to send this pair as a new Live Photo.",
+  send_new: "chose to send a new copy to this person’s library.", send_to_immich: "chose to send it to Immich.", source_account: "chose the Google account it came from.",
+  off_pixels: "chose to leave it off the Pixels.", retry_pixels: "asked Darkroom to retry moving the Pixel copies.", send_alone: "chose to send it without its companions.",
 };
 
 function leftOutMoments(decision: ExceptionBackfillDecision, people: People, now: number): Moment[] {

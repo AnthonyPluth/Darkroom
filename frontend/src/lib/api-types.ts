@@ -115,7 +115,7 @@ export interface Decisions {
 }
 
 export interface DemoBackfillBody {
-  state: "changed" | "live";
+  state: "changed" | "live" | "account";
 }
 
 export interface DemoImmichBody {
@@ -220,6 +220,7 @@ export interface ExceptionBackfillDecision {
   companion_id: number | null;
   companion: string | null;
   account_id: number | null;
+  account: string | null;
 }
 
 export interface ExceptionCaptureTimeBody {

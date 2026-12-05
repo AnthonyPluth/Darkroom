@@ -1,10 +1,12 @@
+import unittest
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from darkroom.domain import backfill_decisions, exceptions
+from darkroom.domain import backfill_decisions, demo, exceptions
 from darkroom.server import routes
 from darkroom.storage.models import Event, Export, GoogleAccount, ManagedAssetVersion, ManagedBackfillDecision, ManagedBackfillItem, RunRequest
-from tests import test_exceptions_backfill_actions as actions
+from tests import test_exceptions_backfill_actions as actions, test_transfer_start
 from tests.privacy import no_leaks
 from tests.test_exceptions_list import ExceptionsOfEveryKindWorld
 from tests.test_managed_holds import ASSET, COORDINATE, DESCRIPTION, OWNER, SHA1
@@ -124,7 +126,9 @@ class BackfillLastActionsApiTests(ExceptionsOfEveryKindWorld):
             status, body = self.sends("source-account", {"account_id": 1})
         self.assertEqual(status, 202, body)
         decision = body["exception"]["backfill"]["decisions"][0]
-        self.assertEqual((decision["action"], decision["account_id"]), ("source_account", 1))
+        with Session(self.engine) as opened:
+            email = opened.get(GoogleAccount, 1).email
+        self.assertEqual((decision["action"], decision["account_id"], decision["account"]), ("source_account", 1, email))
         self.assertEqual(self.decided(), ([(actions.MISSING, "source_account", 1)], 1))
 
     def test_an_account_that_does_not_serve_the_person_or_a_body_that_is_not_one_is_refused(self):
@@ -174,3 +178,28 @@ class BackfillLastActionsApiTests(ExceptionsOfEveryKindWorld):
                 self.assertEqual(self.call("POST", f"/api/exceptions/backfill/999/{path}", body), (404, {"error": "no such exception"}))
         self.assertEqual(self.decided(), ([], 0))
         self.assertEqual(exceptions.backfill_actions("unusable", "on_it", more=["send_new"]), [])
+
+
+class DemoNoAccountTests(unittest.TestCase):
+    setUp = test_transfer_start.DemoServerTests.setUp
+    call = test_transfer_start.DemoServerTests.call
+
+    def unknown(self):
+        rows = self.call("GET", "/api/exceptions?state=needs_you&source=backfill&grouped=0")[1]["rows"]
+        return next(row for row in rows if row["name"] == demo.NO_ACCOUNT)
+
+    def test_the_demo_photo_takes_its_google_account_and_the_reset_puts_it_back(self):
+        row = self.unknown()
+        self.assertEqual((row["type"], row["actions"]), ("backfill_no_source_account", ["source_account", "off_pixels"]))
+        before = self.call("GET", f"/api/exceptions/backfill/{row['id']}")[1]
+        self.assertEqual([account["email"] for account in before["backfill"]["accounts"]], ["avery.photos@example.com"])
+        status, body = self.call("POST", f"/api/exceptions/backfill/{row['id']}/source-account", {"account_id": before["backfill"]["accounts"][0]["id"]})
+        self.assertEqual((status, body["run"]["state"]), (202, "queued"), body)
+        self.assertEqual(body["exception"]["backfill"]["decisions"][0]["account"], "avery.photos@example.com")
+        self.assertEqual(self.call("POST", "/api/demo/backfill", {"state": "account"}), (200, {"ok": True}))
+        after = self.call("GET", f"/api/exceptions/backfill/{row['id']}")[1]
+        self.assertEqual((after["backfill"]["decisions"], after["runs"], after["events"], after["actions"]), ([], [], [], before["actions"]))
+        status, body = self.call("POST", f"/api/exceptions/backfill/{row['id']}/off-pixels")
+        self.assertEqual((status, body["exception"]["state"]), (200, "finished"), body)
+        self.assertEqual(self.call("POST", "/api/demo/backfill", {"state": "account"}), (200, {"ok": True}))
+        self.assertEqual(self.unknown()["actions"], ["source_account", "off_pixels"])
