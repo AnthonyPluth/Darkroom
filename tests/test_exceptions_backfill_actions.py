@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from darkroom.domain import backfill, backfill_decisions, demo, exceptions, run_requests
 from darkroom.server import routes
-from darkroom.storage.models import Event, ManagedBackfillDecision, ManagedBackfillItem, ManagedImportReceipt, MediaItem, RunRequest
+from darkroom.storage.models import DuplicateRemoval, Event, ManagedBackfillDecision, ManagedBackfillItem, ManagedImportReceipt, MediaItem, RunRequest
 from tests.privacy import no_leaks
 from tests.test_exceptions_list import ROW_KEYS, ExceptionsOfEveryKindWorld, capital
 from tests.test_managed_holds import COORDINATE, DESCRIPTION, OWNER, SHA1
@@ -175,6 +175,27 @@ class BackfillActionsApiTests(ExceptionsOfEveryKindWorld):
                                          (409, {"error": backfill_decisions.CHOSEN}) if pending else (202, asked))
                         self.assertEqual(self.sends(asked.replace("_", "-"), bodies[asked]), (409, {"error": backfill_decisions.CHOSEN if pending else backfill_decisions.RUNNING}))
                         self.assertEqual(self.recorded()[:2], (len(history) + (0 if pending else 1), 0 if pending else 1))
+
+    def test_a_refused_removal_of_the_copy_lets_it_be_sent_and_a_pending_one_withholds_the_send(self):
+        self.needing("changed").write_bytes(b"generated-file-canary-now")
+        with Session(self.engine) as opened:
+            item = opened.get(MediaItem, 4)
+            removal = DuplicateRemoval(person_id=item.person_id, kept_item_id=None, removed_item_id=4, kept_path="jo/originals/immich/kept.jpg", kept_sha1="1" * 40,
+                                       removed_path=item.path, removed_sha1=SHA1, removed_source="takeout", rule="phone_better", tier=2, state="pending", created_at=1.0)
+            opened.add(removal)
+            opened.commit()
+            removal_id = removal.id
+        self.assertEqual(self.rows("?state=needs_you&source=backfill")[("backfill", MISSING)]["actions"], ["check_again", "leave_out"])
+        self.assertEqual(self.call("GET", f"/api/exceptions/backfill/{MISSING}")[1]["actions"], ["check_again", "leave_out"])
+        self.assertEqual(self.sends("send-as-is"), (409, {"error": backfill_decisions.REMOVING}))
+        self.assertEqual(self.recorded(), (0, 0, SHA1))
+        with Session(self.engine) as opened:
+            opened.execute(update(DuplicateRemoval).where(DuplicateRemoval.id == removal_id).values(state="refused", reason="the records changed"))
+            opened.commit()
+        self.assertEqual(self.rows("?state=needs_you&source=backfill")[("backfill", MISSING)]["actions"], ["send_as_is", "check_again", "leave_out"])
+        self.assertEqual(self.call("GET", f"/api/exceptions/backfill/{MISSING}")[1]["actions"], ["send_as_is", "check_again", "leave_out"])
+        self.assertEqual(self.sends("send-as-is")[0], 202)
+        self.assertEqual(self.recorded()[:2], (1, 1))
 
     def test_the_new_routes_need_a_signed_in_session(self):
         for path in ("send-as-is", "capture-time", "safe-name"):

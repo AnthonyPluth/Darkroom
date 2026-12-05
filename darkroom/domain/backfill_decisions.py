@@ -136,8 +136,8 @@ def chosen() -> ColumnElement[bool]:
     return exists(select(decision.id).where(decision.backfill_item_id == ManagedBackfillItem.id, decision.undone_at.is_(None), same))
 
 
-def sendable(source: str | None, motion: str | None, path: str | None, action: str, already: bool = False) -> bool:
-    if source != "takeout" or motion is not None or path is None or (already and action != CAPTURE_TIME):
+def sendable(source: str | None, motion: str | None, path: str | None, action: str, already: bool = False, removing: bool = False) -> bool:
+    if source != "takeout" or motion is not None or path is None or (already and action != CAPTURE_TIME) or (removing and action == SEND_AS_IS):
         return False
     return action != SAFE_NAME or safe_name(PurePosixPath(path).name) is not None
 
@@ -201,10 +201,10 @@ def file_now(opened: Session, photos: Photos, row_id: int) -> Seen:
 
 def send_as_is(opened: Session, row_id: int, seen: Seen, person_id: int | None, now: float) -> Decided:
     db.write_lock(opened)
-    row, item, person = offered(opened, row_id, SEND_AS_IS)
+    row, item, _person = offered(opened, row_id, SEND_AS_IS)
     if (item.path, item.sha1, item.bytes) != (seen.path, seen.recorded_sha1, seen.recorded_bytes):
         raise Conflict(MOVED)
-    if item.id in takeout_copies.held_back(opened, person):
+    if takeout_copies.removing(opened, [item.id]):
         raise Conflict(REMOVING)
     decided = decide(opened, row, ManagedBackfillDecision(action=SEND_AS_IS, prior_sha1=item.sha1, prior_bytes=item.bytes, sha1=seen.sha1, bytes=seen.bytes),
                       person_id, now)

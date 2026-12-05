@@ -16,7 +16,8 @@ from darkroom.domain import dedupe, events, pixel_folder, pixel_source, xmp
 from darkroom.domain.ingest import pairing
 from darkroom.providers import exiftool
 from darkroom.storage import db, paths
-from darkroom.storage.models import DedupeDecision, DuplicateRemoval, Export, ImmichAsset, MediaItem, Person, PixelCopy, ThirdCopyRemoval, known_contents
+from darkroom.storage.models import (DedupeDecision, DuplicateRemoval, Export, ImmichAsset, ManagedBackfillDecision, ManagedBackfillItem, MediaItem, Person, PixelCopy,
+                                     ThirdCopyRemoval, known_contents)
 from darkroom.storage.paths import Photos
 
 IMMICH_FOLDER = "immich"
@@ -70,6 +71,21 @@ def held_back(opened: Session, person: Person) -> set[int]:
     return {item_id for row in rows for item_id in row if item_id is not None} | {item_id for item_id in gone if item_id is not None}
 
 
+def removing(opened: Session, item_ids: list[int]) -> set[int]:
+    if not item_ids:
+        return set()
+    rows = opened.execute(select(DuplicateRemoval.kept_item_id, DuplicateRemoval.removed_item_id).where(
+        DuplicateRemoval.state == "pending", or_(DuplicateRemoval.kept_item_id.in_(item_ids), DuplicateRemoval.removed_item_id.in_(item_ids)))).all()
+    gone = opened.scalars(select(ThirdCopyRemoval.item_id).where(ThirdCopyRemoval.item_id.in_(item_ids), ThirdCopyRemoval.state.in_(("pending", "removed"))))
+    return {item_id for row in rows for item_id in row if item_id in item_ids} | {item_id for item_id in gone if item_id in item_ids}
+
+
+def sent_as_it_is_now(opened: Session, item: MediaItem) -> bool:
+    found = select(ManagedBackfillDecision.id).join(ManagedBackfillItem, ManagedBackfillItem.id == ManagedBackfillDecision.backfill_item_id).where(
+        ManagedBackfillItem.item_id == item.id, ManagedBackfillDecision.action == "send_as_is")
+    return opened.execute(found.limit(1)).first() is not None
+
+
 def placed_takeouts(opened: Session, person: Person) -> list[MediaItem]:
     return list(opened.execute(
         select(MediaItem).where(MediaItem.person_id == person.id, MediaItem.source == "takeout", MediaItem.path.startswith(f"{person.slug}/google-only/")).order_by(MediaItem.id)
@@ -82,6 +98,8 @@ def google_only(opened: Session, person: Person) -> list[tuple[MediaItem, Dedupe
 
 def removable_takeout(opened: Session, person: Person, item: MediaItem) -> DedupeDecision | None:
     if item.person_id != person.id or item.source != "takeout" or not item.path.startswith(f"{person.slug}/google-only/"):
+        return None
+    if sent_as_it_is_now(opened, item):
         return None
     decisions = decisions_of(opened, item)
     matched = opened.execute(select(DedupeDecision.id).where(DedupeDecision.matched_item_id == item.id).limit(1)).first()

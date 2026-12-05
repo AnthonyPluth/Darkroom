@@ -9,7 +9,8 @@ from sqlalchemy import ColumnElement, RowMapping, Select, String, Subquery, and_
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.orm import Session, aliased
 
-from darkroom.domain import backfill, backfill_decisions, exports, hold_automatic, hold_resolutions, holds, immich_catalogue, managed_ingest, review, run_requests
+from darkroom.domain import (backfill, backfill_decisions, exports, hold_automatic, hold_resolutions, holds, immich_catalogue, managed_ingest, review, run_requests,
+                             takeout_copies)
 from darkroom.domain.ingest import hold_apply, offset_release, same_shot_apply, tick_steps
 from darkroom.storage import db
 from darkroom.storage.models import (DedupeDecision, Event, Export, ImmichAsset, ManagedBackfillItem, ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportIntent,
@@ -441,11 +442,11 @@ def review_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict[s
 
 
 def backfill_actions(reason: str | None, state: str, source: str | None = None, motion: str | None = None, path: str | None = None, chosen: bool = False,
-                     copied: bool = False) -> list[str]:
+                     copied: bool = False, removing: bool = False) -> list[str]:
     if state != "needs_you" or reason is None:
         return []
     sends = [] if copied else [action for action, wanted in backfill_decisions.OFFERED_FOR.items()
-                               if reason == wanted and backfill_decisions.sendable(source, motion, path, action, chosen)]
+                               if reason == wanted and backfill_decisions.sendable(source, motion, path, action, chosen, removing)]
     checkable = (*backfill.CHECK_AGAIN, backfill_decisions.OFFERED_FOR[backfill_decisions.SAFE_NAME]) if chosen else backfill.CHECK_AGAIN
     return sends + [action for action, offered in ((CHECK_AGAIN, checkable), (LEAVE_OUT, () if copied else backfill.LEAVE_OUT)) if reason in offered]
 
@@ -459,8 +460,9 @@ def backfill_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict
                               group_next(BACKFILL + str(reason), str(state)))
             for number, reason, state, person_id, export_id, path, since, *_ in found}
     copied = backfill.copied_of(opened, [listed_row.item_id for listed_row in found if listed_row.reason in backfill.LEAVE_OUT])
+    removing = takeout_copies.removing(opened, [listed_row.item_id for listed_row in found if listed_row.reason == backfill_decisions.OFFERED_FOR[backfill_decisions.SEND_AS_IS]])
     for number, reason, state, _person, _export, path, _since, source, motion, chosen, item_id in found:
-        rows[number]["actions"] = backfill_actions(reason, str(state), source, motion, path, bool(chosen), item_id in copied)
+        rows[number]["actions"] = backfill_actions(reason, str(state), source, motion, path, bool(chosen), item_id in copied, item_id in removing)
     return rows
 
 
@@ -611,7 +613,8 @@ def backfill_detail(opened: Session, row_id: int, now: float) -> dict[str, objec
     else:
         state, kind, wrong = FINISHED, BACKFILL + item.outcome, BACKFILL_FINISHED.get(item.outcome, BACKFILL_FINISHED["mapped"])
     actions = backfill_actions(item.reason, state, source, item.motion, path, backfill_decisions.chosen_for(opened, row_id),
-                               item.reason in backfill.LEAVE_OUT and backfill.copied(opened, item.item_id)) if shown else []
+                               item.reason in backfill.LEAVE_OUT and backfill.copied(opened, item.item_id),
+                               bool(takeout_copies.removing(opened, [item.item_id]))) if shown else []
     if item.outcome == backfill.OWNER_DECLINED and any(decision.undone_at is None for decision in decisions):
         actions = [UNDO]
     return {"kind": "backfill", "id": row_id, "type": kind, "state": state, "person_id": item.person_id, "source": "backfill", "export_id": export_id,

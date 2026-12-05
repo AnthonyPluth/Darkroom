@@ -426,7 +426,7 @@ class SendAsItIsNowTests(unittest.TestCase):
         world.opened.rollback()
         world.opened.execute(update(MediaItem).where(MediaItem.id == item.id).values(bytes=size))
         world.opened.commit()
-        with mock.patch.object(backfill_decisions.takeout_copies, "held_back", return_value={item.id}):
+        with mock.patch.object(backfill_decisions.takeout_copies, "removing", return_value={item.id}):
             with self.assertRaisesRegex(backfill_decisions.Conflict, "removing a copy"):
                 backfill_decisions.send_as_is(world.opened, row_id, seen, None, NOW + 200)
         world.opened.rollback()
