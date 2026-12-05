@@ -5,7 +5,7 @@ from unittest import mock
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from darkroom.domain import backfill, backfill_decisions, managed_backfill_command, retention_gate, run_requests, third_copies
+from darkroom.domain import backfill, backfill_decisions, exceptions, managed_backfill_command, retention_gate, run_requests, third_copies
 from darkroom.domain.ingest import run_now, tick_steps
 from darkroom.storage.models import (DedupeDecision, Event, ManagedAssetVersion, ManagedBackfillDecision, ManagedBackfillItem, ManagedImportIntent, ManagedImportReceipt,
                                      MediaItem, PixelCopy, RunRequest)
@@ -524,3 +524,51 @@ class SendUnderASafeNameTests(unittest.TestCase):
                 backfill_decisions.safe_name_for(world.opened, row_id, None, NOW + 200)
         world.opened.rollback()
         self.assertEqual((world.count(ManagedBackfillDecision), asked_for(world, row_id)), (0, []))
+
+
+def interrupted(test, world, row_id, tools=NO_PAUSE):
+    runner(world, at=NOW + 300, backfill_tools=tools, share_problem=lambda opened: "moved").drain(world.opened)
+    world.opened.expire_all()
+    test.assertEqual((result_of(world.opened, asked_for(world, row_id)[-1].id), world.uploads()), ("Backfill: the share check failed, so nothing was tried.", []))
+    test.assertEqual(world.opened.scalars(select(ManagedBackfillItem.outcome).where(ManagedBackfillItem.id == row_id)).one(), "exception")
+    detail = exceptions.backfill_detail(world.opened, row_id, NOW + 310)
+    test.assertIn("check_again", detail["actions"])
+    test.assertIn("check_again", exceptions.backfill_rows(world.opened, [row_id], NOW + 310)[row_id]["actions"])
+    world.opened.rollback()
+    exceptions.ask(world.opened, "backfill", row_id, None, NOW + 320)
+    world.opened.commit()
+    drained(world, at=NOW + 330, tools=tools)
+
+
+class ASendWhoseRunEndedEarlyTests(unittest.TestCase):
+    def test_send_under_a_safe_name_is_checked_again_and_sent_under_that_name_once_the_share_is_back(self):
+        world, item, renamed = refused_name_photo(self)
+        row_id = row_of(world, item.id).id
+        backfill_decisions.safe_name_for(world.opened, row_id, None, NOW + 200)
+        world.opened.commit()
+        interrupted(self, world, row_id)
+        self.assertEqual((row_of(world, item.id).outcome, len(world.uploads()), renamed.exists()), ("mapped", 1, True))
+        self.assertIn("IMG_5001.JPG", [asset.name for asset in world.fake.state.assets])
+
+    def test_supply_the_capture_time_is_checked_again_and_sent_with_the_owners_time_once_the_share_is_back(self):
+        world, item = unreadable_photo(self)
+        row_id = row_of(world, item.id).id
+        backfill_decisions.capture_time(world.opened, row_id, 120, "2019-09-04T08:30:15", None, NOW + 200)
+        world.opened.commit()
+        interrupted(self, world, row_id, tools=UNREADABLE)
+        self.assertEqual((row_of(world, item.id).outcome, len(world.uploads())), ("mapped", 1))
+        sidecars = [asset.sidecar for asset in world.fake.state.assets if asset.sidecar is not None]
+        self.assertTrue(any(b"2019-09-04T08:30:15+02:00" in sidecar for sidecar in sidecars), sidecars)
+
+    def test_send_it_as_it_is_now_is_checked_again_and_sends_the_new_bytes_once_the_share_is_back(self):
+        world, item, path, old = changed_photo(self)
+        row_id = row_of(world, item.id).id
+        now_bytes = path.read_bytes()
+        seen = backfill_decisions.file_now(world.opened, world.photos, row_id)
+        world.opened.rollback()
+        backfill_decisions.send_as_is(world.opened, row_id, seen, None, NOW + 200)
+        world.opened.commit()
+        interrupted(self, world, row_id)
+        self.assertEqual((row_of(world, item.id).outcome, path.read_bytes(), len(world.uploads())), ("mapped", now_bytes, 1))
+        self.assertIn(now_bytes, [asset.data for asset in world.fake.state.assets])
+        self.assertNotIn(old, [asset.data for asset in world.fake.state.assets])

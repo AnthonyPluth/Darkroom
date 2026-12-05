@@ -446,7 +446,8 @@ def backfill_actions(reason: str | None, state: str, source: str | None = None, 
         return []
     sends = [] if copied else [action for action, wanted in backfill_decisions.OFFERED_FOR.items()
                                if reason == wanted and backfill_decisions.sendable(source, motion, path, action, chosen)]
-    return sends + [action for action, offered in ((CHECK_AGAIN, backfill.CHECK_AGAIN), (LEAVE_OUT, () if copied else backfill.LEAVE_OUT)) if reason in offered]
+    checkable = (*backfill.CHECK_AGAIN, backfill_decisions.OFFERED_FOR[backfill_decisions.SAFE_NAME]) if chosen else backfill.CHECK_AGAIN
+    return sends + [action for action, offered in ((CHECK_AGAIN, checkable), (LEAVE_OUT, () if copied else backfill.LEAVE_OUT)) if reason in offered]
 
 
 def backfill_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict[str, object]]:
