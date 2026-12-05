@@ -436,21 +436,22 @@ def review_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict[s
             for number, person_id, export_id, path, since in found}
 
 
-def backfill_actions(reason: str | None, state: str) -> list[str]:
+def backfill_actions(reason: str | None, state: str, copied: bool = False) -> list[str]:
     if state != "needs_you" or reason is None:
         return []
-    return [action for action, offered in ((CHECK_AGAIN, backfill.CHECK_AGAIN), (LEAVE_OUT, backfill.LEAVE_OUT)) if reason in offered]
+    return [action for action, offered in ((CHECK_AGAIN, backfill.CHECK_AGAIN), (LEAVE_OUT, () if copied else backfill.LEAVE_OUT)) if reason in offered]
 
 
 def backfill_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict[str, object]]:
     row = ManagedBackfillItem
-    found = opened.execute(select(row.id, row.reason, backfill_state(), row.person_id, MediaItem.export_id, MediaItem.path, row.since)
+    found = opened.execute(select(row.id, row.reason, backfill_state(), row.person_id, MediaItem.export_id, MediaItem.path, row.since, row.item_id)
                            .join(MediaItem, MediaItem.id == row.item_id).outerjoin(Export, Export.id == MediaItem.export_id).where(row.id.in_(ids))).all()
     rows = {number: plain_row("backfill", number, BACKFILL + str(reason), str(state), person_id, "backfill", export_id, path, since,
                               group_next(BACKFILL + str(reason), str(state)))
-            for number, reason, state, person_id, export_id, path, since in found}
-    for number, reason, state, *_ in found:
-        rows[number]["actions"] = backfill_actions(reason, str(state))
+            for number, reason, state, person_id, export_id, path, since, _ in found}
+    copied = backfill.copied_of(opened, [listed_row.item_id for listed_row in found if listed_row.reason in backfill.LEAVE_OUT])
+    for number, reason, state, *_, item_id in found:
+        rows[number]["actions"] = backfill_actions(reason, str(state), item_id in copied)
     return rows
 
 
@@ -600,7 +601,7 @@ def backfill_detail(opened: Session, row_id: int, now: float) -> dict[str, objec
         state, kind, wrong = str(retried_state), BACKFILL + item.reason, wrong_for(BACKFILL + item.reason)
     else:
         state, kind, wrong = FINISHED, BACKFILL + item.outcome, BACKFILL_FINISHED.get(item.outcome, BACKFILL_FINISHED["mapped"])
-    actions = backfill_actions(item.reason, state) if shown else []
+    actions = backfill_actions(item.reason, state, item.reason in backfill.LEAVE_OUT and backfill.copied(opened, item.item_id)) if shown else []
     if item.outcome == backfill.OWNER_DECLINED and any(decision.undone_at is None for decision in decisions):
         actions = [UNDO]
     return {"kind": "backfill", "id": row_id, "type": kind, "state": state, "person_id": item.person_id, "source": "backfill", "export_id": export_id,

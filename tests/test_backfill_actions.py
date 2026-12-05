@@ -7,10 +7,11 @@ from sqlalchemy.orm import Session
 
 from darkroom.domain import backfill, backfill_decisions, managed_backfill_command, retention_gate, run_requests, third_copies
 from darkroom.domain.ingest import run_now, tick_steps
-from darkroom.storage.models import DedupeDecision, Event, ManagedBackfillDecision, ManagedBackfillItem, ManagedImportIntent, ManagedImportReceipt, MediaItem, PixelCopy
+from darkroom.storage.models import (DedupeDecision, Event, ManagedAssetVersion, ManagedBackfillDecision, ManagedBackfillItem, ManagedImportIntent, ManagedImportReceipt,
+                                     MediaItem, PixelCopy)
 from tests.import_world import NOW
 from tests.privacy import no_leaks
-from tests.test_backfill import NO_PAUSE, PHONE, BackfillWorld, live_only, single_photo
+from tests.test_backfill import MOTION_STILL, MOTION_VIDEO, NO_PAUSE, PHONE, BackfillWorld, live_only, motion_same, single_photo
 from tests.test_run_now import asked, request_of, result_of, runner
 
 PHOTO = "IMG_5001.JPG"
@@ -126,6 +127,20 @@ class CheckAgainTests(unittest.TestCase):
         self.assertEqual(request_of(world.opened, request_id), ("done", None, "nothing"))
         self.assertEqual((fields(row_of(world, item.id)), world.uploads()), (left, []))
 
+    def test_a_one_item_run_that_maps_a_photo_but_leaves_it_a_reason_says_it_still_needs_a_look_not_that_immich_holds_it(self):
+        world = BackfillWorld.seeded_world(self)
+        item = world.google_only_item("IMG_5003.JPG")
+        backfill.note(world.opened, world.jo(), item.id, "pending", NOW + 50)
+        world.jo().managed_backfill = backfill.ON
+        world.opened.commit()
+        request_id = check_again(world, row_of(world, item.id).id)
+        after = row_of(world, item.id)
+        self.assertEqual((after.outcome, after.reason, after.version_id is not None), ("mapped", "no_source_account", True))
+        self.assertEqual(request_of(world.opened, request_id), ("done", "backfill", "done"))
+        self.assertEqual(result_of(world.opened, request_id), f"Backfill: {run_now.PHRASES['exception']}.")
+        again = check_again(world, after.id, at=NOW + 400)
+        self.assertEqual(request_of(world.opened, again), ("done", None, "nothing"))
+
     def test_only_the_reasons_the_design_lists_are_checked_again_and_a_mapped_photo_is_never_run_again(self):
         self.assertEqual(set(backfill.CHECK_AGAIN) & set(backfill.REVISIT), set())
         self.assertTrue(set(backfill.CHECK_AGAIN) <= set(backfill.REASONS))
@@ -193,6 +208,41 @@ class LeaveOutTests(unittest.TestCase):
         world.backfill(at=NOW + 400)
         self.assertEqual((row_of(world, still.id).outcome, row_of(world, video.id).reason), (backfill.OWNER_DECLINED, "live_partial"))
         self.assertEqual((world.report(), world.uploads(), immich_writes(world)), ({"live_partial": ["IMG_3001.MOV"]}, [], []))
+
+    def test_a_phone_live_photo_with_a_half_left_out_maps_neither_half_and_its_other_half_needs_you(self):
+        world = BackfillWorld(self)
+        still, video = world.phone_live()
+        still_item = world.item(f"jo/originals/immich/2024/{still.name}")
+        video_item = world.item(f"jo/originals/immich/2024/{video.name}")
+        world.opened.add(ManagedBackfillItem(person_id=world.ids["jo"], item_id=video_item.id, outcome=backfill.OWNER_DECLINED, checked_at=NOW, since=NOW))
+        world.opened.commit()
+        world.fake.state.requests.clear()
+        world.backfill()
+        self.assertEqual((row_of(world, video_item.id).outcome, row_of(world, video_item.id).reason), (backfill.OWNER_DECLINED, None))
+        self.assertEqual((row_of(world, still_item.id).outcome, row_of(world, still_item.id).reason), ("exception", "live_partial"))
+        self.assertEqual((world.report(), world.count(ManagedAssetVersion), world.uploads(), immich_writes(world)), ({"live_partial": [still.name]}, 0, [], []))
+
+    def test_a_motion_video_left_out_while_its_still_is_sent_stays_left_out_and_is_not_covered(self):
+        world = BackfillWorld.ran(self, motion_same, 1)[0]
+        still, video = world.google_only_item(MOTION_STILL), world.google_only_item(MOTION_VIDEO)
+        cover = backfill.Backfill.cover
+
+        def left_out_meanwhile(runner, still_id, video_id, probed):
+            runner.opened.commit()
+            with Session(world.engine) as other:
+                row = other.scalars(select(ManagedBackfillItem).where(ManagedBackfillItem.item_id == video_id)).one_or_none()
+                if row is None:
+                    other.add(ManagedBackfillItem(person_id=world.ids["jo"], item_id=video_id, outcome=backfill.OWNER_DECLINED, checked_at=NOW, since=NOW))
+                else:
+                    row.outcome, row.reason, row.version_id = backfill.OWNER_DECLINED, None, None
+                other.commit()
+            return cover(runner, still_id, video_id, probed)
+        with mock.patch.object(backfill.Backfill, "cover", left_out_meanwhile):
+            world.backfill()
+        left = row_of(world, video.id)
+        self.assertEqual((left.outcome, left.reason, left.version_id, left.covered_by_item_id), (backfill.OWNER_DECLINED, None, None, None))
+        self.assertEqual((row_of(world, still.id).outcome, row_of(world, still.id).reason), ("mapped", None))
+        self.assertEqual(world.report(), {})
 
     def test_a_photo_left_out_while_a_run_reads_it_is_neither_sent_nor_mapped(self):
         world = BackfillWorld.ran(self, single_photo, 1)[0]
