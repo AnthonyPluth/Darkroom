@@ -1109,7 +1109,10 @@ class Backfill:
         alone = {item_id for item_id, choice in choices.items() if choice.action in OWNER_ALONE}
         chosen = self.chosen = {item_id: pair for item_id, pair in chosen_pairs(choices, sources).items() if not frozen.pairs.keys() & set(pair.items)}
         recorded = backfill_live.recorded(self.opened, self.person.id, halves - frozen.holds.keys(), sources.keys()) if halves else backfill_live.Groups({}, {})
-        pairs = recorded.pairs | chosen | frozen.pairs
+        paired = recorded.pairs | chosen | frozen.pairs
+        halves_paired = {half for pair in paired.values() for half in pair.items} - choices.keys()
+        apart = alone | {item_id for item_id, choice in live_choices(self.opened, halves_paired).items() if choice.action in OWNER_ALONE}
+        pairs = {item_id: pair for item_id, pair in paired.items() if not apart & set(pair.items)}
         for item in waiting:
             if item.id in self.handled:
                 continue
@@ -1121,7 +1124,9 @@ class Backfill:
             elif item.export_id is not None and seen != IMPORTED:
                 continue
             elif item.id in alone:
-                self.chosen_alone(item, pairs.get(item.id), sources)
+                self.chosen_alone(item, paired.get(item.id), sources)
+            elif item.id in paired.keys() - pairs.keys():
+                self.exception(item, "live_partial")
             elif (pair := pairs.get(item.id)) is not None:
                 still, video = (sources.get(half) for half in pair.items)
                 if still is None or video is None:

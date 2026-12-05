@@ -427,7 +427,8 @@ class RunLineTests(unittest.TestCase):
 
 
 HISTORIES = ("none", "send_as_is", "capture_time", "safe_name", "leave_out", "companion", "split", "half_alone", "accept_parts", "new_live", "partner_companion",
-             "partner_split", "partner_accept_parts", "partner_running", "copied", "partner_copied", "removing", "partner_removing")
+             "partner_split", "partner_accept_parts", "partner_running", "copied", "partner_copied", "removing", "partner_removing", "companion_then_alone",
+             "partner_companion_then_alone")
 SLICE_14 = {"send_as_is": {"prior_sha1": "0" * 40, "prior_bytes": 5, "sha1": "1" * 40, "bytes": 5}, "capture_time": {"offset_minutes": 120, "taken_local": "2019-09-04T08:30:15"},
             "safe_name": {"upload_name": "photo.heic"}, "leave_out": {"undone_at": NOW + 150}}
 ROUTES = {"split": backfill_decisions.split, "half_alone": backfill_decisions.half_alone, "accept_parts": backfill_decisions.accept_parts,
@@ -455,6 +456,11 @@ def earlier(world, history, target, partner, third):
     elif history == "companion" and partner is not None:
         decided_on(world, mine, "companion", companion_id=rows[partner])
         decided_on(world, rows[partner], "companion", companion_id=mine)
+    elif history in ("companion_then_alone", "partner_companion_then_alone") and partner is not None:
+        decided_on(world, mine, "companion", companion_id=rows[partner])
+        decided_on(world, rows[partner], "companion", companion_id=mine)
+        world.opened.commit()
+        decided_on(world, mine if history == "companion_then_alone" else rows[partner], "half_alone")
     elif history in ("split", "half_alone", "accept_parts", "new_live"):
         decided_on(world, mine, history)
     elif history == "partner_companion" and third is not None:
@@ -699,3 +705,59 @@ class DeletionSafetyTests(unittest.TestCase):
                                  retention_gate.RECEIPT_NOT_COMMITTED)
                 self.assertEqual(retention_gate.receipt_need(world.opened, intent, f"{backfill.KEY}{item.id}", item.sha1, item.bytes).reason,
                                  retention_gate.RECEIPT_NOT_COMMITTED)
+
+
+class AloneChoiceTests(unittest.TestCase):
+    def test_a_half_sent_alone_is_not_sent_again_as_a_live_photo_once_its_left_out_partner_comes_back(self):
+        world = BackfillWorld(self)
+        world.run_managed(live_only, parts=1)
+        video = world.google_only_item(VIDEO)
+        path = world.root / video.path
+        kept = path.read_bytes()
+        path.write_bytes(kept + b"x")
+        world.backfill()
+        self.assertEqual(world.report(), {"changed": [STILL, VIDEO]})
+        backfill_decisions.leave_out(world.opened, row_id(world, VIDEO), None, NOW + 150)
+        world.opened.commit()
+        ran(world, [STILL])
+        self.assertEqual((outcome(world, STILL), backfill_decisions.live_offers(world.opened, row_id(world, STILL))), (("exception", "live_partial"), ["half_alone"]))
+        backfill_decisions.half_alone(world.opened, row_id(world, STILL), None, NOW + 400)
+        world.opened.execute(delete(RunRequest))
+        backfill_decisions.undo(world.opened, row_id(world, VIDEO), None, NOW + 410)
+        world.opened.commit()
+        path.write_bytes(kept)
+        ran(world, [VIDEO], NOW + 600)
+        self.assertEqual((outcome(world, VIDEO), outcome(world, STILL), world.fake.state.assets), (("exception", "live_partial"), ("exception", "live_partial"), []))
+        self.assertEqual(backfill_decisions.live_offers(world.opened, row_id(world, VIDEO)), ["half_alone"])
+        ran(world, [STILL], NOW + 800)
+        self.assertEqual((outcome(world, STILL), [asset.name for asset in world.fake.state.assets], linked_assets(world)), (("mapped", None), [STILL], []))
+
+    def test_a_companion_whose_other_half_was_then_sent_alone_needs_a_look_and_offers_its_own_half_alone(self):
+        world = ambiguous_world(self)
+        still_row, video_row = row_id(world, STILL), row_id(world, VIDEO)
+        backfill_decisions.companion(world.opened, still_row, video_row, None, NOW + 200)
+        world.opened.execute(delete(RunRequest))
+        world.opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.id.in_([still_row, video_row])).values(reason="live_partial"))
+        world.opened.commit()
+        self.assertEqual(backfill_decisions.live_offers_of(world.opened, [still_row, video_row]), {still_row: ["half_alone"], video_row: ["half_alone"]})
+        backfill_decisions.half_alone(world.opened, video_row, None, NOW + 300)
+        world.opened.execute(delete(RunRequest))
+        world.opened.commit()
+        run, _ = run_requests.queue(world.opened, run_requests.BACKFILL, still_row, None, NOW + 310)
+        world.opened.commit()
+        drained(world, NOW + 400)
+        self.assertEqual((outcome(world, STILL), world.fake.state.assets), (("exception", "live_partial"), []))
+        self.assertEqual(result_of(world.opened, run.id), "Backfill: tried again; it still needs a look.")
+        self.assertEqual(backfill_decisions.live_offers(world.opened, still_row), ["half_alone"])
+        ran(world, [VIDEO], NOW + 600)
+        self.assertEqual((outcome(world, VIDEO), [asset.name for asset in world.fake.state.assets], linked_assets(world)), (("mapped", None), [VIDEO], []))
+
+    def test_a_half_in_a_pair_held_for_a_conflict_can_have_its_receipt_applied_once_accepted_and_stays_held_until_then(self):
+        world, _trashed = trashed_world(self)
+        still = world.google_only_item(STILL)
+        person = world.opened.get(Person, still.person_id)
+        self.assertEqual(world.opened.scalar(select(ManagedCompound.hold)), managed_compound.CONFLICT)
+        self.assertTrue(backfill.takeout_held(world.opened, person, still))
+        backfill_decisions.accept_parts(world.opened, row_id(world, STILL), None, NOW + 200)
+        world.opened.commit()
+        self.assertFalse(backfill.takeout_held(world.opened, person, still))

@@ -523,7 +523,7 @@ def seed_live_unclear(opened: Session, photos: Photos, avery: Person, now: float
         opened.flush()
         opened.add(DedupeDecision(export_id=export.id, account_id=export.account_id, source_path=f"{LIVE_FOLDER}/{name}", person_id=avery.id, takeout_item_id=item.id,
                                   tier=5, reason="new", decided_by="auto", decided_at=now - 19 * DAY))
-        opened.add(ManagedBackfillItem(person_id=avery.id, item_id=item.id, outcome="exception", reason="live_ambiguous", checked_at=now - HOUR // 2, since=now - HOUR // 2))
+        opened.add(ManagedBackfillItem(person_id=avery.id, item_id=item.id, outcome="exception", reason="live_ambiguous", checked_at=now - HOUR // 2, since=now - 6 * DAY))
 
 
 def reset_live_unclear(opened: Session, now: float) -> bool:
@@ -536,7 +536,7 @@ def reset_live_unclear(opened: Session, now: float) -> bool:
         opened.execute(delete(ManagedBackfillDecision).where(ManagedBackfillDecision.backfill_item_id == row.id))
         opened.execute(delete(RunRequest).where(RunRequest.kind == "backfill", RunRequest.item_id == row.id))
         opened.execute(delete(Event).where(Event.subject == f"backfill {row.id}"))
-        row.outcome, row.reason, row.receipt_id, row.version_id, row.motion, row.checked_at, row.since = "exception", "live_ambiguous", None, None, None, now - HOUR // 2, now - HOUR // 2
+        row.outcome, row.reason, row.receipt_id, row.version_id, row.motion, row.checked_at, row.since = "exception", "live_ambiguous", None, None, None, now - HOUR // 2, now - 6 * DAY
     return True
 
 

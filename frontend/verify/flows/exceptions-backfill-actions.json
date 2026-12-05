@@ -4,6 +4,7 @@
   "steps": [
     { "select": { "selector": "select#source-filter", "index": 2 } },
     { "wait_for": "select#source-filter:has(option[value=backfill]:checked)" },
+    { "click": "button:has-text('Show 1 more')" },
     { "expect_text": { "selector": "li:has-text('IMG_0003.MOV')", "text": "Check again after putting it back, or leave it out of Immich." } },
     { "click": "li:has-text('IMG_0003.MOV') button:has-text('Check again')" },
     { "expect_text": { "selector": "li:has-text('IMG_0003.MOV') [role=status]", "text": "Ran now, just now: Backfill: the share check failed, so nothing was tried." } },
@@ -25,6 +26,7 @@
     { "screenshot": "detail-undone" },
     { "click": "a:has-text('← Exceptions')" },
     { "expect_text": { "selector": "#exceptions-heading", "text": "6 photos need you" } },
+    { "click": "button:has-text('Show 1 more')" },
     { "wait_for": "li:has-text('IMG_0003.MOV') button:has-text('Leave it out of Immich')" }
   ]
 }
