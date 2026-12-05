@@ -53,16 +53,17 @@ def kept_source(opened: Session, photos: Photos, stack: ExitStack, receipt: Mana
 def backfill_source(opened: Session, photos: Photos, stack: ExitStack, receipt: ManagedImportReceipt, intent: ManagedImportIntent, person: Person) -> Source:
     item_id = holds.number_after(receipt.resource_key, backfill.KEY)
     item = None if item_id is None else opened.get(MediaItem, item_id, populate_existing=True)
-    if (person.managed_backfill != backfill.ON or item is None or item.source != "takeout" or item.person_id != intent.person_id
+    phone = item is not None and backfill.phone_original(person, item)
+    if (person.managed_backfill != backfill.ON or item is None or (item.source != "takeout" and not phone) or item.person_id != intent.person_id
             or item.export_id != intent.export_id or (item.sha1, item.bytes) != (receipt.source_sha1, receipt.expected_bytes) or item.sidecar_from_still):
         raise UnreadableSource
     if item.export_id is not None:
         export = opened.get(Export, item.export_id, populate_existing=True)
-        if export is None or export.status != backfill.IMPORTED:
+        if export is None or (export.status != backfill.IMPORTED and not backfill.alone_after(opened, item.id, export)):
             raise UnreadableSource
-    if backfill.takeout_held(opened, person, item):
+    if not phone and backfill.takeout_held(opened, person, item):
         raise UnreadableSource
-    handle = stack.enter_context(paths.open_library_file(photos, person.slug, item.path))
+    handle = stack.enter_context(paths.open_library_file(photos, person.slug, item.path, paths.BACKFILL_FOLDERS if phone else paths.GOOGLE_ONLY_FOLDERS))
     return Source(handle, Path(item.path).name, item.sidecar_json, item=item)
 
 

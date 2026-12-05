@@ -782,6 +782,7 @@
       "tests": [
         "tests/test_every_route.py",
         "tests/test_exceptions_backfill_actions.py",
+        "tests/test_exceptions_backfill_last.py",
         "tests/test_exceptions_backfill_live.py",
         "tests/test_exceptions_detail.py",
         "tests/test_exceptions_list.py",
@@ -943,6 +944,60 @@
       "frontend": [
         "frontend/src/components/BackfillLive.svelte"
       ],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /api/exceptions/backfill/{id}/new-copy",
+      "auth": "session",
+      "handler": "darkroom.server.api.exceptions.send_new",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /api/exceptions/backfill/{id}/send-to-immich",
+      "auth": "session",
+      "handler": "darkroom.server.api.exceptions.send_to_immich",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /api/exceptions/backfill/{id}/source-account",
+      "auth": "session",
+      "handler": "darkroom.server.api.exceptions.source_account",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /api/exceptions/backfill/{id}/off-pixels",
+      "auth": "session",
+      "handler": "darkroom.server.api.exceptions.off_pixels",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /api/exceptions/backfill/{id}/retry-pixels",
+      "auth": "session",
+      "handler": "darkroom.server.api.exceptions.retry_pixels",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /api/exceptions/backfill/{id}/send-alone",
+      "auth": "session",
+      "handler": "darkroom.server.api.exceptions.send_alone",
+      "frontend": [],
       "tests": [
         "tests/test_every_route.py"
       ]

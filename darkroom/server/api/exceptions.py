@@ -17,6 +17,7 @@ MAX_PAGE = 100_000
 MAX_BODY = 1024
 TIME_FIELDS = ("offset_minutes", "taken_local")
 COMPANION_FIELD = "companion_id"
+ACCOUNT_FIELD = "account_id"
 
 
 def one_of(request: Request, name: str, choices: tuple[str, ...] | list[str]) -> str | None:
@@ -210,3 +211,34 @@ def accept_parts(request: Request) -> Annotated[Response, contract.ExceptionSent
 
 def new_live(request: Request) -> Annotated[Response, contract.ExceptionSent]:
     return live_choice(request, exceptions.new_live)
+
+
+def send_new(request: Request) -> Annotated[Response, contract.ExceptionSent]:
+    return live_choice(request, exceptions.send_new)
+
+
+def send_to_immich(request: Request) -> Annotated[Response, contract.ExceptionSent]:
+    return live_choice(request, exceptions.send_to_immich)
+
+
+def retry_pixels(request: Request) -> Annotated[Response, contract.ExceptionSent]:
+    return live_choice(request, exceptions.retry_pixels)
+
+
+def send_alone(request: Request) -> Annotated[Response, contract.ExceptionSent]:
+    return live_choice(request, exceptions.send_alone)
+
+
+def source_account(request: Annotated[Request, contract.ExceptionAccountBody]) -> Annotated[Response, contract.ExceptionSent]:
+    def decide(wanted: int) -> dict[str, object]:
+        body = validate.json_object(request.body, limit=MAX_BODY)
+        if set(body) - {ACCOUNT_FIELD}:
+            raise validate.Invalid("the request has a field that choosing a Google account does not take")
+        chosen = validate.whole_number(body, ACCOUNT_FIELD, minimum=1)
+        with db.session(engine_of(request), writing=True) as opened:
+            return exceptions.source_account(opened, wanted, chosen, review.person_of_session(opened, *who(request)), now())
+    return sent(request, decide)
+
+
+def off_pixels(request: Request) -> Annotated[Response, contract.ExceptionDecided]:
+    return decided(request, exceptions.off_pixels)

@@ -53,8 +53,15 @@ LEAVE_OUT: Final = ("missing", "changed", "unreadable", "name_refused", "live_pa
 OWNER_TIME: Final = "capture_time"
 OWNER_NAME: Final = "safe_name"
 OWNER_COMPANION: Final = "companion"
-OWNER_ALONE: Final = ("split", "half_alone", "accept_parts")
+OWNER_SEND_ALONE: Final = "send_alone"
+OWNER_ALONE: Final = ("split", "half_alone", "accept_parts", OWNER_SEND_ALONE)
 OWNER_NEW_LIVE: Final = "new_live"
+OWNER_SENDS: Final = {"send_new": "unusable", "send_to_immich": "not_in_immich"}
+OWNER_ACCOUNT: Final = "source_account"
+OWNER_OFF_PIXELS: Final = "off_pixels"
+OWNER_RETRY_PIXELS: Final = "retry_pixels"
+MOVES_COPIES: Final = ("pixel_refused", "no_source_account")
+EXPIRED: Final = "expired"
 CHUNK: Final = 1024 * 1024
 LIVE_SECONDS: Final = 1.0
 MOVED: Final = "moved"
@@ -241,6 +248,26 @@ def owner_paired(opened: Session, pair: backfill_live.Pair) -> bool:
     return choices.get(pair.still) == Choice(OWNER_COMPANION, pair.video) and choices.get(pair.video) == Choice(OWNER_COMPANION, pair.still)
 
 
+def owner_sent(opened: Session, item_id: int, reason: str) -> bool:
+    return any(decided(opened, item_id, action) is not None for action, wanted in OWNER_SENDS.items() if wanted == reason)
+
+
+def sent_alone(opened: Session, item_id: int) -> bool:
+    return decided(opened, item_id, OWNER_SEND_ALONE) is not None
+
+
+def alone_after(opened: Session, item_id: int, export: Export) -> bool:
+    return export.status == EXPIRED and sent_alone(opened, item_id)
+
+
+def off_pixels(opened: Session, item_id: int) -> bool:
+    return decided(opened, item_id, OWNER_OFF_PIXELS) is not None
+
+
+def phone_original(person: Person, item: MediaItem) -> bool:
+    return item.source == "phone" and item.path.startswith(f"{person.slug}/originals/{IMMICH_FOLDER}/")
+
+
 def owner_values(opened: Session, item_id: int) -> managed_metadata.OwnerValues | None:
     found = decided(opened, item_id, OWNER_TIME)
     if found is None or found.offset_minutes is None or found.taken_local is None:
@@ -274,8 +301,8 @@ def revisit_resolution(opened: Session, person: Person, intent: ManagedImportInt
     item = opened.get(MediaItem, item_id, populate_existing=True)
     current = opened.get(Person, person.id, populate_existing=True)
     if (item is None or current is None or current.immich_user_id != intent.owner_id or current.managed_backfill != ON
-            or item.person_id != person.id or item.source != "takeout"
-            or not item.path.startswith(f"{person.slug}/google-only/") or item.export_id != intent.export_id
+            or item.person_id != person.id or not ((item.source == "takeout" and item.path.startswith(f"{person.slug}/google-only/")) or phone_original(person, item))
+            or item.export_id != intent.export_id
             or (item.sha1, item.bytes) != (receipt.source_sha1, receipt.expected_bytes)):
         return
     found = opened.scalars(select(ManagedBackfillItem).where(ManagedBackfillItem.item_id == item.id, ManagedBackfillItem.person_id == person.id,
@@ -514,7 +541,10 @@ class Backfill:
             self.phone_pair(item, assets[0])
             return
         reason = self.phone_problem(item, assets)
-        if reason is not None:
+        if reason is not None and owner_sent(self.opened, item.id, reason):
+            self.handled.add(item.id)
+            self.takeout(item)
+        elif reason is not None:
             self.exception(item, reason)
 
     def phone_problem(self, item: MediaItem, assets: Sequence[ImmichAsset]) -> str | None:
@@ -578,7 +608,8 @@ class Backfill:
         current = self.opened.get(MediaItem, item.id, populate_existing=True)
         export = None if current is None or current.export_id is None else self.opened.get(Export, current.export_id, populate_existing=True)
         if found is None and (current is None or (current.person_id, current.path, current.sha1, current.bytes) != (self.person.id, item.path, item.sha1, item.bytes)
-                              or (export is not None and export.status != IMPORTED) or left_out(self.opened, [item.id])):
+                              or (export is not None and export.status != IMPORTED and not alone_after(self.opened, item.id, export))
+                              or left_out(self.opened, [item.id])):
             self.opened.commit()
             raise Moved("the photo changed while the backfill ran")
         if found is None:
@@ -940,7 +971,7 @@ class Backfill:
                 return known, Report("held", "the receipt is held for review")
         with contextlib.ExitStack() as handles:
             try:
-                handle = handles.enter_context(paths.open_library_file(self.photos, self.person.slug, item.path))
+                handle = handles.enter_context(paths.open_library_file(self.photos, self.person.slug, item.path, paths.BACKFILL_FOLDERS))
                 same = item.bytes > 0 and os.fstat(handle.fileno()).st_size == item.bytes and sha1_of(handle) == item.sha1
             except (ValueError, FileNotFoundError, NotADirectoryError, IsADirectoryError):
                 return "missing", None
@@ -1018,7 +1049,8 @@ class Backfill:
             self.opened.rollback()
             return "unusable"
         origin(self.opened, version, "takeout" if export is not None else "other", item, row, self.now)
-        self.mapped(item, version, None if export is not None else "no_source_account", row.id, export is not None)
+        known = export is not None or item.source == "phone"
+        self.mapped(item, version, None if known else "no_source_account", row.id, known)
         return None
 
     def checked(self, receipt_id: int, last: bool) -> bool:
@@ -1063,7 +1095,8 @@ class Backfill:
                                                         ~exists(select(ManagedPixelSource.id).where(ManagedPixelSource.copy_id == PixelCopy.id))))
         rows = self.opened.execute(select(ManagedBackfillItem).where(ManagedBackfillItem.person_id == self.person.id, ManagedBackfillItem.outcome == "mapped",
                                                                     ManagedBackfillItem.version_id.is_not(None), unconverted,
-                                                                    or_(ManagedBackfillItem.reason.is_(None), ManagedBackfillItem.reason == "pixel_refused"))
+                                                                    or_(ManagedBackfillItem.reason.is_(None), ManagedBackfillItem.reason == "pixel_refused"),
+                                                                    ~owner_chose(OWNER_OFF_PIXELS))
                                    .order_by(ManagedBackfillItem.item_id)).scalars().all()
         for row in rows:
             item_id, version_id, receipt_id, before = row.item_id, row.version_id, row.receipt_id, row.reason
@@ -1076,11 +1109,31 @@ class Backfill:
             if refused and written:
                 self.report.exceptions[refused] += 1
 
+    def move_copies(self, item_id: int) -> bool:
+        row = self.row_of(item_id)
+        if row is None or row.outcome != "mapped" or row.reason not in MOVES_COPIES or row.version_id is None:
+            return False
+        if row.reason == "no_source_account" and decided(self.opened, item_id, OWNER_ACCOUNT) is None:
+            return False
+        item = self.opened.get(MediaItem, item_id, populate_existing=True)
+        version_id, receipt_id = row.version_id, row.receipt_id
+        version = self.opened.get(ManagedAssetVersion, version_id, populate_existing=True)
+        if item is None or version is None or version.sha1 != item.sha1 or off_pixels(self.opened, item_id):
+            return False
+        refused = pixels(self.opened, item, version_id, self.now, self.report)
+        if note(self.opened, self.person, item_id, refused, self.now, version_id, receipt_id) and refused:
+            self.report.exceptions[refused] += 1
+        self.report.handled = 1
+        return True
+
     def left(self) -> int:
         return int(self.opened.scalar(select(func.count()).select_from(MediaItem).where(*left_to_do(self.person))) or 0)
 
     def run(self, limit: int, only: int | None = None) -> Summary:
         remaining = self.report.left_before = self.left()
+        if only is not None and self.move_copies(only):
+            self.report.left_after = self.left()
+            return self.report
         if only is None:
             self.convert_deferred()
         row = ManagedBackfillItem
@@ -1111,6 +1164,8 @@ class Backfill:
             seen = None if item.export_id is None else status.get(item.export_id)
             if item.source == "phone":
                 self.phone(item)
+            elif seen == EXPIRED and sent_alone(self.opened, item.id):
+                self.chosen_alone(item, None, sources)
             elif seen in ENDED:
                 self.exception(item, "export_unfinished")
             elif item.export_id is not None and seen != IMPORTED:
@@ -1139,12 +1194,16 @@ def recheck_conflict() -> ColumnElement[bool]:
     return and_(ManagedBackfillItem.reason == managed_compound.CONFLICT, ManagedBackfillItem.receipt_id.is_(None))
 
 
+def owner_chose(action: str) -> ColumnElement[bool]:
+    return exists(select(ManagedBackfillDecision.id).where(ManagedBackfillDecision.backfill_item_id == ManagedBackfillItem.id, ManagedBackfillDecision.action == action,
+                                                           ManagedBackfillDecision.undone_at.is_(None)))
+
+
 def left_to_do(person: Person, again: int | None = None) -> tuple[ColumnElement[bool], ...]:
     row = ManagedBackfillItem
     mine = and_(row.item_id == MediaItem.id, row.person_id == person.id)
-    named = exists(select(ManagedBackfillDecision.id).where(ManagedBackfillDecision.backfill_item_id == row.id, ManagedBackfillDecision.action == OWNER_NAME,
-                                                            ManagedBackfillDecision.undone_at.is_(None)))
-    asked = or_(row.reason.in_(CHECK_AGAIN), and_(row.reason == "name_refused", named))
+    asked = or_(row.reason.in_(CHECK_AGAIN), and_(row.reason == "name_refused", owner_chose(OWNER_NAME)),
+                and_(row.reason == "export_unfinished", owner_chose(OWNER_SEND_ALONE)))
     checked_again = and_(MediaItem.id == again, row.outcome == "exception", asked) if again is not None else false()
     released = exists(select(ManagedSameShotHold.id).where(ManagedSameShotHold.receipt_id == row.receipt_id, ManagedSameShotHold.status.in_(DECIDED)))
     undecided = and_(row.receipt_id.is_not(None), ~released)
