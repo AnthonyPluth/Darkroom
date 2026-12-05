@@ -457,7 +457,9 @@ BACKFILL_EXCEPTIONS: tuple[tuple[str, int], ...] = (("live_partial", 2), ("missi
 BACKFILL_LEFT = 12
 CHANGED_ON_DISK = "IMG_5120.JPG"
 CHANGED_SHA1 = f"{5120:040x}"
-BACKFILL_STATES: tuple[str, ...] = ("changed",)
+LIVE_UNCLEAR = ("IMG_5130.HEIC", "IMG_5130.MOV")
+LIVE_FOLDER = "Takeout/Google Photos/Photos from 2019"
+BACKFILL_STATES: tuple[str, ...] = ("changed", "live")
 
 
 def seed_immich_controls(opened: Session, people: dict[str, Person], now: float) -> None:
@@ -507,6 +509,39 @@ def reset_changed_on_disk(opened: Session, now: float) -> bool:
     item.sha1, item.bytes = CHANGED_SHA1, 1000
     row.outcome, row.reason, row.receipt_id, row.version_id, row.checked_at, row.since = "exception", "changed", None, None, now - 2 * HOUR, now - 5 * DAY
     return True
+
+
+def seed_live_unclear(opened: Session, photos: Photos, avery: Person, now: float) -> None:
+    folder = photos.inside(avery.slug, "google-only", "Demo")
+    folder.mkdir(parents=True, exist_ok=True)
+    export = opened.execute(select(Export).where(Export.google_id == "demo-export-managed")).scalar_one()
+    for number, name in enumerate(LIVE_UNCLEAR):
+        create_only(folder / name, f"demo: one half of a Live Photo, {name}".encode(), now - 20 * DAY)
+        item = MediaItem(person_id=avery.id, source="takeout", path=f"{avery.slug}/google-only/Demo/{name}", sha1=f"{5130 + number:040x}", bytes=1000,
+                         gps_source="none", time_source="sidecar", indexed_at=now, export_id=export.id)
+        opened.add(item)
+        opened.flush()
+        opened.add(DedupeDecision(export_id=export.id, account_id=export.account_id, source_path=f"{LIVE_FOLDER}/{name}", person_id=avery.id, takeout_item_id=item.id,
+                                  tier=5, reason="new", decided_by="auto", decided_at=now - 19 * DAY))
+        opened.add(ManagedBackfillItem(person_id=avery.id, item_id=item.id, outcome="exception", reason="live_ambiguous", checked_at=now - HOUR // 2, since=now - HOUR // 2))
+
+
+def reset_live_unclear(opened: Session, now: float) -> bool:
+    db.write_lock(opened)
+    rows = opened.scalars(select(ManagedBackfillItem).join(MediaItem, MediaItem.id == ManagedBackfillItem.item_id)
+                          .where(MediaItem.source == "takeout", MediaItem.path.in_([f"{slug}/google-only/Demo/{name}" for slug in IMMICH_USERS for name in LIVE_UNCLEAR]))).all()
+    if len(rows) != len(LIVE_UNCLEAR):
+        return False
+    for row in rows:
+        opened.execute(delete(ManagedBackfillDecision).where(ManagedBackfillDecision.backfill_item_id == row.id))
+        opened.execute(delete(RunRequest).where(RunRequest.kind == "backfill", RunRequest.item_id == row.id))
+        opened.execute(delete(Event).where(Event.subject == f"backfill {row.id}"))
+        row.outcome, row.reason, row.receipt_id, row.version_id, row.motion, row.checked_at, row.since = "exception", "live_ambiguous", None, None, None, now - HOUR // 2, now - HOUR // 2
+    return True
+
+
+def reset_backfill(opened: Session, state: str, now: float) -> bool:
+    return reset_live_unclear(opened, now) if state == "live" else reset_changed_on_disk(opened, now)
 
 
 IMMICH_STATES: tuple[str, ...] = ("not_ready", "pausing", "on")
@@ -723,6 +758,7 @@ def seed(opened: Session, photos: Photos, settings: Settings, today: date) -> Su
     seed_kept_in_immich(opened, people, now)
     seed_immich_controls(opened, people, now)
     seed_changed_on_disk(opened, photos, people["avery"], now)
+    seed_live_unclear(opened, photos, people["avery"], now)
     seed_waiting_files(opened, people, now)
     seed_transfers(opened, people, now)
     events.record(opened, now - 3 * HOUR, transport.RECOVERED, transport.SUBJECT)

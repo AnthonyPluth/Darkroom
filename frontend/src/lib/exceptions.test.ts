@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ExceptionRow } from "./api-types";
-import { addressOf, backfillButtons, backfillSend, checkable, darkroomLine, emptyLine, filtersOf, heading, personLabel, sinceLine, sourceOptions, typeLabel, youLine } from "./exceptions";
+import { addressOf, backfillButtons, backfillLive, backfillSend, checkable, darkroomLine, emptyLine, filtersOf, heading, personLabel, sinceLine, sourceOptions, typeLabel, youLine } from "./exceptions";
 
 const row: ExceptionRow = {
   kind: "hold", id: 1, type: "no_instant", state: "needs_you", person_id: 1, source: "import", export_id: null, name: "a.jpg", since: 0,
@@ -58,6 +58,16 @@ describe("the exceptions page's words", () => {
     expect(youLine(named)).toBe("Send it under a safe name, or leave it out of Immich.");
     expect([backfillSend(changed.actions), backfillSend(named.actions), backfillSend(["check_again", "leave_out"])]).toEqual(["send_as_is", "safe_name", null]);
     expect([checkable(named), checkable({ ...named, actions: ["leave_out"] }), checkable({ ...named, id: null }), checkable({ ...named, state: "on_it" })]).toEqual([true, false, false, false]);
+  });
+
+  it("puts the owner's Live Photo choices first, in the README's order, and follows their runs", () => {
+    const conflict: ExceptionRow = { ...row, kind: "backfill", type: "backfill_compound_conflict", source: "backfill", actions: ["check_again", "new_live", "accept_parts"] };
+    expect(backfillButtons(conflict)).toEqual(["accept_parts", "new_live", "check_again"]);
+    expect(youLine(conflict)).toBe("Accept Immich’s parts as they are, send this pair as a new Live Photo, or check again.");
+    const partial = { ...conflict, type: "backfill_live_partial", actions: ["leave_out", "half_alone"] };
+    expect(youLine(partial)).toBe("Send the half that is here alone, or leave it out of Immich.");
+    expect([backfillLive(conflict.actions), backfillLive(["split", "companion"]), backfillLive(["leave_out"])]).toEqual([["accept_parts", "new_live"], ["companion", "split"], []]);
+    expect([checkable(partial), checkable({ ...partial, actions: ["leave_out"] }), checkable({ ...partial, state: "on_it" })]).toEqual([true, false, false]);
   });
 
   it("counts photos in the heading and says why the list is empty", () => {

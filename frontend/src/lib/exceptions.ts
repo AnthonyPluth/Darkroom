@@ -179,15 +179,21 @@ function sentence(words: string[]): string {
   return `${joined.charAt(0).toUpperCase()}${joined.slice(1)}.`;
 }
 
+export const BACKFILL_LIVE = ["companion", "split", "half_alone", "accept_parts", "new_live"] as const;
 export const BACKFILL_SENDS = ["send_as_is", "capture_time", "safe_name"] as const;
-export const BACKFILL_ACTIONS = [...BACKFILL_SENDS, "check_again", "leave_out"] as const;
+export const BACKFILL_ACTIONS = [...BACKFILL_LIVE, ...BACKFILL_SENDS, "check_again", "leave_out"] as const;
 export type BackfillAction = (typeof BACKFILL_ACTIONS)[number];
 export type BackfillSend = (typeof BACKFILL_SENDS)[number];
+export type BackfillLive = (typeof BACKFILL_LIVE)[number];
 export const backfillLabels: Record<BackfillAction, string> = {
+  companion: "Choose the companion", split: "Send the still and the video as separate items", half_alone: "Send the half that is here alone",
+  accept_parts: "Accept Immich’s parts as they are", new_live: "Send this pair as a new Live Photo",
   send_as_is: "Send it as it is now", capture_time: "Supply the capture time", safe_name: "Send under a safe name", check_again: "Check again", leave_out: "Leave it out of Immich",
 };
 const checkAgainWords: Record<string, string> = { backfill_missing: "check again after putting it back", backfill_changed: "check again after putting the old one back" };
 const backfillWords: Record<Exclude<BackfillAction, "check_again">, string> = {
+  companion: "choose its companion", split: "send the still and the video as separate items", half_alone: "send the half that is here alone",
+  accept_parts: "accept Immich’s parts as they are", new_live: "send this pair as a new Live Photo",
   send_as_is: "send the file as it is now", capture_time: "supply the capture time", safe_name: "send it under a safe name", leave_out: "leave it out of Immich",
 };
 
@@ -199,8 +205,12 @@ export function backfillSend(actions: readonly string[]): BackfillSend | null {
   return BACKFILL_SENDS.find((action) => actions.includes(action)) ?? null;
 }
 
+export function backfillLive(actions: readonly string[]): BackfillLive[] {
+  return BACKFILL_LIVE.filter((action) => actions.includes(action));
+}
+
 export function checkable(row: Pick<Described, "kind" | "state" | "actions"> & { id: number | null }): boolean {
-  return row.id !== null && backfillButtons(row).some((action) => action === "check_again" || backfillSend([action]) !== null);
+  return row.id !== null && backfillButtons(row).some((action) => action === "check_again" || backfillSend([action]) !== null || backfillLive([action]).length > 0);
 }
 
 function backfillYou(row: Described): string | null {

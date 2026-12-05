@@ -203,7 +203,8 @@
       "frontend": [],
       "tests": [
         "tests/test_every_route.py",
-        "tests/test_exceptions_backfill_actions.py"
+        "tests/test_exceptions_backfill_actions.py",
+        "tests/test_exceptions_backfill_live.py"
       ]
     },
     {
@@ -781,6 +782,7 @@
       "tests": [
         "tests/test_every_route.py",
         "tests/test_exceptions_backfill_actions.py",
+        "tests/test_exceptions_backfill_live.py",
         "tests/test_exceptions_detail.py",
         "tests/test_exceptions_list.py",
         "tests/test_exceptions_run.py",
@@ -815,6 +817,7 @@
       "auth": "session",
       "handler": "darkroom.server.api.exceptions.exception_one",
       "frontend": [
+        "frontend/src/components/BackfillLive.svelte",
         "frontend/src/components/ExceptionItem.svelte",
         "frontend/src/pages/ExceptionDetail.svelte"
       ],
@@ -893,7 +896,9 @@
       "route": "POST /api/exceptions/backfill/{id}/companion",
       "auth": "session",
       "handler": "darkroom.server.api.exceptions.companion",
-      "frontend": [],
+      "frontend": [
+        "frontend/src/components/BackfillLive.svelte"
+      ],
       "tests": [
         "tests/test_every_route.py"
       ]
@@ -902,7 +907,9 @@
       "route": "POST /api/exceptions/backfill/{id}/split",
       "auth": "session",
       "handler": "darkroom.server.api.exceptions.split",
-      "frontend": [],
+      "frontend": [
+        "frontend/src/components/BackfillLive.svelte"
+      ],
       "tests": [
         "tests/test_every_route.py"
       ]
@@ -911,7 +918,9 @@
       "route": "POST /api/exceptions/backfill/{id}/half-alone",
       "auth": "session",
       "handler": "darkroom.server.api.exceptions.half_alone",
-      "frontend": [],
+      "frontend": [
+        "frontend/src/components/BackfillLive.svelte"
+      ],
       "tests": [
         "tests/test_every_route.py"
       ]
@@ -920,7 +929,9 @@
       "route": "POST /api/exceptions/backfill/{id}/accept-parts",
       "auth": "session",
       "handler": "darkroom.server.api.exceptions.accept_parts",
-      "frontend": [],
+      "frontend": [
+        "frontend/src/components/BackfillLive.svelte"
+      ],
       "tests": [
         "tests/test_every_route.py"
       ]
@@ -929,7 +940,9 @@
       "route": "POST /api/exceptions/backfill/{id}/new-live-photo",
       "auth": "session",
       "handler": "darkroom.server.api.exceptions.new_live",
-      "frontend": [],
+      "frontend": [
+        "frontend/src/components/BackfillLive.svelte"
+      ],
       "tests": [
         "tests/test_every_route.py"
       ]

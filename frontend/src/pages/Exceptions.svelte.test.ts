@@ -869,12 +869,12 @@ const missing: ExceptionRow = {
 };
 const missingDetail: ExceptionDetail = {
   ...missing, id: 4, state: "needs_you", runs: [], events: [], step: detail.step,
-  backfill: { outcome: "exception", reason: "missing", checked_at: NOW - 600, listed: true, decisions: [] },
+  backfill: { outcome: "exception", reason: "missing", checked_at: NOW - 600, listed: true, companions: [], decisions: [] },
 };
 const leftOut: ExceptionDetail = {
   ...missingDetail, type: "backfill_owner_declined", state: "finished", actions: ["undo"], wrong: "You chose to leave this photo out of Immich, so Darkroom does not send it.",
-  backfill: { outcome: "owner_declined", reason: null, checked_at: NOW - 600, listed: false,
-    decisions: [{ id: 1, action: "leave_out", prior_reason: "missing", decided_by: jo.id, decided_at: NOW, undone_at: null, undone_by: null, sha1: null, prior_sha1: null, offset_minutes: null, taken_local: null, upload_name: null }] },
+  backfill: { outcome: "owner_declined", reason: null, checked_at: NOW - 600, listed: false, companions: [],
+    decisions: [{ id: 1, action: "leave_out", prior_reason: "missing", decided_by: jo.id, decided_at: NOW, undone_at: null, undone_by: null, sha1: null, prior_sha1: null, offset_minutes: null, taken_local: null, upload_name: null, companion_id: null, companion: null }] },
 };
 const backfillRun = (extra: Partial<ExceptionRun> = {}) => run({ id: 70, kind: "backfill", item_id: 4, ...extra });
 const mapped = "Backfill: Immich holds it now.";
@@ -1025,7 +1025,7 @@ const changedRow: ExceptionRow = {
 const changedDetail: ExceptionDetail = { ...missingDetail, ...changedRow, id: 4, backfill: { ...missingDetail.backfill!, reason: "changed" } };
 const sentDecision = {
   id: 2, action: "send_as_is" as const, prior_reason: "changed", decided_by: jo.id, decided_at: NOW, undone_at: null, undone_by: null, sha1: "b".repeat(40), prior_sha1: "a".repeat(40),
-  offset_minutes: null, taken_local: null, upload_name: null,
+  offset_minutes: null, taken_local: null, upload_name: null, companion_id: null, companion: null,
 };
 
 describe("a backfill photo the owner sends", () => {
@@ -1101,5 +1101,87 @@ describe("a backfill photo the owner sends", () => {
     expect(await within(row).findByRole("alert")).toHaveTextContent(`${refusal} Reload the page to see where it is now.`);
     expect(within(row).getByRole("button", { name: "Send under a safe name" })).toBeEnabled();
     expect(server.sent("POST /api/exceptions/backfill/4/safe-name")).toHaveLength(1);
+  });
+});
+
+describe("a backfill Live Photo the owner chooses for", () => {
+  const unclear: ExceptionRow = { ...changedRow, type: "backfill_live_ambiguous", wrong: "Darkroom found more than one file that could be this photo's Live Photo companion.",
+    actions: ["companion", "split", "check_again"] };
+  const unclearDetail: ExceptionDetail = { ...changedDetail, ...unclear, backfill: { ...changedDetail.backfill!, reason: "live_ambiguous", companions: [{ id: 5, name: "IMG_5120.MOV" }, { id: 6, name: "IMG_5120.MP4" }] } };
+  const paired = { ...sentDecision, action: "companion" as const, prior_reason: "live_ambiguous", sha1: null, prior_sha1: null, companion_id: 6, companion: "IMG_5120.MP4" };
+
+  it("offers Choose the companion first, then Send separately and Check again, and says so", async () => {
+    show({ "GET /api/exceptions": listing([unclear]), "GET /api/exceptions/backfill/4": unclearDetail });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    expect(within(row).getByText("Choose its companion, send the still and the video as separate items, or check again.")).toBeInTheDocument();
+    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Choose the companion", "Send the still and the video as separate items", "Check again"]);
+    expect(within(row).getByRole("button", { name: "Choose the companion" })).toHaveClass("btn-primary");
+    expect(within(row).getByRole("button", { name: "Send the still and the video as separate items" })).not.toHaveClass("btn-primary");
+  });
+
+  it("loads the candidates, asks for one, sends the chosen companion and follows the run", async () => {
+    const server = show({
+      "GET /api/exceptions": listing([unclear]),
+      "GET /api/exceptions/backfill/4": unclearDetail,
+      "POST /api/exceptions/backfill/4/companion": reply(202, { exception: { ...unclearDetail, actions: ["check_again"], backfill: { ...unclearDetail.backfill!, decisions: [paired] } }, run: backfillRun() }),
+      "GET /api/exceptions/runs/70": { run: backfillRun({ state: "done", step: "backfill", outcome: "done", finished_at: NOW, result: mapped }) },
+    });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    await userEvent.click(within(row).getByRole("button", { name: "Choose the companion" }));
+    const form = await within(row).findByRole("group", { name: "Choose the companion" });
+    expect(within(form).getAllByRole("radio").map((radio) => radio.closest("label")?.textContent?.trim())).toEqual(["IMG_5120.MOV", "IMG_5120.MP4"]);
+    await userEvent.click(within(row).getByRole("button", { name: "Send as one Live Photo" }));
+    expect(await within(row).findByRole("alert")).toHaveTextContent("Choose the photo that belongs with this one.");
+    expect(server.sent("POST /api/exceptions/backfill/4/companion")).toHaveLength(0);
+    await userEvent.click(within(form).getByRole("radio", { name: "IMG_5120.MP4" }));
+    await userEvent.click(within(row).getByRole("button", { name: "Send as one Live Photo" }));
+    expect(await within(row).findByText(`Ran now, just now: ${mapped}`)).toBeInTheDocument();
+    expect(server.sent("POST /api/exceptions/backfill/4/companion").map((request) => request.body)).toEqual([{ companion_id: 6 }]);
+    expect(within(row).queryByRole("group", { name: "Choose the companion" })).not.toBeInTheDocument();
+  });
+
+  it("cancels the companion form without sending anything", async () => {
+    const server = show({ "GET /api/exceptions": listing([unclear]), "GET /api/exceptions/backfill/4": unclearDetail });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    await userEvent.click(within(row).getByRole("button", { name: "Choose the companion" }));
+    await within(row).findByRole("group", { name: "Choose the companion" });
+    await userEvent.click(within(row).getByRole("button", { name: "Cancel" }));
+    expect(within(row).queryByRole("group", { name: "Choose the companion" })).not.toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Choose the companion" })).toHaveFocus();
+    expect(server.sent("POST /api/exceptions/backfill/4/companion")).toHaveLength(0);
+  });
+
+  for (const [type, action, label, path] of [
+    ["backfill_live_ambiguous", "split", "Send the still and the video as separate items", "split"],
+    ["backfill_live_partial", "half_alone", "Send the half that is here alone", "half-alone"],
+    ["backfill_compound_conflict", "accept_parts", "Accept Immich’s parts as they are", "accept-parts"],
+    ["backfill_compound_conflict", "new_live", "Send this pair as a new Live Photo", "new-live-photo"],
+  ] as const) {
+    it(`${label} queues its run and follows it`, async () => {
+      const live: ExceptionRow = { ...changedRow, type, actions: [action, "check_again"] };
+      const server = show({
+        "GET /api/exceptions": listing([live]),
+        "GET /api/exceptions/backfill/4": { ...changedDetail, ...live },
+        [`POST /api/exceptions/backfill/4/${path}`]: reply(202, { exception: { ...changedDetail, ...live, actions: ["check_again"] }, run: backfillRun() }),
+        "GET /api/exceptions/runs/70": { run: backfillRun({ state: "done", step: "backfill", outcome: "done", finished_at: NOW, result: mapped }) },
+      });
+      const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+      expect(within(row).getByRole("button", { name: label })).toHaveClass("btn-primary");
+      await userEvent.click(within(row).getByRole("button", { name: label }));
+      expect(await within(row).findByText(`Ran now, just now: ${mapped}`)).toBeInTheDocument();
+      expect(server.sent(`POST /api/exceptions/backfill/4/${path}`)).toHaveLength(1);
+    });
+  }
+
+  it("shows a refusal and keeps the choice", async () => {
+    const refusal = "You already chose how to send this Live Photo. Check again sends it that way.";
+    const partial: ExceptionRow = { ...changedRow, type: "backfill_live_partial", actions: ["half_alone", "check_again", "leave_out"] };
+    show({ "GET /api/exceptions": listing([partial]), "GET /api/exceptions/backfill/4": { ...changedDetail, ...partial },
+      "POST /api/exceptions/backfill/4/half-alone": reply(409, { error: refusal }) });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    expect(within(row).getByText("Send the half that is here alone, check again, or leave it out of Immich.")).toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("button", { name: "Send the half that is here alone" }));
+    expect(await within(row).findByRole("alert")).toHaveTextContent(`${refusal} Reload the page to see where it is now.`);
+    expect(within(row).getByRole("button", { name: "Send the half that is here alone" })).toBeEnabled();
   });
 });

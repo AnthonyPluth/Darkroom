@@ -115,7 +115,7 @@ export interface Decisions {
 }
 
 export interface DemoBackfillBody {
-  state: "changed";
+  state: "changed" | "live";
 }
 
 export interface DemoImmichBody {

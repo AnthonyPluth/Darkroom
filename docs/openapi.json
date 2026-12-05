@@ -587,7 +587,10 @@
         "additionalProperties": false,
         "properties": {
           "state": {
-            "const": "changed"
+            "enum": [
+              "changed",
+              "live"
+            ]
           }
         },
         "required": [

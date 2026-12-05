@@ -8,6 +8,7 @@
   import { failedRun, isOpen, nextTry, ranLine, type RunView } from "$lib/runs.svelte";
   import FormError from "../forms/FormError.svelte";
   import BackfillActions from "./BackfillActions.svelte";
+  import BackfillLive from "./BackfillLive.svelte";
   import BackfillSend from "./BackfillSend.svelte";
   import Chip from "./Chip.svelte";
   import HoldActions from "./HoldActions.svelte";
@@ -144,6 +145,7 @@
   </div>
   <div class="flex min-w-0 flex-col gap-2 md:max-w-80 md:flex-row md:flex-wrap md:justify-end">
     {#if backfillOne && row.id !== null && row.state === "needs_you"}
+      <BackfillLive id={row.id} offered={backfillOffered} sent={backfillSent} blocked={run?.busy ?? false} companions={backfillNow?.backfill?.companions ?? null} />
       <BackfillSend id={row.id} offered={backfillOffered} sent={backfillSent} blocked={run?.busy ?? false} />
     {/if}
     {#if run && (row.state === "on_it" || checking)}

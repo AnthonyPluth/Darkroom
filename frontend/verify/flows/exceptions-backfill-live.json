@@ -1,0 +1,28 @@
+{
+  "name": "exceptions-backfill-live",
+  "page": "exceptions",
+  "steps": [
+    { "select": { "selector": "select#source-filter", "index": 2 } },
+    { "wait_for": "select#source-filter:has(option[value=backfill]:checked)" },
+    { "expect_text": { "selector": "li:has-text('IMG_5130.HEIC')", "text": "Choose its companion, send the still and the video as separate items, or check again." } },
+    { "wait_for": "li:has-text('IMG_5130.HEIC') button.btn-primary:has-text('Choose the companion')" },
+    { "screenshot": "unclear" },
+    { "click": "li:has-text('IMG_5130.HEIC') a:has-text('Details')" },
+    { "expect_text": { "selector": "h1", "text": "IMG_5130.HEIC" } },
+    { "click": "section[aria-labelledby=wrong-heading] button:has-text('Choose the companion')" },
+    { "wait_for": "section[aria-labelledby=wrong-heading] fieldset:has-text('IMG_5130.MOV') input[type=radio]" },
+    { "screenshot": "detail-companion" },
+    { "click": "section[aria-labelledby=wrong-heading] label:has-text('IMG_5130.MOV')" },
+    { "click": "section[aria-labelledby=wrong-heading] button:has-text('Send as one Live Photo')" },
+    { "expect_text": { "selector": "section[aria-labelledby=timeline-heading]", "text": "chose its companion." } },
+    { "expect_text": { "selector": "section[aria-labelledby=details-heading]", "text": "Paired with" } },
+    { "expect_text": { "selector": "section[aria-labelledby=wrong-heading] [role=status]", "text": "Backfill:" } },
+    { "wait_for": "section[aria-labelledby=wrong-heading] button:has-text('Check again'):not([disabled])" },
+    { "screenshot": "detail-paired" },
+    { "click": "a:has-text('← Exceptions')" },
+    { "wait_for": "#exceptions-heading" },
+    { "demo_post": { "path": "/api/demo/backfill", "body": { "state": "live" } } },
+    { "reload": true },
+    { "wait_for": "li:has-text('IMG_5130.HEIC') button.btn-primary:has-text('Choose the companion'):not([disabled])" }
+  ]
+}

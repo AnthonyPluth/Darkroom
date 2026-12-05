@@ -157,7 +157,7 @@ class DemoTransfersBody(TypedDict):
 
 
 class DemoBackfillBody(TypedDict):
-    state: Literal["changed"]
+    state: Literal["changed", "live"]
 
 
 class DemoImmichBody(TypedDict):

@@ -1,11 +1,13 @@
+import unittest
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from darkroom.domain import backfill_decisions, exceptions
+from darkroom.domain import backfill_decisions, demo, exceptions
 from darkroom.server import routes
 from darkroom.storage.models import Event, ManagedBackfillDecision, RunRequest
 from tests.privacy import no_leaks
-from tests import test_exceptions_backfill_actions as actions
+from tests import test_exceptions_backfill_actions as actions, test_transfer_start
 from tests.test_exceptions_list import ExceptionsOfEveryKindWorld
 from tests.test_managed_holds import COORDINATE, DESCRIPTION, OWNER
 
@@ -96,3 +98,28 @@ class BackfillLiveChoicesApiTests(ExceptionsOfEveryKindWorld):
                 self.assertEqual(self.sends("companion", body)[0], 400)
         self.assertEqual(self.call("POST", f"/api/exceptions/backfill/{actions.MISSING}/companion", raw=b"[")[0], 400)
         self.assertEqual(self.decided(), ([], 0))
+
+
+class DemoLiveUnclearTests(unittest.TestCase):
+    setUp = test_transfer_start.DemoServerTests.setUp
+    call = test_transfer_start.DemoServerTests.call
+
+    def unclear(self):
+        rows = self.call("GET", "/api/exceptions?state=needs_you&source=backfill&grouped=0")[1]["rows"]
+        return {row["name"]: row for row in rows if row["name"] in demo.LIVE_UNCLEAR}
+
+    def test_the_demo_live_photo_pairs_with_its_companion_and_the_reset_puts_both_back(self):
+        rows = self.unclear()
+        still, video = (rows[name] for name in demo.LIVE_UNCLEAR)
+        self.assertEqual({(row["type"], tuple(row["actions"])) for row in rows.values()}, {("backfill_live_ambiguous", ("companion", "split", "check_again"))})
+        before = self.call("GET", f"/api/exceptions/backfill/{still['id']}")[1]
+        self.assertEqual(before["backfill"]["companions"], [{"id": video["id"], "name": demo.LIVE_UNCLEAR[1]}])
+        status, body = self.call("POST", f"/api/exceptions/backfill/{still['id']}/companion", {"companion_id": video["id"]})
+        self.assertEqual((status, body["run"]["state"]), (202, "queued"), body)
+        self.assertEqual([(decision["action"], decision["companion"]) for decision in body["exception"]["backfill"]["decisions"]], [("companion", demo.LIVE_UNCLEAR[1])])
+        self.assertEqual(self.call("GET", f"/api/exceptions/backfill/{video['id']}")[1]["backfill"]["decisions"][0]["companion"], demo.LIVE_UNCLEAR[0])
+        self.assertEqual(self.call("POST", "/api/demo/backfill", {"state": "live"}), (200, {"ok": True}))
+        for row in (still, video):
+            after = self.call("GET", f"/api/exceptions/backfill/{row['id']}")[1]
+            self.assertEqual((after["backfill"]["decisions"], after["runs"], after["events"]), ([], [], []))
+        self.assertEqual(self.call("GET", f"/api/exceptions/backfill/{still['id']}")[1]["actions"], before["actions"])

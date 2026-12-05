@@ -225,14 +225,14 @@ describe("a photo's detail", () => {
 const missingItem: Detail = {
   kind: "backfill", id: 12, type: "backfill_missing", state: "needs_you", person_id: sam.id, source: "backfill", export_id: null, name: "IMG_5120.JPG", since: NOW - 3600,
   wrong: "The file is not a plain file in the folder any more.", next: null, retried: false, actions: ["check_again", "leave_out"], last_run: null, runs: [],
-  backfill: { outcome: "exception", reason: "missing", checked_at: NOW - 600, listed: true, decisions: [] },
+  backfill: { outcome: "exception", reason: "missing", checked_at: NOW - 600, listed: true, companions: [], decisions: [] },
   step: { last_step: null, outcome: null, tries: null, last_try_at: null, next_try_at: null, tick_started_at: null, step_started_at: null }, events: [],
 };
 const leftOutItem: Detail = {
   ...missingItem, type: "backfill_owner_declined", state: "finished", actions: ["undo"], since: NOW - 60,
   wrong: "You chose to leave this photo out of Immich, so Darkroom does not send it. Undo puts it back where it was.",
-  backfill: { outcome: "owner_declined", reason: null, checked_at: NOW - 600, listed: false,
-    decisions: [{ id: 1, action: "leave_out", prior_reason: "missing", decided_by: jo.id, decided_at: NOW - 60, undone_at: null, undone_by: null, sha1: null, prior_sha1: null, offset_minutes: null, taken_local: null, upload_name: null }] },
+  backfill: { outcome: "owner_declined", reason: null, checked_at: NOW - 600, listed: false, companions: [],
+    decisions: [{ id: 1, action: "leave_out", prior_reason: "missing", decided_by: jo.id, decided_at: NOW - 60, undone_at: null, undone_by: null, sha1: null, prior_sha1: null, offset_minutes: null, taken_local: null, upload_name: null, companion_id: null, companion: null }] },
   events: [{ id: 9, time: NOW - 60, type: "backfill_left_out", detail: "missing" }],
 };
 const backfillRun = (extra: Partial<ExceptionRun> = {}): ExceptionRun => run({ id: 70, kind: "backfill", item_id: 12, ...extra });
@@ -323,7 +323,7 @@ const changedItem: Detail = {
 };
 const ownerDecision = (extra: Partial<NonNullable<Detail["backfill"]>["decisions"][number]>) => ({
   id: 2, action: "send_as_is" as const, prior_reason: "changed", decided_by: jo.id, decided_at: NOW - 30, undone_at: null, undone_by: null, sha1: null, prior_sha1: null,
-  offset_minutes: null, taken_local: null, upload_name: null, ...extra,
+  offset_minutes: null, taken_local: null, upload_name: null, companion_id: null, companion: null, ...extra,
 });
 
 describe("a backfill photo the owner sends, from its detail", () => {
@@ -408,5 +408,69 @@ describe("a backfill photo the owner sends, from its detail", () => {
     expect(within(screen.getByRole("region", { name: "Timeline" })).getByText("Jo Example chose to send it under a safe name.")).toBeInTheDocument();
     expect(await screen.findAllByText("Waiting for this person's backfill batch to finish.")).not.toHaveLength(0);
     expect(screen.getByRole("button", { name: "Send under a safe name" })).toBeDisabled();
+  });
+});
+
+describe("a backfill Live Photo the owner chooses for, from its detail", () => {
+  const unclear: Detail = {
+    ...changedItem, type: "backfill_live_ambiguous", actions: ["companion", "split", "check_again"],
+    backfill: { ...changedItem.backfill!, reason: "live_ambiguous", companions: [{ id: 13, name: "IMG_5120.MOV" }, { id: 14, name: "IMG_5120.MP4" }] },
+  };
+
+  it("offers Choose the companion first and lists the candidates from the same folder", async () => {
+    show({ "GET /api/exceptions/backfill/12": unclear }, "/exceptions/backfill/12?state=needs_you");
+    const wrong = await screen.findByRole("region", { name: "What is wrong" });
+    expect(within(wrong).getByText("Choose its companion, send the still and the video as separate items, or check again.")).toBeInTheDocument();
+    expect(within(wrong).getAllByRole("button").map((button) => button.textContent)).toEqual(["Choose the companion", "Send the still and the video as separate items", "Check again"]);
+    await userEvent.click(within(wrong).getByRole("button", { name: "Choose the companion" }));
+    const form = within(wrong).getByRole("group", { name: "Choose the companion" });
+    expect(within(form).getAllByRole("radio")).toHaveLength(2);
+    expect(within(form).getByRole("radio", { name: "IMG_5120.MOV" })).toHaveFocus();
+  });
+
+  it("sends the chosen companion, follows its run, and shows the pairing in the details and the timeline", async () => {
+    const decided: Detail = { ...unclear, actions: ["check_again"], backfill: { ...unclear.backfill!, decisions: [ownerDecision({ action: "companion", prior_reason: "live_ambiguous",
+      companion_id: 14, companion: "IMG_5120.MP4" })] }, events: [{ id: 9, time: NOW - 30, type: "backfill_companion", detail: "fixed" }] };
+    let current = unclear;
+    const server = show({
+      "GET /api/exceptions/backfill/12": () => current,
+      "POST /api/exceptions/backfill/12/companion": () => {
+        current = decided;
+        return reply(202, { exception: decided, run: backfillRun() });
+      },
+      "GET /api/exceptions/runs/70": { run: backfillRun({ state: "done", step: "backfill", outcome: "done", started_at: NOW, finished_at: NOW, result: "Backfill: Immich holds it now." }) },
+    }, "/exceptions/backfill/12");
+    await userEvent.click(await screen.findByRole("button", { name: "Choose the companion" }));
+    await userEvent.click(screen.getByRole("radio", { name: "IMG_5120.MP4" }));
+    await userEvent.click(screen.getByRole("button", { name: "Send as one Live Photo" }));
+    expect(await screen.findByText(`Ran now at ${timeOfDay(NOW)}: Backfill: Immich holds it now.`)).toBeInTheDocument();
+    expect(server.sent("POST /api/exceptions/backfill/12/companion").map((request) => request.body)).toEqual([{ companion_id: 14 }]);
+    const details = within(screen.getByRole("region", { name: "Details" }));
+    expect(details.getByText("Paired with")).toBeInTheDocument();
+    expect(details.getByText("IMG_5120.MP4")).toBeInTheDocument();
+    const timeline = within(screen.getByRole("region", { name: "Timeline" }));
+    expect(timeline.getByText("Jo Example chose its companion.")).toBeInTheDocument();
+    expect(timeline.queryByText(/Backfill companion/)).not.toBeInTheDocument();
+  });
+
+  it("accepts Immich's parts and says so in the timeline", async () => {
+    const conflict: Detail = { ...changedItem, type: "backfill_compound_conflict", actions: ["accept_parts", "new_live", "check_again"], backfill: { ...changedItem.backfill!, reason: "compound_conflict" } };
+    const decided: Detail = { ...conflict, actions: ["check_again"], backfill: { ...conflict.backfill!, decisions: [ownerDecision({ action: "accept_parts", prior_reason: "compound_conflict" })] },
+      events: [{ id: 9, time: NOW - 30, type: "backfill_accept_parts", detail: "fixed" }] };
+    let current = conflict;
+    const server = show({
+      "GET /api/exceptions/backfill/12": () => current,
+      "POST /api/exceptions/backfill/12/accept-parts": () => {
+        current = decided;
+        return reply(202, { exception: decided, run: backfillRun() });
+      },
+      "GET /api/exceptions/runs/70": { run: backfillRun({ state: "done", step: "backfill", outcome: "done", started_at: NOW, finished_at: NOW, result: "Backfill: Immich holds it now." }) },
+    }, "/exceptions/backfill/12");
+    const wrong = await screen.findByRole("region", { name: "What is wrong" });
+    expect(within(wrong).getAllByRole("button").map((button) => button.textContent)).toEqual(["Accept Immich’s parts as they are", "Send this pair as a new Live Photo", "Check again"]);
+    await userEvent.click(within(wrong).getByRole("button", { name: "Accept Immich’s parts as they are" }));
+    expect(await screen.findByText(`Ran now at ${timeOfDay(NOW)}: Backfill: Immich holds it now.`)).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Timeline" })).getByText("Jo Example accepted Immich’s parts as they are.")).toBeInTheDocument();
+    expect(server.sent("POST /api/exceptions/backfill/12/accept-parts")).toHaveLength(1);
   });
 });

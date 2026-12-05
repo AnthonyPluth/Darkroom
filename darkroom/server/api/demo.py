@@ -73,7 +73,7 @@ def backfill_state(request: Annotated[Request, contract.DemoBackfillBody]) -> An
     if state not in demo.BACKFILL_STATES:
         return error_response(f"state must be one of {', '.join(demo.BACKFILL_STATES)}", 400)
     with db.session(engine_of(request), writing=True) as opened:
-        if not demo.reset_changed_on_disk(opened, now()):
+        if not demo.reset_backfill(opened, state, now()):
             return error_response(NOT_DEMO, 404)
     return json_response({"ok": True})
 
