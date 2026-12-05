@@ -78,7 +78,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Starts at:** `status`; goes to: `/`.
 - **Widths:** phone, desktop.
 - **Touches:** `section[aria-label='At a glance'] a[href='/exceptions?state=on_it']`, `article[aria-label='Avery Example'] a[href^='/exceptions?person=']`.
-- **Expects to see:** `Photos that need you`, `Open Exceptions`, `Darkroom is on it`, `Part 3 of 8, and finishing`, `Pixels needing a look`, `need a look on People.`, `Needs you`, `Exceptions`, `9 photos need you`.
+- **Expects to see:** `Photos that need you`, `Open Exceptions`, `Darkroom is on it`, `Part 3 of 8, and finishing`, `Pixels needing a look`, `need a look on People.`, `Needs you`, `Exceptions`, `10 photos need you`.
 - **Drive it:** `tools/control flow status-tiles`; or `poetry run python tools/verify.py run --flow status-tiles`.
 
 ## People and devices (`people`)
@@ -223,8 +223,16 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Starts at:** `exceptions`.
 - **Widths:** phone, desktop.
 - **Touches:** `li:has-text('IMG_0003.MOV') button:has-text('Check again')`, `li:has-text('IMG_0003.MOV') button:has-text('Leave it out of Immich')`, `li:has-text('IMG_0003.MOV') a:has-text('Details')`, `section[aria-labelledby=wrong-heading] button:has-text('Undo Leave it out of Immich')`, `a:has-text('← Exceptions')`.
-- **Expects to see:** `Check again after putting it back, or leave it out of Immich.`, `Ran now, just now: Backfill: the share check failed, so nothing was tried.`, `Left out of Immich. Darkroom keeps the file as it is.`, `2 photos need you`, `IMG_0003.MOV`, `owner_declined`, `left it out of Immich.`, `was missing · undone`, `3 photos need you`.
+- **Expects to see:** `Check again after putting it back, or leave it out of Immich.`, `Ran now, just now: Backfill: the share check failed, so nothing was tried.`, `Left out of Immich. Darkroom keeps the file as it is.`, `3 photos need you`, `IMG_0003.MOV`, `owner_declined`, `left it out of Immich.`, `was missing · undone`, `4 photos need you`.
 - **Drive it:** `tools/control flow exceptions-backfill-actions`; or `poetry run python tools/verify.py run --flow exceptions-backfill-actions`.
+
+#### `exceptions-backfill-sends`
+
+- **Starts at:** `exceptions`.
+- **Widths:** phone, desktop.
+- **Touches:** `li:has-text('IMG_5120.JPG') a:has-text('Details')`, `section[aria-labelledby=wrong-heading] button:has-text('Send it as it is now')`, `a:has-text('← Exceptions')`.
+- **Expects to see:** `File changed on disk`, `Send the file as it is now, check again after putting the old one back, or leave it out of Immich.`, `IMG_5120.JPG`, `Does not try it again by itself: backfill runs skip it until you choose.`, `chose to send the file as it is now.`, `send_as_is · was changed`, `Backfill:`.
+- **Drive it:** `tools/control flow exceptions-backfill-sends`; or `poetry run python tools/verify.py run --flow exceptions-backfill-sends`.
 
 #### `exceptions-compare`
 

@@ -485,7 +485,16 @@ BACKFILL_MAPPED = "outcome IN ('exception', 'declined', 'owner_declined') OR ver
 BACKFILL_REASON = "outcome IN ('mapped', 'covered', 'declined', 'owner_declined') OR reason IS NOT NULL"
 BACKFILL_DECLINED = "outcome != 'declined' OR (reason IS NULL AND version_id IS NULL)"
 BACKFILL_OWNER_DECLINED = "outcome != 'owner_declined' OR (reason IS NULL AND version_id IS NULL)"
-BACKFILL_DECISION_OPEN = "undone_at IS NULL"
+BACKFILL_DECISION_OPEN = "undone_at IS NULL AND action = 'leave_out'"
+BACKFILL_DECISION_ACTIONS = ("leave_out", "send_as_is", "capture_time", "safe_name")
+BACKFILL_DECISION_SENT = ("(action = 'send_as_is' AND prior_sha1 IS NOT NULL AND prior_bytes IS NOT NULL AND sha1 IS NOT NULL AND length(sha1) = 40 "
+                          "AND bytes IS NOT NULL AND bytes > 0) OR "
+                          "(action != 'send_as_is' AND prior_sha1 IS NULL AND prior_bytes IS NULL AND sha1 IS NULL AND bytes IS NULL)")
+BACKFILL_DECISION_TIME = ("(action = 'capture_time' AND offset_minutes IS NOT NULL AND offset_minutes >= -720 AND offset_minutes <= 840 "
+                          "AND (offset_minutes / 15) * 15 = offset_minutes AND taken_local IS NOT NULL AND length(taken_local) = 19) OR "
+                          "(action != 'capture_time' AND offset_minutes IS NULL AND taken_local IS NULL)")
+BACKFILL_DECISION_NAME = "(action = 'safe_name' AND upload_name IS NOT NULL AND length(upload_name) > 0) OR (action != 'safe_name' AND upload_name IS NULL)"
+BACKFILL_DECISION_UNDONE = "(undone_at IS NOT NULL OR undone_by_person_id IS NULL) AND (action = 'leave_out' OR undone_at IS NULL)"
 
 
 class ManagedBackfillItem(Base):
@@ -517,8 +526,11 @@ class ManagedBackfillItem(Base):
 class ManagedBackfillDecision(Base):
     __tablename__ = "managed_backfill_decisions"
     __table_args__ = (
-        one_of("action", ("leave_out",), "ck_managed_backfill_decisions_action"),
-        CheckConstraint("undone_at IS NOT NULL OR undone_by_person_id IS NULL", name="ck_managed_backfill_decisions_undone"),
+        one_of("action", BACKFILL_DECISION_ACTIONS, "ck_managed_backfill_decisions_action"),
+        CheckConstraint(BACKFILL_DECISION_UNDONE, name="ck_managed_backfill_decisions_undone"),
+        CheckConstraint(BACKFILL_DECISION_SENT, name="ck_managed_backfill_decisions_sent"),
+        CheckConstraint(BACKFILL_DECISION_TIME, name="ck_managed_backfill_decisions_time"),
+        CheckConstraint(BACKFILL_DECISION_NAME, name="ck_managed_backfill_decisions_name"),
         Index("ix_managed_backfill_decisions_item", "backfill_item_id", "id"),
         Index("uq_managed_backfill_decisions_open", "backfill_item_id", unique=True, sqlite_where=text(BACKFILL_DECISION_OPEN),
               postgresql_where=text(BACKFILL_DECISION_OPEN)),
@@ -532,6 +544,13 @@ class ManagedBackfillDecision(Base):
     decided_at: Mapped[float] = mapped_column(Float, nullable=False)
     undone_at: Mapped[float | None] = mapped_column(Float)
     undone_by_person_id: Mapped[int | None] = mapped_column(ForeignKey("people.id", ondelete="SET NULL"))
+    prior_sha1: Mapped[str | None] = mapped_column(String)
+    prior_bytes: Mapped[int | None] = mapped_column(Bytes)
+    sha1: Mapped[str | None] = mapped_column(String)
+    bytes: Mapped[int | None] = mapped_column(Bytes)
+    offset_minutes: Mapped[int | None] = mapped_column(Integer)
+    taken_local: Mapped[str | None] = mapped_column(String)
+    upload_name: Mapped[str | None] = mapped_column(String)
 
 
 class ManagedEnrichmentGap(Base):

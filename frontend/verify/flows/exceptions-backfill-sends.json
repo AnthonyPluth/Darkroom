@@ -1,0 +1,28 @@
+{
+  "name": "exceptions-backfill-sends",
+  "page": "exceptions",
+  "steps": [
+    { "select": { "selector": "select#source-filter", "index": 2 } },
+    { "wait_for": "select#source-filter:has(option[value=backfill]:checked)" },
+    { "expect_text": { "selector": "li:has-text('IMG_5120.JPG')", "text": "File changed on disk" } },
+    { "expect_text": { "selector": "li:has-text('IMG_5120.JPG')", "text": "Send the file as it is now, check again after putting the old one back, or leave it out of Immich." } },
+    { "wait_for": "li:has-text('IMG_5120.JPG') button.btn-primary:has-text('Send it as it is now')" },
+    { "screenshot": "changed" },
+    { "click": "li:has-text('IMG_5120.JPG') a:has-text('Details')" },
+    { "expect_text": { "selector": "h1", "text": "IMG_5120.JPG" } },
+    { "expect_text": { "selector": "section[aria-labelledby=wrong-heading]", "text": "Does not try it again by itself: backfill runs skip it until you choose." } },
+    { "wait_for": "section[aria-labelledby=wrong-heading] button:has-text('Send it as it is now')" },
+    { "screenshot": "detail-changed" },
+    { "click": "section[aria-labelledby=wrong-heading] button:has-text('Send it as it is now')" },
+    { "expect_text": { "selector": "section[aria-labelledby=timeline-heading]", "text": "chose to send the file as it is now." } },
+    { "expect_text": { "selector": "section[aria-labelledby=details-heading]", "text": "send_as_is · was changed" } },
+    { "expect_text": { "selector": "section[aria-labelledby=wrong-heading] [role=status]", "text": "Backfill:" } },
+    { "wait_for": "section[aria-labelledby=wrong-heading] button:has-text('Check again'):not([disabled])" },
+    { "screenshot": "detail-sent" },
+    { "click": "a:has-text('← Exceptions')" },
+    { "wait_for": "li:has-text('IMG_5120.JPG')" },
+    { "demo_post": { "path": "/api/demo/backfill", "body": { "state": "changed" } } },
+    { "reload": true },
+    { "wait_for": "li:has-text('IMG_5120.JPG') button:has-text('Send it as it is now'):not([disabled])" }
+  ]
+}

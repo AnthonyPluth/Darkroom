@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor, within } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExceptionDecision, ExceptionDetail as Detail, ExceptionRun } from "$lib/api-types";
@@ -232,7 +232,7 @@ const leftOutItem: Detail = {
   ...missingItem, type: "backfill_owner_declined", state: "finished", actions: ["undo"], since: NOW - 60,
   wrong: "You chose to leave this photo out of Immich, so Darkroom does not send it. Undo puts it back where it was.",
   backfill: { outcome: "owner_declined", reason: null, checked_at: NOW - 600, listed: false,
-    decisions: [{ id: 1, action: "leave_out", prior_reason: "missing", decided_by: jo.id, decided_at: NOW - 60, undone_at: null, undone_by: null }] },
+    decisions: [{ id: 1, action: "leave_out", prior_reason: "missing", decided_by: jo.id, decided_at: NOW - 60, undone_at: null, undone_by: null, sha1: null, prior_sha1: null, offset_minutes: null, taken_local: null, upload_name: null }] },
   events: [{ id: 9, time: NOW - 60, type: "backfill_left_out", detail: "missing" }],
 };
 const backfillRun = (extra: Partial<ExceptionRun> = {}): ExceptionRun => run({ id: 70, kind: "backfill", item_id: 12, ...extra });
@@ -314,5 +314,99 @@ describe("a backfill photo's detail", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Leave it out of Immich" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(`${refusal} Reload the page to see where it is now.`);
     expect(screen.getByRole("button", { name: "Leave it out of Immich" })).toBeEnabled();
+  });
+});
+
+const changedItem: Detail = {
+  ...missingItem, type: "backfill_changed", wrong: "The file in Blair's folder no longer has the bytes Darkroom recorded, so it was not sent to Immich.",
+  actions: ["send_as_is", "check_again", "leave_out"], backfill: { ...missingItem.backfill!, reason: "changed" },
+};
+const ownerDecision = (extra: Partial<NonNullable<Detail["backfill"]>["decisions"][number]>) => ({
+  id: 2, action: "send_as_is" as const, prior_reason: "changed", decided_by: jo.id, decided_at: NOW - 30, undone_at: null, undone_by: null, sha1: null, prior_sha1: null,
+  offset_minutes: null, taken_local: null, upload_name: null, ...extra,
+});
+
+describe("a backfill photo the owner sends, from its detail", () => {
+  it("offers Send it as it is now first and says what it does", async () => {
+    show({ "GET /api/exceptions/backfill/12": changedItem }, "/exceptions/backfill/12?state=needs_you");
+    const wrong = await screen.findByRole("region", { name: "What is wrong" });
+    expect(screen.getByText("File changed on disk", { selector: "span" })).toBeInTheDocument();
+    expect(within(wrong).getByText("Does not try it again by itself: backfill runs skip it until you choose.")).toBeInTheDocument();
+    expect(within(wrong).getByText("Send the file as it is now, check again after putting the old one back, or leave it out of Immich.")).toBeInTheDocument();
+    expect(within(wrong).getAllByRole("button").map((button) => button.textContent)).toEqual(["Send it as it is now", "Check again", "Leave it out of Immich"]);
+  });
+
+  it("sends it as it is now, follows its run, and shows the new checksum and the decision in the timeline", async () => {
+    let current = changedItem;
+    const sent: Detail = { ...changedItem, backfill: { ...changedItem.backfill!, decisions: [ownerDecision({ sha1: "b".repeat(40), prior_sha1: "a".repeat(40) })] },
+      events: [{ id: 9, time: NOW - 30, type: "backfill_send_as_is", detail: "fixed" }] };
+    const server = show({
+      "GET /api/exceptions/backfill/12": () => current,
+      "POST /api/exceptions/backfill/12/send-as-is": () => {
+        current = { ...sent, type: "backfill_mapped", state: "finished", actions: [], backfill: { ...sent.backfill!, outcome: "mapped", reason: null } };
+        return reply(202, { exception: sent, run: backfillRun() });
+      },
+      "GET /api/exceptions/runs/70": { run: backfillRun({ state: "done", step: "backfill", outcome: "done", started_at: NOW, finished_at: NOW, result: "Backfill: Immich holds it now." }) },
+    }, "/exceptions/backfill/12");
+    await userEvent.click(await screen.findByRole("button", { name: "Send it as it is now" }));
+    expect(await screen.findByText(`Ran now at ${timeOfDay(NOW)}: Backfill: Immich holds it now.`)).toBeInTheDocument();
+    expect(await screen.findByText("Finished")).toBeInTheDocument();
+    const timeline = within(screen.getByRole("region", { name: "Timeline" }));
+    expect(timeline.getByText("Jo Example chose to send the file as it is now.")).toBeInTheDocument();
+    expect(timeline.queryByText(/Backfill send as is/)).not.toBeInTheDocument();
+    const details = within(screen.getByRole("region", { name: "Details" }));
+    expect(details.getByText("b".repeat(40))).toBeInTheDocument();
+    expect(details.getByText(`was ${"a".repeat(40)}`)).toBeInTheDocument();
+    expect(server.sent("POST /api/exceptions/backfill/12/send-as-is")).toHaveLength(1);
+    expect(server.sent("POST /api/exceptions/backfill/12/run")).toHaveLength(0);
+  });
+
+  it("supplies the capture time and shows what it sent", async () => {
+    const unreadable: Detail = { ...changedItem, type: "backfill_unreadable", actions: ["capture_time", "check_again", "leave_out"], backfill: { ...changedItem.backfill!, reason: "unreadable" } };
+    const decided: Detail = { ...unreadable, backfill: { ...unreadable.backfill!, decisions: [ownerDecision({ action: "capture_time", prior_reason: "unreadable", offset_minutes: 120,
+      taken_local: "2019-09-04T08:30:15" })] } };
+    let current = unreadable;
+    const server = show({
+      "GET /api/exceptions/backfill/12": () => current,
+      "POST /api/exceptions/backfill/12/capture-time": () => {
+        current = decided;
+        return reply(202, { exception: decided, run: backfillRun() });
+      },
+      "GET /api/exceptions/runs/70": { run: backfillRun({ state: "done", step: "backfill", outcome: "unchanged", started_at: NOW, finished_at: NOW, result: "Backfill: still needs you." }) },
+    }, "/exceptions/backfill/12");
+    await userEvent.click(await screen.findByRole("button", { name: "Supply the capture time" }));
+    await fireEvent.input(screen.getByLabelText("Date"), { target: { value: "2019-09-04" } });
+    await fireEvent.input(screen.getByLabelText("Local time"), { target: { value: "08:30:15" } });
+    await userEvent.selectOptions(screen.getByLabelText("Sign"), "+");
+    await userEvent.clear(screen.getByLabelText("Hours"));
+    await userEvent.type(screen.getByLabelText("Hours"), "2");
+    await userEvent.click(screen.getByRole("button", { name: "Send with this time" }));
+    expect(await screen.findByText(`Ran now at ${timeOfDay(NOW)}: Backfill: still needs you.`)).toBeInTheDocument();
+    expect(server.sent("POST /api/exceptions/backfill/12/capture-time").map((request) => request.body)).toEqual([{ offset_minutes: 120, taken_local: "2019-09-04T08:30:15" }]);
+    expect(within(screen.getByRole("region", { name: "Details" })).getByText("2019-09-04 08:30:15 UTC+02:00")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Timeline" })).getByText("Jo Example supplied the capture time.")).toBeInTheDocument();
+  });
+
+  it("sends under a safe name and shows the name it sent, or the server's refusal", async () => {
+    const refused: Detail = { ...changedItem, type: "backfill_name_refused", actions: ["safe_name", "leave_out"], backfill: { ...changedItem.backfill!, reason: "name_refused" } };
+    const decided: Detail = { ...refused, backfill: { ...refused.backfill!, decisions: [ownerDecision({ action: "safe_name", prior_reason: "name_refused", upload_name: "IMG_5120.JPG" })] } };
+    show({ "GET /api/exceptions/backfill/12": refused, "POST /api/exceptions/backfill/12/safe-name": reply(422, { error: "Not now." }) }, "/exceptions/backfill/12");
+    await userEvent.click(await screen.findByRole("button", { name: "Send under a safe name" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Not now.");
+    cleanup();
+    let current = refused;
+    show({
+      "GET /api/exceptions/backfill/12": () => current,
+      "POST /api/exceptions/backfill/12/safe-name": () => {
+        current = decided;
+        return reply(202, { exception: decided, run: backfillRun() });
+      },
+      "GET /api/exceptions/runs/70": { run: backfillRun({ state: "running", result: "Waiting for this person's backfill batch to finish." }) },
+    }, "/exceptions/backfill/12");
+    await userEvent.click(await screen.findByRole("button", { name: "Send under a safe name" }));
+    expect(await screen.findByText("the file keeps its name")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Timeline" })).getByText("Jo Example chose to send it under a safe name.")).toBeInTheDocument();
+    expect(await screen.findAllByText("Waiting for this person's backfill batch to finish.")).not.toHaveLength(0);
+    expect(screen.getByRole("button", { name: "Send under a safe name" })).toBeDisabled();
   });
 });

@@ -114,6 +114,10 @@ export interface Decisions {
   page_size: number;
 }
 
+export interface DemoBackfillBody {
+  state: "changed";
+}
+
 export interface DemoImmichBody {
   person: string;
   state: "not_ready" | "pausing" | "on";
@@ -191,12 +195,22 @@ export interface ExceptionBackfill {
 
 export interface ExceptionBackfillDecision {
   id: number;
-  action: "leave_out";
+  action: "leave_out" | "send_as_is" | "capture_time" | "safe_name";
   prior_reason: string;
   decided_by: number | null;
   decided_at: number;
   undone_at: number | null;
   undone_by: number | null;
+  sha1: string | null;
+  prior_sha1: string | null;
+  offset_minutes: number | null;
+  taken_local: string | null;
+  upload_name: string | null;
+}
+
+export interface ExceptionCaptureTimeBody {
+  offset_minutes: number;
+  taken_local: string;
 }
 
 export interface ExceptionCounts {
@@ -326,6 +340,11 @@ export interface ExceptionRunAllReply {
 }
 
 export interface ExceptionRunReply {
+  run: ExceptionRun;
+}
+
+export interface ExceptionSent {
+  exception: ExceptionDetail;
   run: ExceptionRun;
 }
 
@@ -1242,6 +1261,7 @@ export interface Endpoints {
   "POST /api/demo/immich": { body: DemoImmichBody; reply: Ok };
   "POST /api/demo/transfers": { body: DemoTransfersBody; reply: Ok };
   "POST /api/demo/parity": { body: DemoParityBody; reply: Ok };
+  "POST /api/demo/backfill": { body: DemoBackfillBody; reply: Ok };
   "GET /api/people": { body: never; reply: People };
   "POST /api/people": { body: PersonCreateBody; reply: PersonReply };
   "PATCH /api/people/{id}": { body: PersonPatchBody; reply: PersonReply };
@@ -1289,6 +1309,9 @@ export interface Endpoints {
   "POST /api/exceptions/{kind}/{id}/run": { body: never; reply: ExceptionRunReply };
   "POST /api/exceptions/backfill/{id}/leave-out": { body: never; reply: ExceptionDecided };
   "POST /api/exceptions/backfill/{id}/undo": { body: never; reply: ExceptionDecided };
+  "POST /api/exceptions/backfill/{id}/send-as-is": { body: never; reply: ExceptionSent };
+  "POST /api/exceptions/backfill/{id}/capture-time": { body: ExceptionCaptureTimeBody; reply: ExceptionSent };
+  "POST /api/exceptions/backfill/{id}/safe-name": { body: never; reply: ExceptionSent };
   "GET /api/parity": { body: never; reply: ParityReport };
   "GET /api/transfer/cameras": { body: never; reply: TransferCameras };
   "GET /api/transfer/cameras/{camera}/photos": { body: never; reply: TransferPhotos };

@@ -195,6 +195,11 @@
     return runBatch(batchKey(row), async () => [last.id], group);
   }
 
+  function followRun(row: ExceptionRow, group: ExceptionRow | null, run: ExceptionRun): Promise<void> {
+    watch.note(run);
+    return runBatch(batchKey(row), async () => [run.id], group);
+  }
+
   function runAll(): void {
     void runBatch(ALL, async () => (await apiCall<"POST /api/exceptions/run-all">("/api/exceptions/run-all", { method: "POST", failed: RUN_FAILED })).ids, null);
   }
@@ -207,6 +212,7 @@
     return {
       latest, busy: (batch?.open ?? false) || (batches[ALL]?.open ?? false), error: batch?.error ?? "",
       last: ended === null ? null : `${ago(finishedAt(ended, now), now)}: ${tally(ended)}.`, start: () => runRow(row, group), resume: () => resume(row, group),
+      follow: (run) => followRun(row, group, run),
     };
   }
 
