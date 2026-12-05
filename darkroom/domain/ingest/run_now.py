@@ -39,6 +39,7 @@ PHRASES: Final = {
     "gone": "nothing left to carry out",
     "not_bound": "its person or Immich account changed, so nothing was sent",
     "mapped": "Immich holds it now",
+    "declined": "Immich's copy is in its trash, so Darkroom leaves it there and sends nothing",
     "exception": "tried again; it still needs a look",
     "retried": "tried again; Darkroom tries again on the next backfill run",
     "postponed": "Immich could not be reached; Darkroom tries again on the next backfill run",
@@ -253,6 +254,8 @@ class Runner:
             return []
         if after is None or (after.outcome in backfill.SETTLED and after.reason is None):
             return [(BACKFILL, "done", "mapped")]
+        if after.outcome == backfill.DECLINED and after.reason is None:
+            return [(BACKFILL, "done", "declined")]
         if after.reason in backfill.REVISIT:
             return [(BACKFILL, "unchanged", "retried")]
         return [(BACKFILL, "done" if after.reason != reason else "unchanged", "exception")]

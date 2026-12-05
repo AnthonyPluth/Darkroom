@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Collection
 import re
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -9,9 +10,11 @@ from typing import Final
 from sqlalchemy import ColumnElement, and_, exists, or_, select
 from sqlalchemy.orm import Session
 
-from darkroom.domain import backfill, dedupe, events, hold_resolutions, managed_ingest, media, pixel_folder, run_requests, takeout_copies, xmp
+from darkroom.domain import (backfill, backfill_live, dedupe, events, hold_resolutions, managed_compound, managed_ingest, media, pixel_folder, run_requests,
+                             takeout_copies, xmp)
 from darkroom.storage import db, paths
-from darkroom.storage.models import ManagedBackfillDecision, ManagedBackfillItem, MediaItem, Person, RunRequest
+from darkroom.storage.models import (DedupeDecision, ManagedBackfillDecision, ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedImportIntent, MediaItem, Person,
+                                     RunRequest)
 from darkroom.storage.paths import Photos
 
 LEAVE_OUT: Final = "leave_out"
@@ -37,6 +40,24 @@ MOVED: Final = "The file or its record changed while Darkroom read it. Try again
 REMOVING: Final = "Darkroom is removing a copy of this photo now. Wait for that to finish, then decide."
 NO_SAFE_NAME: Final = "Darkroom can't make a safe name for this file: its name has no suffix Immich takes."
 CHOSEN: Final = "You already chose this for the photo. Check again sends it."
+COMPANION: Final = backfill.OWNER_COMPANION
+SPLIT: Final = "split"
+HALF_ALONE: Final = "half_alone"
+ACCEPT_PARTS: Final = "accept_parts"
+NEW_LIVE: Final = backfill.OWNER_NEW_LIVE
+LIVE_FOR: Final = {COMPANION: "live_ambiguous", SPLIT: "live_ambiguous", HALF_ALONE: "live_partial", ACCEPT_PARTS: "compound_conflict",
+                   NEW_LIVE: "compound_conflict"}
+LIVE_EVENTS: Final = {
+    COMPANION: ("backfill_companion", "Its owner chose its companion; Darkroom sends the two as one Live Photo."),
+    SPLIT: ("backfill_split", "Its owner chose to send the still and the video as separate items."),
+    HALF_ALONE: ("backfill_half_alone", "Its owner chose to send the half that is here alone."),
+    ACCEPT_PARTS: ("backfill_accept_parts", "Its owner accepted Immich's parts as they are; Darkroom links, hides and changes nothing in Immich."),
+    NEW_LIVE: ("backfill_new_live", "Its owner chose to send the pair as a new Live Photo; Darkroom checks Immich again before it sends anything."),
+}
+NOT_LIVE: Final = "This is offered only for a photo from Google Takeout that needs you for that Live Photo reason."
+LIVE_CHOSEN: Final = "You already chose how to send this Live Photo. Check again sends it that way."
+NOT_A_CANDIDATE: Final = "That photo can't be this one's companion: choose a still or a video from the same folder and export that also needs you."
+NO_PAIR_HELD: Final = "Darkroom holds no Live Photo of this pair to send again, so there is nothing to send as a new Live Photo."
 UNSAFE: Final = re.compile("[\r\n\x00/\\\\\ud800-\udfff]")
 SUFFIX: Final = re.compile(r"[A-Za-z0-9]{1,10}")
 STEM_LIMIT: Final = 200
@@ -77,7 +98,7 @@ def of_item(opened: Session, row_id: int) -> list[ManagedBackfillDecision]:
 def view(row: ManagedBackfillDecision) -> dict[str, object]:
     return {"id": row.id, "action": row.action, "prior_reason": row.prior_reason, "decided_by": row.decided_by_person_id, "decided_at": row.decided_at,
             "undone_at": row.undone_at, "undone_by": row.undone_by_person_id, "sha1": row.sha1, "prior_sha1": row.prior_sha1, "offset_minutes": row.offset_minutes,
-            "taken_local": row.taken_local, "upload_name": row.upload_name}
+            "taken_local": row.taken_local, "upload_name": row.upload_name, "companion_id": row.companion_id}
 
 
 def item_of(opened: Session, row_id: int) -> ManagedBackfillItem:
@@ -259,3 +280,281 @@ def safe_name_for(opened: Session, row_id: int, person_id: int | None, now: floa
     events.record(opened, now, NAME_EVENT, subject_of(row.id), "Its owner chose to send it under a safe name; the file in the folder keeps its name.")
     opened.flush()
     return decided
+
+
+def live_offered(opened: Session, row_id: int, action: str) -> tuple[ManagedBackfillItem, MediaItem, Person]:
+    row = item_of(opened, row_id)
+    if row.outcome != "exception" or row.reason != LIVE_FOR[action]:
+        raise Conflict(NOT_LIVE)
+    item, person = opened.get(MediaItem, row.item_id, populate_existing=True), opened.get(Person, row.person_id)
+    if item is None or person is None or item.source != "takeout" or not item.path.startswith(f"{person.slug}/google-only/") or row.motion is not None:
+        raise Conflict(NOT_LIVE)
+    if run_requests.open_one(opened, run_requests.BACKFILL, row_id) is not None:
+        raise Conflict(RUNNING)
+    if takeout_copies.removing(opened, [item.id]):
+        raise Conflict(REMOVING)
+    choice = backfill.live_choices(opened, [item.id]).get(item.id)
+    if choice is not None and (choice.action in backfill.OWNER_ALONE or action in (COMPANION, SPLIT)):
+        raise Conflict(LIVE_CHOSEN)
+    return row, item, person
+
+
+def side_of(path: str) -> str | None:
+    found = PurePosixPath(path)
+    return "still" if backfill.is_still(found) else "video" if backfill.is_video(found) else None
+
+
+def takeout_sources(opened: Session, item_ids: Collection[int]) -> dict[int, set[tuple[int, PurePosixPath]]]:
+    decision = DedupeDecision
+    found: dict[int, set[tuple[int, PurePosixPath]]] = {}
+    for item_id, export_id, source in opened.execute(select(decision.takeout_item_id, decision.export_id, decision.source_path)
+                                                     .where(decision.takeout_item_id.in_(sorted(item_ids)), decision.source_path.is_not(None),
+                                                            decision.reversed_at.is_(None))):
+        if item_id is not None:
+            found.setdefault(item_id, set()).add((export_id, PurePosixPath(str(source))))
+    return found
+
+
+def one_group(mine: set[tuple[int, PurePosixPath]], theirs: set[tuple[int, PurePosixPath]]) -> bool:
+    return any(export_id == other_export and backfill.named_together(source, other) for export_id, source in mine for other_export, other in theirs)
+
+
+Pairing = tuple[ManagedBackfillItem, MediaItem]
+
+
+def candidates_of(opened: Session, asked: list[Pairing]) -> dict[int, list[Pairing]]:
+    asked = [(row, item) for row, item in asked if side_of(item.path) is not None and item.export_id is not None]
+    if not asked:
+        return {}
+    found = opened.execute(select(ManagedBackfillItem, MediaItem).join(MediaItem, MediaItem.id == ManagedBackfillItem.item_id)
+                           .where(ManagedBackfillItem.person_id.in_({row.person_id for row, _ in asked}), ManagedBackfillItem.outcome == "exception",
+                                  ManagedBackfillItem.reason == LIVE_FOR[COMPANION], ManagedBackfillItem.motion.is_(None), MediaItem.source == "takeout",
+                                  MediaItem.person_id == ManagedBackfillItem.person_id, MediaItem.export_id.in_({item.export_id for _, item in asked}))
+                           .order_by(MediaItem.path, MediaItem.id)).all()
+    others = [(other_row, other) for other_row, other in found if side_of(other.path) is not None]
+    wanted = {item.id for _, item in asked} | {other.id for _, other in others}
+    sources = takeout_sources(opened, wanted)
+    chosen = backfill.live_choices(opened, [other.id for _, other in others])
+    copied = backfill.copied_of(opened, [other.id for _, other in others]) | takeout_copies.removing(opened, [other.id for _, other in others])
+    running = running_of(opened, [other_row.id for other_row, _ in others])
+    result: dict[int, list[Pairing]] = {}
+    for row, item in asked:
+        side, mine = side_of(item.path), {source for source in sources.get(item.id, set()) if source[0] == item.export_id}
+        result[row.id] = [(other_row, other) for other_row, other in others
+                          if other_row.id != row.id and other_row.person_id == row.person_id and other.export_id == item.export_id
+                          and side is not None and side_of(other.path) == backfill.OTHER[side] and one_group(mine, sources.get(other.id, set()))
+                          and other.id not in chosen and other.id not in copied and other_row.id not in running]
+    return result
+
+
+def running_of(opened: Session, row_ids: Collection[int]) -> set[int]:
+    if not row_ids:
+        return set()
+    return set(opened.scalars(select(RunRequest.item_id).where(RunRequest.kind == run_requests.BACKFILL, RunRequest.item_id.in_(sorted(set(row_ids))),
+                                                               RunRequest.state.in_(run_requests.OPEN))))
+
+
+def candidates(opened: Session, row: ManagedBackfillItem, item: MediaItem) -> list[Pairing]:
+    return candidates_of(opened, [(row, item)]).get(row.id, [])
+
+
+def companions_of(opened: Session, row_id: int) -> list[dict[str, object]]:
+    if COMPANION not in live_offers(opened, row_id):
+        return []
+    row = item_of(opened, row_id)
+    item = opened.get(MediaItem, row.item_id)
+    if item is None:
+        return []
+    return [{"id": other_row.id, "name": PurePosixPath(other.path).name} for other_row, other in candidates(opened, row, item)]
+
+
+def conflict_compound(opened: Session, person: Person, item: MediaItem) -> ManagedCompound | None:
+    compound, member, intent = ManagedCompound, ManagedCompoundMember, ManagedImportIntent
+    return opened.scalars(select(compound).join(member, member.compound_id == compound.id).join(intent, intent.id == compound.intent_id)
+                          .where(intent.kind == backfill.KIND, intent.person_id == person.id, member.resource_key == f"{backfill.SOURCE}{item.id}",
+                                 compound.compound_key.startswith(backfill_live.LIVE_KEY, autoescape=True))
+                          .order_by(compound.id.desc()).limit(1).execution_options(populate_existing=True)).first()
+
+
+def held_again(compound: ManagedCompound | None) -> bool:
+    return compound is not None and compound.hold == managed_compound.CONFLICT and compound.committed_at is None
+
+
+def conflict_partners(opened: Session, row: ManagedBackfillItem, item: MediaItem) -> list[ManagedBackfillItem]:
+    return partners_of(opened, [(row, item)]).get(row.id, [])
+
+
+def partners_of(opened: Session, asked: list[Pairing]) -> dict[int, list[ManagedBackfillItem]]:
+    keys = {f"{backfill.SOURCE}{item.id}": row for row, item in asked}
+    if not keys:
+        return {}
+    compound, member, intent = ManagedCompound, ManagedCompoundMember, ManagedImportIntent
+    latest: dict[int, int] = {}
+    for key, person_id, compound_id in opened.execute(select(member.resource_key, intent.person_id, compound.id).join(member, member.compound_id == compound.id)
+                                                      .join(intent, intent.id == compound.intent_id)
+                                                      .where(intent.kind == backfill.KIND, member.resource_key.in_(keys),
+                                                             compound.compound_key.startswith(backfill_live.LIVE_KEY, autoescape=True))
+                                                      .order_by(compound.id.desc())):
+        if person_id == keys[key].person_id and keys[key].id not in latest:
+            latest[keys[key].id] = compound_id
+    members: dict[int, set[int]] = {}
+    if latest:
+        for compound_id, key in opened.execute(select(member.compound_id, member.resource_key).where(member.compound_id.in_(set(latest.values())))):
+            if (number := backfill_live.item_id(key)) is not None:
+                members.setdefault(compound_id, set()).add(number)
+    items = {number for found in members.values() for number in found}
+    receipts = {row.receipt_id for row, _ in asked if row.id not in latest and row.receipt_id is not None}
+    found = opened.scalars(select(ManagedBackfillItem).where(or_(ManagedBackfillItem.item_id.in_(items), ManagedBackfillItem.receipt_id.in_(receipts)),
+                                                             ManagedBackfillItem.outcome == "exception", ManagedBackfillItem.reason == LIVE_FOR[ACCEPT_PARTS])
+                           .order_by(ManagedBackfillItem.id)).all()
+    alone = {number for number, choice in backfill.live_choices(opened, [other.item_id for other in found]).items() if choice.action in backfill.OWNER_ALONE}
+    result: dict[int, list[ManagedBackfillItem]] = {}
+    for row, item in asked:
+        mine = latest.get(row.id)
+        result[row.id] = [other for other in found if other.id != row.id and other.person_id == row.person_id and other.item_id not in alone
+                          and (other.item_id in members.get(mine, set()) and other.item_id != item.id if mine is not None
+                               else row.receipt_id is not None and other.receipt_id == row.receipt_id)]
+    return result
+
+
+def partners_blocked(opened: Session, partners: list[ManagedBackfillItem]) -> str | None:
+    if running_of(opened, [other.id for other in partners]):
+        return RUNNING
+    if takeout_copies.removing(opened, [other.item_id for other in partners]):
+        return REMOVING
+    return None
+
+
+def held_compounds(opened: Session, asked: list[Pairing]) -> set[int]:
+    keys = {f"{backfill.SOURCE}{item.id}": (row.id, row.person_id) for row, item in asked}
+    if not keys:
+        return set()
+    compound, member, intent = ManagedCompound, ManagedCompoundMember, ManagedImportIntent
+    latest: dict[int, ManagedCompound] = {}
+    for key, person_id, found in opened.execute(select(member.resource_key, intent.person_id, compound).join(member, member.compound_id == compound.id)
+                                                .join(intent, intent.id == compound.intent_id)
+                                                .where(intent.kind == backfill.KIND, member.resource_key.in_(keys),
+                                                       compound.compound_key.startswith(backfill_live.LIVE_KEY, autoescape=True))
+                                                .order_by(compound.id.desc()).execution_options(populate_existing=True)):
+        row_id, owner = keys[key]
+        if person_id == owner and row_id not in latest:
+            latest[row_id] = found
+    return {row_id for row_id, found in latest.items() if held_again(found)}
+
+
+def live_offers_of(opened: Session, row_ids: Collection[int]) -> dict[int, list[str]]:
+    if not row_ids:
+        return {}
+    found = opened.execute(select(ManagedBackfillItem, MediaItem, Person.slug).join(MediaItem, MediaItem.id == ManagedBackfillItem.item_id)
+                           .join(Person, Person.id == ManagedBackfillItem.person_id)
+                           .where(ManagedBackfillItem.id.in_(sorted(row_ids)), ManagedBackfillItem.outcome == "exception",
+                                  ManagedBackfillItem.reason.in_(set(LIVE_FOR.values())), ManagedBackfillItem.motion.is_(None), MediaItem.source == "takeout")).all()
+    asked = [(row, item) for row, item, slug in found if item.path.startswith(f"{slug}/google-only/")]
+    if not asked:
+        return {}
+    running = running_of(opened, [row.id for row, _ in asked])
+    gone = takeout_copies.removing(opened, [item.id for _, item in asked])
+    offers: dict[int, list[str]] = {row.id: [] for row, item in asked if row.id in running or item.id in gone}
+    asked = [(row, item) for row, item in asked if row.id not in offers]
+    choices = backfill.live_choices(opened, [item.id for _, item in asked])
+    copied = backfill.copied_of(opened, [item.id for _, item in asked])
+    open_choice = [(row, item) for row, item in asked if item.id not in choices]
+    paired = candidates_of(opened, [(row, item) for row, item in open_choice if row.reason == LIVE_FOR[COMPANION] and item.id not in copied])
+    conflicts = [(row, item) for row, item in asked if row.reason == LIVE_FOR[ACCEPT_PARTS]]
+    held = held_compounds(opened, conflicts)
+    partners = partners_of(opened, conflicts)
+    every = [other for found in partners.values() for other in found]
+    busy = running_of(opened, [other.id for other in every])
+    removed = takeout_copies.removing(opened, [other.item_id for other in every])
+    blocked = {row_id for row_id, found in partners.items() if any(other.id in busy or other.item_id in removed for other in found)}
+    for row, item in asked:
+        choice = choices.get(item.id)
+        if choice is not None and choice.action in backfill.OWNER_ALONE:
+            continue
+        wanted = {COMPANION: bool(paired.get(row.id)),
+                  SPLIT: choice is None and item.id not in copied,
+                  HALF_ALONE: item.id not in copied,
+                  ACCEPT_PARTS: row.id not in blocked,
+                  NEW_LIVE: row.id in held and row.id not in blocked}
+        offers[row.id] = [action for action, reason in LIVE_FOR.items() if row.reason == reason and wanted[action]]
+    return offers
+
+
+def live_offers(opened: Session, row_id: int) -> list[str]:
+    return live_offers_of(opened, [row_id]).get(row_id, [])
+
+
+def noted(opened: Session, row: ManagedBackfillItem, action: str, person_id: int | None, now: float, companion: int | None = None) -> ManagedBackfillDecision:
+    decision = ManagedBackfillDecision(backfill_item_id=row.id, action=action, prior_reason=str(row.reason), prior_since=row.since, decided_by_person_id=person_id,
+                                       decided_at=now, companion_id=companion)
+    opened.add(decision)
+    kind, text = LIVE_EVENTS[action]
+    events.record(opened, now, kind, subject_of(row.id), text)
+    return decision
+
+
+def chosen_for_all(opened: Session, rows: list[ManagedBackfillItem], action: str, person_id: int | None, now: float) -> Decided:
+    if (blocked := partners_blocked(opened, rows[1:])) is not None:
+        raise Conflict(blocked)
+    decisions = [noted(opened, other, action, person_id, now) for other in rows]
+    runs = [run_requests.queue(opened, run_requests.BACKFILL, other.id, person_id, now)[0] for other in rows]
+    opened.flush()
+    return decisions[0], runs[0]
+
+
+def companion(opened: Session, row_id: int, companion_id: int, person_id: int | None, now: float) -> Decided:
+    db.write_lock(opened)
+    row, item, _person = live_offered(opened, row_id, COMPANION)
+    found = next(((other_row, other) for other_row, other in candidates(opened, row, item) if other_row.id == companion_id), None)
+    if found is None:
+        raise Conflict(NOT_A_CANDIDATE)
+    other_row, other = found
+    if backfill.copied(opened, item.id):
+        raise Conflict(MAY_BE_SENT)
+    if backfill.chosen_pair(item, other) is None:
+        raise Conflict(NOT_A_CANDIDATE)
+    decision = noted(opened, row, COMPANION, person_id, now, other_row.id)
+    noted(opened, other_row, COMPANION, person_id, now, row.id)
+    run, _ = run_requests.queue(opened, run_requests.BACKFILL, row.id, person_id, now)
+    opened.flush()
+    return decision, run
+
+
+def split(opened: Session, row_id: int, person_id: int | None, now: float) -> Decided:
+    db.write_lock(opened)
+    row, item, _person = live_offered(opened, row_id, SPLIT)
+    if backfill.copied(opened, item.id):
+        raise Conflict(MAY_BE_SENT)
+    return chosen_for_all(opened, [row, *(other_row for other_row, _ in candidates(opened, row, item))], SPLIT, person_id, now)
+
+
+def half_alone(opened: Session, row_id: int, person_id: int | None, now: float) -> Decided:
+    db.write_lock(opened)
+    row, item, _person = live_offered(opened, row_id, HALF_ALONE)
+    if backfill.copied(opened, item.id):
+        raise Conflict(MAY_BE_SENT)
+    return chosen_for_all(opened, [row], HALF_ALONE, person_id, now)
+
+
+def accept_parts(opened: Session, row_id: int, person_id: int | None, now: float) -> Decided:
+    db.write_lock(opened)
+    row, item, _person = live_offered(opened, row_id, ACCEPT_PARTS)
+    return chosen_for_all(opened, [row, *conflict_partners(opened, row, item)], ACCEPT_PARTS, person_id, now)
+
+
+def new_live(opened: Session, row_id: int, person_id: int | None, now: float) -> Decided:
+    db.write_lock(opened)
+    row, item, person = live_offered(opened, row_id, NEW_LIVE)
+    compound = conflict_compound(opened, person, item)
+    if compound is None or not held_again(compound):
+        raise Conflict(NO_PAIR_HELD)
+    partners = conflict_partners(opened, row, item)
+    if (blocked := partners_blocked(opened, partners)) is not None:
+        raise Conflict(blocked)
+    managed_compound.release_conflict(opened, compound.id)
+    decision = noted(opened, row, NEW_LIVE, person_id, now)
+    for other in partners:
+        noted(opened, other, NEW_LIVE, person_id, now)
+    run, _ = run_requests.queue(opened, run_requests.BACKFILL, row.id, person_id, now)
+    opened.flush()
+    return decision, run

@@ -250,3 +250,9 @@ def set_hold(opened: Session, intent_id: int, compound_key: str, reason: str) ->
     opened.connection().execute(update(ManagedCompound).where(ManagedCompound.intent_id == intent_id, ManagedCompound.compound_key == compound_key,
                                                               ManagedCompound.committed_at.is_(None), ManagedCompound.hold.is_(None)).values(hold=reason))
     opened.commit()
+
+
+def release_conflict(opened: Session, compound_id: int) -> bool:
+    done = opened.execute(update(ManagedCompound).where(ManagedCompound.id == compound_id, ManagedCompound.hold == CONFLICT, ManagedCompound.committed_at.is_(None))
+                          .values(hold=None).execution_options(synchronize_session=False))
+    return bool(getattr(done, "rowcount", 0))

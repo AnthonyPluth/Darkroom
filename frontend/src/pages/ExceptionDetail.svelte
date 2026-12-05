@@ -5,7 +5,7 @@
   import { actGet } from "$lib/act";
   import { apiCall } from "$lib/contract";
   import { backTo, chipOf, detailFacts, metaLine, openDecision, runHint, stepLine, timelineOf, youText, type Moment } from "$lib/exceptionDetail";
-  import { backfillLabels, backfillSend, darkroomLine } from "$lib/exceptions";
+  import { backfillLabels, backfillLive, backfillSend, darkroomLine } from "$lib/exceptions";
   import { nowSeconds } from "$lib/format";
   import { actionLabels, isHoldAction, type HoldShape } from "$lib/holds";
   import { Loader } from "$lib/loader.svelte";
@@ -13,6 +13,7 @@
   import { refreshPending } from "$lib/pending.svelte";
   import { RunWatch, askRun, failedRun, isOpen, ranAtLine, runnable } from "$lib/runs.svelte";
   import BackfillActions from "../components/BackfillActions.svelte";
+  import BackfillLive from "../components/BackfillLive.svelte";
   import BackfillSend from "../components/BackfillSend.svelte";
   import Chip from "../components/Chip.svelte";
   import HoldActions from "../components/HoldActions.svelte";
@@ -132,9 +133,10 @@
     {@const backfillItem = detail.kind === "backfill"}
     {@const checks = backfillItem && detail.state === "needs_you" && detail.actions.includes("check_again")}
     {@const sends = backfillItem && detail.state === "needs_you" && backfillSend(detail.actions) !== null}
+    {@const lives = backfillItem && detail.state === "needs_you" && backfillLive(detail.actions).length > 0}
     {@const decides = backfillItem && (detail.actions.includes("leave_out") || detail.actions.includes("undo"))}
     {@const ranHere = backfillItem && !canRun}
-    {@const ranShown = ranHere && (checks || sends || askedHere)}
+    {@const ranShown = ranHere && (checks || sends || lives || askedHere)}
     {@const moments = timelineOf(detail, people, now)}
     <div class="flex flex-col gap-1">
       <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
@@ -172,7 +174,7 @@
               {/if}
             </div>
           {/if}
-          {#if you || actions.length || undoable || sends || checks || decides || (ranShown && (result || runError))}
+          {#if you || actions.length || undoable || lives || sends || checks || decides || (ranShown && (result || runError))}
             <div class="flex flex-col gap-1.5 rounded-lg border border-line bg-canvas p-3">
               <span class="label">What you can do</span>
               {#if you}
@@ -187,8 +189,13 @@
                   </div>
                 {/key}
               {/if}
-              {#if sends || checks || decides}
+              {#if lives || sends || checks || decides}
                 <div class="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-start">
+                  {#if lives}
+                    {#key `${detail.state}-${detail.backfill?.decisions.length ?? 0}`}
+                      <BackfillLive id={detail.id} offered={detail.actions} {sent} blocked={running} companions={detail.backfill?.companions ?? []} />
+                    {/key}
+                  {/if}
                   {#if sends}
                     {#key `${detail.state}-${detail.backfill?.decisions.length ?? 0}`}
                       <BackfillSend id={detail.id} offered={detail.actions} {sent} blocked={running} />
