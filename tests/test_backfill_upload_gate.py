@@ -375,10 +375,6 @@ class OneGateTests(unittest.TestCase):
         self.assertEqual({key for key, first in gated.items() if first}, {("darkroom/domain/backfill.py", "sent"), ("darkroom/domain/ingest/hold_apply.py", "send")})
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 def held_as(hold):
     def intend(*args, **kwargs):
         return dataclasses.replace(REAL_INTEND(*args, **kwargs), hold=hold, taken_utc=None, offset=None, taken_from=None)
@@ -494,3 +490,7 @@ class AlertSequenceTests(unittest.TestCase):
         tick(world, NOW + 3 * DAY)
         self.assertEqual((outcome(world, resolution_id, receipt_id), messages(world, resolution_id)), (("applied", "committed"), [TEXTS[backfill.NOT_SINGLE]]))
         self.assertEqual(kinds(world, resolution_id), [(f"managed:resolution-refused:{resolution_id}", True)])
+
+
+if __name__ == "__main__":
+    unittest.main()
