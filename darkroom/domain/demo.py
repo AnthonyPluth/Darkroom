@@ -552,8 +552,8 @@ def seed_no_account(opened: Session, photos: Photos, avery: Person, now: float) 
                                   metadata_snapshot="{}", seen_at=now - 3 * DAY)
     opened.add_all([item, version])
     opened.flush()
-    opened.add(ManagedBackfillItem(person_id=avery.id, item_id=item.id, outcome="mapped", reason="no_source_account", version_id=version.id, checked_at=now - 3 * DAY,
-                                   since=now - 3 * DAY))
+    opened.add(ManagedBackfillItem(person_id=avery.id, item_id=item.id, outcome="mapped", reason="no_source_account", version_id=version.id, checked_at=now - HOUR // 4,
+                                   since=now - HOUR // 4))
 
 
 def reset_no_account(opened: Session, now: float) -> bool:
@@ -565,7 +565,7 @@ def reset_no_account(opened: Session, now: float) -> bool:
     opened.execute(delete(ManagedBackfillDecision).where(ManagedBackfillDecision.backfill_item_id == row.id))
     opened.execute(delete(RunRequest).where(RunRequest.kind == "backfill", RunRequest.item_id == row.id))
     opened.execute(delete(Event).where(Event.subject == f"backfill {row.id}"))
-    row.outcome, row.reason, row.checked_at, row.since = "mapped", "no_source_account", now - 3 * DAY, now - 3 * DAY
+    row.outcome, row.reason, row.checked_at, row.since = "mapped", "no_source_account", now - HOUR // 4, now - HOUR // 4
     return True
 
 

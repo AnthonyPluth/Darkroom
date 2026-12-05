@@ -4,6 +4,8 @@
   "steps": [
     { "select": { "selector": "select#source-filter", "index": 2 } },
     { "wait_for": "select#source-filter:has(option[value=backfill]:checked)" },
+    { "click": "[role=group][aria-labelledby=type-filter] button:has-text('Google account unknown')" },
+    { "wait_for": "[role=group][aria-labelledby=type-filter] button[aria-pressed=true]:has-text('Google account unknown')" },
     { "expect_text": { "selector": "li:has-text('IMG_5140.JPG')", "text": "Choose the Google account it came from, or leave it off the Pixels." } },
     { "wait_for": "li:has-text('IMG_5140.JPG') button.btn-primary:has-text('Choose the Google account')" },
     { "screenshot": "unknown" },
