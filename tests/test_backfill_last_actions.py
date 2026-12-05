@@ -1,5 +1,6 @@
 import unittest
 import uuid
+from unittest import mock
 
 from sqlalchemy import delete, func, select, update
 
@@ -232,9 +233,10 @@ class PixelCopiesTests(unittest.TestCase):
     def test_retrying_the_pixel_copies_moves_them_once_the_refusal_is_gone_without_another_upload(self):
         world, phone, removal = refused_pixels(self)
         row_id = row_of(world, phone.id).id
-        self.assertEqual(backfill_decisions.more_offers(world.opened, row_id), ["retry_pixels", "check_again"])
-        removal.state = "refused"
+        self.assertEqual(backfill_decisions.more_offers(world.opened, row_id), [])
+        removal.state, removal.reason = "refused", "the records changed"
         world.opened.commit()
+        self.assertEqual(backfill_decisions.more_offers(world.opened, row_id), ["retry_pixels", "check_again"])
         uploads, assets, before = len(world.uploads()), len(world.fake.state.assets), world.library()
         with no_leaks(self, KEY, SECRET, world.fake.url, *NAMELESS):
             _decision, run = backfill_decisions.retry_pixels(world.opened, row_id, None, NOW + 200)
@@ -246,11 +248,14 @@ class PixelCopiesTests(unittest.TestCase):
         self.assertEqual((len(world.uploads()), len(world.fake.state.assets), world.library()), (uploads, assets, before))
 
     def test_a_retry_that_is_still_refused_keeps_the_photo_listed(self):
-        world, phone, _removal = refused_pixels(self)
+        world, phone, removal = refused_pixels(self)
         row_id = row_of(world, phone.id).id
+        removal.state, removal.reason = "refused", "the records changed"
+        world.opened.commit()
         _decision, run = backfill_decisions.retry_pixels(world.opened, row_id, None, NOW + 200)
         world.opened.commit()
-        drained(world)
+        with mock.patch.object(backfill, "pixels", return_value="pixel_refused"):
+            drained(world)
         self.assertEqual(request_of(world.opened, run.id), ("done", "backfill", "unchanged"))
         self.assertEqual((state(world, phone.id), counted(world, ManagedPixelSource)), (("mapped", "pixel_refused"), 0))
         self.assertEqual(backfill_decisions.more_offers(world.opened, row_id), ["retry_pixels", "check_again"])

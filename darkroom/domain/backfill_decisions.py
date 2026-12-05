@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 import re
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -581,62 +581,135 @@ def new_live(opened: Session, row_id: int, person_id: int | None, now: float) ->
     return decision, run
 
 
-def phone_half(opened: Session, person: Person, item: MediaItem) -> bool:
-    linked = select(ImmichAsset.id).where(ImmichAsset.original_item_id == item.id, or_(ImmichAsset.linked_asset_id.is_not(None), ImmichAsset.kind == "live_video"))
-    if opened.execute(linked.limit(1)).first() is not None:
-        return True
-    path = PurePosixPath(item.path)
-    found = backfill.keys(path)
-    if found is None:
-        return False
-    kind, names = found
-    beside = opened.scalars(select(MediaItem.path).where(MediaItem.person_id == person.id, MediaItem.source == "phone", MediaItem.id != item.id,
-                                                         MediaItem.path.startswith(f"{path.parent}/", autoescape=True))).all()
-    for other in (PurePosixPath(found_path) for found_path in beside):
-        theirs = backfill.keys(other)
-        if other.parent == path.parent and theirs is not None and theirs[0] == backfill.OTHER[kind] and theirs[1] & names:
-            return True
-    return False
+def phone_halves(opened: Session, asked: Sequence[tuple[Person, MediaItem]]) -> set[int]:
+    if not asked:
+        return set()
+    ids = sorted({item.id for _person, item in asked})
+    halves = {number for number in opened.scalars(select(ImmichAsset.original_item_id).where(
+        ImmichAsset.original_item_id.in_(ids), or_(ImmichAsset.linked_asset_id.is_not(None), ImmichAsset.kind == "live_video"))) if number is not None}
+    people: dict[int, tuple[Person, list[tuple[MediaItem, PurePosixPath, tuple[str, set[str]]]]]] = {}
+    for person, item in asked:
+        path = PurePosixPath(item.path)
+        if item.id not in halves and (found := backfill.keys(path)) is not None:
+            people.setdefault(person.id, (person, []))[1].append((item, path, found))
+    for person, mine in people.values():
+        nearby = or_(*(MediaItem.path.startswith(f"{folder}/", autoescape=True) for folder in sorted({str(path.parent) for _item, path, _found in mine})))
+        beside = opened.execute(select(MediaItem.id, MediaItem.path).where(MediaItem.person_id == person.id, MediaItem.source == "phone", nearby)
+                                .order_by(MediaItem.id)).all()
+        for item, path, (kind, names) in mine:
+            for other_id, other_path in beside:
+                other = PurePosixPath(other_path)
+                theirs = backfill.keys(other)
+                if other_id != item.id and other.parent == path.parent and theirs is not None and theirs[0] == backfill.OTHER[kind] and theirs[1] & names:
+                    halves.add(item.id)
+                    break
+    return halves
 
 
-def single_file(opened: Session, person: Person, item: MediaItem, row: ManagedBackfillItem) -> bool:
-    if row.motion is not None:
-        return False
-    if backfill.phone_original(person, item):
-        return not phone_half(opened, person, item)
-    return item.source == "takeout" and item.path.startswith(f"{person.slug}/google-only/") and not backfill.live_half(opened, person, item)
+def placed(person: Person, item: MediaItem) -> bool:
+    return item.source == "takeout" and item.path.startswith(f"{person.slug}/google-only/")
 
 
-def export_of(opened: Session, item: MediaItem) -> Export | None:
-    return None if item.export_id is None else opened.get(Export, item.export_id, populate_existing=True)
+def decided_of(opened: Session, item_ids: Collection[int]) -> dict[int, set[str]]:
+    found: dict[int, set[str]] = {}
+    if item_ids:
+        for item_id, action in opened.execute(select(ManagedBackfillItem.item_id, ManagedBackfillDecision.action)
+                                              .join(ManagedBackfillDecision, ManagedBackfillDecision.backfill_item_id == ManagedBackfillItem.id)
+                                              .where(ManagedBackfillItem.item_id.in_(sorted(set(item_ids))), ManagedBackfillDecision.undone_at.is_(None))):
+            found.setdefault(item_id, set()).add(action)
+    return found
 
 
-def more_offered(opened: Session, row_id: int, action: str) -> tuple[ManagedBackfillItem, MediaItem, Person]:
+@dataclass(frozen=True)
+class More:
+    refusals: dict[str, str | None]
+    extra: list[str]
+
+    def offers(self) -> list[str]:
+        return [action for action, refusal in self.refusals.items() if refusal is None] + self.extra
+
+
+def more_of(opened: Session, row_ids: Collection[int]) -> dict[int, More]:
+    if not row_ids:
+        return {}
+    found = opened.execute(select(ManagedBackfillItem, MediaItem, Person).join(MediaItem, MediaItem.id == ManagedBackfillItem.item_id)
+                           .join(Person, Person.id == ManagedBackfillItem.person_id)
+                           .where(ManagedBackfillItem.id.in_(sorted(set(row_ids))), ManagedBackfillItem.reason.in_(set(MORE_FOR.values())))
+                           .order_by(ManagedBackfillItem.id).execution_options(populate_existing=True)).all()
+    if not found:
+        return {}
+    items = [item.id for _row, item, _person in found]
+    running = running_of(opened, [row.id for row, _item, _person in found])
+    gone = takeout_copies.removing(opened, items)
+    decided = decided_of(opened, items)
+    copied = backfill.copied_of(opened, items)
+    sends = [(row, item, person) for row, item, person in found if row.reason in (MORE_FOR[SEND_NEW], MORE_FOR[SEND_TO_IMMICH]) and row.motion is None]
+    live = backfill.live_of(opened, [(person, item) for _row, item, person in sends if placed(person, item)])
+    phones = phone_halves(opened, [(person, item) for _row, item, person in sends if backfill.phone_original(person, item)])
+    exports = {item.export_id for row, item, _person in found if item.export_id is not None and row.reason == MORE_FOR[SEND_ALONE]}
+    status = dict(opened.execute(select(Export.id, Export.status).where(Export.id.in_(sorted(exports)))).all()) if exports else {}
+    serving = {person_id: bool(accounts.accounts_serving(opened, person_id)) for person_id in {person.id for row, _item, person in found if row.reason == MORE_FOR[SOURCE_ACCOUNT]}}
+
+    def single(row: ManagedBackfillItem, item: MediaItem, person: Person) -> bool:
+        if row.motion is not None:
+            return False
+        if backfill.phone_original(person, item):
+            return item.id not in phones
+        return placed(person, item) and item.id not in live
+
+    def refusal(row: ManagedBackfillItem, item: MediaItem, person: Person, action: str) -> str | None:
+        if row.outcome != ("mapped" if action in MAPPED_FOR else "exception"):
+            return NOT_MORE
+        if row.id in running:
+            return RUNNING
+        if item.id in gone:
+            return REMOVING
+        if action in MAPPED_FOR:
+            if OFF_PIXELS in decided.get(item.id, set()):
+                return NOT_MORE
+            return NO_ACCOUNT if action == SOURCE_ACCOUNT and not serving.get(person.id) else None
+        if action == SEND_ALONE:
+            if item.export_id is None or status.get(item.export_id) != backfill.EXPIRED:
+                return NOT_EXPIRED
+            if not placed(person, item) or row.motion is not None:
+                return NOT_SINGLE
+        elif not single(row, item, person):
+            return NOT_SINGLE
+        if item.id in copied:
+            return MAY_BE_SENT
+        return CHOSEN if action in decided.get(item.id, set()) else None
+
+    result: dict[int, More] = {}
+    for row, item, person in found:
+        refusals = {action: refusal(row, item, person, action) for action, reason in MORE_FOR.items() if reason == row.reason}
+        extra: list[str] = []
+        idle = row.outcome == "exception" and row.id not in running
+        if row.reason == MORE_FOR[RETRY_PIXELS] and None in refusals.values():
+            extra.append(CHECK_AGAIN)
+        elif row.reason == MORE_FOR[SEND_ALONE] and idle and item.export_id is not None and status.get(item.export_id) == "failed":
+            extra.append(RETRY_IMPORT)
+        elif (row.reason == MORE_FOR[SEND_ALONE] and idle and item.id not in gone and SEND_ALONE in decided.get(item.id, set())
+              and item.id not in copied):
+            extra.append(CHECK_AGAIN)
+        result[row.id] = More(refusals, extra)
+    return result
+
+
+def more_offers_of(opened: Session, row_ids: Collection[int]) -> dict[int, list[str]]:
+    return {row_id: found.offers() for row_id, found in more_of(opened, row_ids).items()}
+
+
+def more_offers(opened: Session, row_id: int) -> list[str]:
+    return more_offers_of(opened, [row_id]).get(row_id, [])
+
+
+def more_offered(opened: Session, row_id: int, action: str) -> ManagedBackfillItem:
     row = item_of(opened, row_id)
-    if row.reason != MORE_FOR[action] or row.outcome != ("mapped" if action in MAPPED_FOR else "exception"):
-        raise Conflict(NOT_MORE)
-    item, person = opened.get(MediaItem, row.item_id, populate_existing=True), opened.get(Person, row.person_id)
-    if item is None or person is None:
-        raise Conflict(NOT_MORE)
-    if run_requests.open_one(opened, run_requests.BACKFILL, row_id) is not None:
-        raise Conflict(RUNNING)
-    if action in MAPPED_FOR:
-        if backfill.off_pixels(opened, item.id):
-            raise Conflict(NOT_MORE)
-        return row, item, person
-    if action == SEND_ALONE:
-        export = export_of(opened, item)
-        if export is None or export.status != backfill.EXPIRED:
-            raise Conflict(NOT_EXPIRED)
-        if item.source != "takeout" or not item.path.startswith(f"{person.slug}/google-only/") or row.motion is not None:
-            raise Conflict(NOT_SINGLE)
-    elif not single_file(opened, person, item, row):
-        raise Conflict(NOT_SINGLE)
-    if backfill.copied(opened, item.id):
-        raise Conflict(MAY_BE_SENT)
-    if backfill.decided(opened, item.id, action) is not None:
-        raise Conflict(CHOSEN)
-    return row, item, person
+    found = more_of(opened, [row_id]).get(row_id)
+    refusal = NOT_MORE if found is None else found.refusals.get(action, NOT_MORE)
+    if refusal is not None:
+        raise Conflict(refusal)
+    return row
 
 
 def account_choices(opened: Session, person_id: int) -> list[dict[str, object]]:
@@ -646,31 +719,6 @@ def account_choices(opened: Session, person_id: int) -> list[dict[str, object]]:
     found = opened.execute(select(GoogleAccount.id, GoogleAccount.email).where(GoogleAccount.id.in_(sorted(serving)))
                            .order_by(GoogleAccount.email, GoogleAccount.id)).all()
     return [{"id": number, "email": email} for number, email in found]
-
-
-def more_offers(opened: Session, row_id: int) -> list[str]:
-    row = item_of(opened, row_id)
-    found: list[str] = []
-    for action, reason in MORE_FOR.items():
-        if row.reason != reason:
-            continue
-        try:
-            more_offered(opened, row_id, action)
-        except Conflict:
-            continue
-        if action == SOURCE_ACCOUNT and not account_choices(opened, row.person_id):
-            continue
-        found.append(action)
-    if row.reason == "pixel_refused" and found:
-        found.append(CHECK_AGAIN)
-    if row.reason == MORE_FOR[SEND_ALONE] and row.outcome == "exception" and run_requests.open_one(opened, run_requests.BACKFILL, row_id) is None:
-        item = opened.get(MediaItem, row.item_id)
-        export = None if item is None else export_of(opened, item)
-        if export is not None and export.status == "failed":
-            found.append(RETRY_IMPORT)
-        elif item is not None and backfill.sent_alone(opened, item.id) and not backfill.copied(opened, item.id):
-            found.append(CHECK_AGAIN)
-    return found
 
 
 def more(opened: Session, row: ManagedBackfillItem, action: str, person_id: int | None, now: float, account: int | None = None) -> ManagedBackfillDecision:
@@ -684,7 +732,7 @@ def more(opened: Session, row: ManagedBackfillItem, action: str, person_id: int 
 
 def sent_by_run(opened: Session, row_id: int, action: str, person_id: int | None, now: float, account: int | None = None) -> Decided:
     db.write_lock(opened)
-    row, _item, _person = more_offered(opened, row_id, action)
+    row = more_offered(opened, row_id, action)
     if action == SOURCE_ACCOUNT and account not in {found["id"] for found in account_choices(opened, row.person_id)}:
         raise Conflict(NO_ACCOUNT)
     decision = more(opened, row, action, person_id, now, account)
@@ -715,7 +763,7 @@ def source_account(opened: Session, row_id: int, account_id: int, person_id: int
 
 def off_pixels(opened: Session, row_id: int, person_id: int | None, now: float) -> ManagedBackfillDecision:
     db.write_lock(opened)
-    row, _item, _person = more_offered(opened, row_id, OFF_PIXELS)
+    row = more_offered(opened, row_id, OFF_PIXELS)
     decision = more(opened, row, OFF_PIXELS, person_id, now)
     row.reason, row.since, row.checked_at = None, now, now
     opened.flush()

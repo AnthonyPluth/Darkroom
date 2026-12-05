@@ -553,19 +553,20 @@ def seed_no_account(opened: Session, photos: Photos, avery: Person, now: float) 
     opened.add_all([item, version])
     opened.flush()
     opened.add(ManagedBackfillItem(person_id=avery.id, item_id=item.id, outcome="mapped", reason="no_source_account", version_id=version.id, checked_at=now - HOUR // 4,
-                                   since=now - HOUR // 4))
+                                   since=now - 5 * DAY))
 
 
 def reset_no_account(opened: Session, now: float) -> bool:
     db.write_lock(opened)
-    item = opened.scalars(select(MediaItem).where(MediaItem.source == "takeout", MediaItem.path.endswith(f"/google-only/Demo/{NO_ACCOUNT}"))).first()
-    row = None if item is None else opened.scalars(select(ManagedBackfillItem).where(ManagedBackfillItem.item_id == item.id)).first()
+    item = opened.scalars(select(MediaItem).where(MediaItem.source == "takeout", MediaItem.path.endswith(f"/google-only/Demo/{NO_ACCOUNT}"))
+                          .order_by(MediaItem.id)).first()
+    row = None if item is None else opened.scalars(select(ManagedBackfillItem).where(ManagedBackfillItem.item_id == item.id).order_by(ManagedBackfillItem.id)).first()
     if item is None or row is None:
         return False
     opened.execute(delete(ManagedBackfillDecision).where(ManagedBackfillDecision.backfill_item_id == row.id))
     opened.execute(delete(RunRequest).where(RunRequest.kind == "backfill", RunRequest.item_id == row.id))
     opened.execute(delete(Event).where(Event.subject == f"backfill {row.id}"))
-    row.outcome, row.reason, row.checked_at, row.since = "mapped", "no_source_account", now - HOUR // 4, now - HOUR // 4
+    row.outcome, row.reason, row.checked_at, row.since = "mapped", "no_source_account", now - HOUR // 4, now - 5 * DAY
     return True
 
 

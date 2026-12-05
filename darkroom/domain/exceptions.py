@@ -465,9 +465,10 @@ def backfill_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict
     alone = backfill_decisions.alone_of(opened, [listed_row.id for listed_row in found
                                                  if listed_row.reason in backfill_decisions.OFFERED_FOR.values() and listed_row.source == "takeout" and listed_row.motion is None])
     live = backfill_decisions.live_offers_of(opened, [listed_row[0] for listed_row in found if str(listed_row[2]) == "needs_you"])
+    more = backfill_decisions.more_offers_of(opened, [listed_row[0] for listed_row in found if str(listed_row[2]) == "needs_you"])
     for number, reason, state, _person, _export, path, _since, source, motion, chosen, item_id in found:
         rows[number]["actions"] = backfill_actions(reason, str(state), source, motion, path, bool(chosen), item_id in copied, item_id in removing, number in alone,
-                                                   live.get(number, []), more_offers(opened, number, reason, str(state)))
+                                                   live.get(number, []), more.get(number, []))
     return rows
 
 
@@ -602,12 +603,6 @@ def live_offers(opened: Session, row_id: int, reason: str | None, state: str) ->
     return backfill_decisions.live_offers(opened, row_id)
 
 
-def more_offers(opened: Session, row_id: int, reason: str | None, state: str) -> list[str]:
-    if state != "needs_you" or reason not in backfill_decisions.MORE_FOR.values():
-        return []
-    return backfill_decisions.more_offers(opened, row_id)
-
-
 def companion_names(opened: Session, decisions: Sequence[ManagedBackfillDecision]) -> dict[int, str]:
     wanted = {decision.companion_id for decision in decisions if decision.companion_id is not None}
     if not wanted:
@@ -646,7 +641,7 @@ def backfill_detail(opened: Session, row_id: int, now: float) -> dict[str, objec
     else:
         state, kind, wrong = FINISHED, BACKFILL + item.outcome, BACKFILL_FINISHED.get(item.outcome, BACKFILL_FINISHED["mapped"])
     live = live_offers(opened, row_id, item.reason, state) if shown else []
-    more = more_offers(opened, row_id, item.reason, state) if shown else []
+    more = backfill_decisions.more_offers(opened, row_id) if shown and state == "needs_you" else []
     actions = backfill_actions(item.reason, state, source, item.motion, path, backfill_decisions.chosen_for(opened, row_id),
                                item.reason in backfill.LEAVE_OUT and backfill.copied(opened, item.item_id),
                                bool(takeout_copies.removing(opened, [item.item_id])),
