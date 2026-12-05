@@ -790,6 +790,18 @@ class SentAsItIsNowTests(CopiesCase):
         self.assertEqual(takeout_copies.pairs(self.opened, self.jo), [])
         self.assertEqual((self.resolve(at=4.0).removed, (self.root / takeout.path).read_bytes()), (0, edited))
 
+    def test_a_pair_found_before_the_send_and_resolved_after_it_is_refused_under_the_lock_and_both_copies_stay(self):
+        takeout, _ = self.takeout(b"google recompressed")
+        phone = self.phone(b"phone original")
+        (stale,) = takeout_copies.pairs(self.opened, self.jo)
+        edited = b"the owner's edit, the only copy of these bytes"
+        self.sent_as_it_is_now(takeout, edited)
+        resolved = takeout_copies.Resolved()
+        takeout_copies.resolve(self.opened, self.photos, self.jo, stale, 3.0, resolved, takeout_copies.Tools(self.exif.read, self.exif.write))
+        self.assertEqual((resolved.removed, resolved.refused), (0, 1))
+        self.assertEqual([(row.state, row.reason, row.removed_sha1) for row in self.removals()], [("refused", "the pair is no longer safe to resolve", sha1(edited))])
+        self.assertEqual(((self.root / takeout.path).read_bytes(), (self.root / phone.path).read_bytes()), (edited, b"phone original"))
+
     def test_a_removal_recorded_before_the_send_is_refused_and_both_copies_stay(self):
         takeout, phone = self.pending()
         (self.root / takeout.path).write_bytes(b"edited after the removal was recorded")
