@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import Final, cast
 
 from sqlalchemy import ColumnElement, RowMapping, Select, String, Subquery, and_, case, exists, func, literal, or_, select, union_all
@@ -12,7 +13,7 @@ from sqlalchemy.orm import Session, aliased
 from darkroom.domain import backfill, backfill_decisions, exports, hold_automatic, hold_resolutions, holds, immich_catalogue, managed_ingest, review, run_requests
 from darkroom.domain.ingest import hold_apply, offset_release, same_shot_apply, tick_steps
 from darkroom.storage import db
-from darkroom.storage.models import (DedupeDecision, Event, Export, ImmichAsset, ManagedBackfillItem, ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportIntent,
+from darkroom.storage.models import (DedupeDecision, Event, Export, ImmichAsset, ManagedBackfillDecision, ManagedBackfillItem, ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportIntent,
                                      ManagedImportReceipt, ManagedSameShotHold, MediaItem, PixelCopy, PixelPerson, ReviewItem, TakeoutEntry,
                                      TickAttempt)
 from darkroom.storage.paths import Photos
@@ -439,11 +440,12 @@ def review_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict[s
             for number, person_id, export_id, path, since in found}
 
 
-def backfill_actions(reason: str | None, state: str, source: str | None = None, motion: str | None = None, path: str | None = None, chosen: bool = False) -> list[str]:
+def backfill_actions(reason: str | None, state: str, source: str | None = None, motion: str | None = None, path: str | None = None, chosen: bool = False,
+                     live: Sequence[str] = ()) -> list[str]:
     if state != "needs_you" or reason is None:
         return []
     sends = [action for action, wanted in backfill_decisions.OFFERED_FOR.items() if reason == wanted and backfill_decisions.sendable(source, motion, path, action, chosen)]
-    return sends + [action for action, offered in ((CHECK_AGAIN, backfill.CHECK_AGAIN), (LEAVE_OUT, backfill.LEAVE_OUT)) if reason in offered]
+    return [*live, *sends] + [action for action, offered in ((CHECK_AGAIN, backfill.CHECK_AGAIN), (LEAVE_OUT, backfill.LEAVE_OUT)) if reason in offered]
 
 
 def backfill_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict[str, object]]:
@@ -455,7 +457,8 @@ def backfill_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict
                               group_next(BACKFILL + str(reason), str(state)))
             for number, reason, state, person_id, export_id, path, since, _source, _motion, _chosen in found}
     for number, reason, state, _person, _export, path, _since, source, motion, chosen in found:
-        rows[number]["actions"] = backfill_actions(reason, str(state), source, motion, path, bool(chosen))
+        live = live_offers(opened, number, reason, str(state))
+        rows[number]["actions"] = backfill_actions(reason, str(state), source, motion, path, bool(chosen), live)
     return rows
 
 
@@ -584,6 +587,21 @@ def ever_runnable(opened: Session, kind: str, item_id: int) -> bool:
     return False
 
 
+def live_offers(opened: Session, row_id: int, reason: str | None, state: str) -> list[str]:
+    if state != "needs_you" or reason not in backfill_decisions.LIVE_FOR.values():
+        return []
+    return backfill_decisions.live_offers(opened, row_id)
+
+
+def companion_names(opened: Session, decisions: Sequence[ManagedBackfillDecision]) -> dict[int, str]:
+    wanted = {decision.companion_id for decision in decisions if decision.companion_id is not None}
+    if not wanted:
+        return {}
+    found = opened.execute(select(ManagedBackfillItem.id, MediaItem.path).join(MediaItem, MediaItem.id == ManagedBackfillItem.item_id)
+                           .where(ManagedBackfillItem.id.in_(wanted))).all()
+    return {number: PurePosixPath(path).name for number, path in found}
+
+
 def backfill_detail(opened: Session, row_id: int, now: float) -> dict[str, object]:
     row = ManagedBackfillItem
     found = opened.execute(select(row, backfill_state(), MediaItem.export_id, MediaItem.path, MediaItem.source).join(MediaItem, MediaItem.id == row.item_id)
@@ -597,7 +615,9 @@ def backfill_detail(opened: Session, row_id: int, now: float) -> dict[str, objec
         state, kind, wrong = str(retried_state), BACKFILL + item.reason, wrong_for(BACKFILL + item.reason)
     else:
         state, kind, wrong = FINISHED, BACKFILL + item.outcome, BACKFILL_FINISHED.get(item.outcome, BACKFILL_FINISHED["mapped"])
-    actions = backfill_actions(item.reason, state, source, item.motion, path, backfill_decisions.chosen_for(opened, row_id)) if shown else []
+    live = live_offers(opened, row_id, item.reason, state) if shown else []
+    actions = backfill_actions(item.reason, state, source, item.motion, path, backfill_decisions.chosen_for(opened, row_id), live) if shown else []
+    names = companion_names(opened, decisions)
     if item.outcome == backfill.OWNER_DECLINED and any(decision.undone_at is None for decision in decisions):
         actions = [UNDO]
     return {"kind": "backfill", "id": row_id, "type": kind, "state": state, "person_id": item.person_id, "source": "backfill", "export_id": export_id,
@@ -605,7 +625,8 @@ def backfill_detail(opened: Session, row_id: int, now: float) -> dict[str, objec
             "retried": state == "on_it", "actions": actions, "last_run": run_requests.latest(opened, "backfill", [row_id]).get(row_id),
             "runs": run_requests.of_item(opened, "backfill", row_id),
             "backfill": {"outcome": item.outcome, "reason": item.reason, "checked_at": item.checked_at, "listed": shown,
-                         "decisions": [backfill_decisions.view(decision) for decision in decisions]},
+                         "decisions": [backfill_decisions.view(decision) | {"companion": names.get(decision.companion_id or 0)} for decision in decisions],
+                         "companions": backfill_decisions.companions_of(opened, row_id) if backfill_decisions.COMPANION in live else []},
             "step": dict(NO_STEP), "events": timeline(opened, backfill_decisions.subject_of(row_id))}
 
 
@@ -641,6 +662,26 @@ def capture_time(opened: Session, row_id: int, offset_minutes: object, taken_loc
 
 def safe_name(opened: Session, row_id: int, person_id: int | None, now: float) -> dict[str, object]:
     return owner_sends(opened, row_id, lambda: backfill_decisions.safe_name_for(opened, row_id, person_id, now), now)
+
+
+def companion(opened: Session, row_id: int, companion_id: int, person_id: int | None, now: float) -> dict[str, object]:
+    return owner_sends(opened, row_id, lambda: backfill_decisions.companion(opened, row_id, companion_id, person_id, now), now)
+
+
+def split(opened: Session, row_id: int, person_id: int | None, now: float) -> dict[str, object]:
+    return owner_sends(opened, row_id, lambda: backfill_decisions.split(opened, row_id, person_id, now), now)
+
+
+def half_alone(opened: Session, row_id: int, person_id: int | None, now: float) -> dict[str, object]:
+    return owner_sends(opened, row_id, lambda: backfill_decisions.half_alone(opened, row_id, person_id, now), now)
+
+
+def accept_parts(opened: Session, row_id: int, person_id: int | None, now: float) -> dict[str, object]:
+    return owner_sends(opened, row_id, lambda: backfill_decisions.accept_parts(opened, row_id, person_id, now), now)
+
+
+def new_live(opened: Session, row_id: int, person_id: int | None, now: float) -> dict[str, object]:
+    return owner_sends(opened, row_id, lambda: backfill_decisions.new_live(opened, row_id, person_id, now), now)
 
 
 def undo_leave_out(opened: Session, row_id: int, person_id: int | None, now: float) -> dict[str, object]:

@@ -889,7 +889,7 @@ class ExceptionHold(TypedDict):
 
 class ExceptionBackfillDecision(TypedDict):
     id: int
-    action: Literal["leave_out", "send_as_is", "capture_time", "safe_name"]
+    action: Literal["leave_out", "send_as_is", "capture_time", "safe_name", "companion", "split", "half_alone", "accept_parts", "new_live"]
     prior_reason: str
     decided_by: int | None
     decided_at: float
@@ -900,6 +900,13 @@ class ExceptionBackfillDecision(TypedDict):
     offset_minutes: int | None
     taken_local: str | None
     upload_name: str | None
+    companion_id: int | None
+    companion: str | None
+
+
+class ExceptionCompanion(TypedDict):
+    id: int
+    name: str
 
 
 class ExceptionBackfill(TypedDict):
@@ -908,6 +915,7 @@ class ExceptionBackfill(TypedDict):
     checked_at: float
     listed: bool
     decisions: list[ExceptionBackfillDecision]
+    companions: list[ExceptionCompanion]
 
 
 class ExceptionDetail(TypedDict):
@@ -939,6 +947,10 @@ class ExceptionDecided(TypedDict):
 class ExceptionSent(TypedDict):
     exception: ExceptionDetail
     run: ExceptionRun
+
+
+class ExceptionCompanionBody(TypedDict):
+    companion_id: int
 
 
 class ExceptionCaptureTimeBody(TypedDict):

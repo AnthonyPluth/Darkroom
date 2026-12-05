@@ -16,6 +16,7 @@ NOT_RUNNABLE = "Darkroom has no step to run now for this kind of photo."
 MAX_PAGE = 100_000
 MAX_BODY = 1024
 TIME_FIELDS = ("offset_minutes", "taken_local")
+COMPANION_FIELD = "companion_id"
 
 
 def one_of(request: Request, name: str, choices: tuple[str, ...] | list[str]) -> str | None:
@@ -175,3 +176,37 @@ def safe_name(request: Request) -> Annotated[Response, contract.ExceptionSent]:
         with db.session(engine_of(request), writing=True) as opened:
             return exceptions.safe_name(opened, wanted, review.person_of_session(opened, *who(request)), now())
     return sent(request, decide)
+
+
+def companion(request: Annotated[Request, contract.ExceptionCompanionBody]) -> Annotated[Response, contract.ExceptionSent]:
+    def decide(wanted: int) -> dict[str, object]:
+        body = validate.json_object(request.body, limit=MAX_BODY)
+        if set(body) - {COMPANION_FIELD}:
+            raise validate.Invalid("the request has a field that choosing a companion does not take")
+        chosen = validate.whole_number(body, COMPANION_FIELD, minimum=1)
+        with db.session(engine_of(request), writing=True) as opened:
+            return exceptions.companion(opened, wanted, chosen, review.person_of_session(opened, *who(request)), now())
+    return sent(request, decide)
+
+
+def live_choice(request: Request, choose: Callable[..., dict[str, object]]) -> Response:
+    def decide(wanted: int) -> dict[str, object]:
+        with db.session(engine_of(request), writing=True) as opened:
+            return choose(opened, wanted, review.person_of_session(opened, *who(request)), now())
+    return sent(request, decide)
+
+
+def split(request: Request) -> Annotated[Response, contract.ExceptionSent]:
+    return live_choice(request, exceptions.split)
+
+
+def half_alone(request: Request) -> Annotated[Response, contract.ExceptionSent]:
+    return live_choice(request, exceptions.half_alone)
+
+
+def accept_parts(request: Request) -> Annotated[Response, contract.ExceptionSent]:
+    return live_choice(request, exceptions.accept_parts)
+
+
+def new_live(request: Request) -> Annotated[Response, contract.ExceptionSent]:
+    return live_choice(request, exceptions.new_live)

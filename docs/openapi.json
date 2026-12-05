@@ -874,6 +874,12 @@
           "checked_at": {
             "type": "number"
           },
+          "companions": {
+            "items": {
+              "$ref": "#/components/schemas/ExceptionCompanion"
+            },
+            "type": "array"
+          },
           "decisions": {
             "items": {
               "$ref": "#/components/schemas/ExceptionBackfillDecision"
@@ -905,6 +911,7 @@
         },
         "required": [
           "checked_at",
+          "companions",
           "decisions",
           "listed",
           "outcome",
@@ -920,7 +927,32 @@
               "leave_out",
               "send_as_is",
               "capture_time",
-              "safe_name"
+              "safe_name",
+              "companion",
+              "split",
+              "half_alone",
+              "accept_parts",
+              "new_live"
+            ]
+          },
+          "companion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "companion_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "decided_at": {
@@ -1015,6 +1047,8 @@
         },
         "required": [
           "action",
+          "companion",
+          "companion_id",
           "decided_at",
           "decided_by",
           "id",
@@ -1042,6 +1076,34 @@
         "required": [
           "offset_minutes",
           "taken_local"
+        ],
+        "type": "object"
+      },
+      "ExceptionCompanion": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "ExceptionCompanionBody": {
+        "additionalProperties": false,
+        "properties": {
+          "companion_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "companion_id"
         ],
         "type": "object"
       },
@@ -7005,6 +7067,27 @@
         "x-auth": "session"
       }
     },
+    "/api/exceptions/backfill/{id}/accept-parts": {
+      "post": {
+        "operationId": "accept_parts",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExceptionSent"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
     "/api/exceptions/backfill/{id}/capture-time": {
       "post": {
         "operationId": "capture_time",
@@ -7018,6 +7101,58 @@
           },
           "required": true
         },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExceptionSent"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/exceptions/backfill/{id}/companion": {
+      "post": {
+        "operationId": "companion",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExceptionCompanionBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExceptionSent"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/exceptions/backfill/{id}/half-alone": {
+      "post": {
+        "operationId": "half_alone",
         "responses": {
           "2XX": {
             "content": {
@@ -7057,6 +7192,27 @@
         "x-auth": "session"
       }
     },
+    "/api/exceptions/backfill/{id}/new-live-photo": {
+      "post": {
+        "operationId": "new_live",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExceptionSent"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
     "/api/exceptions/backfill/{id}/safe-name": {
       "post": {
         "operationId": "safe_name",
@@ -7081,6 +7237,27 @@
     "/api/exceptions/backfill/{id}/send-as-is": {
       "post": {
         "operationId": "send_as_is",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExceptionSent"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/exceptions/backfill/{id}/split": {
+      "post": {
+        "operationId": "split",
         "responses": {
           "2XX": {
             "content": {

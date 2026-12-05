@@ -890,6 +890,51 @@
       ]
     },
     {
+      "route": "POST /api/exceptions/backfill/{id}/companion",
+      "auth": "session",
+      "handler": "darkroom.server.api.exceptions.companion",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /api/exceptions/backfill/{id}/split",
+      "auth": "session",
+      "handler": "darkroom.server.api.exceptions.split",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /api/exceptions/backfill/{id}/half-alone",
+      "auth": "session",
+      "handler": "darkroom.server.api.exceptions.half_alone",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /api/exceptions/backfill/{id}/accept-parts",
+      "auth": "session",
+      "handler": "darkroom.server.api.exceptions.accept_parts",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /api/exceptions/backfill/{id}/new-live-photo",
+      "auth": "session",
+      "handler": "darkroom.server.api.exceptions.new_live",
+      "frontend": [],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
       "route": "GET /api/exceptions/{kind}/{id}/thumb",
       "auth": "session",
       "handler": "darkroom.server.api.exceptions.exception_thumb",

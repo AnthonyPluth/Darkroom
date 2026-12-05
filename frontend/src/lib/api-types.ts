@@ -191,11 +191,12 @@ export interface ExceptionBackfill {
   checked_at: number;
   listed: boolean;
   decisions: ExceptionBackfillDecision[];
+  companions: ExceptionCompanion[];
 }
 
 export interface ExceptionBackfillDecision {
   id: number;
-  action: "leave_out" | "send_as_is" | "capture_time" | "safe_name";
+  action: "leave_out" | "send_as_is" | "capture_time" | "safe_name" | "companion" | "split" | "half_alone" | "accept_parts" | "new_live";
   prior_reason: string;
   decided_by: number | null;
   decided_at: number;
@@ -206,11 +207,22 @@ export interface ExceptionBackfillDecision {
   offset_minutes: number | null;
   taken_local: string | null;
   upload_name: string | null;
+  companion_id: number | null;
+  companion: string | null;
 }
 
 export interface ExceptionCaptureTimeBody {
   offset_minutes: number;
   taken_local: string;
+}
+
+export interface ExceptionCompanion {
+  id: number;
+  name: string;
+}
+
+export interface ExceptionCompanionBody {
+  companion_id: number;
 }
 
 export interface ExceptionCounts {
@@ -1312,6 +1324,11 @@ export interface Endpoints {
   "POST /api/exceptions/backfill/{id}/send-as-is": { body: never; reply: ExceptionSent };
   "POST /api/exceptions/backfill/{id}/capture-time": { body: ExceptionCaptureTimeBody; reply: ExceptionSent };
   "POST /api/exceptions/backfill/{id}/safe-name": { body: never; reply: ExceptionSent };
+  "POST /api/exceptions/backfill/{id}/companion": { body: ExceptionCompanionBody; reply: ExceptionSent };
+  "POST /api/exceptions/backfill/{id}/split": { body: never; reply: ExceptionSent };
+  "POST /api/exceptions/backfill/{id}/half-alone": { body: never; reply: ExceptionSent };
+  "POST /api/exceptions/backfill/{id}/accept-parts": { body: never; reply: ExceptionSent };
+  "POST /api/exceptions/backfill/{id}/new-live-photo": { body: never; reply: ExceptionSent };
   "GET /api/parity": { body: never; reply: ParityReport };
   "GET /api/transfer/cameras": { body: never; reply: TransferCameras };
   "GET /api/transfer/cameras/{camera}/photos": { body: never; reply: TransferPhotos };
