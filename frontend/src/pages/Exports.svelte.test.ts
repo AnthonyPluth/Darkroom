@@ -238,13 +238,13 @@ describe("the Exports page", () => {
     }
   });
 
-  it("shows the finishing phase of an earlier export while a newer one downloads", async () => {
+  it("marks an earlier export that is finishing Importing, with no second progress bar, while a newer one downloads", async () => {
     const finishing = { ...importedExport, id: 39, status: "importing", finishing: { phase: "send_to_immich", done: 1200, total: 4000 } };
     show({ "GET /api/accounts": { accounts: [joAccount] }, "GET /api/browser/jobs": { jobs: [] }, "GET /api/exports": { exports: [downloadingExport, finishing], schedules: [] } });
     const earlier = await screen.findByRole("region", { name: "Earlier exports for jo.photos@example.com" });
-    expect(within(earlier).getByRole("progressbar")).toHaveAttribute("aria-valuenow", "30");
-    expect(within(earlier).getByText("Finishing: Sending to Immich")).toBeInTheDocument();
-    expect(within(earlier).getByText("1,200 of 4,000")).toBeInTheDocument();
+    expect(within(earlier).getByText("Importing")).toBeInTheDocument();
+    expect(within(earlier).queryByRole("progressbar")).not.toBeInTheDocument();
+    expect(within(earlier).queryByText(/Finishing|1,200 of 4,000/)).not.toBeInTheDocument();
   });
 
   describe("an export imported part by part", () => {
@@ -378,7 +378,7 @@ describe("the Exports page", () => {
     const [imported, failed, expired] = within(table).getAllByRole("row").slice(1);
     expect(within(imported).getByText(onDay(300_000))).toBeInTheDocument();
     expect(within(imported).getByText("Imported")).toBeInTheDocument();
-    expect(within(imported).getByText("2 sent to review")).toBeInTheDocument();
+    expect(within(imported).getByRole("link", { name: "2 sent to review" })).toHaveAttribute("href", "/exceptions?type=possible_duplicate&export=38");
     expect(within(failed).getByText("Failed")).toBeInTheDocument();
     expect(within(failed).queryByText(/sent to review/)).not.toBeInTheDocument();
     expect(within(failed).getByRole("button", { name: "Retry import" })).toHaveAccessibleDescription("This export was downloaded and its import failed; Retry import on this page tries the import again.");

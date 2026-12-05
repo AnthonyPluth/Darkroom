@@ -11,7 +11,7 @@
     { "goto": "/exports" },
     { "expect_text": { "selector": "section[aria-label='Current export parts for avery.photos@example.com']", "text": "Importing part 3" } },
     { "expect_text": { "selector": "section[aria-label='Current export parts for avery.photos@example.com']", "text": "812 of 1,488 items, 3 of 8 parts" } },
-    { "expect_text": { "selector": "section[aria-label='Earlier exports for avery.photos@example.com']", "text": "Finishing: Sending to Immich" } },
+    { "expect_text": { "selector": "section[aria-label='Earlier exports for avery.photos@example.com']", "text": "Importing" } },
     { "scroll_to": "section[aria-label='Current export parts for avery.photos@example.com']" },
     { "screenshot": "exports" },
     { "goto": "/" },
