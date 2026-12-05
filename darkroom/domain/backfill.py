@@ -17,7 +17,7 @@ from sqlalchemy import ColumnElement, Select, String, and_, exists, false, func,
 from sqlalchemy.orm import Session, aliased
 
 from darkroom import config, monitoring
-from darkroom.domain import (alerts, backfill_live, events, immich_reconcile, managed_compound, managed_ingest, managed_manifest, managed_metadata,
+from darkroom.domain import (alerts, backfill_live, copy_removals, events, immich_reconcile, managed_compound, managed_ingest, managed_manifest, managed_metadata,
                              managed_upload, media, pixel_folder, pixel_source, same_shot, transfer_ledger, xmp)
 from darkroom.domain.ingest import pairing, tick_steps
 from darkroom.domain.managed_upload import Report
@@ -67,6 +67,28 @@ LIVE_SECONDS: Final = 1.0
 MOVED: Final = "moved"
 IMPORTED: Final = "imported"
 ENDED: Final = ("failed", "expired")
+NOT_SINGLE: Final = "This is offered only for a single photo in the person's Takeout or Immich originals folder."
+NOT_EXPIRED: Final = "Its export can still be imported: retry the export's import, and Darkroom backfills the photo once that import finishes."
+HELD_TWICE: Final = "Immich holds more than one copy of this photo, so Darkroom sends no other. Check again once Immich holds one or none."
+IN_IMMICH: Final = "Immich holds a copy of this photo now, so Darkroom sends none. Check again maps the photo to that copy."
+REMOVING: Final = "Darkroom is removing a copy of this photo now. Wait for that to finish, then decide."
+MAY_BE_SENT: Final = "This photo may already be in Immich, so it can't be left out."
+OFF: Final = "off"
+NOT_OWNED: Final = "not_owned"
+NOT_CHOSEN: Final = "not_chosen"
+CHANGED: Final = "changed_bytes"
+GATE: Final = {
+    OFF: ("backfill is turned off for this person.", False),
+    NOT_OWNED: ("the photo is no longer in this person's folder, or it was moved to another person.", True),
+    NOT_CHOSEN: ("the choice to send it no longer stands, or it was made for other bytes of the file.", True),
+    CHANGED: ("the file's bytes changed after it was held.", True),
+    NOT_SINGLE: ("it is no longer a single photo: part of a Live Photo or a motion photo turned up beside it.", False),
+    NOT_EXPIRED: ("its export can be imported again, and the photo goes with that import.", False),
+    HELD_TWICE: ("Immich holds more than one copy of it now.", False),
+    IN_IMMICH: ("Immich holds a copy of it now.", True),
+    REMOVING: ("Darkroom is removing a copy of it now.", False),
+    MAY_BE_SENT: ("Immich may already hold it from another upload.", True),
+}
 STUCK_SECONDS: Final = 24 * 3600.0
 BATCH: Final = 1000
 DRAIN_BATCHES: Final = 30
@@ -156,7 +178,7 @@ def copied(opened: Session, item_id: int) -> bool:
     return item_id in copied_of(opened, [item_id])
 
 
-def copied_of(opened: Session, item_ids: Sequence[int]) -> set[int]:
+def copied_of(opened: Session, item_ids: Sequence[int], besides: int | None = None) -> set[int]:
     keys = {f"{prefix}{item_id}": item_id for item_id in item_ids for prefix in (KEY, SOURCE)}
     if not keys:
         return set()
@@ -164,7 +186,8 @@ def copied_of(opened: Session, item_ids: Sequence[int]) -> set[int]:
                       ManagedImportReceipt.metadata_hold.not_in(managed_metadata.HELD_BEFORE_UPLOAD))
     mapped = select(ManagedBackfillItem.item_id.cast(String)).where(ManagedBackfillItem.item_id.in_(set(keys.values())), ManagedBackfillItem.outcome.in_(SETTLED))
     receipts = (select(ManagedImportReceipt.resource_key).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
-                .where(ManagedImportIntent.kind == KIND, ManagedImportReceipt.resource_key.in_(keys), may_be_sent))
+                .where(ManagedImportIntent.kind == KIND, ManagedImportReceipt.resource_key.in_(keys), may_be_sent,
+                       *(() if besides is None else (ManagedImportReceipt.id != besides,))))
     return {keys[found] if found in keys else int(found) for found in opened.scalars(union(mapped, receipts))}
 
 
@@ -279,10 +302,6 @@ def phone_original(person: Person, item: MediaItem) -> bool:
     return item.source == "phone" and item.path.startswith(f"{person.slug}/originals/{IMMICH_FOLDER}/")
 
 
-def held_twice(assets: Sequence[ImmichAsset]) -> bool:
-    return sum(asset.status == "stored" for asset in assets) > 1
-
-
 def read_folders(person: Person, item: MediaItem) -> tuple[tuple[str, ...], ...]:
     return paths.BACKFILL_FOLDERS if phone_original(person, item) else paths.GOOGLE_ONLY_FOLDERS
 
@@ -332,6 +351,13 @@ def revisit_resolution(opened: Session, person: Person, intent: ManagedImportInt
         for waiting in opened.scalars(select(ManagedBackfillItem).where(ManagedBackfillItem.covered_by_item_id == item.id, ManagedBackfillItem.person_id == person.id,
                                                                        ManagedBackfillItem.outcome == "exception")):
             record(opened, person, waiting.item_id, "pending", now, None, None)
+
+
+def reopen(opened: Session, person: Person, item_id: int, now: float) -> None:
+    found = opened.scalar(select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == item_id, ManagedBackfillItem.person_id == person.id,
+                                                               ManagedBackfillItem.outcome == "exception", ManagedBackfillItem.reason.in_(HOLD_ACTIONS)))
+    if found is not None:
+        record(opened, person, item_id, "pending", now, None, None)
 
 
 def version_of(opened: Session, person: Person, asset_id: str, sha1: str, size: int, kind: str, video_id: str | None, snapshot: str, now: float) -> ManagedAssetVersion:
@@ -560,22 +586,17 @@ class Backfill:
             self.phone_pair(item, assets[0])
             return
         reason = self.phone_problem(item, assets)
-        if reason is not None and owner_sent(self.opened, item.id, reason) and not held_twice(assets) and self.single(item):
+        if reason is not None and owner_sent(self.opened, item.id, reason) and self.refusal(item) is None:
             self.handled.add(item.id)
             self.takeout(item)
         elif reason is not None:
             self.exception(item, reason)
 
-    def single(self, item: MediaItem) -> bool:
-        row = self.row_of(item.id)
-        return row is not None and item.id in single_files(self.opened, [(row, item, self.person)])
+    def refusal(self, item: MediaItem) -> str | None:
+        return refusal(self.opened, self.person, item, own_receipt(self.opened, self.person, item))
 
-    def still_sendable(self, item: MediaItem) -> bool:
-        return gate(self.opened, self.person, item.id, item.sha1, item.bytes)
-
-    def alone_ready(self, item: MediaItem) -> bool:
-        row = self.row_of(item.id)
-        return row is not None and alone_ready(row, item, self.person)
+    def still_sendable(self, item: MediaItem, receipt_id: int) -> bool:
+        return gate(self.opened, self.person, item.id, item.sha1, item.bytes, receipt_id) is None
 
     def phone_problem(self, item: MediaItem, assets: Sequence[ImmichAsset]) -> str | None:
         stored = [asset for asset in assets if asset.status == "stored"]
@@ -1017,7 +1038,7 @@ class Backfill:
                 return "pending", None
             if receipt_id is None:
                 return "unreadable", None
-            if not self.still_sendable(item):
+            if not self.still_sendable(item, receipt_id):
                 return MOVED, None
             if not self.map_exact_duplicate(receipt_id):
                 return "pending", None
@@ -1199,7 +1220,7 @@ class Backfill:
             seen = None if item.export_id is None else status.get(item.export_id)
             if item.source == "phone":
                 self.phone(item)
-            elif seen == EXPIRED and sent_alone(self.opened, item.id) and self.alone_ready(item):
+            elif seen == EXPIRED and sent_alone(self.opened, item.id) and self.refusal(item) is None:
                 self.chosen_alone(item, None, sources)
             elif seen in ENDED:
                 self.exception(item, "export_unfinished")
@@ -1278,25 +1299,82 @@ def row_for(opened: Session, person: Person, item_id: int) -> ManagedBackfillIte
                           .execution_options(populate_existing=True)).scalar_one_or_none()
 
 
-def sendable(opened: Session, person: Person, item: MediaItem) -> bool:
-    if person.managed_backfill != ON or not owned(opened, person, item):
-        return False
+@dataclass(frozen=True)
+class SendFacts:
+    removing: set[int]
+    singles: set[int]
+    stored: dict[int, int]
+    status: dict[int, str]
+    copied: set[int]
+
+
+def send_facts(opened: Session, rows: Sequence[tuple[ManagedBackfillItem, MediaItem, Person]], besides: int | None = None) -> SendFacts:
+    items = sorted({item.id for _row, item, _person in rows})
+    exports = sorted({item.export_id for _row, item, _person in rows if item.export_id is not None})
+    counted = opened.execute(select(ImmichAsset.original_item_id, func.count(ImmichAsset.id)).where(ImmichAsset.original_item_id.in_(items),
+                             ImmichAsset.status == "stored").group_by(ImmichAsset.original_item_id)).all() if items else []
+    stored = {item_id: number for item_id, number in counted if item_id is not None}
+    status = dict(opened.execute(select(Export.id, Export.status).where(Export.id.in_(exports))).all()) if exports else {}
+    return SendFacts(copy_removals.removing(opened, items), single_files(opened, rows), stored, status, copied_of(opened, items, besides))
+
+
+def send_refusal(action: str, row: ManagedBackfillItem, item: MediaItem, person: Person, facts: SendFacts) -> str | None:
+    if item.id in facts.removing:
+        return REMOVING
+    if action == OWNER_SEND_ALONE:
+        if item.export_id is None or facts.status.get(item.export_id) != EXPIRED:
+            return NOT_EXPIRED
+        if not alone_ready(row, item, person):
+            return NOT_SINGLE
+    elif item.id not in facts.singles:
+        return NOT_SINGLE
+    stored = facts.stored.get(item.id, 0)
+    if action in OWNER_SENDS and stored > 1:
+        return HELD_TWICE
+    if action == "send_to_immich" and stored == 1:
+        return IN_IMMICH
+    if item.id in facts.copied:
+        return MAY_BE_SENT
+    return None
+
+
+def own_receipt(opened: Session, person: Person, item: MediaItem) -> int | None:
+    return opened.scalar(select(ManagedImportReceipt.id).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
+                         .where(ManagedImportIntent.kind == KIND, ManagedImportIntent.person_id == person.id, ManagedImportReceipt.resource_key == f"{KEY}{item.id}",
+                                ManagedImportReceipt.source_sha1 == item.sha1).order_by(ManagedImportReceipt.id).limit(1))
+
+
+def refusal(opened: Session, person: Person, item: MediaItem, besides: int | None = None) -> str | None:
+    if person.managed_backfill != ON:
+        return OFF
+    if not owned(opened, person, item):
+        return NOT_OWNED
+    export = None if item.export_id is None else opened.get(Export, item.export_id, populate_existing=True)
+    if phone_original(person, item):
+        actions = [action for action in OWNER_SENDS if decided(opened, item.id, action) is not None]
+    elif item.export_id is not None and (export is None or export.status != IMPORTED):
+        actions = [OWNER_SEND_ALONE] if sent_alone(opened, item.id) else []
+    else:
+        return None
     row = row_for(opened, person, item.id)
-    if phone_original(person, item) and (row is None or not any(decided(opened, item.id, action) is not None for action in OWNER_SENDS)
-                                         or item.id not in single_files(opened, [(row, item, person)])):
-        return False
-    if item.export_id is None:
-        return True
-    export = opened.get(Export, item.export_id, populate_existing=True)
-    return export is not None and (export.status == IMPORTED or (row is not None and alone_after(opened, item.id, export) and alone_ready(row, item, person)))
+    if row is None or not actions:
+        return NOT_CHOSEN
+    facts = send_facts(opened, [(row, item, person)], besides)
+    found = [send_refusal(action, row, item, person, facts) for action in actions]
+    return None if None in found else found[0]
 
 
-def gate(opened: Session, person: Person, item_id: int, sha1: str, size: int) -> bool:
+def gate(opened: Session, person: Person, item_id: int, sha1: str, size: int, besides: int | None) -> str | None:
     opened.commit()
     db.write_lock(opened)
     current = opened.get(Person, person.id, populate_existing=True)
     item = opened.get(MediaItem, item_id, populate_existing=True)
-    found = current is not None and item is not None and (item.sha1, item.bytes) == (sha1, size) and sendable(opened, current, item)
+    if current is None or item is None:
+        found: str | None = NOT_OWNED
+    elif (item.sha1, item.bytes) != (sha1, size):
+        found = CHANGED
+    else:
+        found = refusal(opened, current, item, besides)
     opened.commit()
     return found
 

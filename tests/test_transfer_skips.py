@@ -8,7 +8,8 @@ from darkroom.domain import immich_reconcile as reconcile
 from darkroom.domain import backfill, backfill_decisions, pixel_folder
 from darkroom.domain.ingest import hold_apply
 from darkroom.storage.models import ImmichAsset, ManagedImportIntent, ManagedImportReceipt, MediaItem, Person, Pixel, PixelCopy, Transfer, TransferItem
-from tests.test_backfill_actions import drained, row_of
+from tests.test_backfill_actions import row_of
+from tests.test_backfill_last_safety import held
 from tests.test_backfill_last_actions import unrecorded_phone
 from tests.test_immich_reconcile import ReconcileCase
 from tests.test_managed_ingest import ManagedWorld
@@ -110,7 +111,7 @@ class HeldBackfillSkipTests(unittest.TestCase):
         world, phone = unrecorded_phone(self, in_immich=False)
         backfill_decisions.send_to_immich(world.opened, row_of(world, phone.id).id, None, NOW + 200)
         world.opened.commit()
-        drained(world)
+        held(world)
         world.opened.expire_all()
         receipt = world.opened.scalars(select(ManagedImportReceipt).where(ManagedImportReceipt.resource_key == f"{backfill.KEY}{phone.id}")).one()
         intent, person = world.opened.get(ManagedImportIntent, receipt.intent_id), world.opened.get(Person, phone.person_id)

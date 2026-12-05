@@ -27,6 +27,12 @@ class UnreadableSource(Exception):
     pass
 
 
+class NotSendable(UnreadableSource):
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 @dataclass(frozen=True)
 class Source:
     handle: BinaryIO = field(repr=False)
@@ -54,10 +60,13 @@ def backfill_source(opened: Session, photos: Photos, stack: ExitStack, receipt: 
     item_id = holds.number_after(receipt.resource_key, backfill.KEY)
     item = None if item_id is None else opened.get(MediaItem, item_id, populate_existing=True)
     phone = item is not None and backfill.phone_original(person, item)
-    if (person.managed_backfill != backfill.ON or item is None or (item.source != "takeout" and not phone) or item.person_id != intent.person_id
-            or item.export_id != intent.export_id or (item.sha1, item.bytes) != (receipt.source_sha1, receipt.expected_bytes) or item.sidecar_from_still):
+    if item is None or (item.source != "takeout" and not phone) or item.export_id != intent.export_id or item.sidecar_from_still:
         raise UnreadableSource
-    if not backfill.sendable(opened, person, item) or (not phone and backfill.takeout_held(opened, person, item)):
+    if (item.sha1, item.bytes) != (receipt.source_sha1, receipt.expected_bytes):
+        raise NotSendable(backfill.CHANGED)
+    if (refused := backfill.refusal(opened, person, item, receipt.id)) is not None:
+        raise NotSendable(refused)
+    if not phone and backfill.takeout_held(opened, person, item):
         raise UnreadableSource
     handle = stack.enter_context(paths.open_library_file(photos, person.slug, item.path, backfill.read_folders(person, item)))
     return Source(handle, Path(item.path).name, item.sidecar_json, item=item)
@@ -107,8 +116,10 @@ def send(opened: Session, reader: immich.ManagedReader, source: Source, receipt:
 
 def backfilled(opened: Session, source: Source, receipt: ManagedImportReceipt, intent: ManagedImportIntent) -> None:
     person = opened.get(Person, intent.person_id, populate_existing=True)
-    if source.item is None or person is None or not backfill.gate(opened, person, source.item.id, receipt.source_sha1, receipt.expected_bytes):
+    if source.item is None or person is None:
         raise UnreadableSource
+    if (refused := backfill.gate(opened, person, source.item.id, receipt.source_sha1, receipt.expected_bytes, receipt.id)) is not None:
+        raise NotSendable(refused)
 
 
 def revisit(opened: Session, receipt: ManagedImportReceipt, intent: ManagedImportIntent, person: Person, hold: str | None, now: float) -> None:
@@ -306,6 +317,31 @@ def alert_waiting(opened: Session, settings: config.Settings, row: ManagedHoldRe
     opened.commit()
 
 
+def not_sendable(opened: Session, settings: config.Settings, row: ManagedHoldResolution, receipt: ManagedImportReceipt, now: float, tools: run.Tools,
+                 reason: str) -> str:
+    sentence, ends = backfill.GATE.get(reason, backfill.GATE[backfill.NOT_CHOSEN])
+    monitoring.log("hold resolution not sent: the photo no longer qualifies", receipt=receipt.id, ends=ends)
+    if not ends:
+        alert_waiting(opened, settings, row, receipt, now, tools, "refused", f"{WAITING_TEXT} {sentence[:1].upper()}{sentence[1:]} {WAITING_AFTER}")
+        return "not_sendable"
+    if hold_resolutions.supersede(opened, row.id, now):
+        db.write_lock(opened)
+        intent = opened.get(ManagedImportIntent, receipt.intent_id, populate_existing=True)
+        person = None if intent is None else opened.get(Person, intent.person_id, populate_existing=True)
+        item_id = holds.backfill_item(receipt.resource_key)
+        if person is not None and item_id is not None:
+            backfill.reopen(opened, person, item_id, now)
+        about = alerts.NOBODY if intent is None else alerts.person(intent.person_id)
+        managed_ingest.once(opened, settings, f"managed:resolution-refused:{row.id}", f"receipt {receipt.id}",
+                            f"{ENDED_TEXT} {sentence[:1].upper()}{sentence[1:]} {ENDED_AFTER}", now, tools.notifier, about)
+        opened.commit()
+    return "ended"
+
+
+WAITING_TEXT: Final = "Darkroom has not sent the photo your hold decision is for."
+WAITING_AFTER: Final = "Your decision stays, and Darkroom tries again."
+ENDED_TEXT: Final = "Darkroom did not send the photo your hold decision was for."
+ENDED_AFTER: Final = "Your decision is closed and the photo is held again, so you can decide again in Exceptions."
 DONE: Final = ("verified", "sent")
 REST: Final = "resolution"
 
@@ -390,6 +426,9 @@ def apply_resolution(opened: Session, settings: config.Settings, photos: Photos,
     action = row.action
     try:
         return apply_one(opened, settings, photos, row, receipt, now, tools, import_source, polls), action
+    except NotSendable as refused:
+        opened.rollback()
+        return not_sendable(opened, settings, row, receipt, now, tools, refused.reason), action
     except (UnreadableSource, *SOURCE_ERRORS):
         opened.rollback()
         monitoring.log("photo copy for a hold resolution could not be read", receipt=receipt.id)

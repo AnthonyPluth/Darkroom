@@ -7,13 +7,13 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Final
 
-from sqlalchemy import ColumnElement, and_, exists, func, or_, select
+from sqlalchemy import ColumnElement, and_, exists, or_, select
 from sqlalchemy.orm import Session
 
 from darkroom.domain import (accounts, backfill, backfill_live, dedupe, events, hold_resolutions, managed_compound, managed_ingest, media, pixel_folder,
                              run_requests, takeout_copies, xmp)
 from darkroom.storage import db, paths
-from darkroom.storage.models import (DedupeDecision, Export, GoogleAccount, ImmichAsset, ManagedBackfillDecision, ManagedBackfillItem, ManagedCompound,
+from darkroom.storage.models import (DedupeDecision, Export, GoogleAccount, ManagedBackfillDecision, ManagedBackfillItem, ManagedCompound,
                                      ManagedCompoundMember, ManagedImportIntent, MediaItem, Person, RunRequest, made_for)
 from darkroom.storage.paths import Photos
 
@@ -22,7 +22,7 @@ LEFT_OUT_EVENT: Final = "backfill_left_out"
 UNDONE_EVENT: Final = "backfill_left_out_undone"
 NOT_OFFERED: Final = "This photo can't be left out of Immich: that is offered only for a photo that needs you for a reason Darkroom does not retry."
 RUNNING: Final = "Darkroom is checking this photo again now. Wait for that run to finish, then decide."
-MAY_BE_SENT: Final = "This photo may already be in Immich, so it can't be left out."
+MAY_BE_SENT: Final = backfill.MAY_BE_SENT
 NOT_LEFT_OUT: Final = "This photo is not left out of Immich, so there is nothing to undo."
 SEND_AS_IS: Final = "send_as_is"
 CAPTURE_TIME: Final = backfill.OWNER_TIME
@@ -37,7 +37,7 @@ GONE: Final = "The file is not in the folder now, so there is nothing to send. P
 EMPTY: Final = "The file in the folder is empty, so there is nothing to send."
 SAME: Final = "The file has the bytes Darkroom recorded again, so Check again sends it as it was."
 MOVED: Final = "The file or its record changed while Darkroom read it. Try again."
-REMOVING: Final = "Darkroom is removing a copy of this photo now. Wait for that to finish, then decide."
+REMOVING: Final = backfill.REMOVING
 NO_SAFE_NAME: Final = "Darkroom can't make a safe name for this file: its name has no suffix Immich takes."
 CHOSEN: Final = "You already chose this for the photo. Check again sends it."
 COMPANION: Final = backfill.OWNER_COMPANION
@@ -79,10 +79,11 @@ MORE_EVENTS: Final = {
     SEND_ALONE: ("backfill_send_alone", "Its owner chose to send it without its companions; Darkroom sends it as a single photo."),
 }
 NOT_MORE: Final = "This is offered only for a photo that needs you for that reason."
-NOT_SINGLE: Final = "This is offered only for a single photo in the person's Takeout or Immich originals folder."
-NOT_EXPIRED: Final = "Its export can still be imported: retry the export's import, and Darkroom backfills the photo once that import finishes."
+NOT_SINGLE: Final = backfill.NOT_SINGLE
+NOT_EXPIRED: Final = backfill.NOT_EXPIRED
 NO_ACCOUNT: Final = "That Google account doesn't serve this person: choose one of the accounts listed for the photo."
-HELD_TWICE: Final = "Immich holds more than one copy of this photo, so Darkroom sends no other. Check again once Immich holds one or none."
+HELD_TWICE: Final = backfill.HELD_TWICE
+IN_IMMICH: Final = backfill.IN_IMMICH
 OFF_TEXT: Final = "Immich holds this photo, and you chose to leave it off the Pixels."
 UNSAFE: Final = re.compile("[\r\n\x00/\\\\\ud800-\udfff]")
 SUFFIX: Final = re.compile(r"[A-Za-z0-9]{1,10}")
@@ -618,14 +619,11 @@ def more_of(opened: Session, row_ids: Collection[int]) -> dict[int, More]:
         return {}
     items = [item.id for _row, item, _person in found]
     running = running_of(opened, [row.id for row, _item, _person in found])
-    gone = takeout_copies.removing(opened, items)
     decided = decided_of(opened, items)
+    facts = backfill.send_facts(opened, [(row, item, person) for row, item, person in found if row.reason in (MORE_FOR[SEND_NEW], MORE_FOR[SEND_TO_IMMICH],
+                                                                                                           MORE_FOR[SEND_ALONE])])
+    gone = takeout_copies.removing(opened, items)
     copied = backfill.copied_of(opened, items)
-    sends = [(row, item, person) for row, item, person in found if row.reason in (MORE_FOR[SEND_NEW], MORE_FOR[SEND_TO_IMMICH])]
-    singles = backfill.single_files(opened, sends)
-    lacking = sorted({item.id for row, item, _person in found if row.reason == MORE_FOR[SEND_TO_IMMICH]})
-    stored = dict(opened.execute(select(ImmichAsset.original_item_id, func.count(ImmichAsset.id)).where(ImmichAsset.original_item_id.in_(lacking),
-                                 ImmichAsset.status == "stored").group_by(ImmichAsset.original_item_id)).all()) if lacking else {}
     exports = {item.export_id for row, item, _person in found if item.export_id is not None and row.reason == MORE_FOR[SEND_ALONE]}
     status = dict(opened.execute(select(Export.id, Export.status).where(Export.id.in_(sorted(exports)))).all()) if exports else {}
     serving = {person_id: bool(accounts.accounts_serving(opened, person_id)) for person_id in {person.id for row, _item, person in found if row.reason == MORE_FOR[SOURCE_ACCOUNT]}}
@@ -641,18 +639,7 @@ def more_of(opened: Session, row_ids: Collection[int]) -> dict[int, More]:
             if OFF_PIXELS in decided.get(item.id, set()):
                 return NOT_MORE
             return NO_ACCOUNT if action == SOURCE_ACCOUNT and not serving.get(person.id) else None
-        if action == SEND_ALONE:
-            if item.export_id is None or status.get(item.export_id) != backfill.EXPIRED:
-                return NOT_EXPIRED
-            if not backfill.alone_ready(row, item, person):
-                return NOT_SINGLE
-        elif item.id not in singles:
-            return NOT_SINGLE
-        if action == SEND_TO_IMMICH and stored.get(item.id, 0) > 1:
-            return HELD_TWICE
-        if item.id in copied:
-            return MAY_BE_SENT
-        return CHOSEN if action in decided.get(item.id, set()) else None
+        return backfill.send_refusal(action, row, item, person, facts) or (CHOSEN if action in decided.get(item.id, set()) else None)
 
     result: dict[int, More] = {}
     for row, item, person in found:

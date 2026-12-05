@@ -1,4 +1,5 @@
 import contextlib
+import dataclasses
 import os
 from pathlib import PurePosixPath
 import unittest
@@ -8,7 +9,7 @@ from unittest import mock
 from sqlalchemy import delete, event, insert, select, update
 
 from darkroom.domain.ingest import hold_apply
-from darkroom.domain import backfill, backfill_decisions, exceptions, pixel_source, retention_gate, run_requests, takeout_copies, third_copies
+from darkroom.domain import backfill, backfill_decisions, exceptions, managed_metadata, pixel_source, retention_gate, run_requests, takeout_copies, third_copies
 from darkroom.storage import paths
 from darkroom.storage.models import (DedupeDecision, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedPixelSource, DuplicateRemoval, Export, ExportPart, ManagedBackfillDecision, ManagedBackfillItem, ManagedImportIntent,
                                      ManagedImportReceipt, MediaItem, Person, PixelCopy, RunRequest, TakeoutEntry, ThirdCopyRemoval, Transfer, TransferItem)
@@ -25,6 +26,8 @@ HISTORIES = ("none", "send_as_is", "capture_time", "safe_name", "leave_out", "co
              "removal_refused", "third_copy", "partner_removing", "every_last_choice", "every_last_choice_other_bytes", "stored_twice", "video_beside")
 SLICE_14 = {"send_as_is": {"prior_sha1": "0" * 40, "prior_bytes": 5, "sha1": "1" * 40, "bytes": 5}, "capture_time": {"offset_minutes": 120, "taken_local": "2019-09-04T08:30:15"},
             "safe_name": {"upload_name": "photo.jpg"}, "leave_out": {"undone_at": NOW + 150}}
+GATED = ("send_new", "send_to_immich", "send_alone")
+WORLD = (backfill.REMOVING, backfill.NOT_EXPIRED, backfill.NOT_SINGLE, backfill.HELD_TWICE, backfill.IN_IMMICH, backfill.MAY_BE_SENT)
 WRITING = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 
 
@@ -224,12 +227,29 @@ class AgreementTests(unittest.TestCase):
         for history in HISTORIES:
             with self.subTest(item=item_id, history=history):
                 earlier(world, history, target, partner)
+                self.gate_agrees(world, target)
                 listed, detail, accepted = answers(world, target)
                 for action in ACTIONS:
                     self.assertEqual((action in listed, action in detail), (accepted[action], accepted[action]), action)
                 found[history] = [action for action in ACTIONS if accepted[action]]
             forgotten(world, receipts, intents, removals, assets, items)
         return found
+
+    def gate_agrees(self, world, target):
+        world.opened.expire_all()
+        row = world.opened.get(ManagedBackfillItem, target)
+        item, person = world.opened.get(MediaItem, row.item_id), world.opened.get(Person, row.person_id)
+        found = backfill_decisions.more_of(world.opened, [target]).get(target)
+        for action, refused in ({} if found is None else found.refusals).items():
+            if action not in GATED or refused == backfill_decisions.NOT_MORE:
+                continue
+            decided_on(world, target, action)
+            world.opened.commit()
+            with self.subTest(gate=action, refused=refused):
+                self.assertIn(refused, (*WORLD, None, backfill_decisions.CHOSEN, backfill_decisions.RUNNING))
+                self.assertEqual(backfill.refusal(world.opened, person, item), refused if refused in WORLD else None)
+            world.opened.execute(delete(ManagedBackfillDecision).where(ManagedBackfillDecision.id == max(world.opened.scalars(select(ManagedBackfillDecision.id)))))
+            world.opened.commit()
 
     def expect(self, found, offered, kept):
         withheld = ("running", "copied", "removing", "kept_removing", "third_copy", "every_last_choice")
@@ -240,7 +260,7 @@ class AgreementTests(unittest.TestCase):
 
     def test_where_a_last_choice_is_offered_after_earlier_decisions_list_detail_and_route_agree(self):
         world, phone = unusable_phone(self, {"library_id": str(uuid.uuid4())})
-        self.expect(self.table(world, phone.id), ["send_new"], {"video_beside": []})
+        self.expect(self.table(world, phone.id), ["send_new"], {"video_beside": [], "stored_twice": []})
         world, phone = unrecorded_phone(self, in_immich=False)
         self.expect(self.table(world, phone.id, other_row(world, phone.id)), ["send_to_immich"], {"stored_twice": [], "video_beside": []})
         world, item = unknown_account(self)
@@ -660,12 +680,12 @@ class GuardTests(unittest.TestCase):
         world, phone = unrecorded_phone(self, in_immich=False)
         backfill_decisions.send_to_immich(world.opened, row_of(world, phone.id).id, None, NOW + 200)
         world.opened.commit()
-        drained(world)
+        held(world)
         cases = [(world, phone)]
         expired, item, _export = unfinished_photo(self, "expired")
         backfill_decisions.send_alone(expired.opened, row_of(expired, item.id).id, None, NOW + 200)
         expired.opened.commit()
-        drained(expired)
+        held(expired)
         cases.append((expired, item))
         for found_world, found in cases:
             with self.subTest(item=found.path):
@@ -966,6 +986,18 @@ class UploadRecheckTests(unittest.TestCase):
             drained(world)
         self.assertEqual(world.uploads(), [])
         self.assertEqual(self.sent_receipt(world, item), [("prepared", None)])
+
+
+REAL_INTEND = managed_metadata.intend
+
+
+def no_instant(*args, **kwargs):
+    return dataclasses.replace(REAL_INTEND(*args, **kwargs), hold="no_instant", taken_utc=None, latitude=None, longitude=None)
+
+
+def held(world):
+    with mock.patch.object(managed_metadata, "intend", no_instant):
+        drained(world)
 
 
 def record_transfer(opened, item):

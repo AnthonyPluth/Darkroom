@@ -12,7 +12,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
-from darkroom.domain import dedupe, events, pixel_folder, pixel_source, xmp
+from darkroom.domain import copy_removals, dedupe, events, pixel_folder, pixel_source, xmp
 from darkroom.domain.ingest import pairing
 from darkroom.providers import exiftool
 from darkroom.storage import db, paths
@@ -71,13 +71,7 @@ def held_back(opened: Session, person: Person) -> set[int]:
     return {item_id for row in rows for item_id in row if item_id is not None} | {item_id for item_id in gone if item_id is not None}
 
 
-def removing(opened: Session, item_ids: list[int]) -> set[int]:
-    if not item_ids:
-        return set()
-    rows = opened.execute(select(DuplicateRemoval.kept_item_id, DuplicateRemoval.removed_item_id).where(
-        DuplicateRemoval.state == "pending", or_(DuplicateRemoval.kept_item_id.in_(item_ids), DuplicateRemoval.removed_item_id.in_(item_ids)))).all()
-    gone = opened.scalars(select(ThirdCopyRemoval.item_id).where(ThirdCopyRemoval.item_id.in_(item_ids), ThirdCopyRemoval.state.in_(("pending", "removed"))))
-    return {item_id for row in rows for item_id in row if item_id in item_ids} | {item_id for item_id in gone if item_id in item_ids}
+removing = copy_removals.removing
 
 
 def sent_as_it_is_now(opened: Session, person: Person, item_id: int | None = None) -> set[int]:

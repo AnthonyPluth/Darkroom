@@ -1,5 +1,4 @@
 import ast
-import dataclasses
 import json
 import unittest
 import uuid
@@ -8,23 +7,20 @@ from unittest import mock
 
 from sqlalchemy import delete, select, update
 
-from darkroom.domain import backfill, backfill_decisions, hold_resolutions, managed_metadata
+from darkroom.domain import backfill, backfill_decisions, hold_resolutions, run_requests
 from darkroom.domain.ingest import finish_export, hold_apply, same_shot_apply
-from darkroom.storage.models import Export, ManagedBackfillDecision, ManagedBackfillItem, Person, ManagedHoldResolution, ManagedImportReceipt, ManagedSameShotHold, MediaItem
-from tests.import_world import NOW
+from darkroom.storage.models import Alert, DuplicateRemoval, Export, ImmichAsset, ManagedBackfillDecision, ManagedBackfillItem, Person, ManagedHoldResolution, ManagedImportReceipt, ManagedSameShotHold, MediaItem
+from tests.import_world import DAY, NOW
 from tests.test_backfill_actions import drained, row_of
 from tests.test_backfill import BackfillWorld
-from tests.test_backfill_last_actions import unrecorded_phone, unusable_phone
-from tests.test_backfill_last_safety import record_transfer
+from tests.fakes.immich import FakeAsset
+from tests.test_backfill_last_actions import state, unrecorded_phone, unusable_phone
+from tests.test_backfill_last_safety import held, late, record_transfer, removal_of
 from tests.test_managed_hold_apply import NAME, without_time
+from tests.test_managed_ingest import OWNER
 
-REAL_INTEND = managed_metadata.intend
 REAL_TAGS = hold_apply.tags_of
 VIDEO = "jo/originals/immich/2024/IMG_7001.MOV"
-
-
-def no_instant(*args, **kwargs):
-    return dataclasses.replace(REAL_INTEND(*args, **kwargs), hold="no_instant", taken_utc=None, latitude=None, longitude=None)
 
 
 def receipt_of(world, item):
@@ -38,11 +34,6 @@ def phone_sent(test, action):
     getattr(backfill_decisions, action)(world.opened, row_of(world, phone.id).id, None, NOW + 200)
     world.opened.commit()
     return world, phone
-
-
-def held(world):
-    with mock.patch.object(managed_metadata, "intend", no_instant):
-        drained(world)
 
 
 def held_phone(test, action):
@@ -83,6 +74,10 @@ def add_video(world, phone):
     world.index_all()
 
 
+def late_video(world, phone):
+    return late(lambda opened, item: opened.add(MediaItem(person_id=item.person_id, source="phone", path=VIDEO, sha1="d" * 40, bytes=5, indexed_at=NOW)))
+
+
 def outcome(world, resolution_id, receipt_id):
     world.opened.expire_all()
     return world.opened.get(ManagedHoldResolution, resolution_id).state, world.opened.get(ManagedImportReceipt, receipt_id).state
@@ -111,7 +106,9 @@ class HeldReceiptTests(unittest.TestCase):
         def undone(world, phone):
             world.opened.execute(delete(ManagedBackfillDecision).where(ManagedBackfillDecision.backfill_item_id == row_of(world, phone.id).id))
 
-        for label, change in {"transfer": lambda world, phone: record_transfer(world.opened, phone), "changed": changed, "undone": undone}.items():
+        cases = {"transfer": (lambda world, phone: record_transfer(world.opened, phone), backfill.NOT_OWNED), "changed": (changed, backfill.CHANGED),
+                 "undone": (undone, backfill.NOT_CHOSEN)}
+        for label, (change, reason) in cases.items():
             with self.subTest(label):
                 world, phone, receipt_id = held_phone(self, "send_to_immich")
                 change(world, phone)
@@ -119,7 +116,22 @@ class HeldReceiptTests(unittest.TestCase):
                 before = len(world.uploads())
                 resolution_id = resolve(world, receipt_id)
                 tick(world)
-                self.assertEqual((len(world.uploads()) - before, outcome(world, resolution_id, receipt_id)), (0, ("recorded", "prepared")))
+                self.assertEqual((len(world.uploads()) - before, outcome(world, resolution_id, receipt_id)), (0, ("superseded", "prepared")))
+                self.assertEqual(world.opened.get(ManagedImportReceipt, receipt_id).metadata_hold, "no_instant")
+                self.assertEqual(hold_resolutions.due(world.opened), [])
+                self.assertEqual(messages(world, resolution_id), [TEXTS[reason]])
+
+    def test_a_phone_send_whose_upload_was_stopped_after_its_receipt_is_sent_by_a_later_run_once_it_qualifies_again(self):
+        world, phone = phone_sent(self, "send_to_immich")
+        before = len(world.uploads())
+        with late_video(world, phone):
+            drained(world)
+        self.assertEqual((len(world.uploads()) - before, receipt_of(world, phone).asset_id), (0, None))
+        world.opened.execute(delete(MediaItem).where(MediaItem.path == VIDEO))
+        run_requests.queue(world.opened, run_requests.BACKFILL, row_of(world, phone.id).id, None, NOW + 800)
+        world.opened.commit()
+        drained(world, NOW + 900)
+        self.assertEqual((len(world.uploads()) - before, receipt_of(world, phone).state), (1, "committed"))
 
     def test_a_held_photo_sent_without_its_companions_that_gains_a_motion_state_before_its_hold_is_resolved_is_never_sent(self):
         world, item, receipt_id = held_alone(self)
@@ -156,10 +168,110 @@ class HeldReceiptTests(unittest.TestCase):
                     tick(world)
                 self.assertEqual(len(world.uploads()) - before, 0)
                 self.assertEqual(world.opened.get(ManagedImportReceipt, receipt_id).asset_id, None)
-                self.assertEqual(world.opened.get(ManagedHoldResolution, resolution_id).state, "applied")
+                ended = label == "bytes"
+                self.assertEqual(world.opened.get(ManagedHoldResolution, resolution_id).state, "superseded" if ended else "applied")
+                self.assertEqual(world.opened.get(ManagedImportReceipt, receipt_id).metadata_hold, "no_instant" if ended else None)
 
 
-REFUSED = mock.patch.object(backfill, "gate", return_value=False)
+WAITING = "Darkroom has not sent the photo your hold decision is for. {} Your decision stays, and Darkroom tries again."
+ENDED = "Darkroom did not send the photo your hold decision was for. {} Your decision is closed and the photo is held again, so you can decide again in Exceptions."
+TEXTS = {
+    backfill.OFF: WAITING.format("Backfill is turned off for this person."),
+    backfill.NOT_OWNED: ENDED.format("The photo is no longer in this person's folder, or it was moved to another person."),
+    backfill.NOT_CHOSEN: ENDED.format("The choice to send it no longer stands, or it was made for other bytes of the file."),
+    backfill.CHANGED: ENDED.format("The file's bytes changed after it was held."),
+    backfill.NOT_SINGLE: WAITING.format("It is no longer a single photo: part of a Live Photo or a motion photo turned up beside it."),
+    backfill.NOT_EXPIRED: WAITING.format("Its export can be imported again, and the photo goes with that import."),
+    backfill.HELD_TWICE: WAITING.format("Immich holds more than one copy of it now."),
+    backfill.IN_IMMICH: ENDED.format("Immich holds a copy of it now."),
+    backfill.REMOVING: WAITING.format("Darkroom is removing a copy of it now."),
+    backfill.MAY_BE_SENT: ENDED.format("Immich may already hold it from another upload."),
+}
+UNREADABLE = "Darkroom could not read the photo's copy to apply the hold resolution. It keeps the copy and tries again."
+
+
+def messages(world, resolution_id):
+    world.opened.expire_all()
+    return world.opened.scalars(select(Alert.message).where(Alert.key.like(f"managed:resolution-%:{resolution_id}"))).all()
+
+
+def stored(world, phone, asset_id=None):
+    world.opened.add(ImmichAsset(person_id=phone.person_id, asset_id=asset_id or str(uuid.uuid4()), kind="photo", status="stored", sha1=phone.sha1,
+                                 original_item_id=phone.id, seen_at=NOW))
+    world.opened.commit()
+
+
+class GateRefusalTests(unittest.TestCase):
+    def test_each_refusal_of_the_gate_says_why_ends_the_resolution_only_when_it_cannot_clear_and_a_readable_copy_failure_keeps_its_text(self):
+        for reason, text in TEXTS.items():
+            with self.subTest(reason=reason):
+                world, _phone, receipt_id = held_phone(self, "send_to_immich")
+                before = len(world.uploads())
+                resolution_id = resolve(world, receipt_id)
+                ends = backfill.GATE[reason][1]
+                with mock.patch.object(backfill, "refusal", return_value=reason):
+                    tick(world)
+                    self.assertEqual(messages(world, resolution_id), [text] if ends else [])
+                    tick(world, NOW + 2 * DAY)
+                self.assertEqual(len(world.uploads()) - before, 0)
+                self.assertEqual(messages(world, resolution_id), [text])
+                self.assertEqual(outcome(world, resolution_id, receipt_id), ("superseded" if ends else "recorded", "prepared"))
+                self.assertEqual(hold_resolutions.due(world.opened), [] if ends else [resolution_id])
+        world, phone, receipt_id = held_phone(self, "send_to_immich")
+        (world.root / phone.path).write_bytes(world.data(phone) + b"edited")
+        resolution_id = resolve(world, receipt_id)
+        tick(world, NOW + 2 * DAY)
+        self.assertEqual((messages(world, resolution_id), outcome(world, resolution_id, receipt_id)), ([UNREADABLE], ("recorded", "prepared")))
+
+    def test_two_stored_copies_recorded_while_a_send_is_held_stop_it_until_one_or_none_is_left(self):
+        for action in ("send_to_immich", "send_new"):
+            with self.subTest(action=action):
+                world, phone, receipt_id = held_phone(self, action)
+                extra = str(uuid.uuid4())
+                for asset_id in (extra, None) if action == "send_to_immich" else (extra,):
+                    stored(world, phone, asset_id)
+                before = len(world.fake.state.assets)
+                resolution_id = resolve(world, receipt_id)
+                tick(world, NOW + 2 * DAY)
+                self.assertEqual((len(world.fake.state.assets) - before, outcome(world, resolution_id, receipt_id)), (0, ("recorded", "prepared")))
+                self.assertEqual(messages(world, resolution_id), [TEXTS[backfill.HELD_TWICE]])
+                if action == "send_new":
+                    world.opened.execute(delete(ImmichAsset).where(ImmichAsset.asset_id == extra))
+                    world.opened.commit()
+                    tick(world, NOW + 3 * DAY)
+                    self.assertEqual((len(world.fake.state.assets) - before, outcome(world, resolution_id, receipt_id)), (1, ("applied", "committed")))
+
+    def test_one_stored_copy_recorded_while_send_it_to_immich_is_held_sends_nothing_and_the_photo_settles_as_a_run_would(self):
+        for library, settled in ((None, ("mapped", None)), (str(uuid.uuid4()), ("exception", "unusable"))):
+            with self.subTest(library=library):
+                world, phone, receipt_id = held_phone(self, "send_to_immich")
+                asset = FakeAsset(str(uuid.uuid4()), OWNER, world.data(phone), name="IMG_7001.JPG", library_id=library)
+                world.fake.add_asset(asset)
+                stored(world, phone, asset.id)
+                before = len(world.fake.state.assets)
+                resolution_id = resolve(world, receipt_id)
+                tick(world)
+                self.assertEqual((len(world.fake.state.assets) - before, outcome(world, resolution_id, receipt_id)), (0, ("superseded", "prepared")))
+                self.assertEqual((messages(world, resolution_id), state(world, phone.id)), ([TEXTS[backfill.IN_IMMICH]], ("exception", "pending")))
+                world.backfill(at=NOW + 600)
+                self.assertEqual((len(world.fake.state.assets) - before, state(world, phone.id)), (0, settled))
+
+    def test_a_removal_that_starts_while_a_send_is_held_stops_it_until_the_removal_ends(self):
+        world, phone, receipt_id = held_phone(self, "send_to_immich")
+        removal_of(world, phone)
+        world.opened.commit()
+        before = len(world.uploads())
+        resolution_id = resolve(world, receipt_id)
+        tick(world, NOW + 2 * DAY)
+        self.assertEqual((len(world.uploads()) - before, outcome(world, resolution_id, receipt_id)), (0, ("recorded", "prepared")))
+        self.assertEqual(messages(world, resolution_id), [TEXTS[backfill.REMOVING]])
+        world.opened.execute(update(DuplicateRemoval).values(state="refused", reason="the records changed"))
+        world.opened.commit()
+        tick(world, NOW + 3 * DAY)
+        self.assertEqual((len(world.uploads()) - before, outcome(world, resolution_id, receipt_id)), (1, ("applied", "committed")))
+
+
+REFUSED = mock.patch.object(backfill, "gate", return_value=backfill.NOT_SINGLE)
 
 
 class OneGateTests(unittest.TestCase):
