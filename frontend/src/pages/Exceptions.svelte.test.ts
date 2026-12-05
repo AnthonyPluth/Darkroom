@@ -1107,7 +1107,7 @@ describe("a backfill photo the owner sends", () => {
 describe("a backfill Live Photo the owner chooses for", () => {
   const unclear: ExceptionRow = { ...changedRow, type: "backfill_live_ambiguous", wrong: "Darkroom found more than one file that could be this photo's Live Photo companion.",
     actions: ["companion", "split", "check_again"] };
-  const unclearDetail: ExceptionDetail = { ...changedDetail, ...unclear, backfill: { ...changedDetail.backfill!, reason: "live_ambiguous", companions: [{ id: 5, name: "IMG_5120.MOV" }, { id: 6, name: "IMG_5120.MP4" }] } };
+  const unclearDetail: ExceptionDetail = { ...changedDetail, ...unclear, id: 4, backfill: { ...changedDetail.backfill!, reason: "live_ambiguous", companions: [{ id: 5, name: "IMG_5120.MOV" }, { id: 6, name: "IMG_5120.MP4" }] } };
   const paired = { ...sentDecision, action: "companion" as const, prior_reason: "live_ambiguous", sha1: null, prior_sha1: null, companion_id: 6, companion: "IMG_5120.MP4" };
 
   it("offers Choose the companion first, then Send separately and Check again, and says so", async () => {
