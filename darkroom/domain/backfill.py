@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO, Final
 
-from sqlalchemy import ColumnElement, Select, and_, exists, false, func, or_, select, update
+from sqlalchemy import ColumnElement, Select, String, and_, exists, false, func, or_, select, union, update
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
@@ -143,12 +143,19 @@ def due(opened: Session) -> list[Person]:
 
 
 def copied(opened: Session, item_id: int) -> bool:
-    mapped = select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == item_id, ManagedBackfillItem.outcome.in_(SETTLED)).limit(1)
+    return item_id in copied_of(opened, [item_id])
+
+
+def copied_of(opened: Session, item_ids: Sequence[int]) -> set[int]:
+    keys = {f"{prefix}{item_id}": item_id for item_id in item_ids for prefix in (KEY, SOURCE)}
+    if not keys:
+        return set()
     may_be_sent = or_(ManagedImportReceipt.state != "prepared", ManagedImportReceipt.metadata_hold.is_(None),
                       ManagedImportReceipt.metadata_hold.not_in(managed_metadata.HELD_BEFORE_UPLOAD))
-    receipt = (select(ManagedImportReceipt.id).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
-               .where(ManagedImportIntent.kind == KIND, ManagedImportReceipt.resource_key.in_((f"{KEY}{item_id}", f"{SOURCE}{item_id}")), may_be_sent).limit(1))
-    return opened.execute(mapped).first() is not None or opened.execute(receipt).first() is not None
+    mapped = select(ManagedBackfillItem.item_id.cast(String)).where(ManagedBackfillItem.item_id.in_(set(keys.values())), ManagedBackfillItem.outcome.in_(SETTLED))
+    receipts = (select(ManagedImportReceipt.resource_key).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
+                .where(ManagedImportIntent.kind == KIND, ManagedImportReceipt.resource_key.in_(keys), may_be_sent))
+    return {keys[found] if found in keys else int(found) for found in opened.scalars(union(mapped, receipts))}
 
 
 def exceptions(opened: Session, person_id: int) -> dict[str, list[int]]:

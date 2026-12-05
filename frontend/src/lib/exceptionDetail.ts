@@ -92,7 +92,7 @@ export function metaLine(detail: ExceptionDetail, people: People, now: number): 
 export function chipOf(detail: ExceptionDetail): { tone: Tone; label: string } {
   if (detail.state === "finished") {
     if (detail.type === LEFT_OUT) return { tone: "neutral", label: typeLabel(LEFT_OUT) };
-    return detail.type === "declined" ? { tone: "neutral", label: DECLINED } : { tone: "ok", label: "Finished" };
+    return detail.type === "declined" || detail.type === "backfill_declined" ? { tone: "neutral", label: DECLINED } : { tone: "ok", label: "Finished" };
   }
   return { tone: detail.state === "needs_you" ? "warn" : "neutral", label: typeLabel(detail.type) };
 }

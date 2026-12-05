@@ -88,7 +88,7 @@ def picture_of(opened: Session, photos: Photos, kind: str, item_id: int) -> Pict
         return hold_picture(opened, photos, item_id)
     if kind == "review" and opened.get(ReviewItem, item_id) is not None:
         return lambda preview: held_picture(opened, photos, item_id, preview)
-    if kind in LISTED and exceptions.listed(opened, kind, item_id):
+    if kind in LISTED and exceptions.pictured(opened, kind, item_id):
         return LISTED[kind](opened, photos, item_id)
     raise exceptions.NoSuchException(item_id)
 

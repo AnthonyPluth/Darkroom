@@ -211,6 +211,8 @@ describe("a backfill photo's detail", () => {
     expect(chipOf(backfillItem)).toEqual({ tone: "warn", label: "File missing" });
     expect(chipOf(leftOutItem)).toEqual({ tone: "neutral", label: "Left out of Immich" });
     expect(chipOf({ ...leftOutItem, type: "backfill_mapped", actions: [] })).toEqual({ tone: "ok", label: "Finished" });
+    expect(chipOf({ ...leftOutItem, type: "backfill_declined", actions: [], backfill: { ...leftOutItem.backfill!, outcome: "declined", decisions: [] } }))
+      .toEqual({ tone: "neutral", label: "In Immich’s trash" });
   });
 
   it("says what the owner can do from the actions offered, and nothing more once it is left out", () => {
