@@ -7,12 +7,12 @@ from unittest import mock
 from sqlalchemy import delete, event, select, update
 
 from darkroom.domain.ingest import hold_apply
-from darkroom.domain import backfill, backfill_decisions, exceptions, retention_gate, run_requests, takeout_copies, third_copies
+from darkroom.domain import backfill, backfill_decisions, exceptions, pixel_source, retention_gate, run_requests, takeout_copies, third_copies
 from darkroom.storage import paths
-from darkroom.storage.models import (DedupeDecision, ImmichAsset, ManagedPixelSource, DuplicateRemoval, Export, ExportPart, ManagedBackfillDecision, ManagedBackfillItem, ManagedImportIntent,
+from darkroom.storage.models import (DedupeDecision, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedPixelSource, DuplicateRemoval, Export, ExportPart, ManagedBackfillDecision, ManagedBackfillItem, ManagedImportIntent,
                                      ManagedImportReceipt, MediaItem, Person, PixelCopy, RunRequest, TakeoutEntry, ThirdCopyRemoval)
 from tests.import_world import NOW
-from tests.test_backfill import BackfillWorld, live_only
+from tests.test_backfill import MOMENT, PHONE, BackfillWorld, live_only
 from tests.test_backfill_actions import PHOTO, drained, row_of
 from tests.test_backfill_last_actions import counted, events_of, refused_pixels, state, unfinished_photo, unknown_account, unrecorded_phone, unusable_phone
 from tests.test_run_now import request_of, result_of, runner
@@ -21,7 +21,7 @@ STILL, VIDEO = "IMG_3001.HEIC", "IMG_3001.MOV"
 ACTIONS = ("send_new", "send_to_immich", "source_account", "off_pixels", "retry_pixels", "send_alone")
 HISTORIES = ("none", "send_as_is", "capture_time", "safe_name", "leave_out", "companion", "split", "half_alone", "accept_parts", "new_live", "send_alone",
              "partner_companion", "partner_split", "partner_half_alone", "partner_send_alone", "running", "partner_running", "copied", "removing", "kept_removing",
-             "removal_refused", "third_copy", "partner_removing")
+             "removal_refused", "third_copy", "partner_removing", "every_last_choice", "every_last_choice_other_bytes", "stored_twice")
 SLICE_14 = {"send_as_is": {"prior_sha1": "0" * 40, "prior_bytes": 5, "sha1": "1" * 40, "bytes": 5}, "capture_time": {"offset_minutes": 120, "taken_local": "2019-09-04T08:30:15"},
             "safe_name": {"upload_name": "photo.jpg"}, "leave_out": {"undone_at": NOW + 150}}
 WRITING = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
@@ -38,6 +38,9 @@ def expired_pair(test):
 
 def decided_on(world, row_number, action, **values):
     row = world.opened.get(ManagedBackfillItem, row_number)
+    if action in ACTIONS:
+        item = world.opened.get(MediaItem, row.item_id)
+        values = {"sha1": item.sha1, "bytes": item.bytes} | values
     world.opened.add(ManagedBackfillDecision(backfill_item_id=row_number, action=action, prior_reason=row.reason or "missing", prior_since=row.since,
                                              decided_at=NOW + (80 if action == "leave_out" else 100), **values))
 
@@ -91,16 +94,25 @@ def earlier(world, history, target, partner):
         removal_of(world, item, kept=history == "kept_removing", state="refused" if history == "removal_refused" else "pending")
     elif history == "third_copy":
         third_copy(world, item)
+    elif history in ("every_last_choice", "every_last_choice_other_bytes"):
+        for action in ACTIONS:
+            decided_on(world, mine, action, **({"account_id": world.account} if action == "source_account" else {}),
+                       **({"sha1": "0" * 40} if history.endswith("other_bytes") else {}))
+    elif history == "stored_twice":
+        for _ in range(2):
+            world.opened.add(ImmichAsset(person_id=item.person_id, asset_id=str(uuid.uuid4()), kind="photo", status="stored", sha1=item.sha1,
+                                         original_item_id=item.id, seen_at=NOW))
     elif history == "partner_removing" and partner is not None:
         removal_of(world, world.opened.get(MediaItem, world.opened.get(ManagedBackfillItem, partner).item_id))
     world.opened.commit()
 
 
-def forgotten(world, receipts, intents, removals):
+def forgotten(world, receipts, intents, removals, assets):
     world.opened.rollback()
     for table in (ManagedBackfillDecision, RunRequest, ThirdCopyRemoval):
         world.opened.execute(delete(table))
     world.opened.execute(delete(DuplicateRemoval).where(DuplicateRemoval.id.not_in(removals)))
+    world.opened.execute(delete(ImmichAsset).where(ImmichAsset.id.not_in(assets)))
     world.opened.execute(delete(ManagedImportReceipt).where(ManagedImportReceipt.id.not_in(receipts)))
     world.opened.execute(delete(ManagedImportIntent).where(ManagedImportIntent.id.not_in(intents)))
     world.opened.commit()
@@ -201,6 +213,7 @@ class AgreementTests(unittest.TestCase):
         receipts = set(world.opened.scalars(select(ManagedImportReceipt.id)))
         intents = set(world.opened.scalars(select(ManagedImportIntent.id)))
         removals = set(world.opened.scalars(select(DuplicateRemoval.id)))
+        assets = set(world.opened.scalars(select(ImmichAsset.id)))
         found = {}
         for history in HISTORIES:
             with self.subTest(item=item_id, history=history):
@@ -209,11 +222,11 @@ class AgreementTests(unittest.TestCase):
                 for action in ACTIONS:
                     self.assertEqual((action in listed, action in detail), (accepted[action], accepted[action]), action)
                 found[history] = [action for action in ACTIONS if accepted[action]]
-            forgotten(world, receipts, intents, removals)
+            forgotten(world, receipts, intents, removals, assets)
         return found
 
     def expect(self, found, offered, kept):
-        withheld = ("running", "copied", "removing", "kept_removing", "third_copy")
+        withheld = ("running", "copied", "removing", "kept_removing", "third_copy", "every_last_choice")
         for history, actions in found.items():
             with self.subTest(history=history):
                 wanted = kept.get(history, [] if history in withheld else offered)
@@ -223,7 +236,7 @@ class AgreementTests(unittest.TestCase):
         world, phone = unusable_phone(self, {"library_id": str(uuid.uuid4())})
         self.expect(self.table(world, phone.id), ["send_new"], {})
         world, phone = unrecorded_phone(self, in_immich=False)
-        self.expect(self.table(world, phone.id, other_row(world, phone.id)), ["send_to_immich"], {})
+        self.expect(self.table(world, phone.id, other_row(world, phone.id)), ["send_to_immich"], {"stored_twice": []})
         world, item = unknown_account(self)
         self.expect(self.table(world, item.id, other_row(world, item.id)), ["source_account", "off_pixels"],
                     {"copied": ["source_account", "off_pixels"]})
@@ -678,6 +691,173 @@ class GuardTests(unittest.TestCase):
         world.original("jo", "immich/2024/IMG_7001.MOV", world.data(phone)[:64] + b"this photo's video")
         world.index_all()
         self.assertEqual(backfill_decisions.more_offers(world.opened, row_id), [])
+
+
+def other_bytes(world, item):
+    world.opened.execute(update(MediaItem).where(MediaItem.id == item.id).values(sha1="c" * 40, bytes=item.bytes + 1))
+    world.opened.commit()
+
+
+def phone_copy(world, phone):
+    world.opened.execute(delete(PixelCopy).where(PixelCopy.item_id == phone.id))
+    world.opened.add(PixelCopy(pixel_id=world.pixel, item_id=phone.id, person_id=phone.person_id, state="queued", sha1=phone.sha1, bytes=phone.bytes,
+                               queued_at=NOW, always_send=False))
+    world.opened.commit()
+
+
+def origins_of(world, item_id):
+    world.opened.expire_all()
+    version_id = row_of(world, item_id).version_id
+    return version_id, set(world.opened.scalars(select(ManagedAssetOrigin.kind).where(ManagedAssetOrigin.version_id == version_id)))
+
+
+class BytesBoundTests(unittest.TestCase):
+    def test_a_last_choice_counts_only_for_the_bytes_it_was_made_for_and_earlier_choices_keep_theirs(self):
+        cases = {"send_new": lambda: unusable_phone(self, {"library_id": str(uuid.uuid4())}), "send_to_immich": lambda: unrecorded_phone(self, in_immich=False),
+                 "source_account": lambda: unknown_account(self), "off_pixels": lambda: unknown_account(self),
+                 "retry_pixels": lambda: refused_pixels(self)[:2], "send_alone": lambda: unfinished_photo(self, "expired")[:2]}
+        for action, made in cases.items():
+            with self.subTest(action=action):
+                world, item = made()
+                row_id = row_of(world, item.id).id
+                decided_on(world, row_id, action, **({"account_id": world.account} if action == "source_account" else {}))
+                decided_on(world, row_id, "capture_time", **SLICE_14["capture_time"])
+                world.opened.commit()
+                self.assertIsNotNone(backfill.decided(world.opened, item.id, action))
+                world.opened.execute(update(MediaItem).where(MediaItem.id == item.id).values(bytes=item.bytes + 1))
+                world.opened.commit()
+                self.assertIsNone(backfill.decided(world.opened, item.id, action))
+                other_bytes(world, item)
+                self.assertIsNone(backfill.decided(world.opened, item.id, action))
+                self.assertIsNotNone(backfill.decided(world.opened, item.id, "capture_time"))
+                self.assertEqual(backfill_decisions.decided_of(world.opened, [item.id]).get(item.id), {"capture_time"})
+                self.assertFalse(backfill.owner_sent(world.opened, item.id, backfill_decisions.MORE_FOR[action]))
+                self.assertFalse(backfill.sent_alone(world.opened, item.id) or backfill.off_pixels(world.opened, item.id))
+                self.assertEqual(backfill.live_choices(world.opened, [item.id]), {})
+
+    def test_a_photo_sent_without_its_companions_for_other_bytes_waits_for_a_new_choice_before_a_run_takes_it(self):
+        world, item, _export = unfinished_photo(self, "expired")
+        decided_on(world, row_of(world, item.id).id, "send_alone")
+        world.opened.commit()
+
+        def taken():
+            world.opened.expire_all()
+            return item.id in set(world.opened.scalars(select(MediaItem.id).where(*backfill.left_to_do(world.jo(), item.id))))
+
+        self.assertTrue(taken())
+        other_bytes(world, item)
+        self.assertFalse(taken())
+
+    def test_an_account_chosen_for_other_bytes_keeps_no_copy_off_that_accounts_pixels_and_is_offered_again(self):
+        world, item = unknown_account(self)
+        row_id = row_of(world, item.id).id
+        backfill_decisions.source_account(world.opened, row_id, world.account, None, NOW + 200)
+        world.opened.commit()
+        drained(world)
+        first = world.opened.get(ManagedAssetVersion, row_of(world, item.id).version_id)
+        self.assertTrue(pixel_source.returns_home(world.opened, first.id, world.account))
+        second = ManagedAssetVersion(person_id=first.person_id, owner_id=first.owner_id, asset_id=str(uuid.uuid4()), sha1="c" * 40, bytes=first.bytes + 1,
+                                     kind=first.kind, state=first.state, metadata_snapshot=first.metadata_snapshot, seen_at=NOW + 300, bytes_verified_at=NOW + 300)
+        world.opened.add(second)
+        world.opened.flush()
+        world.opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.id == row_id).values(version_id=second.id, reason="no_source_account"))
+        other_bytes(world, item)
+        self.assertNotIn(world.account, pixel_source.takeout_accounts(world.opened, second.id))
+        self.assertFalse(pixel_source.returns_home(world.opened, second.id, world.account))
+        self.assertEqual(backfill_decisions.more_offers(world.opened, row_id), ["source_account", "off_pixels"])
+        backfill_decisions.source_account(world.opened, row_id, world.account, None, NOW + 400)
+        world.opened.commit()
+        self.assertIn(world.account, pixel_source.takeout_accounts(world.opened, second.id))
+
+    def test_a_new_copy_chosen_for_other_bytes_is_not_sent_when_the_file_changes_before_its_run(self):
+        world, phone = unusable_phone(self, {"library_id": str(uuid.uuid4())})
+        row_id = row_of(world, phone.id).id
+        backfill_decisions.send_new(world.opened, row_id, None, NOW + 200)
+        world.opened.commit()
+        before = phone.sha1
+        again = world.scratch_jpeg("phone-again.jpg", colour=(90, 60, 30), **MOMENT)
+        world.original("jo", PHONE, again)
+        world.index_all()
+        changed = world.item(f"jo/originals/{PHONE}")
+        self.assertEqual((changed.id, changed.sha1 != before), (phone.id, True))
+        next(asset for asset in world.fake.state.assets if asset.name == "IMG_7001.JPG").data = again
+        world.opened.execute(update(ImmichAsset).where(ImmichAsset.original_item_id == phone.id).values(sha1=changed.sha1))
+        world.opened.commit()
+        drained(world)
+        self.assertEqual((world.uploads(), state(world, phone.id)), ([], ("exception", "unusable")))
+        self.assertEqual(backfill_decisions.more_offers(world.opened, row_id), ["send_new"])
+
+
+class ReadFoldersTests(unittest.TestCase):
+    def test_a_takeout_copy_is_never_read_from_the_immich_originals_folder_when_it_is_sent(self):
+        world, item, export = unfinished_photo(self, "expired")
+        backfill_decisions.send_alone(world.opened, row_of(world, item.id).id, None, NOW + 200)
+        world.opened.commit()
+        world.original("jo", f"immich/2024/{PHOTO}", world.data(item))
+        moved = MediaItem(id=item.id, person_id=item.person_id, source="takeout", path=f"jo/originals/immich/2024/{PHOTO}", sha1=item.sha1, bytes=item.bytes,
+                          export_id=item.export_id, indexed_at=item.indexed_at)
+        run = backfill.Backfill(world.opened, world.settings, world.photos, world.jo(), None, NOW + 300, backfill.Tools())
+        self.assertEqual(run.sent(moved, run.intent(world.opened.get(Export, export.id)), PHOTO), ("missing", None))
+        self.assertEqual(counted(world, ManagedImportReceipt), 0)
+        phone = MediaItem(person_id=item.person_id, source="phone", path=f"jo/originals/immich/2024/{PHOTO}", sha1=item.sha1, bytes=item.bytes)
+        self.assertEqual([backfill.read_folders(world.jo(), found) for found in (item, moved, phone)],
+                         [paths.GOOGLE_ONLY_FOLDERS, paths.GOOGLE_ONLY_FOLDERS, paths.BACKFILL_FOLDERS])
+
+
+class PhoneOriginTests(unittest.TestCase):
+    def test_a_phone_original_the_owner_sends_is_recorded_as_from_the_phone_and_its_pixel_copies_always_go(self):
+        sent = {"send_new": lambda: unusable_phone(self, {"library_id": str(uuid.uuid4())}), "send_to_immich": lambda: unrecorded_phone(self, in_immich=False)}
+        for action, made in sent.items():
+            with self.subTest(action=action):
+                world, phone = made()
+                phone_copy(world, phone)
+                getattr(backfill_decisions, action)(world.opened, row_of(world, phone.id).id, None, NOW + 200)
+                world.opened.commit()
+                drained(world)
+                self.assertEqual(state(world, phone.id), ("mapped", None))
+                version_id, kinds = origins_of(world, phone.id)
+                self.assertEqual(kinds, {"other", "phone"})
+                self.assertTrue(pixel_source.phone_origin(world.opened, version_id))
+                self.assertEqual(world.opened.scalars(select(PixelCopy.always_send).where(PixelCopy.item_id == phone.id)).all(), [True])
+
+    def test_a_takeout_copy_sent_alone_is_not_recorded_as_from_the_phone(self):
+        world, item, _export = unfinished_photo(self, "expired")
+        backfill_decisions.send_alone(world.opened, row_of(world, item.id).id, None, NOW + 200)
+        world.opened.commit()
+        drained(world)
+        self.assertEqual(origins_of(world, item.id)[1], {"takeout"})
+
+
+class StoredCopiesTests(unittest.TestCase):
+    def stored(self, world, phone, count):
+        for _ in range(count):
+            world.opened.add(ImmichAsset(person_id=phone.person_id, asset_id=str(uuid.uuid4()), kind="photo", status="stored", sha1=phone.sha1,
+                                         original_item_id=phone.id, seen_at=NOW))
+        world.opened.commit()
+
+    def test_send_it_to_immich_is_offered_when_immich_holds_no_copy_and_refused_when_it_holds_two_or_more(self):
+        world, phone = unrecorded_phone(self, in_immich=False)
+        row_id = row_of(world, phone.id).id
+        self.assertEqual(backfill_decisions.more_offers(world.opened, row_id), ["send_to_immich"])
+        for count in (2, 3):
+            with self.subTest(count=count):
+                world.opened.execute(delete(ImmichAsset).where(ImmichAsset.original_item_id == phone.id))
+                self.stored(world, phone, count)
+                self.assertEqual(backfill_decisions.more_offers(world.opened, row_id), [])
+                self.assertEqual(exceptions.backfill_detail(world.opened, row_id, NOW + 200)["actions"], ["check_again"])
+                with self.assertRaisesRegex(backfill_decisions.Conflict, "more than one copy"):
+                    backfill_decisions.send_to_immich(world.opened, row_id, None, NOW + 200)
+                world.opened.rollback()
+
+    def test_a_standing_choice_to_send_it_to_immich_sends_nothing_once_immich_holds_two_copies(self):
+        world, phone = unrecorded_phone(self, in_immich=False)
+        row_id = row_of(world, phone.id).id
+        backfill_decisions.send_to_immich(world.opened, row_id, None, NOW + 200)
+        world.opened.commit()
+        self.stored(world, phone, 2)
+        before = len(world.uploads())
+        drained(world)
+        self.assertEqual((len(world.uploads()) - before, state(world, phone.id)), (0, ("exception", "not_in_immich")))
 
 
 if __name__ == "__main__":

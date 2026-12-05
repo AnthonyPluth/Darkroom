@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from sqlalchemy import BigInteger, Boolean, CheckConstraint, ColumnElement, Float, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -494,7 +496,10 @@ BACKFILL_DECISION_COMPANION = ("(action = 'companion' AND companion_id IS NOT NU
                                "(action != 'companion' AND companion_id IS NULL)")
 BACKFILL_DECISION_SENT = ("(action = 'send_as_is' AND prior_sha1 IS NOT NULL AND prior_bytes IS NOT NULL AND sha1 IS NOT NULL AND length(sha1) = 40 "
                           "AND bytes IS NOT NULL AND bytes > 0) OR "
-                          "(action != 'send_as_is' AND prior_sha1 IS NULL AND prior_bytes IS NULL AND sha1 IS NULL AND bytes IS NULL)")
+                          "(action IN ('send_new', 'send_to_immich', 'source_account', 'off_pixels', 'retry_pixels', 'send_alone') "
+                          "AND prior_sha1 IS NULL AND prior_bytes IS NULL AND sha1 IS NOT NULL AND bytes IS NOT NULL) OR "
+                          "(action NOT IN ('send_as_is', 'send_new', 'send_to_immich', 'source_account', 'off_pixels', 'retry_pixels', 'send_alone') "
+                          "AND prior_sha1 IS NULL AND prior_bytes IS NULL AND sha1 IS NULL AND bytes IS NULL)")
 BACKFILL_DECISION_TIME = ("(action = 'capture_time' AND offset_minutes IS NOT NULL AND offset_minutes >= -720 AND offset_minutes <= 840 "
                           "AND (offset_minutes / 15) * 15 = offset_minutes AND taken_local IS NOT NULL AND length(taken_local) = 19) OR "
                           "(action != 'capture_time' AND offset_minutes IS NULL AND taken_local IS NULL)")
@@ -738,6 +743,11 @@ UNKNOWN_SHA1 = ""
 
 def known_contents() -> ColumnElement[bool]:
     return MediaItem.sha1 != UNKNOWN_SHA1
+
+
+def made_for(sha1: Any, size: Any) -> ColumnElement[bool]:
+    decision = ManagedBackfillDecision
+    return decision.action.not_in(BACKFILL_DECISION_MORE) | ((decision.sha1 == sha1) & (decision.bytes == size))
 
 
 CATALOGUE_FOLDER = "immich-catalogue"

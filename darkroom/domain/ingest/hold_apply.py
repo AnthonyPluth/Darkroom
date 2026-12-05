@@ -63,7 +63,7 @@ def backfill_source(opened: Session, photos: Photos, stack: ExitStack, receipt: 
             raise UnreadableSource
     if not phone and backfill.takeout_held(opened, person, item):
         raise UnreadableSource
-    handle = stack.enter_context(paths.open_library_file(photos, person.slug, item.path, paths.BACKFILL_FOLDERS if phone else paths.GOOGLE_ONLY_FOLDERS))
+    handle = stack.enter_context(paths.open_library_file(photos, person.slug, item.path, backfill.read_folders(person, item)))
     return Source(handle, Path(item.path).name, item.sidecar_json, item=item)
 
 

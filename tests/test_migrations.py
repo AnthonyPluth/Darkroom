@@ -1631,9 +1631,9 @@ class MigrationTests(unittest.TestCase):
                                        "VALUES (1, 'split', 'live_ambiguous', 1.0, 2.0)")
             before = snapshot(connection, ("people", "google_accounts", "media_items", "managed_backfill_items", "managed_backfill_decisions"), " ORDER BY id")
         db.migrate(self.engine)
-        decision = ("INSERT INTO managed_backfill_decisions (backfill_item_id, action, prior_reason, prior_since, decided_at, undone_at, account_id) "
-                    "VALUES ({item}, '{action}', 'unusable', 1.0, 2.0, {undone}, {account})")
-        plain = {"item": 1, "undone": "NULL", "account": "NULL"}
+        decision = ("INSERT INTO managed_backfill_decisions (backfill_item_id, action, prior_reason, prior_since, decided_at, undone_at, account_id, sha1, bytes) "
+                    "VALUES ({item}, '{action}', 'unusable', 1.0, 2.0, {undone}, {account}, {sha1}, {size})")
+        plain = {"item": 1, "undone": "NULL", "account": "NULL", "sha1": "'ab'", "size": "7"}
         with self.engine.begin() as connection:
             self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
             self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
@@ -1645,6 +1645,9 @@ class MigrationTests(unittest.TestCase):
                                  ("an account that is no Google account", decision.format(**plain | {"action": "source_account", "account": "99"})),
                                  ("a new copy carrying an account", decision.format(**plain | {"action": "send_new", "account": "1"})),
                                  ("an undone choice", decision.format(**plain | {"action": "retry_pixels", "undone": "3.0"})),
+                                 ("a choice without the checksum it was made for", decision.format(**plain | {"action": "send_new", "sha1": "NULL"})),
+                                 ("a choice without the size it was made for", decision.format(**plain | {"action": "off_pixels", "size": "NULL"})),
+                                 ("a Live Photo choice carrying a checksum", decision.format(**plain | {"action": "split"})),
                                  ("an invented choice", decision.format(**plain | {"action": "resend"}))):
             with self.subTest(label), self.assertRaises(IntegrityError), self.engine.begin() as connection:
                 connection.exec_driver_sql(statement)

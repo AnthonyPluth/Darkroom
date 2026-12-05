@@ -7,14 +7,14 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Final
 
-from sqlalchemy import ColumnElement, and_, exists, or_, select
+from sqlalchemy import ColumnElement, and_, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from darkroom.domain import (accounts, backfill, backfill_live, dedupe, events, hold_resolutions, managed_compound, managed_ingest, media, pixel_folder,
                              run_requests, takeout_copies, xmp)
 from darkroom.storage import db, paths
 from darkroom.storage.models import (DedupeDecision, Export, GoogleAccount, ImmichAsset, ManagedBackfillDecision, ManagedBackfillItem, ManagedCompound,
-                                     ManagedCompoundMember, ManagedImportIntent, MediaItem, Person, RunRequest)
+                                     ManagedCompoundMember, ManagedImportIntent, MediaItem, Person, RunRequest, made_for)
 from darkroom.storage.paths import Photos
 
 LEAVE_OUT: Final = "leave_out"
@@ -82,6 +82,7 @@ NOT_MORE: Final = "This is offered only for a photo that needs you for that reas
 NOT_SINGLE: Final = "This is offered only for a single photo in the person's Takeout or Immich originals folder."
 NOT_EXPIRED: Final = "Its export can still be imported: retry the export's import, and Darkroom backfills the photo once that import finishes."
 NO_ACCOUNT: Final = "That Google account doesn't serve this person: choose one of the accounts listed for the photo."
+HELD_TWICE: Final = "Immich holds more than one copy of this photo, so Darkroom sends no other. Check again once Immich holds one or none."
 OFF_TEXT: Final = "Immich holds this photo, and you chose to leave it off the Pixels."
 UNSAFE: Final = re.compile("[\r\n\x00/\\\\\ud800-\udfff]")
 SUFFIX: Final = re.compile(r"[A-Za-z0-9]{1,10}")
@@ -614,7 +615,9 @@ def decided_of(opened: Session, item_ids: Collection[int]) -> dict[int, set[str]
     if item_ids:
         for item_id, action in opened.execute(select(ManagedBackfillItem.item_id, ManagedBackfillDecision.action)
                                               .join(ManagedBackfillDecision, ManagedBackfillDecision.backfill_item_id == ManagedBackfillItem.id)
-                                              .where(ManagedBackfillItem.item_id.in_(sorted(set(item_ids))), ManagedBackfillDecision.undone_at.is_(None))):
+                                              .join(MediaItem, MediaItem.id == ManagedBackfillItem.item_id)
+                                              .where(ManagedBackfillItem.item_id.in_(sorted(set(item_ids))), ManagedBackfillDecision.undone_at.is_(None),
+                                                     made_for(MediaItem.sha1, MediaItem.bytes))):
             found.setdefault(item_id, set()).add(action)
     return found
 
@@ -645,6 +648,9 @@ def more_of(opened: Session, row_ids: Collection[int]) -> dict[int, More]:
     sends = [(row, item, person) for row, item, person in found if row.reason in (MORE_FOR[SEND_NEW], MORE_FOR[SEND_TO_IMMICH]) and row.motion is None]
     live = backfill.live_of(opened, [(person, item) for _row, item, person in sends if placed(person, item)])
     phones = phone_halves(opened, [(person, item) for _row, item, person in sends if backfill.phone_original(person, item)])
+    lacking = sorted({item.id for row, item, _person in found if row.reason == MORE_FOR[SEND_TO_IMMICH]})
+    stored = dict(opened.execute(select(ImmichAsset.original_item_id, func.count(ImmichAsset.id)).where(ImmichAsset.original_item_id.in_(lacking),
+                                 ImmichAsset.status == "stored").group_by(ImmichAsset.original_item_id)).all()) if lacking else {}
     exports = {item.export_id for row, item, _person in found if item.export_id is not None and row.reason == MORE_FOR[SEND_ALONE]}
     status = dict(opened.execute(select(Export.id, Export.status).where(Export.id.in_(sorted(exports)))).all()) if exports else {}
     serving = {person_id: bool(accounts.accounts_serving(opened, person_id)) for person_id in {person.id for row, _item, person in found if row.reason == MORE_FOR[SOURCE_ACCOUNT]}}
@@ -674,6 +680,8 @@ def more_of(opened: Session, row_ids: Collection[int]) -> dict[int, More]:
                 return NOT_SINGLE
         elif not single(row, item, person):
             return NOT_SINGLE
+        if action == SEND_TO_IMMICH and stored.get(item.id, 0) > 1:
+            return HELD_TWICE
         if item.id in copied:
             return MAY_BE_SENT
         return CHOSEN if action in decided.get(item.id, set()) else None
@@ -721,8 +729,11 @@ def account_choices(opened: Session, person_id: int) -> list[dict[str, object]]:
 
 
 def more(opened: Session, row: ManagedBackfillItem, action: str, person_id: int | None, now: float, account: int | None = None) -> ManagedBackfillDecision:
+    item = opened.get(MediaItem, row.item_id)
+    if item is None:
+        raise Conflict(NOT_MORE)
     decision = ManagedBackfillDecision(backfill_item_id=row.id, action=action, prior_reason=str(row.reason), prior_since=row.since, decided_by_person_id=person_id,
-                                       decided_at=now, account_id=account)
+                                       decided_at=now, account_id=account, sha1=item.sha1, bytes=item.bytes)
     opened.add(decision)
     kind, text = MORE_EVENTS[action]
     events.record(opened, now, kind, subject_of(row.id), text)

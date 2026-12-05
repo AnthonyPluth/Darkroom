@@ -25,7 +25,7 @@ from darkroom.providers import exiftool, immich
 from darkroom.storage import db, paths
 from darkroom.storage.models import (HOLD_ACTIONS, DedupeDecision, Export, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillDecision,
                                      ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedImportIntent,
-                                     ManagedImportReceipt, ManagedPixelSource, ManagedSameShotHold, MediaItem, Person, PixelCopy, TakeoutEntry, known_contents)
+                                     ManagedImportReceipt, ManagedPixelSource, ManagedSameShotHold, MediaItem, Person, PixelCopy, TakeoutEntry, known_contents, made_for)
 from darkroom.storage.paths import Photos
 
 ON: Final = "on"
@@ -199,7 +199,9 @@ def left_out(opened: Session, item_ids: Sequence[int]) -> set[int]:
 
 def decided(opened: Session, item_id: int, action: str) -> ManagedBackfillDecision | None:
     return opened.scalars(select(ManagedBackfillDecision).join(ManagedBackfillItem, ManagedBackfillItem.id == ManagedBackfillDecision.backfill_item_id)
-                          .where(ManagedBackfillItem.item_id == item_id, ManagedBackfillDecision.action == action, ManagedBackfillDecision.undone_at.is_(None))
+                          .join(MediaItem, MediaItem.id == ManagedBackfillItem.item_id)
+                          .where(ManagedBackfillItem.item_id == item_id, ManagedBackfillDecision.action == action, ManagedBackfillDecision.undone_at.is_(None),
+                                 made_for(MediaItem.sha1, MediaItem.bytes))
                           .order_by(ManagedBackfillDecision.id.desc()).limit(1).execution_options(populate_existing=True)).first()
 
 
@@ -215,7 +217,9 @@ def live_choices(opened: Session, item_ids: Collection[int]) -> dict[int, Choice
     decision, partner = ManagedBackfillDecision, aliased(ManagedBackfillItem)
     rows = opened.execute(select(ManagedBackfillItem.item_id, decision.action, partner.item_id).select_from(decision)
                           .join(ManagedBackfillItem, ManagedBackfillItem.id == decision.backfill_item_id).outerjoin(partner, partner.id == decision.companion_id)
-                          .where(ManagedBackfillItem.item_id.in_(sorted(item_ids)), decision.action.in_((OWNER_COMPANION, *OWNER_ALONE)), decision.undone_at.is_(None))
+                          .join(MediaItem, MediaItem.id == ManagedBackfillItem.item_id)
+                          .where(ManagedBackfillItem.item_id.in_(sorted(item_ids)), decision.action.in_((OWNER_COMPANION, *OWNER_ALONE)), decision.undone_at.is_(None),
+                                 made_for(MediaItem.sha1, MediaItem.bytes))
                           .order_by(decision.id)).all()
     found: dict[int, Choice] = {}
     for item_id, action, partner_id in rows:
@@ -273,6 +277,14 @@ def off_pixels(opened: Session, item_id: int) -> bool:
 
 def phone_original(person: Person, item: MediaItem) -> bool:
     return item.source == "phone" and item.path.startswith(f"{person.slug}/originals/{IMMICH_FOLDER}/")
+
+
+def held_twice(assets: Sequence[ImmichAsset]) -> bool:
+    return sum(asset.status == "stored" for asset in assets) > 1
+
+
+def read_folders(person: Person, item: MediaItem) -> tuple[tuple[str, ...], ...]:
+    return paths.BACKFILL_FOLDERS if phone_original(person, item) else paths.GOOGLE_ONLY_FOLDERS
 
 
 def owner_values(opened: Session, item_id: int) -> managed_metadata.OwnerValues | None:
@@ -548,7 +560,7 @@ class Backfill:
             self.phone_pair(item, assets[0])
             return
         reason = self.phone_problem(item, assets)
-        if reason is not None and owner_sent(self.opened, item.id, reason):
+        if reason is not None and owner_sent(self.opened, item.id, reason) and not held_twice(assets):
             self.handled.add(item.id)
             self.takeout(item)
         elif reason is not None:
@@ -978,7 +990,7 @@ class Backfill:
                 return known, Report("held", "the receipt is held for review")
         with contextlib.ExitStack() as handles:
             try:
-                handle = handles.enter_context(paths.open_library_file(self.photos, self.person.slug, item.path, paths.BACKFILL_FOLDERS))
+                handle = handles.enter_context(paths.open_library_file(self.photos, self.person.slug, item.path, read_folders(self.person, item)))
                 same = item.bytes > 0 and os.fstat(handle.fileno()).st_size == item.bytes and sha1_of(handle) == item.sha1
             except (ValueError, FileNotFoundError, NotADirectoryError, IsADirectoryError):
                 return "missing", None
@@ -1056,6 +1068,8 @@ class Backfill:
             self.opened.rollback()
             return "unusable"
         origin(self.opened, version, "takeout" if export is not None else "other", item, row, self.now)
+        if phone_original(self.person, item):
+            origin(self.opened, version, "phone", item, None, self.now)
         known = export is not None or item.source == "phone"
         self.mapped(item, version, None if known else "no_source_account", row.id, known)
         return None
@@ -1205,8 +1219,10 @@ def recheck_conflict() -> ColumnElement[bool]:
 
 
 def owner_chose(action: str) -> ColumnElement[bool]:
+    item = aliased(MediaItem)
     return exists(select(ManagedBackfillDecision.id).where(ManagedBackfillDecision.backfill_item_id == ManagedBackfillItem.id, ManagedBackfillDecision.action == action,
-                                                           ManagedBackfillDecision.undone_at.is_(None)))
+                                                           ManagedBackfillDecision.undone_at.is_(None), item.id == ManagedBackfillItem.item_id,
+                                                           made_for(item.sha1, item.bytes)))
 
 
 def left_to_do(person: Person, again: int | None = None) -> tuple[ColumnElement[bool], ...]:
