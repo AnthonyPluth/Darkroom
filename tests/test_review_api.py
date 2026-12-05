@@ -63,8 +63,7 @@ class ReviewQueueTests(ReviewCase):
         status, body = self.call("GET", f"/api/review?{query}")
         return status, [row["id"] for row in body["reviews"]], body["pending"], body["before"]
 
-    def test_the_pending_queue_of_one_export_lists_counts_and_pages_only_that_export(self):
-        pair = self.pending().id
+    def pair_in_another_export(self, status="pending", resolved_at=None):
         first = self.decision_of(PAIR_NAME)
         opened = self.opened
         other = Export(account_id=self.world.account, kind="incremental", status="imported")
@@ -74,17 +73,35 @@ class ReviewQueueTests(ReviewCase):
                                   matched_item_id=first.matched_item_id, tier=4, reason="perceptual distance 2", decided_by="auto", decided_at=2.0)
         opened.add(decision)
         opened.flush()
-        later = ReviewItem(decision_id=decision.id, status="pending")
+        later = ReviewItem(decision_id=decision.id, status=status, resolved_at=resolved_at)
         opened.add(later)
         opened.commit()
-        self.assertEqual(self.queue("status=pending"), (200, [pair, later.id], 2, 0))
+        return other.id, later.id
+
+    def test_the_pending_queue_of_one_export_lists_counts_and_pages_only_that_export(self):
+        pair = self.pending().id
+        other, later = self.pair_in_another_export()
+        self.assertEqual(self.queue("status=pending"), (200, [pair, later], 2, 0))
         self.assertEqual(self.queue(f"status=pending&export={self.export.id}"), (200, [pair], 1, 0))
-        self.assertEqual(self.queue(f"status=pending&export={other.id}"), (200, [later.id], 1, 0))
-        self.assertEqual(self.queue(f"status=pending&export={other.id}&after={pair}"), (200, [later.id], 1, 0))
+        self.assertEqual(self.queue(f"status=pending&export={other}"), (200, [later], 1, 0))
+        self.assertEqual(self.queue(f"status=pending&export={other}&after={pair}"), (200, [later], 1, 0))
         self.assertEqual(self.queue(f"status=pending&export={self.export.id}&after={pair}"), (200, [], 1, 1))
-        for query, message in (("status=kept_both&export=1", "export is only for status=pending"), ("status=pending&export=x", "export must be a whole number")):
-            with self.subTest(query=query):
-                self.assertEqual(self.call("GET", f"/api/review?{query}"), (400, {"error": message}))
+        self.assertEqual(self.call("GET", "/api/review?status=pending&export=x"), (400, {"error": "export must be a whole number"}))
+
+    def test_past_decisions_of_one_export_list_only_that_export_and_count_its_pending_pairs(self):
+        pair = self.pending()
+        other, later = self.pair_in_another_export("kept_both", NOW)
+        opened = self.opened
+        opened.get(ReviewItem, pair.id).status, opened.get(ReviewItem, pair.id).resolved_at = "kept_both", NOW - 1
+        opened.commit()
+        with mock.patch.object(review_api, "now", lambda: NOW):
+            self.assertEqual(self.queue("status=kept_both")[1], [later, pair.id])
+            for status in ("kept_both", None):
+                with self.subTest(status=status):
+                    asked = "" if status is None else f"status={status}&"
+                    self.assertEqual(self.queue(f"{asked}export={self.export.id}"), (200, [pair.id], 0, 0))
+                    self.assertEqual(self.queue(f"{asked}export={other}"), (200, [later], 0, 0))
+        self.assertEqual(self.call("GET", f"/api/review?status=kept_both&export={other}&after=1"), (400, {"error": "after is only for status=pending"}))
 
     def test_an_unknown_status_is_refused(self):
         self.assertEqual(self.call("GET", "/api/review?status=gone"), (400, {"error": "status is one of pending, kept_both, skipped, undone"}))

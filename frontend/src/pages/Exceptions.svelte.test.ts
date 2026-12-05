@@ -132,6 +132,34 @@ describe("Needs you", () => {
     expect(server.sent("GET /api/review?status=pending&after=2")).toHaveLength(1);
   });
 
+  it("lists only that export's past decisions with their Undo, says no pair of that export waits, and shows every export's when asked", async () => {
+    const decided = (id: number, exportId: number, name: string) => ({ id, status: "kept_both", decision_id: id * 10, export_id: exportId, account_id: 11, tier: 4, reason: "perceptual distance 2",
+      decided_at: NOW - 200, reversed: false, resolved_at: NOW - 60, undo_until: NOW + 1000, kept_in_immich: false, name, library_name: name, person_id: 1, kept_item_id: id * 10,
+      kept_person_id: 1, decided_by_person_id: null });
+    const mine = decided(5, 1, "IMG_5000.JPG");
+    const theirs = decided(6, 2, "IMG_6000.JPG");
+    const server = show({
+      "GET /api/review?status=pending&export=1": { reviews: [], pending: 0, before: 0 },
+      "GET /api/review?status=kept_both&export=1": { reviews: [mine], pending: 0, before: 0 },
+      "GET /api/review?status=pending": { reviews: [], pending: 0, before: 0 },
+      "GET /api/review?status=kept_both": { reviews: [theirs, mine], pending: 0, before: 0 },
+      "POST /api/review/5/undo": { review: mine },
+    }, "/exceptions?compare&type=possible_duplicate&export=1");
+    const past = await screen.findByRole("region", { name: "Past decisions" });
+    expect(await within(past).findByText("IMG_5000.JPG", { exact: false })).toBeInTheDocument();
+    expect(within(past).queryByText("IMG_6000.JPG", { exact: false })).not.toBeInTheDocument();
+    expect(screen.getByText("No pair from Takeout export #1 is waiting. Pairs that look like the same photo saved twice show up here.")).toBeInTheDocument();
+    await userEvent.click(within(past).getByRole("button", { name: /^Undo / }));
+    expect(server.sent("POST /api/review/5/undo")).toHaveLength(1);
+    await waitFor(() => expect(server.sent("GET /api/review?status=kept_both&export=1")).toHaveLength(2));
+    expect(server.sent("GET /api/review?status=kept_both")).toEqual([]);
+    await userEvent.click(screen.getByRole("link", { name: "Show every export" }));
+    const every = await screen.findByRole("region", { name: "Past decisions" });
+    expect(await within(every).findByText("IMG_6000.JPG", { exact: false })).toBeInTheDocument();
+    expect(within(every).getByText("IMG_5000.JPG", { exact: false })).toBeInTheDocument();
+    expect(screen.getByText("Nothing to review. Pairs that look like the same photo saved twice show up here.")).toBeInTheDocument();
+  });
+
   it("keeps the export through Past decisions and back", async () => {
     const server = show({ "GET /api/exceptions": listing([]), "GET /api/review": { reviews: [], pending: 0, before: 0 } }, "/exceptions?type=possible_duplicate&export=1");
     await userEvent.click(await screen.findByRole("link", { name: "Past decisions" }));

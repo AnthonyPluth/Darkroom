@@ -179,10 +179,12 @@ def kept_in_immich(opened: Session, decision: DedupeDecision) -> bool:
     return export is not None and place.managed_import(opened, export)
 
 
-def undoable_count(opened: Session, status: str | None, now: float) -> int:
+def undoable_count(opened: Session, status: str | None, now: float, export: int | None = None) -> int:
     query = select(func.count(ReviewItem.id)).where(ReviewItem.status.in_(RESOLVED), ReviewItem.resolved_at > now - UNDO_WINDOW)
     if status is not None:
         query = query.where(ReviewItem.status == status)
+    if export is not None:
+        query = query.join(DedupeDecision, DedupeDecision.id == ReviewItem.decision_id).where(DedupeDecision.export_id == export)
     return int(opened.execute(query).scalar_one())
 
 
@@ -195,7 +197,7 @@ def listing(opened: Session, status: str | None, now: float, after: int | None =
     if export is not None:
         query = query.where(DedupeDecision.export_id == export)
     order = (ReviewItem.id,) if status == "pending" else (ReviewItem.resolved_at.desc().nulls_last(), ReviewItem.id.desc())
-    limit = LIST_LIMIT if status == "pending" else max(LIST_LIMIT, undoable_count(opened, status, now))
+    limit = LIST_LIMIT if status == "pending" else max(LIST_LIMIT, undoable_count(opened, status, now, export))
     rows = opened.execute(query.order_by(*order).limit(limit)).all()
     return [summary(opened, review, decision) for review, decision in rows]
 

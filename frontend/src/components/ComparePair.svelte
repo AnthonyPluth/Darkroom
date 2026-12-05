@@ -21,6 +21,7 @@
   let busy = $state(false);
   let error = $state("");
   let reassignTo = $state("");
+  const noDecisions = $derived(exportId === null ? "No decisions yet." : `No decisions for Takeout export #${exportId} yet.`);
   let skipped: number[] = [];
   let after: number | null = untrack(() => (start > 1 ? start - 1 : null));
 
@@ -34,7 +35,7 @@
     let skips = skipped;
     const [firstPage, resolved, people] = await Promise.all([
       pendingPage(from),
-      apiCall<"GET /api/review">("/api/review?status=kept_both", { failed: "Couldn't load the past decisions" }),
+      apiCall<"GET /api/review">(`/api/review?status=kept_both${exportId === null ? "" : `&export=${exportId}`}`, { failed: "Couldn't load the past decisions" }),
       apiCall<"GET /api/people">("/api/people", { failed: "Couldn't load the people" }),
     ]);
     let pending = firstPage;
@@ -123,7 +124,7 @@
       {@const count = loader.current.data.pendingCount}
       <p class="text-ink-muted">
         {count === 0
-          ? "Nothing to review. Pairs that look like the same photo saved twice show up here."
+          ? `${exportId === null ? "Nothing to review." : `No pair from Takeout export #${exportId} is waiting.`} Pairs that look like the same photo saved twice show up here.`
           : `${count === 1 ? "1 pair looks" : `${count} pairs look`} like the same photo saved twice. Nothing is removed until you decide.`}
       </p>
     {/if}
@@ -222,7 +223,7 @@
     <section class="card md:p-5" aria-label="Past decisions">
       <h2 class="text-md font-semibold">Past decisions</h2>
       {#if viewport.desktop}
-        <Table label="Past decisions" columns={["When", "Pair", "Decision", "By", ""]} rows={data.past} empty="No decisions yet.">
+        <Table label="Past decisions" columns={["When", "Pair", "Decision", "By", ""]} rows={data.past} empty={noDecisions}>
           {#snippet row(review)}
             {@const chip = decisionChip(review, data.people)}
             <tr>
@@ -241,7 +242,7 @@
           {/snippet}
         </Table>
       {:else if data.past.length === 0}
-        <p class="text-ink-muted">No decisions yet.</p>
+        <p class="text-ink-muted">{noDecisions}</p>
       {:else}
         <ul class="flex flex-col" aria-label="Past decisions">
           {#each data.past as review (review.id)}

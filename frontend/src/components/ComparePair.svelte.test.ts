@@ -138,6 +138,7 @@ describe("the current pair", () => {
     const server = serve(routes({
       "GET /api/review?status=pending": { reviews: [pending, { ...pending, id: 8, export_id: 2 }, third], pending: 3, before: 0 },
       "GET /api/review?status=pending&export=1": () => ({ reviews: left, pending: left.length, before: 0 }),
+      "GET /api/review?status=kept_both&export=1": { reviews: [kept], pending: 1, before: 0 },
       "POST /api/review/7/resolve": () => {
         left = [third];
         return { review: { ...pending, status: "kept_both" } };
@@ -153,6 +154,15 @@ describe("the current pair", () => {
     expect(screen.getByRole("heading", { name: "Pair 1 of 1" })).toBeInTheDocument();
     expect(server.sent("GET /api/review?status=pending")).toEqual([]);
     expect(server.sent("GET /api/review/8")).toEqual([]);
+    expect(server.sent("GET /api/review?status=kept_both")).toEqual([]);
+  });
+
+  it("says when an export has no decisions yet", async () => {
+    const server = serve(routes({ "GET /api/review?status=pending&export=2": { reviews: [], pending: 0, before: 0 }, "GET /api/review?status=kept_both&export=2": { reviews: [], pending: 0, before: 0 } }));
+    vi.stubGlobal("fetch", server.mock);
+    render(ComparePair, { start: 0, exportId: 2 });
+    expect(await screen.findByText("No decisions for Takeout export #2 yet.")).toBeInTheDocument();
+    expect(screen.getByText("No pair from Takeout export #2 is waiting. Pairs that look like the same photo saved twice show up here.")).toBeInTheDocument();
   });
 
   it("shows why an action was refused", async () => {

@@ -7,19 +7,20 @@ import unittest
 from datetime import date
 from pathlib import Path
 from unittest import mock
+from urllib.parse import parse_qs, urlsplit
 
-from sqlalchemy import event, select, update
+from sqlalchemy import event, or_, select, update
 
 from darkroom import tls
 from darkroom.dates import utc_now
-from darkroom.domain import backfill, demo, hold_resolutions, managed_metadata, managed_parity, managed_parity_command, managed_parity_view
+from darkroom.domain import backfill, demo, hold_resolutions, holds, managed_metadata, managed_parity, managed_parity_command, managed_parity_view
 from darkroom.providers import immich
 from darkroom.server import auth, routes
 from darkroom.server.api import parity
 from darkroom.server.common import Principal
 from darkroom.storage import db
 from darkroom.storage.paths import Photos
-from darkroom.storage.models import HOLD_ACTIONS, HOLD_RESOLUTION_OFFSET_ACTIONS, Export, ManagedAssetVersion, ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, ManagedSameShotHold, Person, TakeoutEntry, User
+from darkroom.storage.models import HOLD_ACTIONS, HOLD_RESOLUTION_OFFSET_ACTIONS, DedupeDecision, Export, ManagedAssetVersion, ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, ManagedSameShotHold, Person, ReviewItem, TakeoutEntry, User
 from tests.privacy import no_leaks
 from tests.shared import fetch, own_database, settings_from, start_server
 from tests.test_managed_ingest import OWNER
@@ -467,22 +468,62 @@ class DemoTests(unittest.TestCase):
                                                      offset_minutes=60 if action in HOLD_RESOLUTION_OFFSET_ACTIONS else None,
                                                      taken_local="2026-09-12T14:03:22" if action == "capture_time" else None))
 
-    def test_every_link_opens_a_list_that_holds_photos_whatever_was_decided_for_the_held_ones(self):
-        choices = {"nothing decided": lambda action: False, "skipped": lambda action: action == "skip",
-                   "a decision waiting": lambda action: action not in ("skip", *hold_resolutions.POST_UPLOAD),
-                   "being read back": lambda action: action in hold_resolutions.POST_UPLOAD}
-        for label, chosen in choices.items():
+    def hold_backfill_photos_and_skip_them(self, engine):
+        with db.session(engine, writing=True) as opened:
+            rows = list(opened.scalars(select(ManagedBackfillItem).where(ManagedBackfillItem.reason == "live_partial").order_by(ManagedBackfillItem.id)))
+            receipts = list(opened.scalars(select(ManagedImportReceipt).where(ManagedImportReceipt.metadata_hold == "unknown_offset").order_by(ManagedImportReceipt.id)))[:len(rows)]
+            self.assertEqual((len(rows), len(receipts)), (2, 2))
+            for row, receipt in zip(rows, receipts, strict=True):
+                row.receipt_id = receipt.id
+                opened.add(ManagedHoldResolution(receipt_id=receipt.id, hold="unknown_offset", action="skip", state="recorded", decided_at=1.0))
+
+    def photos_of(self, engine, person_id, group, code):
+        receipt, intent = ManagedImportReceipt, ManagedImportIntent
+        with db.session(engine) as opened:
+            if group in ("held", "pending enrichment"):
+                hold = "not_enriched" if group == "pending enrichment" else code
+                return {("hold", number) for number in opened.scalars(select(receipt.id).join(intent, intent.id == receipt.intent_id)
+                                                                     .where(intent.person_id == person_id, receipt.metadata_hold == hold))}
+            if group == "holds":
+                return {("hold", number) for number in opened.scalars(select(ManagedHoldResolution.receipt_id).join(receipt, receipt.id == ManagedHoldResolution.receipt_id)
+                                                                     .join(intent, intent.id == receipt.intent_id)
+                                                                     .where(intent.person_id == person_id, ManagedHoldResolution.state == "recorded"))}
+            if group == "review":
+                return {("review", number) for number in opened.scalars(select(ReviewItem.id).join(DedupeDecision, DedupeDecision.id == ReviewItem.decision_id)
+                                                                       .where(DedupeDecision.person_id == person_id, ReviewItem.status == "pending"))}
+            rows = list(opened.scalars(select(ManagedBackfillItem).where(ManagedBackfillItem.person_id == person_id, ManagedBackfillItem.reason == code)))
+            keys = [prefix + str(row.item_id) for row in rows for prefix in (holds.BACKFILL_SINGLE, holds.BACKFILL_HALF)]
+            held = opened.scalars(select(receipt.id).where(or_(receipt.id.in_([row.receipt_id for row in rows if row.receipt_id is not None]), receipt.resource_key.in_(keys))))
+            return {("backfill", row.id) for row in rows} | {("hold", number) for number in held}
+
+    def listed(self, base, headers, path):
+        found = json.loads(fetch(base, "GET", "/api" + path + ("&" if "?" in path else "?") + "grouped=0", headers)[2])
+        self.assertLessEqual(found["total"], found["page_size"])
+        return {(row["kind"], row["id"]) for row in found["rows"]}
+
+    def test_every_link_opens_a_list_that_holds_the_lines_photos_whatever_was_decided_for_the_held_ones(self):
+        choices = {"nothing decided": lambda engine: self.resolve_every_hold(engine, lambda action: False),
+                   "skipped": lambda engine: self.resolve_every_hold(engine, lambda action: action == "skip"),
+                   "a decision waiting": lambda engine: self.resolve_every_hold(engine, lambda action: action not in ("skip", *hold_resolutions.POST_UPLOAD)),
+                   "being read back": lambda engine: self.resolve_every_hold(engine, lambda action: action in hold_resolutions.POST_UPLOAD),
+                   "backfill photos held and skipped": self.hold_backfill_photos_and_skip_them}
+        for label, decide in choices.items():
             with self.subTest(decided=label):
                 parity.CACHE.clear()
                 base, headers = self.served()
-                self.resolve_every_hold(self.engine, chosen)
+                decide(self.engine)
                 found = json.loads(fetch(base, "GET", "/api/parity", headers)[2])
-                lines = [line for section in found["sections"] for line in section["lines"] if line["link"] and line["link"]["path"].startswith("/exceptions")]
+                lines = [(section["group"], line) for section in found["sections"] for line in section["lines"] if line["link"] and line["link"]["path"].startswith("/exceptions")]
                 self.assertTrue(lines)
-                for line in lines:
+                for group, line in lines:
                     path = line["link"]["path"]
-                    listed = json.loads(fetch(base, "GET", "/api" + path + ("&" if "?" in path else "?") + "grouped=0", headers)[2])
-                    self.assertGreaterEqual(listed["total"], 1, (line["code"], line["count"], path))
+                    query = parse_qs(urlsplit(path).query)
+                    person, state = int(query["person"][0]), query.get("state", ["needs_you"])[0]
+                    on_tab = self.listed(base, headers, f"/exceptions?state={state}&person={person}")
+                    photos = self.photos_of(self.engine, person, group, line["code"]) & on_tab
+                    with self.subTest(code=line["code"], path=path):
+                        self.assertTrue(photos)
+                        self.assertLessEqual(photos, self.listed(base, headers, path))
 
     def test_each_demo_state_shows_its_own_page(self):
         base, headers = self.served()

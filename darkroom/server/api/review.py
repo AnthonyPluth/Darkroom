@@ -69,9 +69,8 @@ def list_reviews(request: Request) -> Annotated[Response, contract.Reviews]:
         after, export = whole(request, "after"), whole(request, "export")
     except BadQuery as error:
         return error_response(str(error), 400)
-    for name, given in (("after", after), ("export", export)):
-        if given is not None and status != "pending":
-            return error_response(f"{name} is only for status=pending", 400)
+    if after is not None and status != "pending":
+        return error_response("after is only for status=pending", 400)
     with db.session(engine_of(request)) as opened:
         reply = {"reviews": review.listing(opened, status, now(), after, export), "pending": review.pending_count(opened, export=export),
                  "before": 0 if after is None else review.pending_count(opened, after, export)}

@@ -2,15 +2,18 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
+import dataclasses
 from dataclasses import dataclass
 from typing import Final
 from urllib.parse import urlencode
 
+from sqlalchemy import String, literal, or_, select
+from sqlalchemy import cast as sql_cast
 from sqlalchemy.orm import Session
 
 from darkroom.domain import backfill, exceptions, holds, managed_parity_command
 from darkroom.providers import immich
-from darkroom.storage.models import Person
+from darkroom.storage.models import ManagedBackfillItem, ManagedImportReceipt, Person
 
 WEB_LIMIT: Final = 200
 TTL_SECONDS: Final = 60.0
@@ -103,11 +106,15 @@ FALLBACK: Final[dict[str, tuple[str | None, tuple[str, ...]]]] = {"backfill": ("
 Key = tuple[int, str, str]
 
 
+Spot = tuple[str, str, str | None]
+
+
 @dataclass(frozen=True)
 class Tabs:
     types: dict[str, str]
     sources: dict[str, tuple[str, ...]]
     states: tuple[str, ...]
+    held: dict[str, tuple[Spot, ...]] = dataclasses.field(default_factory=dict)
 
     def has(self, state: str, source: str | None) -> bool:
         return state in (self.states if source is None else self.sources.get(source, ()))
@@ -184,7 +191,28 @@ def tabs_of(opened: Session, person_id: int) -> Tabs:
                 sources[source] = (*sources.get(source, ()), state)
         if any(counts["type"].values()):
             states.append(state)
-    return Tabs(types, sources, tuple(states))
+    return Tabs(types, sources, tuple(states), backfill_holds(opened, person_id))
+
+
+def backfill_holds(opened: Session, person_id: int) -> dict[str, tuple[Spot, ...]]:
+    row, shown = ManagedBackfillItem, exceptions.hold_items().subquery("held")
+    item_id = sql_cast(row.item_id, String)
+    keys = (literal(holds.BACKFILL_SINGLE, String) + item_id, literal(holds.BACKFILL_HALF, String) + item_id)
+    found = opened.execute(select(row.reason, shown.c.state, shown.c.type, shown.c.source).distinct()
+                           .select_from(row).join(ManagedImportReceipt, or_(ManagedImportReceipt.id == row.receipt_id, ManagedImportReceipt.resource_key.in_(keys)))
+                           .join(shown, shown.c.id == ManagedImportReceipt.id)
+                           .where(row.person_id == person_id, row.reason.is_not(None), shown.c.person_id == person_id)).all()
+    spots: dict[str, tuple[Spot, ...]] = {}
+    for reason, state, kind, source in found:
+        spots[str(reason)] = (*spots.get(str(reason), ()), (str(state), str(kind), None if source is None else str(source)))
+    return spots
+
+
+def held_link(spots: tuple[Spot, ...], person_id: int | None) -> Link:
+    state = next(state for state in exceptions.STATES if any(spot[0] == state for spot in spots))
+    here = [spot for spot in spots if spot[0] == state]
+    kinds, sources = {spot[1] for spot in here}, {spot[2] for spot in here}
+    return Link(exceptions_path(state, kinds.pop() if len(kinds) == 1 else None, person_id, sources.pop() if len(sources) == 1 else None), EXCEPTIONS)
 
 
 def link_of(group: str, code: str, person_id: int | None = None, tabs: Tabs | None = None) -> Link | None:
@@ -199,6 +227,8 @@ def link_of(group: str, code: str, person_id: int | None = None, tabs: Tabs | No
         return Link(exceptions_path("needs_you", kind, person_id), EXCEPTIONS)
     if kind in tabs.types:
         return Link(exceptions_path(tabs.types[kind], kind, person_id), EXCEPTIONS)
+    if group == "backfill" and tabs.held.get(code):
+        return held_link(tabs.held[code], person_id)
     source, states = FALLBACK.get(group, (None, ()))
     state = next((state for state in states if tabs.has(state, source)), None)
     return None if state is None else Link(exceptions_path(state, None, person_id, source), EXCEPTIONS)
