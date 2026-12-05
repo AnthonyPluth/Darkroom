@@ -1,11 +1,11 @@
 import unittest
 
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from darkroom.domain import backfill, backfill_decisions, demo, exceptions, run_requests
 from darkroom.server import routes
-from darkroom.storage.models import Event, ManagedBackfillDecision, ManagedBackfillItem, ManagedImportReceipt, MediaItem, RunRequest
+from darkroom.storage.models import DuplicateRemoval, Event, ManagedBackfillDecision, ManagedBackfillItem, ManagedImportReceipt, MediaItem, RunRequest
 from tests.privacy import no_leaks
 from tests.test_exceptions_list import ROW_KEYS, ExceptionsOfEveryKindWorld, capital
 from tests.test_managed_holds import COORDINATE, DESCRIPTION, OWNER, SHA1
@@ -13,6 +13,7 @@ from tests import test_transfer_start
 
 DETAIL_KEYS = ROW_KEYS - {"count", "ids"} | {"runs", "backfill", "step", "events"}
 MISSING = 3
+RECEIPT = 90
 
 
 class BackfillActionsApiTests(ExceptionsOfEveryKindWorld):
@@ -111,7 +112,7 @@ class BackfillActionsApiTests(ExceptionsOfEveryKindWorld):
         with Session(self.engine) as opened:
             run_requests.start(opened, made["id"], 10.0)
             run_requests.finish(opened, made["id"], "done", "backfill", "unchanged", "Backfill: tried again; it still needs a look.", 11.0)
-            opened.add(ManagedImportReceipt(intent_id=2, resource_key=f"{backfill.KEY}4", compound_key=f"{backfill.KEY}4", source_sha1=SHA1, expected_bytes=5,
+            opened.add(ManagedImportReceipt(id=RECEIPT, intent_id=2, resource_key=f"{backfill.KEY}4", compound_key=f"{backfill.KEY}4", source_sha1=SHA1, expected_bytes=5,
                                             expected_metadata="{}", updated_at=1.0))
             opened.commit()
         self.assertEqual(self.call("POST", f"/api/exceptions/backfill/{MISSING}/leave-out"), (409, {"error": backfill_decisions.MAY_BE_SENT}))
@@ -139,6 +140,74 @@ class BackfillActionsApiTests(ExceptionsOfEveryKindWorld):
         with Session(self.engine) as opened:
             return (len(opened.scalars(select(ManagedBackfillDecision)).all()), len(opened.scalars(select(RunRequest)).all()),
                     opened.get(MediaItem, 4).sha1)
+
+    def earlier(self, reason, actions, looked):
+        with Session(self.engine) as opened:
+            opened.execute(delete(ManagedBackfillDecision))
+            opened.execute(delete(RunRequest))
+            opened.execute(update(MediaItem).where(MediaItem.id == 4).values(sha1=SHA1))
+            opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.id == MISSING).values(checked_at=150.0 if looked else 50.0))
+            for action in actions:
+                values = {"send_as_is": {"prior_sha1": "0" * 40, "prior_bytes": 5, "sha1": SHA1, "bytes": 5},
+                          "capture_time": {"offset_minutes": 120, "taken_local": "2019-09-04T08:30:15"}, "safe_name": {"upload_name": "generated_backfill-canary-4.jpg"},
+                          "leave_out": {"undone_at": 90.0}}[action]
+                opened.add(ManagedBackfillDecision(backfill_item_id=MISSING, action=action, prior_reason=reason, prior_since=1.0, decided_at=80.0 if action == "leave_out" else 100.0,
+                                                   **values))
+            opened.commit()
+
+    def test_where_a_send_is_offered_after_earlier_decisions_list_detail_and_route_agree(self):
+        bodies = {"send_as_is": None, "capture_time": {"offset_minutes": 120, "taken_local": "2019-09-04T08:30:15"}, "safe_name": None}
+        histories = ((), ("send_as_is",), ("capture_time",), ("safe_name",), ("leave_out",), ("safe_name", "send_as_is"), ("safe_name", "capture_time"),
+                     ("send_as_is", "capture_time"), ("leave_out", "safe_name", "send_as_is", "capture_time"))
+        for reason, asked in (("changed", "send_as_is"), ("unreadable", "capture_time"), ("name_refused", "safe_name")):
+            for history in histories:
+                for looked in (False, True):
+                    with self.subTest(reason=reason, history=history, looked=looked):
+                        self.needing(reason, path="jo/google-only/generated\\backfill-canary-4.jpg").write_bytes(b"generated-file-canary-now")
+                        self.earlier(reason, history, looked)
+                        pending = (reason == "name_refused" and "safe_name" in history) or (reason == "changed" and "send_as_is" in history and not looked)
+                        expected = ([] if pending else [asked]) + (["check_again"] if reason in backfill.CHECK_AGAIN or pending else []) + ["leave_out"]
+                        self.assertEqual(self.rows("?state=needs_you&source=backfill")[("backfill", MISSING)]["actions"], expected)
+                        self.assertEqual(self.call("GET", f"/api/exceptions/backfill/{MISSING}")[1]["actions"], expected)
+                        for other in set(bodies) - {asked}:
+                            self.assertEqual(self.sends(other.replace("_", "-"), bodies[other]), (409, {"error": backfill_decisions.NOT_SENDABLE}))
+                        status, body = self.sends(asked.replace("_", "-"), bodies[asked])
+                        self.assertEqual((status, body) if pending else (status, body["exception"]["backfill"]["decisions"][-1]["action"]),
+                                         (409, {"error": backfill_decisions.CHOSEN}) if pending else (202, asked))
+                        self.assertEqual(self.sends(asked.replace("_", "-"), bodies[asked]), (409, {"error": backfill_decisions.CHOSEN if pending else backfill_decisions.RUNNING}))
+                        self.assertEqual(self.recorded()[:2], (len(history) + (0 if pending else 1), 0 if pending else 1))
+
+    def test_a_refused_removal_of_the_copy_lets_it_be_sent_and_a_pending_one_withholds_the_send(self):
+        self.needing("changed").write_bytes(b"generated-file-canary-now")
+        with Session(self.engine) as opened:
+            item = opened.get(MediaItem, 4)
+            removal = DuplicateRemoval(person_id=item.person_id, kept_item_id=None, removed_item_id=4, kept_path="jo/originals/immich/kept.jpg", kept_sha1="1" * 40,
+                                       removed_path=item.path, removed_sha1=SHA1, removed_source="takeout", rule="phone_better", tier=2, state="pending", created_at=1.0)
+            opened.add(removal)
+            opened.commit()
+            removal_id = removal.id
+        self.assertEqual(self.rows("?state=needs_you&source=backfill")[("backfill", MISSING)]["actions"], ["check_again", "leave_out"])
+        self.assertEqual(self.call("GET", f"/api/exceptions/backfill/{MISSING}")[1]["actions"], ["check_again", "leave_out"])
+        self.assertEqual(self.sends("send-as-is"), (409, {"error": backfill_decisions.REMOVING}))
+        self.assertEqual(self.recorded(), (0, 0, SHA1))
+        with Session(self.engine) as opened:
+            opened.execute(update(DuplicateRemoval).where(DuplicateRemoval.id == removal_id).values(state="refused", reason="the records changed"))
+            opened.commit()
+        self.assertEqual(self.rows("?state=needs_you&source=backfill")[("backfill", MISSING)]["actions"], ["send_as_is", "check_again", "leave_out"])
+        self.assertEqual(self.call("GET", f"/api/exceptions/backfill/{MISSING}")[1]["actions"], ["send_as_is", "check_again", "leave_out"])
+        self.assertEqual(self.sends("send-as-is")[0], 202)
+        self.assertEqual(self.recorded()[:2], (1, 1))
+
+    def test_a_takeout_copy_outside_the_persons_google_only_folder_is_offered_no_send_and_the_route_refuses_one(self):
+        bodies = {"send_as_is": None, "capture_time": {"offset_minutes": 120, "taken_local": "2019-09-04T08:30:15"}, "safe_name": None}
+        for reason, asked in (("changed", "send_as_is"), ("unreadable", "capture_time"), ("name_refused", "safe_name")):
+            for path in ("jo/originals/immich/generated\\backfill-canary-4.jpg", "kim/google-only/generated\\backfill-canary-4.jpg"):
+                with self.subTest(reason=reason, path=path):
+                    self.needing(reason, path=path).write_bytes(b"generated-file-canary-now")
+                    self.assertNotIn(asked, self.rows("?state=needs_you&source=backfill")[("backfill", MISSING)]["actions"])
+                    self.assertNotIn(asked, self.call("GET", f"/api/exceptions/backfill/{MISSING}")[1]["actions"])
+                    self.assertEqual(self.sends(asked.replace("_", "-"), bodies[asked]), (409, {"error": backfill_decisions.NOT_SENDABLE}))
+                    self.assertEqual(self.recorded()[:2], (0, 0))
 
     def test_the_new_routes_need_a_signed_in_session(self):
         for path in ("send-as-is", "capture-time", "safe-name"):
@@ -229,9 +298,14 @@ class BackfillActionsApiTests(ExceptionsOfEveryKindWorld):
             made = opened.scalars(select(RunRequest)).one()
             run_requests.start(opened, made.id, 10.0)
             run_requests.finish(opened, made.id, "done", "backfill", "unchanged", "Backfill: tried again; it still needs a look.", 11.0)
-        self.assertEqual(self.call("GET", f"/api/exceptions/backfill/{MISSING}")[1]["actions"], ["leave_out"])
-        self.assertEqual(self.rows("?state=needs_you&source=backfill")[("backfill", MISSING)]["actions"], ["leave_out"])
+        self.assertEqual(self.call("GET", f"/api/exceptions/backfill/{MISSING}")[1]["actions"], ["check_again", "leave_out"])
+        self.assertEqual(self.rows("?state=needs_you&source=backfill")[("backfill", MISSING)]["actions"], ["check_again", "leave_out"])
         self.assertEqual(self.sends("safe-name"), (409, {"error": backfill_decisions.CHOSEN}))
+        status, body = self.call("POST", f"/api/exceptions/backfill/{MISSING}/run")
+        self.assertEqual((status, body["run"]["state"]), (202, "queued"), body)
+        with Session(self.engine) as opened:
+            run_requests.start(opened, body["run"]["id"], 12.0)
+            run_requests.finish(opened, body["run"]["id"], "done", "backfill", "unchanged", "Backfill: the share check failed, so nothing was tried.", 13.0)
         status, body = self.sends("leave-out")
         self.assertEqual(status, 200, body)
         self.assertEqual([decision["action"] for decision in body["exception"]["backfill"]["decisions"]], ["safe_name", "leave_out"])
@@ -239,7 +313,7 @@ class BackfillActionsApiTests(ExceptionsOfEveryKindWorld):
     def test_a_listed_photo_that_may_already_be_in_immich_offers_check_again_but_not_leave_out(self):
         with Session(self.engine) as opened:
             item_id = opened.get(ManagedBackfillItem, MISSING).item_id
-            opened.add(ManagedImportReceipt(intent_id=2, resource_key=f"{backfill.KEY}{item_id}", compound_key=f"{backfill.KEY}{item_id}", source_sha1=SHA1,
+            opened.add(ManagedImportReceipt(id=RECEIPT, intent_id=2, resource_key=f"{backfill.KEY}{item_id}", compound_key=f"{backfill.KEY}{item_id}", source_sha1=SHA1,
                                             expected_bytes=5, expected_metadata="{}", updated_at=1.0))
             opened.commit()
             self.assertTrue(backfill.copied(opened, item_id))
@@ -254,7 +328,7 @@ class BackfillActionsApiTests(ExceptionsOfEveryKindWorld):
                 with Session(self.engine) as opened:
                     item_id = opened.get(ManagedBackfillItem, MISSING).item_id
                     if not backfill.copied(opened, item_id):
-                        opened.add(ManagedImportReceipt(intent_id=2, resource_key=f"{backfill.KEY}{item_id}", compound_key=f"{backfill.KEY}{item_id}", source_sha1=SHA1,
+                        opened.add(ManagedImportReceipt(id=RECEIPT, intent_id=2, resource_key=f"{backfill.KEY}{item_id}", compound_key=f"{backfill.KEY}{item_id}", source_sha1=SHA1,
                                                         expected_bytes=5, expected_metadata="{}", updated_at=1.0))
                         opened.commit()
                 expected = [action for action in ("check_again",) if reason in backfill.CHECK_AGAIN]

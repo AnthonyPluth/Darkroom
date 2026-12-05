@@ -151,14 +151,27 @@ def safe_name(name: str) -> str | None:
 
 def chosen() -> ColumnElement[bool]:
     decision = ManagedBackfillDecision
-    same = or_(decision.action == SAFE_NAME, and_(decision.action == SEND_AS_IS, decision.sha1 == MediaItem.sha1))
+    unchecked = and_(decision.sha1 == MediaItem.sha1, decision.decided_at >= ManagedBackfillItem.checked_at)
+    same = or_(and_(decision.action == SAFE_NAME, ManagedBackfillItem.reason == OFFERED_FOR[SAFE_NAME]),
+               and_(decision.action == SEND_AS_IS, ManagedBackfillItem.reason == OFFERED_FOR[SEND_AS_IS], unchecked))
     return exists(select(decision.id).where(decision.backfill_item_id == ManagedBackfillItem.id, decision.undone_at.is_(None), same))
 
 
-def sendable(source: str | None, motion: str | None, path: str | None, action: str, already: bool = False) -> bool:
-    if source != "takeout" or motion is not None or path is None or (already and action != CAPTURE_TIME):
+def sendable(source: str | None, motion: str | None, path: str | None, action: str, already: bool = False, removing: bool = False, alone: bool = True) -> bool:
+    if source != "takeout" or motion is not None or path is None or not alone or (already and action != CAPTURE_TIME) or (removing and action == SEND_AS_IS):
         return False
     return action != SAFE_NAME or safe_name(PurePosixPath(path).name) is not None
+
+
+def alone_of(opened: Session, row_ids: list[int]) -> set[int]:
+    if not row_ids:
+        return set()
+    rows = opened.execute(select(ManagedBackfillItem.id, Person, MediaItem).join(Person, Person.id == ManagedBackfillItem.person_id)
+                          .join(MediaItem, MediaItem.id == ManagedBackfillItem.item_id)
+                          .where(ManagedBackfillItem.id.in_(sorted(set(row_ids))))).all()
+    placed = [(row_id, person, item) for row_id, person, item in rows if item.source == "takeout" and item.path.startswith(f"{person.slug}/google-only/")]
+    live = backfill.live_of(opened, [(person, item) for _row, person, item in placed])
+    return {row_id for row_id, _person, item in placed if item.id not in live}
 
 
 def chosen_for(opened: Session, row_id: int) -> bool:
@@ -201,7 +214,7 @@ def file_now(opened: Session, photos: Photos, row_id: int) -> Seen:
     item, person = opened.get(MediaItem, row.item_id), opened.get(Person, row.person_id)
     if item is None or person is None:
         raise NoSuchItem(row_id)
-    if item.source != "takeout" or row.outcome != "exception" or row.reason != OFFERED_FOR[SEND_AS_IS]:
+    if item.source != "takeout" or not item.path.startswith(f"{person.slug}/google-only/") or row.outcome != "exception" or row.reason != OFFERED_FOR[SEND_AS_IS]:
         raise Conflict(NOT_SENDABLE)
     if run_requests.open_one(opened, run_requests.BACKFILL, row_id) is not None:
         raise Conflict(RUNNING)
@@ -220,10 +233,10 @@ def file_now(opened: Session, photos: Photos, row_id: int) -> Seen:
 
 def send_as_is(opened: Session, row_id: int, seen: Seen, person_id: int | None, now: float) -> Decided:
     db.write_lock(opened)
-    row, item, person = offered(opened, row_id, SEND_AS_IS)
+    row, item, _person = offered(opened, row_id, SEND_AS_IS)
     if (item.path, item.sha1, item.bytes) != (seen.path, seen.recorded_sha1, seen.recorded_bytes):
         raise Conflict(MOVED)
-    if item.id in takeout_copies.held_back(opened, person):
+    if takeout_copies.removing(opened, [item.id]):
         raise Conflict(REMOVING)
     decided = decide(opened, row, ManagedBackfillDecision(action=SEND_AS_IS, prior_sha1=item.sha1, prior_bytes=item.bytes, sha1=seen.sha1, bytes=seen.bytes),
                       person_id, now)
