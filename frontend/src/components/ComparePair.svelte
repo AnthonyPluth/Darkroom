@@ -15,7 +15,7 @@
 
   type Saved = { id: number; message: string };
 
-  let { start, exportId = null }: { start: number; exportId?: number | null } = $props();
+  let { start, exportId = null, current = $bindable(null) }: { start: number; exportId?: number | null; current?: number | null } = $props();
 
   let saved = $state<Saved | null>(null);
   let busy = $state(false);
@@ -63,6 +63,7 @@
     after = data.from;
     skipped = data.skips;
     reassignTo = data.reassignTo;
+    current = data.detail?.review.id ?? null;
     void refreshPending();
   });
 

@@ -110,6 +110,28 @@ describe("Needs you", () => {
     expect(await screen.findByText("Only the photos of Takeout export #1.")).toBeInTheDocument();
   });
 
+  it("says the comparison counts only that export, and Show every export keeps the pair open for every export", async () => {
+    const other = { id: 3, status: "pending", decision_id: 30, export_id: 1, account_id: 11, tier: 4, reason: "perceptual distance 2", decided_at: NOW - 100, reversed: false, resolved_at: null,
+      undo_until: null, kept_in_immich: false, name: "IMG_0101.JPG", library_name: "IMG_0101.HEIC", person_id: 1, kept_item_id: null, kept_person_id: null, decided_by_person_id: null };
+    const server = show({
+      "GET /api/review": { reviews: [], pending: 0, before: 0 },
+      "GET /api/review?status=pending&export=1&after=2": { reviews: [other], pending: 1, before: 0 },
+      "GET /api/review?status=pending&after=2": { reviews: [other], pending: 4, before: 0 },
+      "GET /api/review/3": {
+        review: other, phash_distance: 2, served_people: [{ id: 1, name: "Jo Example" }], default_person_id: 1,
+        library: { item_id: 3, person_id: 1, source: "phone", name: "IMG_0101.HEIC", path: "originals/IMG_0101.HEIC", bytes: 1, captured_utc: 1, captured_local: null, offset_minutes: null, make: null, model: null, width: null, height: null, duration_ms: null, is_video: false },
+        export: { name: "IMG_0101.JPG", path: "Takeout/IMG_0101.JPG", held: true, bytes: 1, captured_utc: 1, captured_local: null, offset_minutes: null, make: null, model: null, width: null, height: null, duration_ms: null, is_video: false },
+      },
+    }, "/exceptions?compare=3&type=possible_duplicate&export=1");
+    expect(await screen.findByText("1 pair looks like the same photo saved twice. Nothing is removed until you decide.")).toBeInTheDocument();
+    expect(screen.getByText("Only the photos of Takeout export #1.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("link", { name: "Show every export" }));
+    expect(`${location.pathname}${location.search}`).toBe("/exceptions?compare=3&type=possible_duplicate");
+    expect(await screen.findByText("4 pairs look like the same photo saved twice. Nothing is removed until you decide.")).toBeInTheDocument();
+    expect(screen.queryByText("Only the photos of Takeout export #1.")).not.toBeInTheDocument();
+    expect(server.sent("GET /api/review?status=pending&after=2")).toHaveLength(1);
+  });
+
   it("keeps the export through Past decisions and back", async () => {
     const server = show({ "GET /api/exceptions": listing([]), "GET /api/review": { reviews: [], pending: 0, before: 0 } }, "/exceptions?type=possible_duplicate&export=1");
     await userEvent.click(await screen.findByRole("link", { name: "Past decisions" }));

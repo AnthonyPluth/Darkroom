@@ -219,6 +219,8 @@
     });
   }
 
+  let comparing = $state<number | null>(null);
+
   function keyOf(row: ExceptionRow): string {
     return row.id === null ? `group-${groupKey(row)}` : `${row.kind}-${row.id}`;
   }
@@ -227,8 +229,15 @@
 {#if filters.compare !== null}
   <div class="flex flex-col gap-4">
     <a class="inline-flex min-h-11 items-center self-start font-semibold" href={backFromCompare(filters)} onclick={(event) => followLink(event, backFromCompare(filters))}>← Exceptions</a>
-    {#key filters.compare}
-      <ComparePair start={filters.compare} exportId={filters.exportId ?? null} />
+    {#if filters.exportId != null}
+      {@const everyExport = compareAddress(comparing ?? (filters.compare > 0 ? filters.compare : null), { ...filters, exportId: null })}
+      <p class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <span>{exportLine(filters.exportId)}</span>
+        <a class="font-semibold underline" href={everyExport} onclick={(event) => followLink(event, everyExport)}>Show every export</a>
+      </p>
+    {/if}
+    {#key `${filters.compare}-${filters.exportId ?? ""}`}
+      <ComparePair start={filters.compare} exportId={filters.exportId ?? null} bind:current={comparing} />
     {/key}
   </div>
 {:else}

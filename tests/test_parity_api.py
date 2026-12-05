@@ -12,14 +12,14 @@ from sqlalchemy import event, select, update
 
 from darkroom import tls
 from darkroom.dates import utc_now
-from darkroom.domain import backfill, demo, managed_metadata, managed_parity, managed_parity_command, managed_parity_view
+from darkroom.domain import backfill, demo, hold_resolutions, managed_metadata, managed_parity, managed_parity_command, managed_parity_view
 from darkroom.providers import immich
 from darkroom.server import auth, routes
 from darkroom.server.api import parity
 from darkroom.server.common import Principal
 from darkroom.storage import db
 from darkroom.storage.paths import Photos
-from darkroom.storage.models import Export, ManagedAssetVersion, ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedImportIntent, ManagedImportReceipt, ManagedSameShotHold, Person, TakeoutEntry, User
+from darkroom.storage.models import HOLD_ACTIONS, HOLD_RESOLUTION_OFFSET_ACTIONS, Export, ManagedAssetVersion, ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, ManagedSameShotHold, Person, TakeoutEntry, User
 from tests.privacy import no_leaks
 from tests.shared import fetch, own_database, settings_from, start_server
 from tests.test_managed_ingest import OWNER
@@ -142,7 +142,9 @@ class ReportTests(ParityApiCase):
         self.assertEqual((section["count"], found["exception_total"] >= 3), (3, True))
 
     def test_each_line_with_photos_in_exceptions_links_there_filtered_by_its_reason_its_tab_and_the_person(self):
-        tabs = {"backfill_pending": "on_it", "backfill_missing": "needs_you", "unknown_offset": "needs_you", "not_enriched": "on_it"}
+        tabs = managed_parity_view.Tabs({"backfill_pending": "on_it", "backfill_missing": "needs_you", "unknown_offset": "needs_you", "not_enriched": "on_it",
+                                         "possible_duplicate": "needs_you"},
+                                        {"backfill": ("needs_you", "on_it")}, ("needs_you", "on_it"))
         links = {(group, code): managed_parity_view.link_of(group, code, 7, tabs) for group, code in (
             ("backfill", "pending"), ("backfill", "missing"), ("backfill", "changed"), ("held", "unknown_offset"), ("held", "not_settled"), ("held", "mismatch"),
             ("pending enrichment", "pending_enrichment"), ("review", "review_pending"), ("holds", "resolution_recorded"), ("exports", "export_unfinished"),
@@ -153,7 +155,7 @@ class ReportTests(ParityApiCase):
             ("backfill", "missing"): "/exceptions?type=backfill_missing&person=7",
             ("backfill", "changed"): "/exceptions?person=7&source=backfill",
             ("held", "unknown_offset"): "/exceptions?type=unknown_offset&person=7",
-            ("held", "not_settled"): "/exceptions?type=not_settled&person=7",
+            ("held", "not_settled"): "/exceptions?state=on_it&person=7",
             ("held", "mismatch"): None,
             ("pending enrichment", "pending_enrichment"): "/exceptions?state=on_it&type=not_enriched&person=7",
             ("review", "review_pending"): "/exceptions?type=possible_duplicate&person=7",
@@ -168,6 +170,21 @@ class ReportTests(ParityApiCase):
         self.assertEqual({link.label for link in links.values() if link is not None and link.path != "/exports"}, {"Exceptions"})
         self.assertEqual(managed_parity_view.link_of("backfill", "missing").path, "/exceptions?type=backfill_missing")
         self.assertEqual(managed_parity_view.link_of("backfill", "something_new"), None)
+
+    def test_a_line_whose_type_exceptions_does_not_list_opens_the_tab_its_photos_are_on_or_has_no_link(self):
+        cases = (
+            (managed_parity_view.Tabs({}, {"backfill": ("on_it",)}, ("on_it",)), {
+                ("backfill", "changed"): "/exceptions?state=on_it&person=7&source=backfill", ("held", "unknown_offset"): "/exceptions?state=on_it&person=7",
+                ("pending enrichment", "pending_enrichment"): "/exceptions?state=on_it&person=7", ("holds", "resolution_recorded"): "/exceptions?state=on_it&person=7",
+                ("review", "review_pending"): None}),
+            (managed_parity_view.Tabs({"unknown_offset": "needs_you"}, {"import": ("needs_you",)}, ("needs_you",)), {
+                ("backfill", "changed"): None, ("held", "unknown_offset"): "/exceptions?type=unknown_offset&person=7", ("held", "no_instant"): None,
+                ("pending enrichment", "pending_enrichment"): None, ("holds", "resolution_recorded"): None, ("review", "review_pending"): None}),
+        )
+        for tabs, expected in cases:
+            with self.subTest(tabs=tabs):
+                found = {key: managed_parity_view.link_of(*key, 7, tabs) for key in expected}
+                self.assertEqual({key: None if link is None else link.path for key, link in found.items()}, expected)
 
 
 class CapTests(ParityApiCase):
@@ -429,6 +446,7 @@ class DemoTests(unittest.TestCase):
             demo.seed(opened, Photos(root / "photos"), settings, date(2026, 6, 15))
             token = demo.sign_in(opened, settings, utc_now().timestamp())
         base, _ = start_server(self, settings, engine)
+        self.engine = engine
         return base, {"Cookie": f"{auth.SESSION_COOKIE}={token}", "Content-Type": "application/json"}
 
     def test_a_demo_server_shows_a_made_up_comparison_without_asking_immich(self):
@@ -438,6 +456,33 @@ class DemoTests(unittest.TestCase):
         found = json.loads(body)
         self.assertEqual((status, found["ready"], found["mismatch_total"] > 0, found["exception_total"] > 0), (200, True, True, True))
         self.assertTrue(all(len(line["text"]) > 10 for section in found["sections"] for line in section["lines"]))
+
+    def resolve_every_hold(self, engine, chosen):
+        with db.session(engine, writing=True) as opened:
+            decided = select(ManagedHoldResolution.receipt_id).where(ManagedHoldResolution.state.in_(hold_resolutions.OPEN))
+            for receipt in opened.scalars(select(ManagedImportReceipt).where(ManagedImportReceipt.metadata_hold.in_(tuple(HOLD_ACTIONS)), ManagedImportReceipt.id.not_in(decided))):
+                action = next((action for action in HOLD_ACTIONS[receipt.metadata_hold] if chosen(action)), None)
+                if action is not None:
+                    opened.add(ManagedHoldResolution(receipt_id=receipt.id, hold=receipt.metadata_hold, action=action, state="recorded", decided_at=1.0,
+                                                     offset_minutes=60 if action in HOLD_RESOLUTION_OFFSET_ACTIONS else None,
+                                                     taken_local="2026-09-12T14:03:22" if action == "capture_time" else None))
+
+    def test_every_link_opens_a_list_that_holds_photos_whatever_was_decided_for_the_held_ones(self):
+        choices = {"nothing decided": lambda action: False, "skipped": lambda action: action == "skip",
+                   "a decision waiting": lambda action: action not in ("skip", *hold_resolutions.POST_UPLOAD),
+                   "being read back": lambda action: action in hold_resolutions.POST_UPLOAD}
+        for label, chosen in choices.items():
+            with self.subTest(decided=label):
+                parity.CACHE.clear()
+                base, headers = self.served()
+                self.resolve_every_hold(self.engine, chosen)
+                found = json.loads(fetch(base, "GET", "/api/parity", headers)[2])
+                lines = [line for section in found["sections"] for line in section["lines"] if line["link"] and line["link"]["path"].startswith("/exceptions")]
+                self.assertTrue(lines)
+                for line in lines:
+                    path = line["link"]["path"]
+                    listed = json.loads(fetch(base, "GET", "/api" + path + ("&" if "?" in path else "?") + "grouped=0", headers)[2])
+                    self.assertGreaterEqual(listed["total"], 1, (line["code"], line["count"], path))
 
     def test_each_demo_state_shows_its_own_page(self):
         base, headers = self.served()

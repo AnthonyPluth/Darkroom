@@ -96,9 +96,21 @@ TYPE_OF: Final[dict[tuple[str, str], str]] = {("review", "review_pending"): exce
                                               **{("held", hold): hold for hold in holds.ACTIONS},
                                               **{("backfill", reason): exceptions.BACKFILL + reason for reason in backfill.REASONS}}
 IN_FLIGHT: Final = ("holds", "resolution_recorded")
+DECIDED: Final = (None, ("on_it",))
+FALLBACK: Final[dict[str, tuple[str | None, tuple[str, ...]]]] = {"backfill": ("backfill", exceptions.STATES), "held": DECIDED, "pending enrichment": DECIDED}
 
 
 Key = tuple[int, str, str]
+
+
+@dataclass(frozen=True)
+class Tabs:
+    types: dict[str, str]
+    sources: dict[str, tuple[str, ...]]
+    states: tuple[str, ...]
+
+    def has(self, state: str, source: str | None) -> bool:
+        return state in (self.states if source is None else self.sources.get(source, ()))
 
 
 def key_of(person: Person) -> Key:
@@ -158,28 +170,41 @@ def exceptions_path(state: str, kind: str | None, person_id: int | None, source:
     return f"/exceptions?{query}" if query else "/exceptions"
 
 
-def tabs_of(opened: Session, person_id: int) -> dict[str, str]:
-    found: dict[str, str] = {}
-    for state in reversed(exceptions.STATES):
+def tabs_of(opened: Session, person_id: int) -> Tabs:
+    types: dict[str, str] = {}
+    sources: dict[str, tuple[str, ...]] = {}
+    states: list[str] = []
+    for state in exceptions.STATES:
         counts, _ = exceptions.counted(opened, exceptions.everything(), exceptions.Wanted(state, person=person_id))
-        found.update({kind: state for kind, number in counts["type"].items() if number})
-    return found
+        for kind, number in counts["type"].items():
+            if number:
+                types.setdefault(kind, state)
+        for source, number in counts["source"].items():
+            if number:
+                sources[source] = (*sources.get(source, ()), state)
+        if any(counts["type"].values()):
+            states.append(state)
+    return Tabs(types, sources, tuple(states))
 
 
-def link_of(group: str, code: str, person_id: int | None = None, tabs: dict[str, str] | None = None) -> Link | None:
+def link_of(group: str, code: str, person_id: int | None = None, tabs: Tabs | None = None) -> Link | None:
     if (group, code) in ELSEWHERE:
         return Link(*ELSEWHERE[(group, code)])
     if (group, code) == IN_FLIGHT:
-        return Link(exceptions_path("on_it", None, person_id), EXCEPTIONS)
+        return Link(exceptions_path("on_it", None, person_id), EXCEPTIONS) if tabs is None or tabs.has("on_it", None) else None
     kind = TYPE_OF.get((group, code))
     if kind is None:
         return None
-    if tabs is not None and kind not in tabs and group == "backfill":
-        return Link(exceptions_path("needs_you", None, person_id, "backfill"), EXCEPTIONS)
-    return Link(exceptions_path((tabs or {}).get(kind, "needs_you"), kind, person_id), EXCEPTIONS)
+    if tabs is None:
+        return Link(exceptions_path("needs_you", kind, person_id), EXCEPTIONS)
+    if kind in tabs.types:
+        return Link(exceptions_path(tabs.types[kind], kind, person_id), EXCEPTIONS)
+    source, states = FALLBACK.get(group, (None, ()))
+    state = next((state for state in states if tabs.has(state, source)), None)
+    return None if state is None else Link(exceptions_path(state, None, person_id, source), EXCEPTIONS)
 
 
-def build(found: managed_parity_command.Facts, at: float, person_id: int | None = None, tabs: dict[str, str] | None = None) -> View:
+def build(found: managed_parity_command.Facts, at: float, person_id: int | None = None, tabs: Tabs | None = None) -> View:
     report = found.report
     mismatches = tuple(Line(code, MISMATCH_TEXT.get(code, UNKNOWN), count) for code, count in sorted(report.mismatches.items()))
     grouped: dict[str, list[Line]] = {}
