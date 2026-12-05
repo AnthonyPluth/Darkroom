@@ -217,6 +217,14 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Expects to see:** `Skipped. Darkroom is keeping the copy.`, `IMG_1082.HEIC`, `Needs you`.
 - **Drive it:** `tools/control flow exception-detail-skip`; or `poetry run python tools/verify.py run --flow exception-detail-skip`.
 
+#### `exceptions-backfill-actions`
+
+- **Starts at:** `exceptions`.
+- **Widths:** phone, desktop.
+- **Touches:** `li:has-text('IMG_0003.MOV') button:has-text('Check again')`, `li:has-text('IMG_0003.MOV') button:has-text('Leave it out of Immich')`, `li:has-text('IMG_0003.MOV') a:has-text('Details')`, `section[aria-labelledby=wrong-heading] button:has-text('Undo Leave it out of Immich')`, `a:has-text('← Exceptions')`.
+- **Expects to see:** `Check again after putting it back, or leave it out of Immich.`, `Ran now, just now: Backfill: the share check failed, so nothing was tried.`, `Left out of Immich. Darkroom keeps the file as it is.`, `2 photos need you`, `IMG_0003.MOV`, `owner_declined`, `left it out of Immich.`, `was missing · undone`, `3 photos need you`.
+- **Drive it:** `tools/control flow exceptions-backfill-actions`; or `poetry run python tools/verify.py run --flow exceptions-backfill-actions`.
+
 #### `exceptions-compare`
 
 - **Starts at:** `exceptions`.

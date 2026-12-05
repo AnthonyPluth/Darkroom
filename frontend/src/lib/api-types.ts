@@ -181,11 +181,33 @@ export interface Events {
   events: EventView[];
 }
 
+export interface ExceptionBackfill {
+  outcome: "mapped" | "exception" | "covered" | "declined" | "owner_declined";
+  reason: string | null;
+  checked_at: number;
+  listed: boolean;
+  decisions: ExceptionBackfillDecision[];
+}
+
+export interface ExceptionBackfillDecision {
+  id: number;
+  action: "leave_out";
+  prior_reason: string;
+  decided_by: number | null;
+  decided_at: number;
+  undone_at: number | null;
+  undone_by: number | null;
+}
+
 export interface ExceptionCounts {
   state: Record<string, number>;
   type: Record<string, number>;
   person: Record<string, number>;
   source: Record<string, number>;
+}
+
+export interface ExceptionDecided {
+  exception: ExceptionDetail;
 }
 
 export interface ExceptionDecision {
@@ -222,6 +244,7 @@ export interface ExceptionDetail {
   last_run: ExceptionRun | null;
   runs: ExceptionRun[];
   hold?: ExceptionHold;
+  backfill?: ExceptionBackfill;
   step: ExceptionStep;
   events: ExceptionEvent[];
 }
@@ -1264,6 +1287,8 @@ export interface Endpoints {
   "GET /api/exceptions/runs/{id}": { body: never; reply: ExceptionRunReply };
   "GET /api/exceptions/{kind}/{id}": { body: never; reply: ExceptionDetail };
   "POST /api/exceptions/{kind}/{id}/run": { body: never; reply: ExceptionRunReply };
+  "POST /api/exceptions/backfill/{id}/leave-out": { body: never; reply: ExceptionDecided };
+  "POST /api/exceptions/backfill/{id}/undo": { body: never; reply: ExceptionDecided };
   "GET /api/parity": { body: never; reply: ParityReport };
   "GET /api/transfer/cameras": { body: never; reply: TransferCameras };
   "GET /api/transfer/cameras/{camera}/photos": { body: never; reply: TransferPhotos };

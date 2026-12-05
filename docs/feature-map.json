@@ -770,6 +770,7 @@
       ],
       "tests": [
         "tests/test_every_route.py",
+        "tests/test_exceptions_backfill_actions.py",
         "tests/test_exceptions_detail.py",
         "tests/test_exceptions_list.py",
         "tests/test_exceptions_run.py",
@@ -818,6 +819,28 @@
       "handler": "darkroom.server.api.exceptions.run_exception",
       "frontend": [
         "frontend/src/lib/runs.svelte.ts"
+      ],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /api/exceptions/backfill/{id}/leave-out",
+      "auth": "session",
+      "handler": "darkroom.server.api.exceptions.leave_out",
+      "frontend": [
+        "frontend/src/components/BackfillActions.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /api/exceptions/backfill/{id}/undo",
+      "auth": "session",
+      "handler": "darkroom.server.api.exceptions.undo_leave_out",
+      "frontend": [
+        "frontend/src/components/BackfillActions.svelte"
       ],
       "tests": [
         "tests/test_every_route.py"

@@ -207,7 +207,7 @@ describe("readFlows", () => {
   it("reads every flow of the repository", () => {
     const { flows, error } = readFlows(join(import.meta.dirname, "flows"));
     expect(error).toBeUndefined();
-    expect(flows.map((f) => f.name)).toEqual(["browser-fullscreen", "exception-detail-skip", "exception-detail", "exceptions-compare", "exceptions-needs-you", "exceptions-run-now", "exports-download", "exports-part-import", "exports-renewal", "exports-retry-items", "exports", "immich-check", "import-progress", "open-immich-check", "open-people", "people-immich", "people-share-again", "pixel-pairing", "pixel-unpair", "setup-navigation", "sign-out", "status-in-progress", "status-retention", "status-syncthing", "status-tiles", "transfer-camera-grid", "transfer-hide", "transfer-key", "transfer-move", "transfer-progress", "transfer-unfinished"]);
+    expect(flows.map((f) => f.name)).toEqual(["browser-fullscreen", "exception-detail-skip", "exception-detail", "exceptions-backfill-actions", "exceptions-compare", "exceptions-needs-you", "exceptions-run-now", "exports-download", "exports-part-import", "exports-renewal", "exports-retry-items", "exports", "immich-check", "import-progress", "open-immich-check", "open-people", "people-immich", "people-share-again", "pixel-pairing", "pixel-unpair", "setup-navigation", "sign-out", "status-in-progress", "status-retention", "status-syncthing", "status-tiles", "transfer-camera-grid", "transfer-hide", "transfer-key", "transfer-move", "transfer-progress", "transfer-unfinished"]);
   });
 
   it("says which file is not JSON or not a flow, instead of ending the process", () => {

@@ -143,12 +143,13 @@ describe("Needs you", () => {
     expect(within(row).getAllByRole("link").map((link) => link.textContent)).toEqual(["Details"]);
   });
 
-  it("links each photo held in a row to its detail, keeping the list's filters, and no group, pair or backfill row", async () => {
+  it("links each photo held in a row and each single backfill photo to its detail, keeping the list's filters, and no group or pair", async () => {
     show({}, "/exceptions?type=unknown_offset");
     const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
     const details = within(row).getByRole("link", { name: "Details" });
     expect(details).toHaveAttribute("href", "/exceptions/hold/7?state=needs_you&type=unknown_offset");
-    for (const name of ["IMG_0101.JPG", "IMG_5120.JPG"]) expect(within(screen.getByRole("listitem", { name })).queryByRole("link", { name: "Details" })).not.toBeInTheDocument();
+    expect(within(screen.getByRole("listitem", { name: "IMG_5120.JPG" })).getByRole("link", { name: "Details" })).toHaveAttribute("href", "/exceptions/backfill/4?state=needs_you&type=unknown_offset");
+    expect(within(screen.getByRole("listitem", { name: "IMG_0101.JPG" })).queryByRole("link", { name: "Details" })).not.toBeInTheDocument();
     await userEvent.click(details);
     expect(`${location.pathname}${location.search}`).toBe("/exceptions/hold/7?state=needs_you&type=unknown_offset");
   });
@@ -860,5 +861,159 @@ describe("Darkroom is on it, Run now", () => {
     expect(screen.queryByRole("region", { name: "Import tick" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Run now" })).not.toBeInTheDocument();
     expect(server.sent("GET /api/imports/tick")).toHaveLength(0);
+  });
+});
+
+const missing: ExceptionRow = {
+  ...backfill, type: "backfill_missing", wrong: "The file is not a plain file in the folder any more.", actions: ["check_again", "leave_out"],
+};
+const missingDetail: ExceptionDetail = {
+  ...missing, id: 4, state: "needs_you", runs: [], events: [], step: detail.step,
+  backfill: { outcome: "exception", reason: "missing", checked_at: NOW - 600, listed: true, decisions: [] },
+};
+const leftOut: ExceptionDetail = {
+  ...missingDetail, type: "backfill_owner_declined", state: "finished", actions: ["undo"], wrong: "You chose to leave this photo out of Immich, so Darkroom does not send it.",
+  backfill: { outcome: "owner_declined", reason: null, checked_at: NOW - 600, listed: false,
+    decisions: [{ id: 1, action: "leave_out", prior_reason: "missing", decided_by: jo.id, decided_at: NOW, undone_at: null, undone_by: null }] },
+};
+const backfillRun = (extra: Partial<ExceptionRun> = {}) => run({ id: 70, kind: "backfill", item_id: 4, ...extra });
+const mapped = "Backfill: Immich holds it now.";
+const refusals = [
+  "This photo can't be left out of Immich: that is offered only for a photo that needs you for a reason Darkroom does not retry.",
+  "Darkroom is checking this photo again now. Wait for that run to finish, then decide.",
+  "This photo may already be in Immich, so it can't be left out.",
+];
+
+function needsYou(routes: Record<string, unknown> = {}) {
+  let total = 3;
+  const server = show({
+    "GET /api/exceptions?state=needs_you": () => listing([pair, hold, missing], { total }),
+    "GET /api/exceptions?state=needs_you&grouped=0&page=99999": () => listing([], { total, counts: { ...counts, state: { needs_you: total, on_it: 5 } } }),
+    "GET /api/exceptions/backfill/4": missingDetail,
+    ...routes,
+  });
+  return { ...server, drop: () => (total = 2), keep: () => (total = 3) };
+}
+
+describe("a backfill photo's actions", () => {
+  it("offers Check again and Leave it out of Immich where the server does, says what they do, and links the detail", async () => {
+    const server = needsYou();
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    expect(within(row).getByText("File missing")).toBeInTheDocument();
+    expect(within(row).getByText("Check again after putting it back, or leave it out of Immich.")).toBeInTheDocument();
+    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Check again", "Leave it out of Immich"]);
+    expect(within(row).getByRole("link", { name: "Details" })).toHaveAttribute("href", "/exceptions/backfill/4?state=needs_you");
+    expect(server.sent("GET /api/exceptions/backfill/4")).toHaveLength(0);
+    cleanup();
+    show({ "GET /api/exceptions": listing([{ ...missing, type: "backfill_compound_conflict", actions: ["check_again"] }]) });
+    const other = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    expect(within(other).getAllByRole("button").map((button) => button.textContent)).toEqual(["Check again"]);
+  });
+
+  it("checks the photo again through Run now's run, shows the server's result line, and counts again", async () => {
+    const { drop, ...server } = needsYou({
+      "POST /api/exceptions/backfill/4/run": () => {
+        drop();
+        return reply(202, { run: backfillRun() });
+      },
+      "GET /api/exceptions/runs/70": polled([backfillRun({ state: "running", result: "Waiting for this person's backfill batch to finish." }),
+        backfillRun({ state: "done", step: "backfill", outcome: "done", finished_at: NOW, result: mapped })]),
+      "GET /api/exceptions/backfill/4": { ...missingDetail, type: "backfill_mapped", state: "finished", actions: [] },
+    });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    await userEvent.click(within(row).getByRole("button", { name: "Check again" }));
+    expect(await within(row).findByText(`Ran now, just now: ${mapped}`)).toBeInTheDocument();
+    expect(server.sent("POST /api/exceptions/backfill/4/run")).toHaveLength(1);
+    await waitFor(() => expect(screen.getByRole("heading", { name: "2 photos need you" })).toBeInTheDocument());
+    await waitFor(() => expect(pending.count).toBe(2));
+    await waitFor(() => expect(within(row).queryByRole("button")).not.toBeInTheDocument());
+    expect(within(row).getByRole("link", { name: "Details" })).toBeInTheDocument();
+  });
+
+  it("keeps Leave it out of Immich off while the photo is being checked again", async () => {
+    needsYou({
+      "POST /api/exceptions/backfill/4/run": reply(202, { run: backfillRun() }),
+      "GET /api/exceptions/runs/70": { run: backfillRun({ state: "running", result: "Waiting for this person's backfill batch to finish." }) },
+    });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    await userEvent.click(within(row).getByRole("button", { name: "Check again" }));
+    expect(await within(row).findByText("Waiting for this person's backfill batch to finish.")).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Check again" })).toBeDisabled();
+    expect(within(row).getByRole("button", { name: "Leave it out of Immich" })).toBeDisabled();
+  });
+
+  it("leaves the photo out with a confirmation and Undo, counts again, and Undo puts its actions back and counts again", async () => {
+    const { drop, keep, ...server } = needsYou({
+      "POST /api/exceptions/backfill/4/leave-out": () => {
+        drop();
+        return { exception: leftOut };
+      },
+      "POST /api/exceptions/backfill/4/undo": () => {
+        keep();
+        return { exception: missingDetail };
+      },
+    });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    await userEvent.click(within(row).getByRole("button", { name: "Leave it out of Immich" }));
+    expect(await within(row).findByRole("status")).toHaveTextContent("Left out of Immich. Darkroom keeps the file as it is.");
+    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Undo"]);
+    expect(within(row).getByRole("link", { name: "Details" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("heading", { name: "2 photos need you" })).toBeInTheDocument());
+    await waitFor(() => expect(pending.count).toBe(2));
+    await userEvent.click(within(row).getByRole("button", { name: "Undo" }));
+    expect(await within(row).findByRole("button", { name: "Leave it out of Immich" })).toBeInTheDocument();
+    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Check again", "Leave it out of Immich"]);
+    expect(within(row).queryByRole("status")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("heading", { name: "3 photos need you" })).toBeInTheDocument());
+    await waitFor(() => expect(pending.count).toBe(3));
+    expect(server.sent("POST /api/exceptions/backfill/4/leave-out")).toHaveLength(1);
+    expect(server.sent("POST /api/exceptions/backfill/4/undo")).toHaveLength(1);
+  });
+
+  it("shows each refusal from the server, changes nothing and keeps the buttons", async () => {
+    for (const refusal of refusals) {
+      cleanup();
+      const server = needsYou({ "POST /api/exceptions/backfill/4/leave-out": reply(409, { error: refusal }) });
+      const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+      await userEvent.click(within(row).getByRole("button", { name: "Leave it out of Immich" }));
+      expect(await within(row).findByRole("alert")).toHaveTextContent(`${refusal} Reload the page to see where it is now.`);
+      expect(within(row).getByRole("button", { name: "Leave it out of Immich" })).toBeEnabled();
+      expect(within(row).queryByRole("status")).not.toBeInTheDocument();
+      expect(server.sent("GET /api/exceptions?state=needs_you&grouped=0&page=99999")).toHaveLength(0);
+    }
+  });
+
+  it("says so when leaving out fails, and when Check again is refused", async () => {
+    needsYou({
+      "POST /api/exceptions/backfill/4/leave-out": reply(500, {}),
+      "POST /api/exceptions/backfill/4/run": reply(409, { error: "Darkroom has no step to run now for this kind of photo." }),
+    });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    await userEvent.click(within(row).getByRole("button", { name: "Leave it out of Immich" }));
+    expect(await within(row).findByRole("alert")).toHaveTextContent("Couldn't leave it out of Immich (500)");
+    await userEvent.click(within(row).getByRole("button", { name: "Check again" }));
+    await waitFor(() => expect(within(row).getAllByRole("alert").map((alert) => alert.textContent)).toContain("Darkroom has no step to run now for this kind of photo."));
+  });
+
+  it("never lets an older answer about the photo replace a newer one", async () => {
+    let late: (answer: Response) => void = () => undefined;
+    const server = needsYou({
+      "POST /api/exceptions/backfill/4/run": reply(202, { run: backfillRun() }),
+      "GET /api/exceptions/runs/70": { run: backfillRun({ state: "done", step: "backfill", outcome: "unchanged", finished_at: NOW, result: "Backfill: still needs you." }) },
+      "POST /api/exceptions/backfill/4/leave-out": { exception: leftOut },
+    });
+    const plain = server.mock.getMockImplementation()!;
+    server.mock.mockImplementation((url: string, init: RequestInit = {}) => {
+      if (url === "/api/exceptions/backfill/4") return new Promise<Response>((resolve) => { late = resolve; });
+      return plain(url, init);
+    });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    await userEvent.click(within(row).getByRole("button", { name: "Check again" }));
+    expect(await within(row).findByText("Ran now, just now: Backfill: still needs you.")).toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("button", { name: "Leave it out of Immich" }));
+    expect(await within(row).findByRole("button", { name: "Undo" })).toBeInTheDocument();
+    late(new Response(JSON.stringify(missingDetail), { status: 200 }));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Undo"]);
   });
 });

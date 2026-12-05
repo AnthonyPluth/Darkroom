@@ -1,0 +1,30 @@
+{
+  "name": "exceptions-backfill-actions",
+  "page": "exceptions",
+  "steps": [
+    { "select": { "selector": "select#source-filter", "index": 2 } },
+    { "wait_for": "select#source-filter:has(option[value=backfill]:checked)" },
+    { "expect_text": { "selector": "li:has-text('IMG_0003.MOV')", "text": "Check again after putting it back, or leave it out of Immich." } },
+    { "click": "li:has-text('IMG_0003.MOV') button:has-text('Check again')" },
+    { "expect_text": { "selector": "li:has-text('IMG_0003.MOV') [role=status]", "text": "Ran now, just now: Backfill: the share check failed, so nothing was tried." } },
+    { "wait_for": "li:has-text('IMG_0003.MOV') button:has-text('Check again'):not([disabled])" },
+    { "screenshot": "checked" },
+    { "click": "li:has-text('IMG_0003.MOV') button:has-text('Leave it out of Immich')" },
+    { "expect_text": { "selector": "li:has-text('IMG_0003.MOV')", "text": "Left out of Immich. Darkroom keeps the file as it is." } },
+    { "expect_text": { "selector": "#exceptions-heading", "text": "2 photos need you" } },
+    { "screenshot": "left-out" },
+    { "click": "li:has-text('IMG_0003.MOV') a:has-text('Details')" },
+    { "expect_text": { "selector": "h1", "text": "IMG_0003.MOV" } },
+    { "expect_text": { "selector": "section[aria-labelledby=details-heading]", "text": "owner_declined" } },
+    { "expect_text": { "selector": "section[aria-labelledby=timeline-heading]", "text": "left it out of Immich." } },
+    { "wait_for": "section[aria-labelledby=wrong-heading] button:has-text('Undo Leave it out of Immich')" },
+    { "screenshot": "detail-left-out" },
+    { "click": "section[aria-labelledby=wrong-heading] button:has-text('Undo Leave it out of Immich')" },
+    { "wait_for": "section[aria-labelledby=wrong-heading] button:has-text('Leave it out of Immich'):not(:has-text('Undo'))" },
+    { "expect_text": { "selector": "section[aria-labelledby=details-heading]", "text": "was missing · undone" } },
+    { "screenshot": "detail-undone" },
+    { "click": "a:has-text('← Exceptions')" },
+    { "expect_text": { "selector": "#exceptions-heading", "text": "3 photos need you" } },
+    { "wait_for": "li:has-text('IMG_0003.MOV') button:has-text('Leave it out of Immich')" }
+  ]
+}

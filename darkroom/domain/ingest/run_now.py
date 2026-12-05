@@ -251,7 +251,7 @@ class Runner:
         report, after = found
         if report.handled == 0:
             return []
-        if after is None or after.outcome in backfill.SETTLED:
+        if after is None or (after.outcome in backfill.SETTLED and after.reason is None):
             return [(BACKFILL, "done", "mapped")]
         if after.reason in backfill.REVISIT:
             return [(BACKFILL, "unchanged", "retried")]

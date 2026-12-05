@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ExceptionRow } from "./api-types";
-import { addressOf, darkroomLine, emptyLine, filtersOf, heading, personLabel, sinceLine, sourceOptions, typeLabel, youLine } from "./exceptions";
+import { addressOf, backfillButtons, darkroomLine, emptyLine, filtersOf, heading, personLabel, sinceLine, sourceOptions, typeLabel, youLine } from "./exceptions";
 
 const row: ExceptionRow = {
   kind: "hold", id: 1, type: "no_instant", state: "needs_you", person_id: 1, source: "import", export_id: null, name: "a.jpg", since: 0,
@@ -32,6 +32,21 @@ describe("the exceptions page's words", () => {
     expect(youLine({ ...row, actions: ["skip"] })).toBe("Skip.");
     expect(youLine({ ...row, actions: [] })).toBeNull();
     expect(youLine({ ...row, state: "on_it" })).toBeNull();
+  });
+
+  it("says what the owner can do with a backfill photo from the actions the server offers, and nothing else", () => {
+    const missing: ExceptionRow = { ...row, kind: "backfill", type: "backfill_missing", source: "backfill", actions: ["check_again", "leave_out"] };
+    expect(youLine(missing)).toBe("Check again after putting it back, or leave it out of Immich.");
+    expect(youLine({ ...missing, type: "backfill_changed" })).toBe("Check again after putting the old one back, or leave it out of Immich.");
+    expect(youLine({ ...missing, type: "backfill_compound_conflict", actions: ["check_again"] })).toBe("Check again.");
+    expect(youLine({ ...missing, type: "backfill_name_refused", actions: ["leave_out"] })).toBe("Leave it out of Immich.");
+    expect(youLine({ ...missing, actions: [] })).toBeNull();
+    expect(youLine({ ...missing, actions: ["undo"] })).toBeNull();
+    expect(youLine({ ...missing, state: "on_it" })).toBeNull();
+    expect(backfillButtons(missing)).toEqual(["check_again", "leave_out"]);
+    expect(backfillButtons({ ...missing, actions: ["leave_out", "something_new", "check_again"] })).toEqual(["check_again", "leave_out"]);
+    expect(backfillButtons({ ...missing, kind: "hold", actions: ["skip"] })).toEqual([]);
+    expect(backfillButtons({ ...missing, state: "on_it" })).toEqual([]);
   });
 
   it("counts photos in the heading and says why the list is empty", () => {

@@ -805,7 +805,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0062")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0082")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0083")
             for table, _, point, _ in columns:
                 self.assertIsNone(connection.exec_driver_sql(f"SELECT {point} FROM {table}").scalar_one())
             config.attributes["connection"] = connection
@@ -852,7 +852,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0063")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0082")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0083")
             config.attributes["connection"] = connection
             command.downgrade(config, "0063")
             self.assertEqual(connection.exec_driver_sql("SELECT status, hold_path FROM review_items").one(), ("pending", "_inbox/jo/review/export-1/a.jpg"))
@@ -1269,7 +1269,7 @@ class MigrationTests(unittest.TestCase):
                              [(1, "declined"), (2, "unusable"), (3, "declined"), (4, "unusable"), (5, "not_enriched")])
             self.assertEqual(connection.exec_driver_sql("SELECT item_id, outcome, reason FROM managed_backfill_items ORDER BY id").all(),
                              [(1, "exception", "unusable_recheck"), (2, "exception", "no_gps")])
-        kept_rules({"ck_managed_backfill_items_declined"})
+        kept_rules({"ck_managed_backfill_items_declined", "ck_managed_backfill_items_owner_declined"})
         with self.assertRaises(IntegrityError), self.engine.begin() as connection:
             connection.exec_driver_sql(declined.format(reason="'unusable'"))
         gap = ("INSERT INTO managed_enrichment_gaps (receipt_id, resolution_id, person_id, asset_id, differs, facts, recorded_at) "
@@ -1444,6 +1444,58 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0081")
             self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
         self.assertNotIn("run_requests", inspect(self.engine).get_table_names())
+        db.migrate(self.engine)
+
+    def test_0083_a_backfill_item_left_out_by_its_owner_keeps_its_decision_in_shape_and_both_are_kept_on_undo(self):
+        self.start_at("0082")
+        config = db.alembic_config(self.engine)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
+            for number in (1, 2, 3):
+                connection.exec_driver_sql("INSERT INTO media_items (id, person_id, source, path, sha1, bytes, indexed_at) "
+                                           f"VALUES ({number}, 1, 'takeout', 'jo/google-only/{number}.jpg', 'ab', 7, 1.0)")
+            connection.exec_driver_sql("INSERT INTO managed_backfill_items (id, person_id, item_id, outcome, reason, checked_at, since) VALUES (1, 1, 1, 'exception', 'missing', 1.0, 1.0)")
+            connection.exec_driver_sql("INSERT INTO managed_backfill_items (id, person_id, item_id, outcome, reason, checked_at, since) VALUES (2, 1, 2, 'declined', NULL, 1.0, 1.0)")
+            before = snapshot(connection, ("people", "media_items", "managed_backfill_items"), " ORDER BY id")
+        left_out = "UPDATE managed_backfill_items SET outcome = 'owner_declined', reason = {reason} WHERE id = 1"
+        with self.assertRaises(IntegrityError), self.engine.begin() as connection:
+            connection.exec_driver_sql(left_out.format(reason="NULL"))
+        self.assertNotIn("managed_backfill_decisions", inspect(self.engine).get_table_names())
+        db.migrate(self.engine)
+        decision = ("INSERT INTO managed_backfill_decisions (backfill_item_id, action, prior_reason, prior_since, decided_by_person_id, decided_at, undone_at, "
+                    "undone_by_person_id) VALUES ({item}, '{action}', 'missing', 1.0, {person}, 2.0, {undone_at}, {undone_by})")
+        good = {"item": 1, "action": "leave_out", "person": 1, "undone_at": "NULL", "undone_by": "NULL"}
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+            connection.exec_driver_sql(decision.format(**good | {"undone_at": "3.0", "undone_by": "1"}))
+            connection.exec_driver_sql(decision.format(**good))
+            connection.exec_driver_sql(left_out.format(reason="NULL"))
+        for label, statement in (("a second open decision for one item", decision.format(**good)),
+                                 ("an invented action", decision.format(**good | {"item": 2, "action": "forget"})),
+                                 ("an undoer without an undo", decision.format(**good | {"item": 2, "undone_by": "1"})),
+                                 ("an unknown item", decision.format(**good | {"item": 9})),
+                                 ("a left-out item with a reason", "UPDATE managed_backfill_items SET reason = 'missing' WHERE id = 1"),
+                                 ("an invented outcome", "UPDATE managed_backfill_items SET outcome = 'forgotten' WHERE id = 2")):
+            with self.subTest(label), self.assertRaises(IntegrityError), self.engine.begin() as connection:
+                connection.exec_driver_sql(statement)
+        with self.assertRaisesRegex(RuntimeError, "left out of Immich by their owner are kept"), self.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0082")
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("UPDATE managed_backfill_items SET outcome = 'exception', reason = 'missing' WHERE id = 1")
+            connection.exec_driver_sql("UPDATE managed_backfill_decisions SET undone_at = 4.0 WHERE undone_at IS NULL")
+        with self.assertRaisesRegex(RuntimeError, "backfill decisions are kept"), self.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0082")
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("DELETE FROM managed_backfill_decisions")
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0082")
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+        self.assertNotIn("managed_backfill_decisions", inspect(self.engine).get_table_names())
+        with self.assertRaises(IntegrityError), self.engine.begin() as connection:
+            connection.exec_driver_sql(left_out.format(reason="NULL"))
         db.migrate(self.engine)
 
     def test_0054_retention_attestations_hold_one_active_record_of_each_kind_in_its_shape_and_keep_them_on_undo(self):

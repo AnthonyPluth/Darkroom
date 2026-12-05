@@ -5,13 +5,14 @@
   import { actGet } from "$lib/act";
   import { apiCall } from "$lib/contract";
   import { backTo, chipOf, detailFacts, metaLine, openDecision, runHint, stepLine, timelineOf, youText, type Moment } from "$lib/exceptionDetail";
-  import { darkroomLine } from "$lib/exceptions";
+  import { backfillLabels, darkroomLine } from "$lib/exceptions";
   import { nowSeconds } from "$lib/format";
   import { actionLabels, isHoldAction, type HoldShape } from "$lib/holds";
   import { Loader } from "$lib/loader.svelte";
   import { exceptionDetailOf, followLink, router } from "$lib/nav.svelte";
   import { refreshPending } from "$lib/pending.svelte";
   import { RunWatch, askRun, failedRun, isOpen, ranAtLine, runnable } from "$lib/runs.svelte";
+  import BackfillActions from "../components/BackfillActions.svelte";
   import Chip from "../components/Chip.svelte";
   import HoldActions from "../components/HoldActions.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
@@ -30,6 +31,7 @@
   const watch = new RunWatch();
   let running = $state(false);
   let runError = $state("");
+  let askedHere = $state(false);
   let gone = false;
 
   onDestroy(() => {
@@ -58,6 +60,7 @@
   $effect(() => {
     void router.path;
     runError = "";
+    askedHere = false;
     void loader.load();
   });
 
@@ -81,6 +84,7 @@
   }
 
   function runNow(current: ExceptionDetail): void {
+    askedHere = true;
     void watchRun(() => askRun(current.kind, current.id, watch));
   }
 
@@ -117,6 +121,11 @@
     {@const actions = detail.state === "needs_you" ? detail.actions.filter(isHoldAction) : []}
     {@const undoable = detail.state === "on_it" && detail.actions.includes("undo") && decision !== null}
     {@const facts = detailFacts(detail, people, now)}
+    {@const backfillItem = detail.kind === "backfill"}
+    {@const checks = backfillItem && detail.state === "needs_you" && detail.actions.includes("check_again")}
+    {@const decides = backfillItem && (detail.actions.includes("leave_out") || detail.actions.includes("undo"))}
+    {@const ranHere = backfillItem && !canRun}
+    {@const ranShown = ranHere && (checks || askedHere)}
     {@const moments = timelineOf(detail, people, now)}
     <div class="flex flex-col gap-1">
       <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
@@ -146,13 +155,15 @@
                   <span class="text-sm text-ink-muted">{runHint(detail)}</span>
                 </div>
               {/if}
-              {#if result}
+              {#if result && !ranHere}
                 <p role="status" class="border-l-3 pl-2.5 text-sm {failed ? 'border-danger' : 'border-ok'}" data-failed={failed ? "true" : undefined}>{result}</p>
               {/if}
-              <FormError message={runError} />
+              {#if !ranHere}
+                <FormError message={runError} />
+              {/if}
             </div>
           {/if}
-          {#if you || actions.length || undoable}
+          {#if you || actions.length || undoable || checks || decides || (ranShown && (result || runError))}
             <div class="flex flex-col gap-1.5 rounded-lg border border-line bg-canvas p-3">
               <span class="label">What you can do</span>
               {#if you}
@@ -166,6 +177,24 @@
                       undoLabel={decision ? `Undo ${actionLabels[decision.action]}` : "Undo"} />
                   </div>
                 {/key}
+              {/if}
+              {#if checks || decides}
+                <div class="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-start">
+                  {#if checks}
+                    <button type="button" class="btn w-full md:w-auto" disabled={running} onclick={() => runNow(detail)}>{backfillLabels.check_again}</button>
+                  {/if}
+                  {#if decides}
+                    {#key `${detail.state}-${detail.backfill?.decisions.length ?? 0}`}
+                      <BackfillActions id={detail.id} offered={detail.actions} changed={() => changed()} blocked={running} undoLabel={`Undo ${backfillLabels.leave_out}`} />
+                    {/key}
+                  {/if}
+                </div>
+              {/if}
+              {#if ranShown && result}
+                <p role="status" class="border-l-3 pl-2.5 text-sm {failed ? 'border-danger' : 'border-ok'}" data-failed={failed ? "true" : undefined}>{result}</p>
+              {/if}
+              {#if ranHere}
+                <FormError message={runError} />
               {/if}
             </div>
           {/if}

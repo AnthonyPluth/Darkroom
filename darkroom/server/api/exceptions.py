@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Annotated
 
-from darkroom.domain import exception_thumbs, exceptions, review
+from darkroom.domain import backfill_decisions, exception_thumbs, exceptions, review
 from darkroom.server import contract
 from darkroom.server.api.review import THUMB_HEADERS, BadQuery, photos_of, who, whole
 from darkroom.server.common import Request, Response, engine_of, error_response, first_query, json_response, now, path_id
@@ -105,3 +106,25 @@ def run_one(request: Request) -> Annotated[Response, contract.ExceptionRunReply]
     except exceptions.NoSuchRun:
         return error_response(NO_RUN, 404)
     return json_response({"run": reply})
+
+
+def decided(request: Request, decide: Callable[..., dict[str, object]]) -> Response:
+    wanted = path_id(request)
+    if wanted is None:
+        return error_response(NO_EXCEPTION, 404)
+    try:
+        with db.session(engine_of(request), writing=True) as opened:
+            reply = decide(opened, wanted, review.person_of_session(opened, *who(request)), now())
+    except (exceptions.NoSuchException, backfill_decisions.NoSuchItem):
+        return error_response(NO_EXCEPTION, 404)
+    except backfill_decisions.Conflict as error:
+        return error_response(str(error), 409)
+    return json_response({"exception": reply})
+
+
+def leave_out(request: Request) -> Annotated[Response, contract.ExceptionDecided]:
+    return decided(request, exceptions.leave_out)
+
+
+def undo_leave_out(request: Request) -> Annotated[Response, contract.ExceptionDecided]:
+    return decided(request, exceptions.undo_leave_out)

@@ -3,7 +3,7 @@ import io
 from PIL import Image
 from sqlalchemy.orm import Session
 
-from darkroom.domain import thumbs
+from darkroom.domain import run_requests, thumbs
 from darkroom.server import routes
 from darkroom.storage.models import ManagedAssetVersion, ManagedBackfillItem, MediaItem, TakeoutEntry
 from darkroom.storage.paths import Photos
@@ -108,3 +108,19 @@ class ExceptionThumbTests(ExceptionsOfEveryKindWorld):
                 with self.subTest(kind=kind, number=number):
                     status, _, body = self.picture(kind, number)
                     self.assertEqual((status, body), (404, b'{"error": "no such exception"}'))
+
+    def test_a_backfill_photo_left_out_or_run_and_then_finished_keeps_its_thumbnail_for_its_detail(self):
+        self.assertEqual(self.picture("backfill", 1)[0], 200)
+        self.assertEqual(fetch(self.base, "POST", "/api/exceptions/backfill/3/leave-out")[0], 200)
+        self.assertEqual(self.picture("backfill", 3)[0], 200)
+        with Session(self.engine) as opened:
+            made, _ = run_requests.queue(opened, "backfill", 1, None, 9.0)
+            run_requests.start(opened, made.id, 10.0)
+            run_requests.finish(opened, made.id, "done", "backfill", "unchanged", "Backfill: tried again; nothing left to send.", 11.0)
+            row = opened.get(ManagedBackfillItem, 1)
+            row.outcome, row.reason = "declined", None
+            opened.commit()
+        self.assertNotIn(("backfill", 1), {(row["kind"], row["id"]) for state in ("needs_you", "on_it") for row in self.listed(f"?state={state}&grouped=0")["rows"]})
+        status, _, body = self.picture("backfill", 1)
+        self.assertEqual(status, 200)
+        self.assertNotEqual(body, thumbs.placeholder())
