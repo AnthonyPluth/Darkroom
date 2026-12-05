@@ -251,6 +251,10 @@ def live_choices(opened: Session, item_ids: Collection[int]) -> dict[int, Choice
     return found
 
 
+def new_live_chosen(opened: Session, item_ids: Collection[int]) -> bool:
+    return any(decided(opened, item_id, OWNER_NEW_LIVE) is not None for item_id in item_ids)
+
+
 def alone_chosen(opened: Session, item_id: int) -> bool:
     found = live_choices(opened, [item_id]).get(item_id)
     return found is not None and found.action in OWNER_ALONE
@@ -849,7 +853,7 @@ class Backfill:
             return check.pairs.get(pair.still) == pair
 
         reason = self.takeout_pair_problem(intent, pair, items, wanted)
-        if reason == managed_compound.CONFLICT:
+        if reason == managed_compound.CONFLICT and not new_live_chosen(self.opened, pair.items):
             reason = self.conflict_alone(intent, pair, items)
             if reason is None:
                 return
