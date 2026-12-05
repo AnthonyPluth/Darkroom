@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Collection, Sequence
+from collections.abc import Collection
 import re
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -586,30 +586,6 @@ def new_live(opened: Session, row_id: int, person_id: int | None, now: float) ->
     return decision, run
 
 
-def phone_halves(opened: Session, asked: Sequence[tuple[Person, MediaItem]]) -> set[int]:
-    if not asked:
-        return set()
-    ids = sorted({item.id for _person, item in asked})
-    halves = {number for number in opened.scalars(select(ImmichAsset.original_item_id).where(
-        ImmichAsset.original_item_id.in_(ids), or_(ImmichAsset.linked_asset_id.is_not(None), ImmichAsset.kind == "live_video"))) if number is not None}
-    people: dict[int, tuple[Person, list[tuple[MediaItem, PurePosixPath]]]] = {}
-    for person, item in asked:
-        path = PurePosixPath(item.path)
-        if item.id not in halves and backfill.keys(path) is not None:
-            people.setdefault(person.id, (person, []))[1].append((item, path))
-    for person, mine in people.values():
-        nearby = or_(*(MediaItem.path.startswith(f"{folder}/", autoescape=True) for folder in sorted({str(path.parent) for _item, path in mine})))
-        beside = opened.execute(select(MediaItem.id, MediaItem.path).where(MediaItem.person_id == person.id, MediaItem.source == "phone", nearby)
-                                .order_by(MediaItem.id)).all()
-        halves |= {item.id for item, path in mine if any(other_id != item.id and backfill.named_together(path, PurePosixPath(other_path))
-                                                         for other_id, other_path in beside)}
-    return halves
-
-
-def placed(person: Person, item: MediaItem) -> bool:
-    return item.source == "takeout" and item.path.startswith(f"{person.slug}/google-only/")
-
-
 def decided_of(opened: Session, item_ids: Collection[int]) -> dict[int, set[str]]:
     found: dict[int, set[str]] = {}
     if item_ids:
@@ -645,22 +621,14 @@ def more_of(opened: Session, row_ids: Collection[int]) -> dict[int, More]:
     gone = takeout_copies.removing(opened, items)
     decided = decided_of(opened, items)
     copied = backfill.copied_of(opened, items)
-    sends = [(row, item, person) for row, item, person in found if row.reason in (MORE_FOR[SEND_NEW], MORE_FOR[SEND_TO_IMMICH]) and row.motion is None]
-    live = backfill.live_of(opened, [(person, item) for _row, item, person in sends if placed(person, item)])
-    phones = phone_halves(opened, [(person, item) for _row, item, person in sends if backfill.phone_original(person, item)])
+    sends = [(row, item, person) for row, item, person in found if row.reason in (MORE_FOR[SEND_NEW], MORE_FOR[SEND_TO_IMMICH])]
+    singles = backfill.single_files(opened, sends)
     lacking = sorted({item.id for row, item, _person in found if row.reason == MORE_FOR[SEND_TO_IMMICH]})
     stored = dict(opened.execute(select(ImmichAsset.original_item_id, func.count(ImmichAsset.id)).where(ImmichAsset.original_item_id.in_(lacking),
                                  ImmichAsset.status == "stored").group_by(ImmichAsset.original_item_id)).all()) if lacking else {}
     exports = {item.export_id for row, item, _person in found if item.export_id is not None and row.reason == MORE_FOR[SEND_ALONE]}
     status = dict(opened.execute(select(Export.id, Export.status).where(Export.id.in_(sorted(exports)))).all()) if exports else {}
     serving = {person_id: bool(accounts.accounts_serving(opened, person_id)) for person_id in {person.id for row, _item, person in found if row.reason == MORE_FOR[SOURCE_ACCOUNT]}}
-
-    def single(row: ManagedBackfillItem, item: MediaItem, person: Person) -> bool:
-        if row.motion is not None:
-            return False
-        if backfill.phone_original(person, item):
-            return item.id not in phones
-        return placed(person, item) and item.id not in live
 
     def refusal(row: ManagedBackfillItem, item: MediaItem, person: Person, action: str) -> str | None:
         if row.outcome != ("mapped" if action in MAPPED_FOR else "exception"):
@@ -676,9 +644,9 @@ def more_of(opened: Session, row_ids: Collection[int]) -> dict[int, More]:
         if action == SEND_ALONE:
             if item.export_id is None or status.get(item.export_id) != backfill.EXPIRED:
                 return NOT_EXPIRED
-            if not placed(person, item) or row.motion is not None:
+            if not backfill.alone_ready(row, item, person):
                 return NOT_SINGLE
-        elif not single(row, item, person):
+        elif item.id not in singles:
             return NOT_SINGLE
         if action == SEND_TO_IMMICH and stored.get(item.id, 0) > 1:
             return HELD_TWICE

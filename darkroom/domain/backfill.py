@@ -560,11 +560,30 @@ class Backfill:
             self.phone_pair(item, assets[0])
             return
         reason = self.phone_problem(item, assets)
-        if reason is not None and owner_sent(self.opened, item.id, reason) and not held_twice(assets):
+        if reason is not None and owner_sent(self.opened, item.id, reason) and not held_twice(assets) and self.single(item):
             self.handled.add(item.id)
             self.takeout(item)
         elif reason is not None:
             self.exception(item, reason)
+
+    def single(self, item: MediaItem) -> bool:
+        row = self.row_of(item.id)
+        return row is not None and item.id in single_files(self.opened, [(row, item, self.person)])
+
+    def still_sendable(self, item: MediaItem) -> bool:
+        self.opened.commit()
+        db.write_lock(self.opened)
+        current = self.opened.get(MediaItem, item.id, populate_existing=True)
+        export = None if current is None or current.export_id is None else self.opened.get(Export, current.export_id, populate_existing=True)
+        sendable = (current is not None and owned(self.opened, self.person, current)
+                    and (not phone_original(self.person, current) or self.single(current))
+                    and (export is None or export.status == IMPORTED or self.alone_ready(current)))
+        self.opened.commit()
+        return sendable
+
+    def alone_ready(self, item: MediaItem) -> bool:
+        row = self.row_of(item.id)
+        return row is not None and alone_ready(row, item, self.person)
 
     def phone_problem(self, item: MediaItem, assets: Sequence[ImmichAsset]) -> str | None:
         stored = [asset for asset in assets if asset.status == "stored"]
@@ -1006,6 +1025,8 @@ class Backfill:
                 return "pending", None
             if receipt_id is None:
                 return "unreadable", None
+            if not self.still_sendable(item):
+                return MOVED, None
             if not self.map_exact_duplicate(receipt_id):
                 return "pending", None
             def original() -> immich.UploadSource:
@@ -1186,7 +1207,7 @@ class Backfill:
             seen = None if item.export_id is None else status.get(item.export_id)
             if item.source == "phone":
                 self.phone(item)
-            elif seen == EXPIRED and sent_alone(self.opened, item.id):
+            elif seen == EXPIRED and sent_alone(self.opened, item.id) and self.alone_ready(item):
                 self.chosen_alone(item, None, sources)
             elif seen in ENDED:
                 self.exception(item, "export_unfinished")
@@ -1238,8 +1259,7 @@ def left_to_do(person: Person, again: int | None = None) -> tuple[ColumnElement[
     unsettled = ~exists(select(row.id).where(mine, or_(row.reason.is_(None), and_(row.reason.not_in(REVISIT), ~recheck_conflict()), still_ended),
                                              or_(row.reason.is_(None), row.reason != "same_shot", undecided), ~checked_again))
     finished = ~exists(select(Export.id).where(Export.id == MediaItem.export_id, Export.status.not_in((IMPORTED, *ENDED))))
-    phones = and_(MediaItem.source == "phone", MediaItem.path.startswith(f"{person.slug}/originals/{IMMICH_FOLDER}/"))
-    return MediaItem.person_id == person.id, known_contents(), or_(phones, google_only(person)), unsettled, finished, transfer_ledger.not_transferred(person.id, MediaItem.sha1)
+    return MediaItem.person_id == person.id, known_contents(), or_(immich_originals(person), google_only(person)), unsettled, finished, transfer_ledger.not_transferred(person.id, MediaItem.sha1)
 
 
 def google_only(person: Person) -> ColumnElement[bool]:
@@ -1251,9 +1271,18 @@ def takeout_sources(opened: Session, person: Person) -> Sequence[MediaItem]:
                                                   transfer_ledger.not_transferred(person.id, MediaItem.sha1)).order_by(MediaItem.id)).all()
 
 
+def immich_originals(person: Person) -> ColumnElement[bool]:
+    return and_(MediaItem.source == "phone", MediaItem.path.startswith(f"{person.slug}/originals/{IMMICH_FOLDER}/"))
+
+
+def owned(opened: Session, person: Person, item: MediaItem) -> bool:
+    folder = immich_originals(person) if phone_original(person, item) else google_only(person)
+    own = (MediaItem.person_id == person.id, known_contents(), folder, transfer_ledger.not_transferred(person.id, MediaItem.sha1))
+    return opened.scalar(select(MediaItem.id).where(MediaItem.id == item.id, *own)) is not None
+
+
 def takeout_held(opened: Session, person: Person, item: MediaItem) -> bool:
-    own = (MediaItem.person_id == person.id, known_contents(), google_only(person), transfer_ledger.not_transferred(person.id, MediaItem.sha1))
-    if opened.scalar(select(MediaItem.id).where(MediaItem.id == item.id, *own)) is None:
+    if not owned(opened, person, item):
         return True
     if alone_chosen(opened, item.id):
         return False
@@ -1307,6 +1336,42 @@ def live_of(opened: Session, wanted: Sequence[tuple[Person, MediaItem]]) -> set[
         ids = {item.id for item in mine}
         halves |= set(backfill_live.frozen(opened, person.id, str(person.immich_user_id), sorted(ids)).holds) & ids
     return halves - {item_id for item_id, choice in live_choices(opened, halves).items() if choice.action in OWNER_ALONE}
+
+
+def phone_halves(opened: Session, asked: Sequence[tuple[Person, MediaItem]]) -> set[int]:
+    if not asked:
+        return set()
+    ids = sorted({item.id for _person, item in asked})
+    halves = {number for number in opened.scalars(select(ImmichAsset.original_item_id).where(
+        ImmichAsset.original_item_id.in_(ids), or_(ImmichAsset.linked_asset_id.is_not(None), ImmichAsset.kind == "live_video"))) if number is not None}
+    people: dict[int, tuple[Person, list[tuple[MediaItem, PurePosixPath]]]] = {}
+    for person, item in asked:
+        path = PurePosixPath(item.path)
+        if item.id not in halves and keys(path) is not None:
+            people.setdefault(person.id, (person, []))[1].append((item, path))
+    for person, mine in people.values():
+        nearby = or_(*(MediaItem.path.startswith(f"{folder}/", autoescape=True) for folder in sorted({str(path.parent) for _item, path in mine})))
+        beside = opened.execute(select(MediaItem.id, MediaItem.path).where(MediaItem.person_id == person.id, MediaItem.source == "phone", nearby)
+                                .order_by(MediaItem.id)).all()
+        halves |= {item.id for item, path in mine if any(other_id != item.id and named_together(path, PurePosixPath(other_path))
+                                                         for other_id, other_path in beside)}
+    return halves
+
+
+def placed(person: Person, item: MediaItem) -> bool:
+    return item.source == "takeout" and item.path.startswith(f"{person.slug}/google-only/")
+
+
+def single_files(opened: Session, rows: Sequence[tuple[ManagedBackfillItem, MediaItem, Person]]) -> set[int]:
+    wanted = [(row, item, person) for row, item, person in rows if row.motion is None]
+    live = live_of(opened, [(person, item) for _row, item, person in wanted if placed(person, item)])
+    phones = phone_halves(opened, [(person, item) for _row, item, person in wanted if phone_original(person, item)])
+    return {item.id for _row, item, person in wanted
+            if (item.id not in phones if phone_original(person, item) else placed(person, item) and item.id not in live)}
+
+
+def alone_ready(row: ManagedBackfillItem, item: MediaItem, person: Person) -> bool:
+    return placed(person, item) and row.motion is None
 
 
 def receipt_query(intent: ManagedImportIntent, item: MediaItem) -> Select[int]:

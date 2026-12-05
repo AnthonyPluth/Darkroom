@@ -1,16 +1,17 @@
 import contextlib
 import os
+from pathlib import PurePosixPath
 import unittest
 import uuid
 from unittest import mock
 
-from sqlalchemy import delete, event, select, update
+from sqlalchemy import delete, event, insert, select, update
 
 from darkroom.domain.ingest import hold_apply
 from darkroom.domain import backfill, backfill_decisions, exceptions, pixel_source, retention_gate, run_requests, takeout_copies, third_copies
 from darkroom.storage import paths
 from darkroom.storage.models import (DedupeDecision, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedPixelSource, DuplicateRemoval, Export, ExportPart, ManagedBackfillDecision, ManagedBackfillItem, ManagedImportIntent,
-                                     ManagedImportReceipt, MediaItem, Person, PixelCopy, RunRequest, TakeoutEntry, ThirdCopyRemoval)
+                                     ManagedImportReceipt, MediaItem, Person, PixelCopy, RunRequest, TakeoutEntry, ThirdCopyRemoval, Transfer, TransferItem)
 from tests.import_world import NOW
 from tests.test_backfill import MOMENT, PHONE, BackfillWorld, live_only
 from tests.test_backfill_actions import PHOTO, drained, row_of
@@ -21,7 +22,7 @@ STILL, VIDEO = "IMG_3001.HEIC", "IMG_3001.MOV"
 ACTIONS = ("send_new", "send_to_immich", "source_account", "off_pixels", "retry_pixels", "send_alone")
 HISTORIES = ("none", "send_as_is", "capture_time", "safe_name", "leave_out", "companion", "split", "half_alone", "accept_parts", "new_live", "send_alone",
              "partner_companion", "partner_split", "partner_half_alone", "partner_send_alone", "running", "partner_running", "copied", "removing", "kept_removing",
-             "removal_refused", "third_copy", "partner_removing", "every_last_choice", "every_last_choice_other_bytes", "stored_twice")
+             "removal_refused", "third_copy", "partner_removing", "every_last_choice", "every_last_choice_other_bytes", "stored_twice", "video_beside")
 SLICE_14 = {"send_as_is": {"prior_sha1": "0" * 40, "prior_bytes": 5, "sha1": "1" * 40, "bytes": 5}, "capture_time": {"offset_minutes": 120, "taken_local": "2019-09-04T08:30:15"},
             "safe_name": {"upload_name": "photo.jpg"}, "leave_out": {"undone_at": NOW + 150}}
 WRITING = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
@@ -98,6 +99,9 @@ def earlier(world, history, target, partner):
         for action in ACTIONS:
             decided_on(world, mine, action, **({"account_id": world.account} if action == "source_account" else {}),
                        **({"sha1": "0" * 40} if history.endswith("other_bytes") else {}))
+    elif history == "video_beside":
+        beside = PurePosixPath(item.path).with_suffix(".MOV")
+        world.opened.add(MediaItem(person_id=item.person_id, source=item.source, path=str(beside), sha1="d" * 40, bytes=5, indexed_at=NOW))
     elif history == "stored_twice":
         for _ in range(2):
             world.opened.add(ImmichAsset(person_id=item.person_id, asset_id=str(uuid.uuid4()), kind="photo", status="stored", sha1=item.sha1,
@@ -107,12 +111,13 @@ def earlier(world, history, target, partner):
     world.opened.commit()
 
 
-def forgotten(world, receipts, intents, removals, assets):
+def forgotten(world, receipts, intents, removals, assets, items):
     world.opened.rollback()
     for table in (ManagedBackfillDecision, RunRequest, ThirdCopyRemoval):
         world.opened.execute(delete(table))
     world.opened.execute(delete(DuplicateRemoval).where(DuplicateRemoval.id.not_in(removals)))
     world.opened.execute(delete(ImmichAsset).where(ImmichAsset.id.not_in(assets)))
+    world.opened.execute(delete(MediaItem).where(MediaItem.id.not_in(items)))
     world.opened.execute(delete(ManagedImportReceipt).where(ManagedImportReceipt.id.not_in(receipts)))
     world.opened.execute(delete(ManagedImportIntent).where(ManagedImportIntent.id.not_in(intents)))
     world.opened.commit()
@@ -214,6 +219,7 @@ class AgreementTests(unittest.TestCase):
         intents = set(world.opened.scalars(select(ManagedImportIntent.id)))
         removals = set(world.opened.scalars(select(DuplicateRemoval.id)))
         assets = set(world.opened.scalars(select(ImmichAsset.id)))
+        items = set(world.opened.scalars(select(MediaItem.id)))
         found = {}
         for history in HISTORIES:
             with self.subTest(item=item_id, history=history):
@@ -222,7 +228,7 @@ class AgreementTests(unittest.TestCase):
                 for action in ACTIONS:
                     self.assertEqual((action in listed, action in detail), (accepted[action], accepted[action]), action)
                 found[history] = [action for action in ACTIONS if accepted[action]]
-            forgotten(world, receipts, intents, removals, assets)
+            forgotten(world, receipts, intents, removals, assets, items)
         return found
 
     def expect(self, found, offered, kept):
@@ -234,9 +240,9 @@ class AgreementTests(unittest.TestCase):
 
     def test_where_a_last_choice_is_offered_after_earlier_decisions_list_detail_and_route_agree(self):
         world, phone = unusable_phone(self, {"library_id": str(uuid.uuid4())})
-        self.expect(self.table(world, phone.id), ["send_new"], {})
+        self.expect(self.table(world, phone.id), ["send_new"], {"video_beside": []})
         world, phone = unrecorded_phone(self, in_immich=False)
-        self.expect(self.table(world, phone.id, other_row(world, phone.id)), ["send_to_immich"], {"stored_twice": []})
+        self.expect(self.table(world, phone.id, other_row(world, phone.id)), ["send_to_immich"], {"stored_twice": [], "video_beside": []})
         world, item = unknown_account(self)
         self.expect(self.table(world, item.id, other_row(world, item.id)), ["source_account", "off_pixels"],
                     {"copied": ["source_account", "off_pixels"]})
@@ -858,6 +864,114 @@ class StoredCopiesTests(unittest.TestCase):
         before = len(world.uploads())
         drained(world)
         self.assertEqual((len(world.uploads()) - before, state(world, phone.id)), (0, ("exception", "not_in_immich")))
+
+
+class RunRecheckTests(unittest.TestCase):
+    def test_a_phone_original_whose_video_turns_up_before_its_run_is_not_sent_alone_and_keeps_needing_you(self):
+        cases = {"send_to_immich": lambda: unrecorded_phone(self, in_immich=False), "send_new": lambda: unusable_phone(self, {"library_id": str(uuid.uuid4())})}
+        for action, made in cases.items():
+            with self.subTest(action=action):
+                world, phone = made()
+                row_id, reason = row_of(world, phone.id).id, row_of(world, phone.id).reason
+                getattr(backfill_decisions, action)(world.opened, row_id, None, NOW + 200)
+                world.opened.commit()
+                world.original("jo", "immich/2024/IMG_7001.MOV", world.data(phone)[:64] + b"this photo's video")
+                world.index_all()
+                before, assets = len(world.uploads()), len(world.fake.state.assets)
+                drained(world)
+                self.assertEqual((len(world.uploads()) - before, len(world.fake.state.assets) - assets), (0, 0))
+                self.assertEqual(state(world, phone.id), ("exception", reason))
+                self.assertEqual(world.opened.scalars(select(ManagedImportReceipt.id).where(ManagedImportReceipt.resource_key == f"{backfill.KEY}{phone.id}")).all(), [])
+                self.assertEqual(backfill_decisions.more_offers(world.opened, row_id), [])
+                with self.assertRaisesRegex(backfill_decisions.Conflict, "single photo"):
+                    getattr(backfill_decisions, action)(world.opened, row_id, None, NOW + 400)
+                world.opened.rollback()
+
+    def test_a_video_indexed_while_the_send_reads_the_file_stops_it_under_the_lock(self):
+        world, phone = unrecorded_phone(self, in_immich=False)
+        row_id = row_of(world, phone.id).id
+        backfill_decisions.send_to_immich(world.opened, row_id, None, NOW + 200)
+        world.opened.commit()
+        real = backfill.Backfill.receipt
+
+        def late(run, intent, item, handle):
+            run.opened.add(MediaItem(person_id=item.person_id, source="phone", path="jo/originals/immich/2024/IMG_7001.MOV", sha1="d" * 40, bytes=5,
+                                     indexed_at=NOW))
+            run.opened.commit()
+            return real(run, intent, item, handle)
+
+        before = len(world.uploads())
+        with mock.patch.object(backfill.Backfill, "receipt", late):
+            drained(world)
+        world.opened.expire_all()
+        receipts = world.opened.scalars(select(ManagedImportReceipt.asset_id).where(ManagedImportReceipt.resource_key == f"{backfill.KEY}{phone.id}")).all()
+        self.assertEqual((len(world.uploads()) - before, receipts), (0, [None]))
+        self.assertEqual(state(world, phone.id), ("exception", "not_in_immich"))
+
+    def test_a_photo_chosen_to_go_without_its_companions_is_not_sent_once_it_has_a_motion_state_or_left_its_folder(self):
+        for change in ({"motion": "differs"}, {"path": f"jo/elsewhere/{PHOTO}"}):
+            with self.subTest(change=change):
+                world, item, _export = unfinished_photo(self, "expired")
+                row_id = row_of(world, item.id).id
+                backfill_decisions.send_alone(world.opened, row_id, None, NOW + 200)
+                world.opened.commit()
+                if "motion" in change:
+                    world.opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.id == row_id).values(**change))
+                else:
+                    world.opened.execute(update(MediaItem).where(MediaItem.id == item.id).values(**change))
+                world.opened.commit()
+                drained(world)
+                self.assertEqual((world.uploads(), counted(world, ManagedImportReceipt)), ([], 0))
+                self.assertEqual(row_of(world, item.id).outcome, "exception")
+
+
+def late(change):
+    real = backfill.Backfill.receipt
+
+    def receipt(run, intent, item, handle):
+        found = real(run, intent, item, handle)
+        change(run.opened, item)
+        run.opened.commit()
+        return found
+    return mock.patch.object(backfill.Backfill, "receipt", receipt)
+
+
+class UploadRecheckTests(unittest.TestCase):
+    def sent_receipt(self, world, item):
+        world.opened.expire_all()
+        rows = world.opened.scalars(select(ManagedImportReceipt).where(ManagedImportReceipt.resource_key == f"{backfill.KEY}{item.id}")).all()
+        return [(row.state, row.asset_id) for row in rows]
+
+    def test_a_phone_original_whose_video_or_transfer_turns_up_after_its_receipt_is_never_uploaded(self):
+        changes = {"video": lambda opened, item: opened.add(MediaItem(person_id=item.person_id, source="phone", path="jo/originals/immich/2024/IMG_7001.MOV",
+                                                                      sha1="d" * 40, bytes=5, indexed_at=NOW)),
+                   "transfer": lambda opened, item: record_transfer(opened, item)}
+        for label, change in changes.items():
+            with self.subTest(label):
+                world, phone = unrecorded_phone(self, in_immich=False)
+                backfill_decisions.send_to_immich(world.opened, row_of(world, phone.id).id, None, NOW + 200)
+                world.opened.commit()
+                before = len(world.uploads())
+                with late(change):
+                    drained(world)
+                self.assertEqual(len(world.uploads()) - before, 0)
+                self.assertEqual(self.sent_receipt(world, phone), [("prepared", None)])
+
+    def test_a_photo_sent_without_its_companions_that_gains_a_motion_state_after_its_receipt_is_never_uploaded(self):
+        world, item, _export = unfinished_photo(self, "expired")
+        row_id = row_of(world, item.id).id
+        backfill_decisions.send_alone(world.opened, row_id, None, NOW + 200)
+        world.opened.commit()
+        with late(lambda opened, _item: opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.id == row_id).values(motion="differs"))):
+            drained(world)
+        self.assertEqual(world.uploads(), [])
+        self.assertEqual(self.sent_receipt(world, item), [("prepared", None)])
+
+
+def record_transfer(opened, item):
+    opened.execute(insert(Transfer).values(id=1, source_person_id=item.person_id, target_person_id=item.person_id + 1, created_at=NOW, updated_at=NOW))
+    opened.execute(insert(TransferItem).values(transfer_id=1, source_person_id=item.person_id, source_asset_id="a1", source_sha1=item.sha1, state="trashed",
+                                               trash_requested_at=NOW, trashed_at=NOW, created_at=NOW, updated_at=NOW))
 
 
 if __name__ == "__main__":

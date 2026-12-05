@@ -1,11 +1,15 @@
+import contextlib
 import hashlib
 import unittest
 
 from sqlalchemy import insert, select
 
 from darkroom.domain import immich_reconcile as reconcile
-from darkroom.domain import pixel_folder
-from darkroom.storage.models import ImmichAsset, MediaItem, Pixel, PixelCopy, Transfer, TransferItem
+from darkroom.domain import backfill, backfill_decisions, pixel_folder
+from darkroom.domain.ingest import hold_apply
+from darkroom.storage.models import ImmichAsset, ManagedImportIntent, ManagedImportReceipt, MediaItem, Person, Pixel, PixelCopy, Transfer, TransferItem
+from tests.test_backfill_actions import drained, row_of
+from tests.test_backfill_last_actions import unrecorded_phone
 from tests.test_immich_reconcile import ReconcileCase
 from tests.test_managed_ingest import ManagedWorld
 
@@ -99,6 +103,22 @@ class PixelPathTests(ReconcileCase):
         self.assertEqual(pixel_folder.queue(self.world.opened, item, NOW + 9000, always_send=True), 0)
         self.assertEqual(pixel_folder.queue_managed(self.world.opened, item, 999, NOW + 9000), 0)
         self.assertEqual(self.revived(copy), "pruned")
+
+
+class HeldBackfillSkipTests(unittest.TestCase):
+    def test_a_held_backfill_receipt_of_a_phone_original_that_was_moved_is_not_read_to_be_uploaded(self):
+        world, phone = unrecorded_phone(self, in_immich=False)
+        backfill_decisions.send_to_immich(world.opened, row_of(world, phone.id).id, None, NOW + 200)
+        world.opened.commit()
+        drained(world)
+        world.opened.expire_all()
+        receipt = world.opened.scalars(select(ManagedImportReceipt).where(ManagedImportReceipt.resource_key == f"{backfill.KEY}{phone.id}")).one()
+        intent, person = world.opened.get(ManagedImportIntent, receipt.intent_id), world.opened.get(Person, phone.person_id)
+        with contextlib.ExitStack() as stack:
+            self.assertEqual(hold_apply.backfill_source(world.opened, world.photos, stack, receipt, intent, person).handle.read(), world.data(phone))
+        record(world.opened, world.ids["jo"], world.ids["sam"], world.data(phone))
+        with contextlib.ExitStack() as stack, self.assertRaises(hold_apply.UnreadableSource):
+            hold_apply.backfill_source(world.opened, world.photos, stack, receipt, intent, person)
 
 
 class IngestSkipTests(unittest.TestCase):
