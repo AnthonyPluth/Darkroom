@@ -8,11 +8,11 @@ from unittest import mock
 from sqlalchemy import event, select
 from sqlalchemy.orm import Session
 
-from darkroom.domain import backfill, dedupe, pixel_folder, pixel_source, takeout_copies, xmp
+from darkroom.domain import backfill, backfill_decisions, dedupe, pixel_folder, pixel_source, takeout_copies, xmp
 from darkroom.providers import exiftool, immich
 from darkroom.storage import paths
 from darkroom.storage.models import (
-    DedupeDecision, DuplicateRemoval, Event, Export, GoogleAccount, ImmichAsset, ManagedAssetVersion, ManagedPixelSource, MediaItem, Person, Pixel, PixelCopy,
+    DedupeDecision, DuplicateRemoval, Event, Export, GoogleAccount, ImmichAsset, ManagedAssetVersion, ManagedBackfillItem, ManagedPixelSource, MediaItem, Person, Pixel, PixelCopy,
     PixelPerson, ReviewItem,
 )
 from tests.fixtures import media as fixtures
@@ -757,3 +757,66 @@ class BackfillTests(CopiesCase):
         self.assertEqual((self.files(), [row.state for row in self.removals()]), (before, ["pending"]))
         self.assertEqual(self.opened.execute(select(ManagedPixelSource.id)).all(), [])
         self.assertEqual(self.resolve(at=4.0).removed, 1)
+
+
+class SentAsItIsNowTests(CopiesCase):
+    def sent_as_it_is_now(self, takeout, edited):
+        (self.root / takeout.path).write_bytes(edited)
+        row = ManagedBackfillItem(person_id=self.jo.id, item_id=takeout.id, outcome="exception", reason="changed", checked_at=1.5, since=1.5)
+        self.opened.add(row)
+        self.opened.commit()
+        seen = backfill_decisions.file_now(self.opened, self.photos, row.id)
+        self.opened.rollback()
+        backfill_decisions.send_as_is(self.opened, row.id, seen, None, 1.8)
+        self.opened.commit()
+        self.assertEqual(self.opened.get(MediaItem, takeout.id, populate_existing=True).sha1, sha1(edited))
+        return row
+
+    def test_a_copy_sent_as_it_is_now_is_never_paired_or_removed_on_its_earlier_facts_before_or_after_its_run(self):
+        takeout, _ = self.takeout(b"google recompressed")
+        phone = self.phone(b"phone original")
+        self.assertEqual(len(takeout_copies.pairs(self.opened, self.jo)), 1)
+        edited = b"the owner's edit, the only copy of these bytes"
+        row = self.sent_as_it_is_now(takeout, edited)
+        self.assertEqual(takeout_copies.pairs(self.opened, self.jo), [])
+        self.assertEqual((self.resolve(at=3.0).removed, self.removals()), (0, []))
+        self.assertEqual(((self.root / takeout.path).read_bytes(), (self.root / phone.path).read_bytes()), (edited, b"phone original"))
+        version = ManagedAssetVersion(person_id=self.jo.id, owner_id="owner-jo", asset_id=f"asset-{takeout.id}", sha1=sha1(edited), bytes=len(edited), kind="IMAGE",
+                                      state="bytes_verified", metadata_snapshot="{}", seen_at=1.0, bytes_verified_at=1.0)
+        self.opened.add(version)
+        self.opened.flush()
+        row.outcome, row.reason, row.version_id = "mapped", None, version.id
+        self.opened.commit()
+        self.assertEqual(takeout_copies.pairs(self.opened, self.jo), [])
+        self.assertEqual((self.resolve(at=4.0).removed, (self.root / takeout.path).read_bytes()), (0, edited))
+
+    def test_a_pair_found_before_the_send_and_resolved_after_it_is_refused_under_the_lock_and_both_copies_stay(self):
+        takeout, _ = self.takeout(b"google recompressed")
+        phone = self.phone(b"phone original")
+        (stale,) = takeout_copies.pairs(self.opened, self.jo)
+        edited = b"the owner's edit, the only copy of these bytes"
+        self.sent_as_it_is_now(takeout, edited)
+        resolved = takeout_copies.Resolved()
+        takeout_copies.resolve(self.opened, self.photos, self.jo, stale, 3.0, resolved, takeout_copies.Tools(self.exif.read, self.exif.write))
+        self.assertEqual((resolved.removed, resolved.refused), (0, 1))
+        self.assertEqual([(row.state, row.reason, row.removed_sha1) for row in self.removals()], [("refused", "the pair is no longer safe to resolve", sha1(edited))])
+        self.assertEqual(((self.root / takeout.path).read_bytes(), (self.root / phone.path).read_bytes()), (edited, b"phone original"))
+
+    def test_a_removal_recorded_before_the_send_is_refused_and_both_copies_stay(self):
+        takeout, phone = self.pending()
+        (self.root / takeout.path).write_bytes(b"edited after the removal was recorded")
+        row = ManagedBackfillItem(person_id=self.jo.id, item_id=takeout.id, outcome="exception", reason="changed", checked_at=1.5, since=1.5)
+        self.opened.add(row)
+        self.opened.commit()
+        seen = backfill_decisions.file_now(self.opened, self.photos, row.id)
+        self.opened.rollback()
+        with self.assertRaisesRegex(backfill_decisions.Conflict, "removing a copy"):
+            backfill_decisions.send_as_is(self.opened, row.id, seen, None, 1.8)
+        self.opened.rollback()
+        self.assertEqual(self.resolve(at=3.0).removed, 0)
+        self.assertEqual([removal.state for removal in self.removals()], ["refused"])
+        self.assertEqual((self.root / takeout.path).read_bytes(), b"edited after the removal was recorded")
+        self.assertTrue((self.root / phone.path).exists())
+        backfill_decisions.send_as_is(self.opened, row.id, seen, None, 3.5)
+        self.opened.commit()
+        self.assertEqual((self.resolve(at=4.0).removed, (self.root / takeout.path).read_bytes()), (0, b"edited after the removal was recorded"))

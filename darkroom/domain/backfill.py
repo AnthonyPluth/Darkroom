@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO, Final
 
-from sqlalchemy import ColumnElement, Select, and_, exists, false, func, or_, select, update
+from sqlalchemy import ColumnElement, Select, String, and_, exists, false, func, or_, select, union, update
 from sqlalchemy.orm import Session, aliased
 
 from darkroom import config, monitoring
@@ -153,12 +153,19 @@ def due(opened: Session) -> list[Person]:
 
 
 def copied(opened: Session, item_id: int) -> bool:
-    mapped = select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == item_id, ManagedBackfillItem.outcome.in_(SETTLED)).limit(1)
+    return item_id in copied_of(opened, [item_id])
+
+
+def copied_of(opened: Session, item_ids: Sequence[int]) -> set[int]:
+    keys = {f"{prefix}{item_id}": item_id for item_id in item_ids for prefix in (KEY, SOURCE)}
+    if not keys:
+        return set()
     may_be_sent = or_(ManagedImportReceipt.state != "prepared", ManagedImportReceipt.metadata_hold.is_(None),
                       ManagedImportReceipt.metadata_hold.not_in(managed_metadata.HELD_BEFORE_UPLOAD))
-    receipt = (select(ManagedImportReceipt.id).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
-               .where(ManagedImportIntent.kind == KIND, ManagedImportReceipt.resource_key.in_((f"{KEY}{item_id}", f"{SOURCE}{item_id}")), may_be_sent).limit(1))
-    return opened.execute(mapped).first() is not None or opened.execute(receipt).first() is not None
+    mapped = select(ManagedBackfillItem.item_id.cast(String)).where(ManagedBackfillItem.item_id.in_(set(keys.values())), ManagedBackfillItem.outcome.in_(SETTLED))
+    receipts = (select(ManagedImportReceipt.resource_key).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
+                .where(ManagedImportIntent.kind == KIND, ManagedImportReceipt.resource_key.in_(keys), may_be_sent))
+    return {keys[found] if found in keys else int(found) for found in opened.scalars(union(mapped, receipts))}
 
 
 def exceptions(opened: Session, person_id: int) -> dict[str, list[int]]:
@@ -234,7 +241,7 @@ def chosen_pairs(choices: dict[int, Choice], sources: dict[int, MediaItem]) -> d
     found = {}
     for item_id, choice in choices.items():
         partner = choice.partner
-        if choice.action != OWNER_COMPANION or partner is None or choices.get(partner) != Choice(OWNER_COMPANION, item_id):
+        if choice.action != OWNER_COMPANION or partner is None:
             continue
         mine, theirs = sources.get(item_id), sources.get(partner)
         pair = None if mine is None or theirs is None else chosen_pair(mine, theirs)
@@ -1153,11 +1160,12 @@ class Backfill:
         choices = live_choices(self.opened, pending_ids)
         choices |= live_choices(self.opened, {choice.partner for choice in choices.values() if choice.partner is not None} - choices.keys())
         alone = {item_id for item_id, choice in choices.items() if choice.action in OWNER_ALONE}
-        chosen = self.chosen = {item_id: pair for item_id, pair in chosen_pairs(choices, sources).items() if item_id not in frozen.pairs}
-        decided = alone | chosen.keys()
-        recorded = (backfill_live.recorded(self.opened, self.person.id, halves - frozen.holds.keys() - decided, sources.keys() - decided) if halves
-                    else backfill_live.Groups({}, {}))
-        pairs = recorded.pairs | chosen | frozen.pairs
+        chosen = self.chosen = {item_id: pair for item_id, pair in chosen_pairs(choices, sources).items() if not frozen.pairs.keys() & set(pair.items)}
+        recorded = backfill_live.recorded(self.opened, self.person.id, halves - frozen.holds.keys(), sources.keys()) if halves else backfill_live.Groups({}, {})
+        paired = recorded.pairs | chosen | frozen.pairs
+        halves_paired = {half for pair in paired.values() for half in pair.items} - choices.keys()
+        apart = alone | {item_id for item_id, choice in live_choices(self.opened, halves_paired).items() if choice.action in OWNER_ALONE}
+        pairs = {item_id: pair for item_id, pair in paired.items() if not apart & set(pair.items)}
         for item in waiting:
             if item.id in self.handled:
                 continue
@@ -1171,7 +1179,9 @@ class Backfill:
             elif item.export_id is not None and seen != IMPORTED:
                 continue
             elif item.id in alone:
-                self.chosen_alone(item, pairs.get(item.id), sources)
+                self.chosen_alone(item, paired.get(item.id), sources)
+            elif item.id in paired.keys() - pairs.keys():
+                self.exception(item, "live_partial")
             elif (pair := pairs.get(item.id)) is not None:
                 still, video = (sources.get(half) for half in pair.items)
                 if still is None or video is None:
@@ -1259,8 +1269,28 @@ def paired(opened: Session, person: Person, item: MediaItem) -> bool:
 
 
 def live_half(opened: Session, person: Person, item: MediaItem) -> bool:
-    member = select(ManagedCompoundMember.id).where(ManagedCompoundMember.resource_key == f"{SOURCE}{item.id}")
-    return opened.execute(member.limit(1)).first() is not None or paired(opened, person, item)
+    return item.id in live_of(opened, [(person, item)])
+
+
+def live_of(opened: Session, wanted: Sequence[tuple[Person, MediaItem]]) -> set[int]:
+    keys = {f"{SOURCE}{item.id}": item.id for _person, item in wanted}
+    if not keys:
+        return set()
+    halves = {keys[key] for key in opened.scalars(select(ManagedCompoundMember.resource_key).where(ManagedCompoundMember.resource_key.in_(sorted(keys))))}
+    people: dict[int, tuple[Person, list[MediaItem]]] = {}
+    for person, item in wanted:
+        people.setdefault(person.id, (person, []))[1].append(item)
+    for person, mine in people.values():
+        folders = sorted({str(PurePosixPath(item.path).parent) for item in mine})
+        own = (MediaItem.person_id == person.id, known_contents(), google_only(person), transfer_ledger.not_transferred(person.id, MediaItem.sha1))
+        nearby = or_(*(MediaItem.path.startswith(f"{folder}/", autoescape=True) for folder in folders))
+        beside = opened.scalars(select(MediaItem).where(*own, nearby).order_by(MediaItem.id)).all()
+        for folder in folders:
+            here = [source for source in beside if str(PurePosixPath(source.path).parent) == folder]
+            halves |= live_halves(opened, person, here, [item for item in mine if str(PurePosixPath(item.path).parent) == folder])
+        ids = {item.id for item in mine}
+        halves |= set(backfill_live.frozen(opened, person.id, str(person.immich_user_id), sorted(ids)).holds) & ids
+    return halves
 
 
 def receipt_query(intent: ManagedImportIntent, item: MediaItem) -> Select[int]:

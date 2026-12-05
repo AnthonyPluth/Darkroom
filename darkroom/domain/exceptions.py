@@ -10,7 +10,8 @@ from sqlalchemy import ColumnElement, RowMapping, Select, String, Subquery, and_
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.orm import Session, aliased
 
-from darkroom.domain import backfill, backfill_decisions, exports, hold_automatic, hold_resolutions, holds, immich_catalogue, managed_ingest, review, run_requests
+from darkroom.domain import (backfill, backfill_decisions, exports, hold_automatic, hold_resolutions, holds, immich_catalogue, managed_ingest, review, run_requests,
+                             takeout_copies)
 from darkroom.domain.ingest import hold_apply, offset_release, same_shot_apply, tick_steps
 from darkroom.storage import db
 from darkroom.storage.models import (DedupeDecision, Event, Export, GoogleAccount, ImmichAsset, ManagedBackfillDecision, ManagedBackfillItem, ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportIntent,
@@ -40,6 +41,7 @@ STEPS: Final = {
 RECEIPT_FIELDS: Final = ("state", "upload_outcome", "send_attempts", "send_lease_until", "bytes_verified_at", "metadata_verified_at", "committed_at", "updated_at")
 NO_STEP: Final = {"last_step": None, "outcome": None, "tries": None, "last_try_at": None, "next_try_at": None, "tick_started_at": None, "step_started_at": None}
 RECEIPT_RESTS: Final = (offset_release.HELD_REST, offset_release.UNSENT_REST, same_shot_apply.REST, managed_ingest.KEPT_REST)
+BOUNDED_READS: Final = "recheck"
 
 
 class NoSuchException(LookupError):
@@ -127,7 +129,7 @@ def step_memory(opened: Session, receipt_id: int, resolution_ids: list[int]) -> 
 
 
 def reads_of(opened: Session, in_flight: ManagedHoldResolution | None) -> dict[str, int] | None:
-    if in_flight is None or in_flight.action not in hold_resolutions.POST_UPLOAD:
+    if in_flight is None or in_flight.action != BOUNDED_READS:
         return None
     tries = opened.scalar(select(TickAttempt.tries).where(TickAttempt.kind == hold_apply.REST, TickAttempt.number == in_flight.id))
     return {"done": tries or 0, "of": tick_steps.POLLS_ACROSS_TICKS}
@@ -441,24 +443,31 @@ def review_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict[s
 
 
 def backfill_actions(reason: str | None, state: str, source: str | None = None, motion: str | None = None, path: str | None = None, chosen: bool = False,
-                     live: Sequence[str] = (), more: Sequence[str] = ()) -> list[str]:
+                     copied: bool = False, removing: bool = False, alone: bool = True, live: Sequence[str] = (), more: Sequence[str] = ()) -> list[str]:
     if state != "needs_you" or reason is None:
         return []
-    sends = [action for action, wanted in backfill_decisions.OFFERED_FOR.items() if reason == wanted and backfill_decisions.sendable(source, motion, path, action, chosen)]
-    return [*live, *more, *sends] + [action for action, offered in ((CHECK_AGAIN, backfill.CHECK_AGAIN), (LEAVE_OUT, backfill.LEAVE_OUT)) if reason in offered]
+    sends = [] if copied else [action for action, wanted in backfill_decisions.OFFERED_FOR.items()
+                               if reason == wanted and backfill_decisions.sendable(source, motion, path, action, chosen, removing, alone)]
+    checkable = (*backfill.CHECK_AGAIN, backfill_decisions.OFFERED_FOR[backfill_decisions.SAFE_NAME]) if chosen else backfill.CHECK_AGAIN
+    return [*live, *more, *sends] + [action for action, offered in ((CHECK_AGAIN, checkable), (LEAVE_OUT, () if copied else backfill.LEAVE_OUT)) if reason in offered]
 
 
 def backfill_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict[str, object]]:
     row = ManagedBackfillItem
     found = opened.execute(select(row.id, row.reason, backfill_state(), row.person_id, MediaItem.export_id, MediaItem.path, row.since, MediaItem.source, row.motion,
-                                  backfill_decisions.chosen())
+                                  backfill_decisions.chosen(), row.item_id)
                            .join(MediaItem, MediaItem.id == row.item_id).outerjoin(Export, Export.id == MediaItem.export_id).where(row.id.in_(ids))).all()
     rows = {number: plain_row("backfill", number, BACKFILL + str(reason), str(state), person_id, "backfill", export_id, path, since,
                               group_next(BACKFILL + str(reason), str(state)))
-            for number, reason, state, person_id, export_id, path, since, _source, _motion, _chosen in found}
-    for number, reason, state, _person, _export, path, _since, source, motion, chosen in found:
-        live = live_offers(opened, number, reason, str(state))
-        rows[number]["actions"] = backfill_actions(reason, str(state), source, motion, path, bool(chosen), live, more_offers(opened, number, reason, str(state)))
+            for number, reason, state, person_id, export_id, path, since, *_ in found}
+    copied = backfill.copied_of(opened, [listed_row.item_id for listed_row in found if listed_row.reason in backfill.LEAVE_OUT])
+    removing = takeout_copies.removing(opened, [listed_row.item_id for listed_row in found if listed_row.reason == backfill_decisions.OFFERED_FOR[backfill_decisions.SEND_AS_IS]])
+    alone = backfill_decisions.alone_of(opened, [listed_row.id for listed_row in found
+                                                 if listed_row.reason in backfill_decisions.OFFERED_FOR.values() and listed_row.source == "takeout" and listed_row.motion is None])
+    live = backfill_decisions.live_offers_of(opened, [listed_row[0] for listed_row in found if str(listed_row[2]) == "needs_you"])
+    for number, reason, state, _person, _export, path, _since, source, motion, chosen, item_id in found:
+        rows[number]["actions"] = backfill_actions(reason, str(state), source, motion, path, bool(chosen), item_id in copied, item_id in removing, number in alone,
+                                                   live.get(number, []), more_offers(opened, number, reason, str(state)))
     return rows
 
 
@@ -615,6 +624,14 @@ def account_emails(opened: Session, decisions: Sequence[ManagedBackfillDecision]
     return {number: email for number, email in opened.execute(select(GoogleAccount.id, GoogleAccount.email).where(GoogleAccount.id.in_(wanted))).all()}
 
 
+def pictured(opened: Session, kind: str, item_id: int) -> bool:
+    if listed(opened, kind, item_id):
+        return True
+    if kind != "backfill" or opened.get(ManagedBackfillItem, item_id) is None:
+        return False
+    return bool(backfill_decisions.of_item(opened, item_id) or run_requests.of_item(opened, "backfill", item_id))
+
+
 def backfill_detail(opened: Session, row_id: int, now: float) -> dict[str, object]:
     row = ManagedBackfillItem
     found = opened.execute(select(row, backfill_state(), MediaItem.export_id, MediaItem.path, MediaItem.source).join(MediaItem, MediaItem.id == row.item_id)
@@ -630,7 +647,11 @@ def backfill_detail(opened: Session, row_id: int, now: float) -> dict[str, objec
         state, kind, wrong = FINISHED, BACKFILL + item.outcome, BACKFILL_FINISHED.get(item.outcome, BACKFILL_FINISHED["mapped"])
     live = live_offers(opened, row_id, item.reason, state) if shown else []
     more = more_offers(opened, row_id, item.reason, state) if shown else []
-    actions = backfill_actions(item.reason, state, source, item.motion, path, backfill_decisions.chosen_for(opened, row_id), live, more) if shown else []
+    actions = backfill_actions(item.reason, state, source, item.motion, path, backfill_decisions.chosen_for(opened, row_id),
+                               item.reason in backfill.LEAVE_OUT and backfill.copied(opened, item.item_id),
+                               bool(takeout_copies.removing(opened, [item.item_id])),
+                               bool(backfill_decisions.alone_of(opened, [row_id])) if item.reason in backfill_decisions.OFFERED_FOR.values() else True,
+                               live, more) if shown else []
     names, emails = companion_names(opened, decisions), account_emails(opened, decisions)
     if state == FINISHED and item.outcome == "mapped" and backfill.off_pixels(opened, item.item_id):
         wrong = backfill_decisions.OFF_TEXT
@@ -731,6 +752,7 @@ def off_pixels(opened: Session, row_id: int, person_id: int | None, now: float) 
 
 
 def undo_leave_out(opened: Session, row_id: int, person_id: int | None, now: float) -> dict[str, object]:
+    db.write_lock(opened)
     if opened.get(ManagedBackfillItem, row_id) is None:
         raise NoSuchException(row_id)
     backfill_decisions.undo(opened, row_id, person_id, now)
