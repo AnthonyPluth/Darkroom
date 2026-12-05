@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
-import { followLink, MANAGE_PATH, movedTo, navCurrent, onSetupPage, pageFor, PAGES, router, SETUP_PAGES, underSetup, watchHistory } from "./nav.svelte";
+import { exceptionDetailOf, followLink, MANAGE_PATH, movedTo, navCurrent, onSetupPage, pageFor, PAGES, router, SETUP_PAGES, underSetup, watchHistory } from "./nav.svelte";
 
 afterEach(() => { history.replaceState(null, "", "/"); router.sync(); });
 
@@ -31,6 +31,16 @@ describe("pages", () => {
       expect(pageFor(`${path}/`)?.label, `${path}/`).toBe(label);
     }
     expect(pageFor("/manage")?.label).toBe("Setup");
+  });
+  it("open a photo's detail under Exceptions, at /exceptions/<kind>/<id>", () => {
+    expect(exceptionDetailOf("/exceptions/hold/7")).toEqual({ kind: "hold", id: 7 });
+    expect(exceptionDetailOf("/exceptions/backfill/12/")).toEqual({ kind: "backfill", id: 12 });
+    for (const path of ["/exceptions", "/exceptions/hold", "/exceptions/hold/x", "/exceptions/hold/7/thumb", "/exceptions/Hold/7", "/exports/hold/7"]) {
+      expect(exceptionDetailOf(path), path).toBeNull();
+    }
+    expect(pageFor("/exceptions/hold/7")?.label).toBe("Exceptions");
+    expect(navCurrent(pageFor("/exceptions/hold/7"))).toBe("/exceptions");
+    expect(pageFor("/exceptions/hold/7/thumb")).toBeNull();
   });
   it("mark Setup current on a setup page and the page itself elsewhere", () => {
     for (const page of SETUP_PAGES) {

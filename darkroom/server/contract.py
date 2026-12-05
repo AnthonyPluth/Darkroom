@@ -869,12 +869,18 @@ class EnrichmentGap(TypedDict):
     filled_at: float | None
 
 
+class ExceptionReads(TypedDict):
+    done: int
+    of: int
+
+
 class ExceptionHold(TypedDict):
     hold: Literal["unknown_offset", "no_instant", "unwritable", "not_enriched", "not_settled", "unusable", "declined"]
     facts: HoldFacts | None
     receipt: ExceptionReceipt
     decisions: list[ExceptionDecision]
     enrichment_gap: EnrichmentGap | None
+    reads: ExceptionReads | None
 
 
 class ExceptionDetail(TypedDict):

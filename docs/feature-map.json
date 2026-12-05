@@ -202,6 +202,7 @@
       "handler": "darkroom.server.api.people.list_people",
       "frontend": [
         "frontend/src/components/ComparePair.svelte",
+        "frontend/src/pages/ExceptionDetail.svelte",
         "frontend/src/pages/Exceptions.svelte",
         "frontend/src/pages/Imports.svelte",
         "frontend/src/people/family.ts"
@@ -803,7 +804,8 @@
       "auth": "session",
       "handler": "darkroom.server.api.exceptions.exception_one",
       "frontend": [
-        "frontend/src/components/ExceptionItem.svelte"
+        "frontend/src/components/ExceptionItem.svelte",
+        "frontend/src/pages/ExceptionDetail.svelte"
       ],
       "tests": [
         "tests/test_every_route.py",
@@ -815,7 +817,7 @@
       "auth": "session",
       "handler": "darkroom.server.api.exceptions.run_exception",
       "frontend": [
-        "frontend/src/pages/Exceptions.svelte"
+        "frontend/src/lib/runs.svelte.ts"
       ],
       "tests": [
         "tests/test_every_route.py"

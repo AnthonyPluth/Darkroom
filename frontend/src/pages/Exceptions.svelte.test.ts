@@ -34,7 +34,7 @@ function listing(rows: ExceptionRow[], extra: Partial<ExceptionList> = {}): Exce
 const detail: ExceptionDetail = {
   ...hold, id: 7, state: "needs_you", step: { last_step: null, outcome: null, tries: null, last_try_at: null, next_try_at: null, tick_started_at: null, step_started_at: null }, events: [], runs: [],
   hold: {
-    hold: "unknown_offset", facts: { wall_clock: "2026-09-12T14:03:22", google_utc: null, place_known: false }, decisions: [], enrichment_gap: null,
+    hold: "unknown_offset", facts: { wall_clock: "2026-09-12T14:03:22", google_utc: null, place_known: false }, decisions: [], enrichment_gap: null, reads: null,
     receipt: { id: 7, state: "prepared", upload_outcome: null, send_attempts: 0, send_lease_until: null, bytes_verified_at: null, metadata_verified_at: null, committed_at: null, updated_at: NOW },
   },
 };
@@ -140,6 +140,17 @@ describe("Needs you", () => {
     expect(within(screen.getByRole("navigation", { name: "Exception state" })).getByRole("link", { name: "Darkroom is on it 6" })).toBeInTheDocument();
     await waitFor(() => expect(pending.count).toBe(2));
     expect(server.sent("POST /api/holds/7/resolve")[0].body).toEqual({ action: "skip" });
+    expect(within(row).getAllByRole("link").map((link) => link.textContent)).toEqual(["Details"]);
+  });
+
+  it("links each photo held in a row to its detail, keeping the list's filters, and no group, pair or backfill row", async () => {
+    show({}, "/exceptions?type=unknown_offset");
+    const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
+    const details = within(row).getByRole("link", { name: "Details" });
+    expect(details).toHaveAttribute("href", "/exceptions/hold/7?state=needs_you&type=unknown_offset");
+    for (const name of ["IMG_0101.JPG", "IMG_5120.JPG"]) expect(within(screen.getByRole("listitem", { name })).queryByRole("link", { name: "Details" })).not.toBeInTheDocument();
+    await userEvent.click(details);
+    expect(`${location.pathname}${location.search}`).toBe("/exceptions/hold/7?state=needs_you&type=unknown_offset");
   });
 
   it("shows the first five rows and the rest on Show N more", async () => {
@@ -804,6 +815,16 @@ describe("Darkroom is on it, Run now", () => {
     cleanup();
     await vi.advanceTimersByTimeAsync(30_000);
     expect(server.sent("GET /api/imports/tick")).toHaveLength(asked);
+  });
+
+  it("names the tick's day from when it was read, on a page left open past midnight", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    onIt([readBack], { "GET /api/imports/tick": { running: true, finished_at: NOW - 300 } });
+    const card = await screen.findByRole("region", { name: "Import tick" });
+    expect(within(card).getByText("Last tick finished at 11:55, its hold steps first. A tick is running now.")).toBeInTheDocument();
+    vi.setSystemTime(new Date((NOW + 13 * 3600) * 1000));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await within(card).findByText("Last tick finished yesterday 11:55, its hold steps first. A tick is running now.")).toBeInTheDocument();
   });
 
   it("reads the import tick again when Run all now ends", async () => {

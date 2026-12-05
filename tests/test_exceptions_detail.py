@@ -38,7 +38,7 @@ class ExceptionDetailTests(HoldsWorld):
             "kind": "hold", "id": 1, "type": "unknown_offset", "state": "needs_you", "person_id": 1, "source": "import", "export_id": 1,
             "name": "generated-hold-name-canary-one.jpg", "since": 1.0, "wrong": holds.CAUSES["unknown_offset"], "next": None, "retried": False,
             "actions": ["offset", "skip"], "last_run": None, "runs": [],
-            "hold": {"hold": "unknown_offset", "facts": CLOCK, "receipt": RECEIPT_ONE, "decisions": [], "enrichment_gap": None},
+            "hold": {"hold": "unknown_offset", "facts": CLOCK, "receipt": RECEIPT_ONE, "decisions": [], "enrichment_gap": None, "reads": None},
             "step": NO_STEP, "events": []})
         backfill = self.detail("hold", 4)
         self.assertEqual((backfill["source"], backfill["export_id"], backfill["name"], backfill["actions"], backfill["hold"]["receipt"]["bytes_verified_at"]),
@@ -128,6 +128,21 @@ class ExceptionDetailTests(HoldsWorld):
         self.add(self.attempt(same_shot_apply.REST, 1, "same-shot uploads", "unchanged", 4, 270.0, 1230.0, 20.0, 270.0))
         self.assertEqual(self.detail("hold", 1)["step"]["last_step"], "same-shot uploads")
         self.assertEqual(self.detail("hold", 3)["step"], NO_STEP)
+
+    def test_a_decision_read_back_from_immich_says_how_many_of_its_reads_are_done_and_others_say_nothing(self):
+        self.add(ManagedHoldResolution(id=1, receipt_id=1, hold="unknown_offset", action="offset", offset_minutes=60, state="recorded", decided_at=5.0),
+                 ManagedHoldResolution(id=2, receipt_id=2, hold="not_enriched", action="recheck", state="recorded", decided_at=5.0))
+        self.assertEqual(self.detail("hold", 2)["hold"]["reads"], {"done": 0, "of": 5})
+        self.add(self.attempt(hold_apply.REST, 2, "hold resolutions", "unchanged", 3, 30.0, 990.0, 20.0, 300.0),
+                 self.attempt(offset_release.HELD_REST, 2, "offset releases", "unchanged", 4, 31.0, 990.0, 20.0, 301.0))
+        self.assertEqual(self.detail("hold", 2)["hold"]["reads"], {"done": 3, "of": 5})
+        self.assertIsNone(self.detail("hold", 1)["hold"]["reads"])
+        self.assertIsNone(self.detail("hold", 4)["hold"]["reads"])
+
+    def test_a_decision_that_keeps_waiting_on_immich_has_no_reads_left_to_count(self):
+        self.add(ManagedHoldResolution(id=1, receipt_id=2, hold="not_enriched", action="accept", state="recorded", decided_at=5.0),
+                 self.attempt(hold_apply.REST, 1, "hold resolutions", "unchanged", 7, 30.0, 990.0, 20.0, 300.0))
+        self.assertIsNone(self.detail("hold", 2)["hold"]["reads"])
 
     def test_the_timeline_is_this_photos_events_oldest_first_and_only_the_newest_ones(self):
         self.add(*(Event(time=float(10 + number), type=f"step_{number}", subject="receipt 1", detail=None) for number in range(4)),

@@ -1232,6 +1232,16 @@
               "declined"
             ]
           },
+          "reads": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExceptionReads"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "receipt": {
             "$ref": "#/components/schemas/ExceptionReceipt"
           }
@@ -1241,6 +1251,7 @@
           "enrichment_gap",
           "facts",
           "hold",
+          "reads",
           "receipt"
         ],
         "type": "object"
@@ -1269,6 +1280,22 @@
           "due_at",
           "sentence",
           "step"
+        ],
+        "type": "object"
+      },
+      "ExceptionReads": {
+        "additionalProperties": false,
+        "properties": {
+          "done": {
+            "type": "integer"
+          },
+          "of": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "done",
+          "of"
         ],
         "type": "object"
       },

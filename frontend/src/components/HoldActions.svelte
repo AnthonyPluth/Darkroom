@@ -7,9 +7,9 @@
   import { actionLabels, formLabels, isFormAction, knownOffset, offsetDefaults, offsetMinutes, resolutionText, tomorrowDate, type FormAction, type HoldAction, type HoldShape } from "$lib/holds";
   import FormError from "../forms/FormError.svelte";
 
-  let { id, hold, facts, actions, name, changed, start = null, outcome = null, undoable = false, factsReady = true }: {
+  let { id, hold, facts, actions, name, changed, start = null, outcome = null, undoable = false, factsReady = true, undoLabel = "Undo" }: {
     id: number; hold: HoldShape["hold"]; facts: HoldFacts | null; actions: HoldAction[]; name: string; changed: () => void;
-    start?: HoldResolution | null; outcome?: HoldResolution | null; undoable?: boolean; factsReady?: boolean;
+    start?: HoldResolution | null; outcome?: HoldResolution | null; undoable?: boolean; factsReady?: boolean; undoLabel?: string;
   } = $props();
 
   const offsetError = "Enter a UTC offset in whole hours, from −12 to +14.";
@@ -107,7 +107,7 @@
 
 <div class="flex min-w-0 flex-col gap-2" bind:this={box}>
   {#if undoOnly}
-    <button type="button" class="btn w-full md:w-auto md:self-end" disabled={busy} onclick={undo}>Undo</button>
+    <button type="button" class="btn w-full md:w-auto md:self-end" disabled={busy} onclick={undo}>{undoLabel}</button>
   {:else if resolution}
     <p role="status" class="font-semibold">{message ?? `Saved for ${name}.`}</p>
     {#if resolution.can_undo}

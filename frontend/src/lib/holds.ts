@@ -66,7 +66,7 @@ function capture(value: string | null | undefined): string {
   return utcTime(Date.parse(value) / 1000);
 }
 
-function offset(value: number | null | undefined): string {
+export function offset(value: number | null | undefined): string {
   if (value === undefined) return UNAVAILABLE;
   if (value === null) return "Missing";
   const abs = Math.abs(value);

@@ -3,7 +3,7 @@ import { apiCall } from "./contract";
 import { ago, lasted, timeOfDay, when } from "./format";
 
 export const RUNNABLE: readonly string[] = ["hold", "backfill"];
-export const polling = { ms: 2000 };
+export const polling = { ms: 2000, per: 20 };
 export const CHECK_FAILED = "Couldn't check on the run";
 export const RUN_FAILED = "Couldn't run it now";
 
@@ -19,7 +19,7 @@ const OUTCOMES: [NonNullable<ExceptionRun["outcome"]>, (n: number) => string][] 
   ["failed", (n) => `${n} failed`],
 ];
 
-export function runnable(row: ExceptionRow): boolean {
+export function runnable(row: Pick<ExceptionRow, "kind" | "type" | "id" | "ids"> & Partial<Pick<ExceptionRow, "count">> & { state: string }): boolean {
   return row.state === "on_it" && RUNNABLE.includes(row.kind) && row.type !== "skipped" && (row.id !== null || row.ids.length > 0);
 }
 
@@ -46,6 +46,12 @@ export function ranLine(run: ExceptionRun | null, now: number): string | null {
   if (run === null) return null;
   if (isOpen(run) || run.outcome === "nothing") return run.result;
   return `Ran now, ${ago(run.finished_at ?? run.asked_at, now)}: ${run.result ?? ""}`;
+}
+
+export function ranAtLine(run: ExceptionRun | null): string | null {
+  if (run === null) return null;
+  if (isOpen(run) || run.outcome === "nothing") return run.result;
+  return `Ran now at ${timeOfDay(run.finished_at ?? run.asked_at)}: ${run.result ?? ""}`;
 }
 
 export function outcomeOf(run: ExceptionRun): NonNullable<ExceptionRun["outcome"]> {
@@ -82,6 +88,12 @@ export function tickLine(tick: ImportTick, now: number): string {
 
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
+export async function askRun(kind: string, id: number, watch: RunWatch): Promise<number> {
+  const { run } = await apiCall<"POST /api/exceptions/{kind}/{id}/run">(`/api/exceptions/${kind}/${id}/run`, { method: "POST", failed: RUN_FAILED });
+  watch.note(run);
+  return run.id;
+}
+
 export class RunWatch {
   runs = $state.raw<Record<string, ExceptionRun>>({});
   private stopped = false;
@@ -101,14 +113,15 @@ export class RunWatch {
     const order = [...ids].sort((a, b) => a - b);
     let left = order;
     for (;;) {
-      for (const id of left) {
+      const round = left.slice(0, polling.per);
+      for (const id of round) {
         if (this.stopped) return null;
         const { run } = await apiCall<"GET /api/exceptions/runs/{id}">(`/api/exceptions/runs/${id}`, { failed: CHECK_FAILED });
         if (this.stopped) return null;
         this.note(run);
         if (!isOpen(run)) ended[id] = run;
       }
-      left = left.filter((id) => !(id in ended));
+      left = [...left.slice(round.length), ...round].filter((id) => !(id in ended));
       if (!left.length) return order.flatMap((id) => ended[id] ?? []);
       await sleep(polling.ms);
     }

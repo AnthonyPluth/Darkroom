@@ -10,7 +10,7 @@ from sqlalchemy import cast as sql_cast
 from sqlalchemy.orm import Session, aliased
 
 from darkroom.domain import backfill, exports, hold_automatic, hold_resolutions, holds, immich_catalogue, managed_ingest, review, run_requests
-from darkroom.domain.ingest import hold_apply, offset_release, same_shot_apply
+from darkroom.domain.ingest import hold_apply, offset_release, same_shot_apply, tick_steps
 from darkroom.storage.models import (DedupeDecision, Event, Export, ImmichAsset, ManagedBackfillItem, ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportIntent,
                                      ManagedImportReceipt, ManagedSameShotHold, MediaItem, PixelCopy, PixelPerson, ReviewItem, TakeoutEntry,
                                      TickAttempt)
@@ -37,6 +37,7 @@ STEPS: Final = {
 RECEIPT_FIELDS: Final = ("state", "upload_outcome", "send_attempts", "send_lease_until", "bytes_verified_at", "metadata_verified_at", "committed_at", "updated_at")
 NO_STEP: Final = {"last_step": None, "outcome": None, "tries": None, "last_try_at": None, "next_try_at": None, "tick_started_at": None, "step_started_at": None}
 RECEIPT_RESTS: Final = (offset_release.HELD_REST, offset_release.UNSENT_REST, same_shot_apply.REST, managed_ingest.KEPT_REST)
+BOUNDED_READS: Final = "recheck"
 
 
 class NoSuchException(LookupError):
@@ -123,6 +124,13 @@ def step_memory(opened: Session, receipt_id: int, resolution_ids: list[int]) -> 
             "tick_started_at": latest.tick_started_at, "step_started_at": latest.step_started_at}
 
 
+def reads_of(opened: Session, in_flight: ManagedHoldResolution | None) -> dict[str, int] | None:
+    if in_flight is None or in_flight.action != BOUNDED_READS:
+        return None
+    tries = opened.scalar(select(TickAttempt.tries).where(TickAttempt.kind == hold_apply.REST, TickAttempt.number == in_flight.id))
+    return {"done": tries or 0, "of": tick_steps.POLLS_ACROSS_TICKS}
+
+
 def hold_actions(opened: Session, receipt: ManagedImportReceipt, hold: str, facts: dict[str, object] | None, now: float) -> list[str]:
     listed: list[dict[str, object]] = [{"id": receipt.id, "actions": holds.allowed(hold, facts, now)}]
     hold_resolutions.attach(opened, listed, now)
@@ -156,7 +164,8 @@ def hold_detail(opened: Session, receipt_id: int, now: float) -> dict[str, objec
             "next": next_of(in_flight), "retried": state == "on_it", "actions": actions, "last_run": run_requests.latest(opened, "hold", [receipt_id]).get(receipt_id),
             "runs": run_requests.of_item(opened, "hold", receipt_id),
             "hold": {"hold": hold, "facts": facts, "receipt": {"id": receipt.id, **{field: getattr(receipt, field) for field in RECEIPT_FIELDS}},
-                     "decisions": [decision_view(row, receipt, automatic) for row in rows], "enrichment_gap": gap_of(opened, receipt_id)},
+                     "decisions": [decision_view(row, receipt, automatic) for row in rows], "enrichment_gap": gap_of(opened, receipt_id),
+                     "reads": reads_of(opened, in_flight)},
             "step": step_memory(opened, receipt_id, [row.id for row in rows]), "events": timeline(opened, subject)}
 
 

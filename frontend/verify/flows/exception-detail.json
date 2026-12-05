@@ -1,0 +1,19 @@
+{
+  "name": "exception-detail",
+  "page": "exceptions-on-it",
+  "steps": [
+    { "click": "li:has-text('IMG_2210.JPG') a:has-text('Details')" },
+    { "expect_text": { "selector": "h1", "text": "IMG_2210.JPG" } },
+    { "expect_text": { "selector": "section[aria-labelledby=wrong-heading]", "text": "The result shows here when it is done." } },
+    { "expect_text": { "selector": "section[aria-labelledby=details-heading]", "text": "unknown_offset" } },
+    { "expect_text": { "selector": "section[aria-labelledby=timeline-heading]", "text": "Newest last" } },
+    { "expect_text": { "selector": "section[aria-labelledby=wrong-heading] [role=status]", "text": "Ran now at " } },
+    { "click": "section[aria-labelledby=wrong-heading] button:has-text('Run now')" },
+    { "expect_text": { "selector": "section[aria-labelledby=wrong-heading] [role=status]", "text": "Saved decision: its person or Immich account changed, so nothing was sent." } },
+    { "wait_for": "section[aria-labelledby=wrong-heading] button:has-text('Run now'):not([disabled])" },
+    { "screenshot": "ran" },
+    { "click": "a:has-text('← Exceptions')" },
+    { "expect_text": { "selector": "nav[aria-label='Exception state'] a[aria-current=page]", "text": "Darkroom is on it" } },
+    { "wait_for": "li:has-text('IMG_2210.JPG')" }
+  ]
+}

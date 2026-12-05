@@ -234,3 +234,14 @@ it("shows the server’s refusal of Use Google’s time and keeps the button", a
   expect(await screen.findByRole("alert")).toHaveTextContent("this hold can’t be resolved that way");
   expect(screen.getByRole("button", { name: "Use Google’s time" })).toBeEnabled();
 });
+
+it("names what Undo takes back when told, and offers the actions again once undone", async () => {
+  const server = serve({ "POST /api/holds/7/undo": {} });
+  vi.stubGlobal("fetch", server.mock);
+  const changed = vi.fn();
+  render(HoldActions, { id: 7, hold: "not_settled", facts: null, actions: ["recheck", "skip"], name: "IMG_2207.JPG", changed, undoable: true, undoLabel: "Undo Check again" });
+  await userEvent.click(screen.getByRole("button", { name: "Undo Check again" }));
+  expect(server.sent("POST /api/holds/7/undo")).toHaveLength(1);
+  expect(changed).toHaveBeenCalledOnce();
+  expect(await screen.findByRole("button", { name: "Check again" })).toBeInTheDocument();
+});

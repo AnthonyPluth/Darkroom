@@ -4,14 +4,14 @@
   import { actGet, ignoreFailure } from "$lib/act";
   import { apiCall } from "$lib/contract";
   import {
-    PAST_THE_LAST_PAGE, addressOf, BASE, compareAddress, countAddress, emptyLine, filtersOf, groupAddress, groupKey, heading, listAddress, PAST_DECISIONS, personOptions, SHOWN_AT_FIRST, sourceOptions, stateLabels, STATES, sum, typeOptions,
+    PAST_THE_LAST_PAGE, addressOf, BASE, compareAddress, countAddress, detailAddress, emptyLine, filtersOf, groupAddress, groupKey, heading, listAddress, PAST_DECISIONS, personOptions, SHOWN_AT_FIRST, sourceOptions, stateLabels, STATES, sum, typeOptions,
     type ExceptionState, type Filters,
   } from "$lib/exceptions";
   import { ago, nowSeconds } from "$lib/format";
   import { Loader } from "$lib/loader.svelte";
   import { followLink, router } from "$lib/nav.svelte";
   import { refreshPending, releasePending, reservePending, showPending } from "$lib/pending.svelte";
-  import { RUN_FAILED, RunWatch, finishedAt, isOpen, runKey, runnable, tally, tickLine, type RunView } from "$lib/runs.svelte";
+  import { RUN_FAILED, RunWatch, askRun, finishedAt, isOpen, runKey, runnable, tally, tickLine, type RunView } from "$lib/runs.svelte";
   import Chip from "../components/Chip.svelte";
   import ComparePair from "../components/ComparePair.svelte";
   import ExceptionItem from "../components/ExceptionItem.svelte";
@@ -36,13 +36,13 @@
   let batches = $state<Record<string, Batch>>({});
   let gone = false;
   const TICK_MS = 10_000;
-  let tick = $state<ImportTick | null>(null);
+  let tick = $state<{ read: ImportTick; at: number } | null>(null);
   let ticks = 0;
 
   async function readTick(): Promise<void> {
     const turn = ++ticks;
     const found = await actGet(() => apiCall<"GET /api/imports/tick">("/api/imports/tick", { failed: "Couldn't read the import tick" }), { onError: ignoreFailure });
-    if (found !== null && turn === ticks && !gone) tick = found;
+    if (found !== null && turn === ticks && !gone) tick = { read: found, at: nowSeconds() };
   }
 
   $effect(() => {
@@ -166,10 +166,8 @@
     void readTick();
   }
 
-  async function ask(row: ExceptionRow, id: number): Promise<number> {
-    const { run } = await apiCall<"POST /api/exceptions/{kind}/{id}/run">(`/api/exceptions/${row.kind}/${id}/run`, { method: "POST", failed: RUN_FAILED });
-    watch.note(run);
-    return run.id;
+  function ask(row: ExceptionRow, id: number): Promise<number> {
+    return askRun(row.kind, id, watch);
   }
 
   function batchKey(row: ExceptionRow): string {
@@ -265,13 +263,13 @@
       {@const shown = rowsOf(list)}
       {@const visible = showAll ? shown : shown.slice(0, SHOWN_AT_FIRST)}
       {#if data.tick}
-        {@const ticked = tick ?? data.tick}
+        {@const ticked = tick ?? { read: data.tick, at: data.now }}
         {@const all = batches[ALL]}
         <section class="card md:p-5" aria-labelledby="tick-heading">
           <div class="flex items-center justify-between gap-3">
             <div class="flex min-w-0 flex-col gap-0.5">
               <h2 id="tick-heading" class="font-semibold">Import tick</h2>
-              <p class="text-ink-muted">{tickLine(ticked, data.now)}</p>
+              <p class="text-ink-muted">{tickLine(ticked.read, ticked.at)}</p>
             </div>
             <button type="button" class="btn flex-none" disabled={all?.open} onclick={runAll}>Run all now</button>
           </div>
@@ -328,7 +326,8 @@
           <ul class="flex flex-col">
             {#each visible as entry (keyOf(entry.row))}
               <ExceptionItem row={entry.row} people={data.people} now={data.now} compare={(id) => router.go(compareAddress(id))}
-                expand={(row) => expand(row)} changed={() => recount(entry.group)} expanding={opening === groupKey(entry.row)} run={runOf(entry.row, entry.group, data.now)} />
+                expand={(row) => expand(row)} changed={() => recount(entry.group)} expanding={opening === groupKey(entry.row)} run={runOf(entry.row, entry.group, data.now)}
+                details={entry.row.kind === "hold" && entry.row.id !== null ? detailAddress(entry.row.kind, entry.row.id, filters) : null} />
             {/each}
           </ul>
           {#each list.rows.filter((row) => row.id === null && expanded[groupKey(row)]?.more) as group (groupKey(group))}

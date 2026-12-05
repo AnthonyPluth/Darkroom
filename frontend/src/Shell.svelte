@@ -1,13 +1,14 @@
 <script lang="ts">
   import { Popover } from "bits-ui";
   import type { Me } from "$lib/api-types";
-  import { followLink, MANAGE_PATH, navCurrent, pageFor, PAGES, router, underSetup } from "$lib/nav.svelte";
+  import { exceptionDetailOf, followLink, MANAGE_PATH, navCurrent, pageFor, PAGES, router, underSetup } from "$lib/nav.svelte";
   import { pending, refreshPending } from "$lib/pending.svelte";
   import { displayName } from "$lib/session.svelte";
   import ImmichCheck from "./pages/ImmichCheck.svelte";
   import Imports from "./pages/Imports.svelte";
   import Manage from "./pages/Manage.svelte";
   import Browser from "./pages/Browser.svelte";
+  import ExceptionDetail from "./pages/ExceptionDetail.svelte";
   import Exceptions from "./pages/Exceptions.svelte";
   import Exports from "./pages/Exports.svelte";
   import People from "./pages/People.svelte";
@@ -84,6 +85,8 @@
         <People />
       {:else if page?.path === "/imports"}
         <Imports />
+      {:else if page?.path === "/exceptions" && exceptionDetailOf(router.path) !== null}
+        <ExceptionDetail />
       {:else if page?.path === "/exceptions"}
         <Exceptions />
       {:else if page?.path === "/exports"}

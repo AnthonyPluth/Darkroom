@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { apiCall } from "$lib/contract";
-  import { describeEvent } from "$lib/events";
+  import { describeEvent, detailOfEvent } from "$lib/events";
   import { countAddress } from "$lib/exceptions";
   import { ago, buildName, count, nowSeconds, when } from "$lib/format";
   import { headline, importsRunning, needsLook, personLink, personNeeds, pixelsLine } from "$lib/glance";
@@ -173,7 +173,12 @@
           {#each data.events as event (event.id)}
             <li class="flex flex-col gap-0.5 border-t border-raised py-2.5 first:border-t-0 md:grid md:grid-cols-[8rem_minmax(0,1fr)] md:gap-3">
               <span class="text-ink-muted">{when(event.time, data.now)}</span>
-              <span>{describeEvent(event)}</span>
+              {#if detailOfEvent(event)}
+                {@const address = detailOfEvent(event) ?? ""}
+                <a class="underline" href={address} onclick={(click) => followLink(click, address)}>{describeEvent(event)}</a>
+              {:else}
+                <span>{describeEvent(event)}</span>
+              {/if}
             </li>
           {/each}
         </ul>
