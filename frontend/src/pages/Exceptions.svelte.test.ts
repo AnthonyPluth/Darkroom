@@ -206,6 +206,32 @@ describe("the filters", () => {
     expect(router.search).toBe("?state=on_it&person=none&source=import");
   });
 
+  it("keep an export's filter from Imports on the server's lists, the tabs, a group and a detail, and offer every export", async () => {
+    const members = waiting.ids.map((id) => ({ ...waiting, id, count: 1, ids: [id], name: `held-${id}.jpg` }));
+    const server = show({
+      "GET /api/exceptions?state=needs_you&type=possible_duplicate&export=9": listing([pair, hold]),
+      "GET /api/exceptions?state=needs_you&export=9&grouped=0&page=99999": listing([], { counts: { ...counts, state: { needs_you: 2, on_it: 5 } } }),
+      "GET /api/exceptions?state=on_it&export=9": listing([waiting], { state: "on_it" }),
+      "GET /api/exceptions?state=on_it": listing([waiting], { state: "on_it" }),
+      "GET /api/exceptions?state=on_it&type=waiting_sidecar&person=1&source=import&export=9&grouped=0&page=0": listing(members, { state: "on_it", grouped: false }),
+    }, "/exceptions?type=possible_duplicate&export=9");
+    const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
+    expect(screen.getByText("Only the photos of Takeout export #9.")).toBeInTheDocument();
+    expect(pending.count).toBe(0);
+    expect(within(row).getByRole("link", { name: /Details/ })).toHaveAttribute("href", "/exceptions/hold/7?state=needs_you&type=possible_duplicate&export=9");
+    const tabs = screen.getByRole("navigation", { name: "Exception state" });
+    expect(within(tabs).getByRole("link", { name: "Needs you 2" })).toHaveAttribute("href", "/exceptions?export=9");
+    await userEvent.click(within(tabs).getByRole("link", { name: "Darkroom is on it 5" }));
+    expect(router.search).toBe("?state=on_it&export=9");
+    await userEvent.click(await screen.findByRole("button", { name: "Show the 5" }));
+    expect(await screen.findByRole("listitem", { name: "held-1.jpg" })).toBeInTheDocument();
+    expect(server.sent("GET /api/exceptions?state=on_it&type=waiting_sidecar&person=1&source=import&export=9&grouped=0&page=0")).toHaveLength(1);
+    await userEvent.click(screen.getByRole("link", { name: "Show every export" }));
+    expect(router.search).toBe("?state=on_it");
+    expect(await screen.findByRole("listitem", { name: "5 photos" })).toBeInTheDocument();
+    expect(screen.queryByText(/Only the photos of Takeout export/)).not.toBeInTheDocument();
+  });
+
   it("show the chosen type even when none are left", async () => {
     show({}, "/exceptions?type=not_settled");
     const types = await screen.findByRole("group", { name: "Type" });

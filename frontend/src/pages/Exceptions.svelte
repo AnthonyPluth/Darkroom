@@ -4,7 +4,7 @@
   import { actGet, ignoreFailure } from "$lib/act";
   import { apiCall } from "$lib/contract";
   import {
-    PAST_THE_LAST_PAGE, addressOf, BASE, checkable, compareAddress, countAddress, detailAddress, emptyLine, filtersOf, groupAddress, groupKey, heading, listAddress, PAST_DECISIONS, personOptions, SHOWN_AT_FIRST, sourceOptions, stateLabels, STATES, sum, typeOptions,
+    PAST_THE_LAST_PAGE, addressOf, BASE, checkable, compareAddress, countAddress, detailAddress, emptyLine, exportLine, filtersOf, groupAddress, groupKey, heading, listAddress, PAST_DECISIONS, personOptions, SHOWN_AT_FIRST, sourceOptions, stateLabels, STATES, sum, typeOptions,
     type ExceptionState, type Filters,
   } from "$lib/exceptions";
   import { ago, nowSeconds } from "$lib/format";
@@ -23,7 +23,7 @@
   type Expanded = { rows: ExceptionRow[]; page: number; more: boolean; stale: boolean; total: number };
 
   const filters = $derived(filtersOf(router.search));
-  const filtered = $derived(filters.type !== null || filters.person !== null || filters.source !== null);
+  const filtered = $derived(filters.type !== null || filters.person !== null || filters.source !== null || filters.exportId != null);
   let showAll = $state(false);
   let expanded = $state<Record<string, Expanded>>({});
   let opening = $state<string | null>(null);
@@ -59,7 +59,7 @@
   const loader = new Loader(async () => {
     loads += 1;
     const wanted = filtersOf(router.search);
-    const unfiltered = wanted.type === null && wanted.person === null && wanted.source === null;
+    const unfiltered = wanted.type === null && wanted.person === null && wanted.source === null && wanted.exportId == null;
     const generation = unfiltered ? reservePending() : null;
     try {
       const [list, people, tabs, read] = await Promise.all([
@@ -94,7 +94,7 @@
   }
 
   function tab(state: ExceptionState): string {
-    return addressOf({ state, type: null, person: filters.person, source: filters.source });
+    return addressOf({ state, type: null, person: filters.person, source: filters.source, exportId: filters.exportId });
   }
 
   async function recount(group: ExceptionRow | null = null, every = false): Promise<void> {
@@ -118,7 +118,7 @@
   async function resize(group: ExceptionRow, started: number): Promise<void> {
     const key = groupKey(group);
     if (!expanded[key]) return;
-    const sized = await actGet(() => apiCall<"GET /api/exceptions">(groupAddress(group, PAST_THE_LAST_PAGE)), { onError: ignoreFailure });
+    const sized = await actGet(() => apiCall<"GET /api/exceptions">(groupAddress(group, PAST_THE_LAST_PAGE, filters.exportId)), { onError: ignoreFailure });
     const open = expanded[key];
     if (sized !== null && open && started === loads) {
       expanded = { ...expanded, [key]: { ...open, total: sized.total, more: open.more || (open.page + 1) * sized.page_size < sized.total } };
@@ -133,7 +133,7 @@
     const pages = await actGet(async () => {
       const found: Exceptions[] = [];
       for (let next = before?.stale ? 0 : page; next <= page; next++) {
-        found.push(await apiCall<"GET /api/exceptions">(groupAddress(row, next), { failed: "Couldn't load these photos" }));
+        found.push(await apiCall<"GET /api/exceptions">(groupAddress(row, next, filters.exportId), { failed: "Couldn't load these photos" }));
       }
       return found;
     }, { onError: (m) => (groupError = m) });
@@ -280,6 +280,13 @@
         </section>
       {/if}
       <section class="flex flex-col gap-3" aria-label="Filters">
+        {#if filters.exportId != null}
+          {@const everyExport = addressOf({ ...filters, exportId: null })}
+          <p class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <span>{exportLine(filters.exportId)}</span>
+            <a class="font-semibold underline" href={everyExport} onclick={(event) => followLink(event, everyExport)}>Show every export</a>
+          </p>
+        {/if}
         <div class="flex flex-col gap-1.5">
           <span class="label" id="type-filter">Type</span>
           <div class="flex gap-1.5 overflow-x-auto pb-0.5 md:flex-wrap md:overflow-visible" role="group" aria-labelledby="type-filter">

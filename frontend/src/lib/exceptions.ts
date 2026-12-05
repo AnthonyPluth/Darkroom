@@ -10,6 +10,7 @@ export const STATES: readonly ExceptionState[] = ["needs_you", "on_it"];
 export const SOURCES: readonly ExceptionSource[] = ["import", "kept", "backfill", "pixel"];
 export const SHOWN_AT_FIRST = 5;
 export const BASE = "/exceptions";
+export const POSSIBLE_DUPLICATE = "possible_duplicate";
 
 export const stateLabels: Record<ExceptionState, string> = { needs_you: "Needs you", on_it: "Darkroom is on it" };
 export const sourceLabels: Record<ExceptionSource, string> = { import: "Import", kept: "Kept from Review", backfill: "Backfill", pixel: "Pixel" };
@@ -67,7 +68,7 @@ export function typeLabel(type: string): string {
   return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
 }
 
-export type Filters = { state: ExceptionState; type: string | null; person: string | null; source: ExceptionSource | null; compare: number | null };
+export type Filters = { state: ExceptionState; type: string | null; person: string | null; source: ExceptionSource | null; exportId?: number | null; compare: number | null };
 
 function isState(value: string | null): value is ExceptionState {
   return value !== null && (STATES as readonly string[]).includes(value);
@@ -83,12 +84,14 @@ export function filtersOf(search: string): Filters {
   const source = params.get("source");
   const person = params.get("person");
   const asked = params.get("compare");
+  const exported = params.get("export");
   const compare = asked === "" ? 0 : Number(asked);
   return {
     state: isState(state) ? state : "needs_you",
     type: params.get("type") || null,
     person: person === "none" || /^\d+$/.test(person ?? "") ? person : null,
     source: isSource(source) ? source : null,
+    exportId: /^\d+$/.test(exported ?? "") ? Number(exported) : null,
     compare: asked !== null && Number.isInteger(compare) && (compare > 0 || asked === "") ? compare : null,
   };
 }
@@ -99,6 +102,7 @@ function query(filters: Omit<Filters, "compare">, always: boolean, extra: Record
   if (filters.type) params.set("type", filters.type);
   if (filters.person) params.set("person", filters.person);
   if (filters.source) params.set("source", filters.source);
+  if (filters.exportId != null) params.set("export", String(filters.exportId));
   for (const [key, value] of Object.entries(extra)) params.set(key, value);
   return params.toString();
 }
@@ -106,6 +110,14 @@ function query(filters: Omit<Filters, "compare">, always: boolean, extra: Record
 export function addressOf(filters: Omit<Filters, "compare">): string {
   const found = query(filters, false);
   return found ? `${BASE}?${found}` : BASE;
+}
+
+export function exportLine(exportId: number): string {
+  return `Only the photos of Takeout export #${exportId}.`;
+}
+
+export function duplicatesOf(exportId: number): string {
+  return addressOf({ state: "needs_you", type: POSSIBLE_DUPLICATE, person: null, source: null, exportId });
 }
 
 export const PAST_DECISIONS = `${BASE}?compare`;
@@ -128,9 +140,9 @@ export function countAddress(filters: Omit<Filters, "compare">): `/api/exception
   return `/api/exceptions?${query(filters, true, { grouped: "0", page: String(PAST_THE_LAST_PAGE) })}`;
 }
 
-export function groupAddress(row: ExceptionRow, page: number): `/api/exceptions?${string}` {
+export function groupAddress(row: ExceptionRow, page: number, exportId: number | null = null): `/api/exceptions?${string}` {
   const person = row.person_id === null ? "none" : String(row.person_id);
-  return `/api/exceptions?${query({ state: row.state, type: row.type, person, source: row.source }, true, { grouped: "0", page: String(page) })}`;
+  return `/api/exceptions?${query({ state: row.state, type: row.type, person, source: row.source, exportId }, true, { grouped: "0", page: String(page) })}`;
 }
 
 export function groupKey(row: ExceptionRow): string {
