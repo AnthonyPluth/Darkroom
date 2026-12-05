@@ -613,6 +613,7 @@ def leave_out(opened: Session, row_id: int, person_id: int | None, now: float) -
 
 
 def undo_leave_out(opened: Session, row_id: int, person_id: int | None, now: float) -> dict[str, object]:
+    db.write_lock(opened)
     if opened.get(ManagedBackfillItem, row_id) is None:
         raise NoSuchException(row_id)
     backfill_decisions.undo(opened, row_id, person_id, now)
