@@ -1177,7 +1177,7 @@ This builds slice 4 of the signed-off Exceptions design's build order (`docs/des
 | make verify | The page `exception-detail` (`/exceptions/hold/9`, the demo's IMG_2210.JPG, an id `tests/test_demo.py` pins), screenshots `docs/screenshots/exception-detail-{phone,desktop}.png`; the flow `exception-detail` (Details from the on-it row, Run now to its result, back with the filters) and the flow `exception-detail-skip` (Skip, Details, Undo Skip, back to Needs you) |
 | Held by | `frontend/src/pages/ExceptionDetail.svelte.test.ts`, `frontend/src/lib/exceptionDetail.test.ts`, `frontend/src/lib/runs.test.ts` (and the runs followed 20 a round), `frontend/src/lib/nav.test.ts`, `frontend/src/lib/events.test.ts`, `frontend/src/pages/Exceptions.svelte.test.ts` (the Details link, and the tick read past midnight), `frontend/src/pages/Status.svelte.test.ts`, `frontend/src/App.svelte.test.ts`, `frontend/src/components/HoldActions.svelte.test.ts`, `tests/test_exceptions_detail.py` (reads), `tests/test_demo.py`; make verify's page `exception-detail` and flows `exception-detail` and `exception-detail-skip` |
 
-## Exceptions: Check again and Leave it out of Immich for backfill photos (#747, this PR, 2026-12-04)
+## Exceptions: Check again and Leave it out of Immich for backfill photos (#747, #768, 2026-12-04)
 
 This builds the backend of slice 13 of the signed-off Exceptions design's build order (`docs/design/proposals/exceptions/README.md`, sections 2.1, 2.5, 3 and 4): the owner's answer to question 3, "whatever actions are necessary to be able to get the photo/video into a good state", for the first two backfill actions. No screen changes: the buttons follow once the Exceptions page (#760) is merged.
 
