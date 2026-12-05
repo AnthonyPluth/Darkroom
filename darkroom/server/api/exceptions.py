@@ -3,7 +3,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Annotated
 
-from darkroom.domain import backfill_decisions, exception_thumbs, exceptions, review
+from darkroom import validate
+from darkroom.domain import backfill_decisions, exception_thumbs, exceptions, hold_resolutions, review
 from darkroom.server import contract
 from darkroom.server.api.review import THUMB_HEADERS, BadQuery, photos_of, who, whole
 from darkroom.server.common import Request, Response, engine_of, error_response, first_query, json_response, now, path_id
@@ -13,6 +14,8 @@ NO_EXCEPTION = "no such exception"
 NO_RUN = "no such run"
 NOT_RUNNABLE = "Darkroom has no step to run now for this kind of photo."
 MAX_PAGE = 100_000
+MAX_BODY = 1024
+TIME_FIELDS = ("offset_minutes", "taken_local")
 
 
 def one_of(request: Request, name: str, choices: tuple[str, ...] | list[str]) -> str | None:
@@ -128,3 +131,47 @@ def leave_out(request: Request) -> Annotated[Response, contract.ExceptionDecided
 
 def undo_leave_out(request: Request) -> Annotated[Response, contract.ExceptionDecided]:
     return decided(request, exceptions.undo_leave_out)
+
+
+def sent(request: Request, decide: Callable[..., dict[str, object]]) -> Response:
+    wanted = path_id(request)
+    if wanted is None:
+        return error_response(NO_EXCEPTION, 404)
+    try:
+        reply = decide(wanted)
+    except validate.Invalid as error:
+        return error_response(str(error), 400)
+    except (exceptions.NoSuchException, backfill_decisions.NoSuchItem):
+        return error_response(NO_EXCEPTION, 404)
+    except backfill_decisions.Conflict as error:
+        return error_response(str(error), 409)
+    except hold_resolutions.Refused as error:
+        return error_response(str(error), 422)
+    woken(request)
+    return json_response(reply, 202)
+
+
+def send_as_is(request: Request) -> Annotated[Response, contract.ExceptionSent]:
+    def decide(wanted: int) -> dict[str, object]:
+        with db.session(engine_of(request)) as opened:
+            seen = exceptions.file_now(opened, photos_of(request), wanted)
+        with db.session(engine_of(request), writing=True) as opened:
+            return exceptions.send_as_is(opened, wanted, seen, review.person_of_session(opened, *who(request)), now())
+    return sent(request, decide)
+
+
+def capture_time(request: Annotated[Request, contract.ExceptionCaptureTimeBody]) -> Annotated[Response, contract.ExceptionSent]:
+    def decide(wanted: int) -> dict[str, object]:
+        body = validate.json_object(request.body, limit=MAX_BODY)
+        if set(body) - set(TIME_FIELDS):
+            raise hold_resolutions.Refused("the request has a field that a capture time does not take")
+        with db.session(engine_of(request), writing=True) as opened:
+            return exceptions.capture_time(opened, wanted, body.get("offset_minutes"), body.get("taken_local"), review.person_of_session(opened, *who(request)), now())
+    return sent(request, decide)
+
+
+def safe_name(request: Request) -> Annotated[Response, contract.ExceptionSent]:
+    def decide(wanted: int) -> dict[str, object]:
+        with db.session(engine_of(request), writing=True) as opened:
+            return exceptions.safe_name(opened, wanted, review.person_of_session(opened, *who(request)), now())
+    return sent(request, decide)

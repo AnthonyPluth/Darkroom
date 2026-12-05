@@ -9,6 +9,7 @@ import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO, Final
 
@@ -22,8 +23,8 @@ from darkroom.domain.ingest import pairing, tick_steps
 from darkroom.domain.managed_upload import Report
 from darkroom.providers import exiftool, immich
 from darkroom.storage import db, paths
-from darkroom.storage.models import (HOLD_ACTIONS, DedupeDecision, Export, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem, ManagedCompound,
-                                     ManagedCompoundMember, ManagedImportIntent,
+from darkroom.storage.models import (HOLD_ACTIONS, DedupeDecision, Export, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillDecision,
+                                     ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedImportIntent,
                                      ManagedImportReceipt, ManagedPixelSource, ManagedSameShotHold, MediaItem, Person, PixelCopy, TakeoutEntry, known_contents)
 from darkroom.storage.paths import Photos
 
@@ -49,6 +50,8 @@ SETTLED: Final = ("mapped", COVERED)
 OWNER_DECLINED: Final = "owner_declined"
 CHECK_AGAIN: Final = ("missing", "changed", "unreadable", "live_ambiguous", "live_partial", "compound_conflict", "unusable", "not_in_immich")
 LEAVE_OUT: Final = ("missing", "changed", "unreadable", "name_refused", "live_partial", "unusable")
+OWNER_TIME: Final = "capture_time"
+OWNER_NAME: Final = "safe_name"
 CHUNK: Final = 1024 * 1024
 LIVE_SECONDS: Final = 1.0
 MOVED: Final = "moved"
@@ -175,6 +178,24 @@ def left_out(opened: Session, item_ids: Sequence[int]) -> set[int]:
         return set()
     return set(opened.scalars(select(ManagedBackfillItem.item_id).where(ManagedBackfillItem.item_id.in_(sorted(set(item_ids))),
                                                                         ManagedBackfillItem.outcome == OWNER_DECLINED).execution_options(populate_existing=True)))
+
+
+def decided(opened: Session, item_id: int, action: str) -> ManagedBackfillDecision | None:
+    return opened.scalars(select(ManagedBackfillDecision).join(ManagedBackfillItem, ManagedBackfillItem.id == ManagedBackfillDecision.backfill_item_id)
+                          .where(ManagedBackfillItem.item_id == item_id, ManagedBackfillDecision.action == action, ManagedBackfillDecision.undone_at.is_(None))
+                          .order_by(ManagedBackfillDecision.id.desc()).limit(1).execution_options(populate_existing=True)).first()
+
+
+def owner_values(opened: Session, item_id: int) -> managed_metadata.OwnerValues | None:
+    found = decided(opened, item_id, OWNER_TIME)
+    if found is None or found.offset_minutes is None or found.taken_local is None:
+        return None
+    return managed_metadata.OwnerValues(found.offset_minutes, datetime.fromisoformat(found.taken_local))
+
+
+def upload_name(opened: Session, item_id: int) -> str | None:
+    found = decided(opened, item_id, OWNER_NAME)
+    return None if found is None or found.upload_name is None or not managed_ingest.nameable(found.upload_name) else found.upload_name
 
 
 def record(opened: Session, person: Person, item_id: int, reason: str | None, now: float, version_id: int | None, receipt_id: int | None) -> bool:
@@ -486,12 +507,16 @@ class Backfill:
             return found
         pinned = paths.OPEN_FILES / str(handle.fileno())
         tags = self.tools.read([pinned]).get(pinned)
+        owner = owner_values(self.opened, item.id)
         if tags is None or "Error" in tags:
-            return None
+            if owner is None:
+                return None
+            tags = {}
         kind: managed_metadata.Kind = "VIDEO" if PurePosixPath(item.path).suffix.lower() in media.VIDEO_SUFFIXES else "IMAGE"
         borrowed = self.borrowed.get(item.id) if item.sidecar_json is None else None
         google = xmp.GoogleMetadata.of(item.sidecar_json if borrowed is None else borrowed)
-        intended = managed_metadata.intend(tags, google, kind, corrects=not item.sidecar_from_still and borrowed is None, name=PurePosixPath(item.path).name)
+        intended = managed_metadata.intend(tags, google, kind, corrects=not item.sidecar_from_still and borrowed is None, name=PurePosixPath(item.path).name,
+                                           owner=owner or managed_metadata.OwnerValues())
         db.write_lock(self.opened)
         found = self.opened.execute(query).scalar_one_or_none()
         current = self.opened.get(MediaItem, item.id, populate_existing=True)
@@ -897,7 +922,10 @@ class Backfill:
     def takeout_problem(self, item: MediaItem) -> str | None:
         name = PurePosixPath(item.path).name
         if not managed_ingest.nameable(name):
-            return "name_refused"
+            safe = upload_name(self.opened, item.id)
+            if safe is None:
+                return "name_refused"
+            name = safe
         export = None if item.export_id is None else self.opened.get(Export, item.export_id)
         intent = self.intent(export)
         if self.represented(item, intent) is not None:
@@ -1040,7 +1068,10 @@ def recheck_conflict() -> ColumnElement[bool]:
 def left_to_do(person: Person, again: int | None = None) -> tuple[ColumnElement[bool], ...]:
     row = ManagedBackfillItem
     mine = and_(row.item_id == MediaItem.id, row.person_id == person.id)
-    checked_again = and_(MediaItem.id == again, row.outcome == "exception", row.reason.in_(CHECK_AGAIN)) if again is not None else false()
+    named = exists(select(ManagedBackfillDecision.id).where(ManagedBackfillDecision.backfill_item_id == row.id, ManagedBackfillDecision.action == OWNER_NAME,
+                                                            ManagedBackfillDecision.undone_at.is_(None)))
+    asked = or_(row.reason.in_(CHECK_AGAIN), and_(row.reason == "name_refused", named))
+    checked_again = and_(MediaItem.id == again, row.outcome == "exception", asked) if again is not None else false()
     released = exists(select(ManagedSameShotHold.id).where(ManagedSameShotHold.receipt_id == row.receipt_id, ManagedSameShotHold.status.in_(DECIDED)))
     undecided = and_(row.receipt_id.is_not(None), ~released)
     ended = exists(select(Export.id).where(Export.id == MediaItem.export_id, Export.status.in_(ENDED)).correlate(MediaItem))
@@ -1062,7 +1093,6 @@ def takeout_sources(opened: Session, person: Person) -> Sequence[MediaItem]:
 
 
 def takeout_held(opened: Session, person: Person, item: MediaItem) -> bool:
-    folder = str(PurePosixPath(item.path).parent)
     own = (MediaItem.person_id == person.id, known_contents(), google_only(person), transfer_ledger.not_transferred(person.id, MediaItem.sha1))
     if opened.scalar(select(MediaItem.id).where(MediaItem.id == item.id, *own)) is None:
         return True
@@ -1080,11 +1110,22 @@ def takeout_held(opened: Session, person: Person, item: MediaItem) -> bool:
               .where(ManagedCompoundMember.resource_key == f"{SOURCE}{item.id}", or_(ManagedCompound.hold.is_(None), ManagedCompound.hold != managed_compound.CONFLICT)))
     if opened.execute(single.limit(1)).first() is not None and opened.execute(linked.limit(1)).first() is None:
         return False
+    return paired(opened, person, item)
+
+
+def paired(opened: Session, person: Person, item: MediaItem) -> bool:
+    folder = str(PurePosixPath(item.path).parent)
+    own = (MediaItem.person_id == person.id, known_contents(), google_only(person), transfer_ledger.not_transferred(person.id, MediaItem.sha1))
     beside = opened.scalars(select(MediaItem).where(*own, MediaItem.path.startswith(f"{folder}/", autoescape=True)).order_by(MediaItem.id)).all()
     if item.id in live_halves(opened, person, [source for source in beside if str(PurePosixPath(source.path).parent) == folder], [item]):
         return True
     frozen = backfill_live.frozen(opened, person.id, str(person.immich_user_id), [item.id])
     return item.id in frozen.holds
+
+
+def live_half(opened: Session, person: Person, item: MediaItem) -> bool:
+    member = select(ManagedCompoundMember.id).where(ManagedCompoundMember.resource_key == f"{SOURCE}{item.id}")
+    return opened.execute(member.limit(1)).first() is not None or paired(opened, person, item)
 
 
 def receipt_query(intent: ManagedImportIntent, item: MediaItem) -> Select[int]:

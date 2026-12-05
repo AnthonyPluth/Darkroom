@@ -904,7 +904,12 @@
         "additionalProperties": false,
         "properties": {
           "action": {
-            "const": "leave_out"
+            "enum": [
+              "leave_out",
+              "send_as_is",
+              "capture_time",
+              "safe_name"
+            ]
           },
           "decided_at": {
             "type": "number"
@@ -922,8 +927,48 @@
           "id": {
             "type": "integer"
           },
+          "offset_minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "prior_reason": {
             "type": "string"
+          },
+          "prior_sha1": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sha1": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "taken_local": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "undone_at": {
             "anyOf": [
@@ -944,6 +989,16 @@
                 "type": "null"
               }
             ]
+          },
+          "upload_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -951,9 +1006,30 @@
           "decided_at",
           "decided_by",
           "id",
+          "offset_minutes",
           "prior_reason",
+          "prior_sha1",
+          "sha1",
+          "taken_local",
           "undone_at",
-          "undone_by"
+          "undone_by",
+          "upload_name"
+        ],
+        "type": "object"
+      },
+      "ExceptionCaptureTimeBody": {
+        "additionalProperties": false,
+        "properties": {
+          "offset_minutes": {
+            "type": "integer"
+          },
+          "taken_local": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "offset_minutes",
+          "taken_local"
         ],
         "type": "object"
       },
@@ -1768,6 +1844,22 @@
           }
         },
         "required": [
+          "run"
+        ],
+        "type": "object"
+      },
+      "ExceptionSent": {
+        "additionalProperties": false,
+        "properties": {
+          "exception": {
+            "$ref": "#/components/schemas/ExceptionDetail"
+          },
+          "run": {
+            "$ref": "#/components/schemas/ExceptionRun"
+          }
+        },
+        "required": [
+          "exception",
           "run"
         ],
         "type": "object"
@@ -6870,6 +6962,37 @@
         "x-auth": "session"
       }
     },
+    "/api/exceptions/backfill/{id}/capture-time": {
+      "post": {
+        "operationId": "capture_time",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExceptionCaptureTimeBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExceptionSent"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
     "/api/exceptions/backfill/{id}/leave-out": {
       "post": {
         "operationId": "leave_out",
@@ -6879,6 +7002,48 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ExceptionDecided"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/exceptions/backfill/{id}/safe-name": {
+      "post": {
+        "operationId": "safe_name",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExceptionSent"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/exceptions/backfill/{id}/send-as-is": {
+      "post": {
+        "operationId": "send_as_is",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExceptionSent"
                 }
               }
             },

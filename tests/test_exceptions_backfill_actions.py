@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 
 from darkroom.domain import backfill, backfill_decisions, exceptions, run_requests
 from darkroom.server import routes
-from darkroom.storage.models import Event, ManagedBackfillDecision, ManagedBackfillItem, ManagedImportReceipt, RunRequest
+from darkroom.storage.models import Event, ManagedBackfillDecision, ManagedBackfillItem, ManagedImportReceipt, MediaItem, RunRequest
 from tests.privacy import no_leaks
 from tests.test_exceptions_list import ROW_KEYS, ExceptionsOfEveryKindWorld, capital
 from tests.test_managed_holds import COORDINATE, DESCRIPTION, OWNER, SHA1
@@ -117,6 +117,118 @@ class BackfillActionsApiTests(ExceptionsOfEveryKindWorld):
             self.assertEqual(opened.scalars(select(ManagedBackfillDecision)).all(), [])
             self.assertEqual(opened.scalars(select(Event).where(Event.type == backfill_decisions.LEFT_OUT_EVENT)).all(), [])
             self.assertEqual(len(opened.scalars(select(RunRequest)).all()), 1)
+
+    def needing(self, reason, source="takeout", motion=None, path=None):
+        with Session(self.engine) as opened:
+            item = opened.get(MediaItem, 4)
+            item.source, item.path = source, path or item.path
+            row = opened.get(ManagedBackfillItem, MISSING)
+            row.reason, row.motion = reason, motion
+            opened.commit()
+            found = self.photos / item.path
+        found.parent.mkdir(parents=True, exist_ok=True)
+        return found
+
+    def sends(self, action, body=None):
+        return self.call("POST", f"/api/exceptions/backfill/{MISSING}/{action}", body)
+
+    def recorded(self):
+        with Session(self.engine) as opened:
+            return (len(opened.scalars(select(ManagedBackfillDecision)).all()), len(opened.scalars(select(RunRequest)).all()),
+                    opened.get(MediaItem, 4).sha1)
+
+    def test_the_new_routes_need_a_signed_in_session(self):
+        for path in ("send-as-is", "capture-time", "safe-name"):
+            with self.subTest(path=path):
+                found = routes.find("POST", f"/api/exceptions/backfill/1/{path}")
+                self.assertIsNotNone(found)
+                self.assertEqual((found.auth, found.handler.__module__), ("session", "darkroom.server.api.exceptions"))
+
+    def test_each_reason_offers_its_send_first_only_for_a_single_takeout_photo(self):
+        for reason, action in (("changed", "send_as_is"), ("unreadable", "capture_time"), ("name_refused", "safe_name")):
+            with self.subTest(reason=reason):
+                self.needing(reason, path="jo/google-only/generated\\backfill-canary-4.jpg")
+                self.assertEqual(self.rows("?state=needs_you&source=backfill")[("backfill", MISSING)]["actions"],
+                                 [action, *exceptions.backfill_actions(reason, "needs_you")])
+                self.assertEqual(self.call("GET", f"/api/exceptions/backfill/{MISSING}")[1]["actions"][0], action)
+                self.needing(reason, source="phone")
+                self.assertNotIn(action, self.rows("?state=needs_you&source=backfill")[("backfill", MISSING)]["actions"])
+                self.needing(reason, motion="covered")
+                self.assertNotIn(action, self.call("GET", f"/api/exceptions/backfill/{MISSING}")[1]["actions"])
+        self.needing("name_refused", path="jo/google-only/generated-backfill-canary-4")
+        self.assertEqual(self.call("GET", f"/api/exceptions/backfill/{MISSING}")[1]["actions"], ["leave_out"])
+
+    def test_send_as_it_is_now_records_the_new_checksum_and_queues_its_run(self):
+        self.needing("changed").write_bytes(b"generated-file-canary-now")
+        with no_leaks(self, "generated-backfill-canary-4", COORDINATE, DESCRIPTION, OWNER, replies=[]):
+            status, body = self.sends("send-as-is")
+        self.assertEqual(status, 202, body)
+        self.assertEqual(set(body), {"exception", "run"})
+        self.assertEqual((body["run"]["kind"], body["run"]["item_id"], body["run"]["state"]), ("backfill", MISSING, "queued"))
+        decision = body["exception"]["backfill"]["decisions"][0]
+        self.assertEqual((decision["action"], decision["prior_reason"], decision["prior_sha1"], decision["undone_at"]), ("send_as_is", "changed", SHA1, None))
+        self.assertEqual(self.recorded()[2], decision["sha1"])
+        self.assertEqual([event["type"] for event in body["exception"]["events"]], [backfill_decisions.SENT_EVENT])
+        self.assertEqual((body["exception"]["state"], body["exception"]["last_run"]["id"]), ("needs_you", body["run"]["id"]))
+        self.assertEqual(self.sends("send-as-is"), (409, {"error": backfill_decisions.RUNNING}))
+        self.assertEqual(self.recorded()[:2], (1, 1))
+
+    def test_send_as_it_is_now_is_refused_without_a_new_file_and_changes_nothing(self):
+        path = self.needing("changed")
+        self.assertEqual(self.sends("send-as-is"), (409, {"error": backfill_decisions.GONE}))
+        path.write_bytes(b"")
+        self.assertEqual(self.sends("send-as-is"), (409, {"error": backfill_decisions.EMPTY}))
+        self.needing("unreadable")
+        path.write_bytes(b"generated-file-canary-now")
+        self.assertEqual(self.sends("send-as-is"), (409, {"error": backfill_decisions.NOT_SENDABLE}))
+        self.assertEqual(self.recorded(), (0, 0, SHA1))
+        self.assertEqual(self.call("POST", "/api/exceptions/backfill/4/send-as-is"), (404, {"error": "no such exception"}))
+        self.assertEqual(self.call("POST", "/api/exceptions/backfill/999/send-as-is"), (404, {"error": "no such exception"}))
+
+    def test_supply_the_capture_time_records_it_and_queues_its_run(self):
+        self.needing("unreadable")
+        status, body = self.sends("capture-time", {"offset_minutes": 120, "taken_local": "2019-09-04T08:30:15"})
+        self.assertEqual(status, 202, body)
+        decision = body["exception"]["backfill"]["decisions"][0]
+        self.assertEqual((decision["action"], decision["offset_minutes"], decision["taken_local"]), ("capture_time", 120, "2019-09-04T08:30:15"))
+        self.assertEqual([event["type"] for event in body["exception"]["events"]], [backfill_decisions.TIME_EVENT])
+        self.assertEqual(self.sends("capture-time", {"offset_minutes": 120, "taken_local": "2019-09-04T08:30:15"}), (409, {"error": backfill_decisions.RUNNING}))
+        self.assertEqual(self.recorded()[:2], (1, 1))
+
+    def test_a_capture_time_that_is_not_one_is_refused(self):
+        self.needing("unreadable")
+        for body, expected in (({"offset_minutes": 7, "taken_local": "2019-09-04T08:30:15"}, 422), ({"taken_local": "2019-09-04T08:30:15"}, 422),
+                               ({"offset_minutes": 120, "taken_local": "yesterday"}, 422), ({"offset_minutes": 120, "taken_local": "2019-09-04T08:30:15", "x": 1}, 422)):
+            with self.subTest(body=body):
+                self.assertEqual(self.sends("capture-time", body)[0], expected)
+        self.assertEqual(self.call("POST", f"/api/exceptions/backfill/{MISSING}/capture-time", raw=b"[")[0], 400)
+        self.needing("changed")
+        self.assertEqual(self.sends("capture-time", {"offset_minutes": 120, "taken_local": "2019-09-04T08:30:15"}), (409, {"error": backfill_decisions.NOT_SENDABLE}))
+        self.assertEqual(self.recorded(), (0, 0, SHA1))
+
+    def test_send_under_a_safe_name_records_the_name_and_queues_its_run(self):
+        self.needing("name_refused", path="jo/google-only/generated\\backfill-canary-4.jpg")
+        status, body = self.sends("safe-name")
+        self.assertEqual(status, 202, body)
+        decision = body["exception"]["backfill"]["decisions"][0]
+        self.assertEqual((decision["action"], decision["upload_name"]), ("safe_name", "generated_backfill-canary-4.jpg"))
+        self.assertEqual([event["type"] for event in body["exception"]["events"]], [backfill_decisions.NAME_EVENT])
+        self.assertEqual(self.sends("safe-name"), (409, {"error": backfill_decisions.RUNNING}))
+        self.needing("missing")
+        self.assertEqual(self.sends("leave-out"), (409, {"error": backfill_decisions.RUNNING}))
+        self.assertEqual(self.recorded()[:2], (1, 1))
+
+    def test_a_send_is_never_undone_and_leaves_leave_out_open(self):
+        self.needing("name_refused", path="jo/google-only/generated\\backfill-canary-4.jpg")
+        self.assertEqual(self.sends("safe-name")[0], 202)
+        self.assertEqual(self.sends("undo"), (409, {"error": backfill_decisions.NOT_LEFT_OUT}))
+        with Session(self.engine) as opened:
+            made = opened.scalars(select(RunRequest)).one()
+            run_requests.start(opened, made.id, 10.0)
+            run_requests.finish(opened, made.id, "done", "backfill", "unchanged", "Backfill: tried again; it still needs a look.", 11.0)
+        status, body = self.sends("leave-out")
+        self.assertEqual(status, 200, body)
+        self.assertEqual([decision["action"] for decision in body["exception"]["backfill"]["decisions"]], ["safe_name", "leave_out"])
 
     def test_a_run_of_a_left_out_photo_stays_readable_from_its_detail(self):
         made = self.call("POST", f"/api/exceptions/backfill/{MISSING}/run")[1]["run"]

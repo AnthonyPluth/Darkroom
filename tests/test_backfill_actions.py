@@ -7,10 +7,11 @@ from sqlalchemy.orm import Session
 
 from darkroom.domain import backfill, backfill_decisions, managed_backfill_command, retention_gate, run_requests, third_copies
 from darkroom.domain.ingest import run_now, tick_steps
-from darkroom.storage.models import DedupeDecision, Event, ManagedBackfillDecision, ManagedBackfillItem, ManagedImportIntent, ManagedImportReceipt, MediaItem, PixelCopy
+from darkroom.storage.models import (DedupeDecision, Event, ManagedBackfillDecision, ManagedBackfillItem, ManagedImportIntent, ManagedImportReceipt, MediaItem, PixelCopy,
+                                     RunRequest)
 from tests.import_world import NOW
 from tests.privacy import no_leaks
-from tests.test_backfill import NO_PAUSE, PHONE, BackfillWorld, live_only, single_photo
+from tests.test_backfill import NO_PAUSE, PHONE, BackfillWorld, live_only, sha1, single_photo
 from tests.test_run_now import asked, request_of, result_of, runner
 
 PHOTO = "IMG_5001.JPG"
@@ -284,3 +285,193 @@ class NotSafelyInImmichTests(unittest.TestCase):
         details = world.opened.scalars(select(Event.detail).where(Event.type.in_((backfill_decisions.LEFT_OUT_EVENT, backfill_decisions.UNDONE_EVENT)))).all()
         self.assertEqual(len(details), 2)
         self.assertTrue(all(PHOTO not in detail for detail in details))
+
+
+UNREADABLE = backfill.Tools(read=lambda found: {key: {"Error": "File format error"} for key in found}, pause=lambda seconds: None)
+REFUSED_NAME = "IMG\\5001.JPG"
+
+
+def asked_for(world, row_id):
+    world.opened.expire_all()
+    return world.opened.scalars(select(RunRequest).where(RunRequest.kind == run_requests.BACKFILL, RunRequest.item_id == row_id)).all()
+
+
+def drained(world, at=NOW + 300, tools=NO_PAUSE):
+    runner(world, at=at, backfill_tools=tools).drain(world.opened)
+
+
+def changed_photo(test):
+    world = BackfillWorld.ran(test, single_photo, 1)[0]
+    item = world.google_only_item(PHOTO)
+    path = world.root / item.path
+    old = path.read_bytes()
+    path.write_bytes(old + b"edited")
+    world.backfill()
+    test.assertEqual((world.report(), world.uploads()), ({"changed": [PHOTO]}, []))
+    return world, item, path, old
+
+
+def unreadable_photo(test):
+    world = BackfillWorld.ran(test, single_photo, 1)[0]
+    item = world.google_only_item(PHOTO)
+    world.backfill(tools=UNREADABLE)
+    test.assertEqual((world.report(), world.uploads()), ({"unreadable": [PHOTO]}, []))
+    return world, item
+
+
+def refused_name_photo(test):
+    world = BackfillWorld.ran(test, single_photo, 1)[0]
+    item = world.google_only_item(PHOTO)
+    path = world.root / item.path
+    renamed = path.with_name(REFUSED_NAME)
+    path.rename(renamed)
+    world.opened.execute(update(MediaItem).where(MediaItem.id == item.id).values(path=str(renamed.relative_to(world.root))))
+    world.opened.commit()
+    world.backfill()
+    test.assertEqual((world.report(), world.uploads()), ({"name_refused": [REFUSED_NAME]}, []))
+    return world, world.opened.get(MediaItem, item.id), renamed
+
+
+class SendAsItIsNowTests(unittest.TestCase):
+    def test_the_file_as_it_is_now_gets_a_new_checksum_and_is_sent_while_the_file_is_untouched(self):
+        world, item, path, old = changed_photo(self)
+        row_id, recorded = row_of(world, item.id).id, item.sha1
+        now_bytes = path.read_bytes()
+        seen = backfill_decisions.file_now(world.opened, world.photos, row_id)
+        world.opened.rollback()
+        with no_leaks(self, PHOTO, CANARY):
+            decision, run = backfill_decisions.send_as_is(world.opened, row_id, seen, world.ids["jo"], NOW + 200)
+            world.opened.commit()
+        self.assertEqual((decision.action, decision.prior_reason, decision.prior_sha1, decision.prior_bytes), ("send_as_is", "changed", recorded, len(old)))
+        self.assertEqual((decision.sha1, decision.bytes, run.state, run.item_id), (sha1(now_bytes), len(now_bytes), "queued", row_id))
+        fresh = world.opened.get(MediaItem, item.id, populate_existing=True)
+        self.assertEqual((fresh.sha1, fresh.bytes, fresh.indexed_at), (sha1(now_bytes), len(now_bytes), NOW + 200))
+        self.assertEqual(world.opened.scalar(select(func.count()).select_from(DedupeDecision).where(DedupeDecision.matched_item_id == item.id)), 0)
+        self.assertEqual((row_of(world, item.id).outcome, row_of(world, item.id).reason, path.read_bytes()), ("exception", "changed", now_bytes))
+        events = world.opened.execute(select(Event.type, Event.detail).where(Event.subject == backfill_decisions.subject_of(row_id))).all()
+        self.assertEqual([kind for kind, _ in events], [backfill_decisions.SENT_EVENT])
+        world.backfill(at=NOW + 250)
+        self.assertEqual(world.uploads(), [])
+        drained(world)
+        self.assertEqual((row_of(world, item.id).outcome, path.read_bytes(), len(world.uploads())), ("mapped", now_bytes, 1))
+        self.assertIn(now_bytes, [asset.data for asset in world.fake.state.assets])
+        self.assertNotIn(old, [asset.data for asset in world.fake.state.assets])
+
+    def test_it_is_refused_when_the_file_is_gone_empty_back_as_recorded_or_changed_meanwhile_and_nothing_is_recorded(self):
+        world, item, path, old = changed_photo(self)
+        row_id, recorded, size = row_of(world, item.id).id, item.sha1, item.bytes
+        edited = path.read_bytes()
+        for change, message in ((path.unlink, "not in the folder"), (lambda: path.write_bytes(b""), "empty"), (lambda: path.write_bytes(old), "bytes Darkroom recorded")):
+            with self.subTest(message=message):
+                change()
+                with self.assertRaisesRegex(backfill_decisions.Conflict, message):
+                    backfill_decisions.file_now(world.opened, world.photos, row_id)
+                world.opened.rollback()
+        path.write_bytes(edited)
+        seen = backfill_decisions.file_now(world.opened, world.photos, row_id)
+        world.opened.rollback()
+        world.opened.execute(update(MediaItem).where(MediaItem.id == item.id).values(bytes=size + 1))
+        world.opened.commit()
+        with self.assertRaisesRegex(backfill_decisions.Conflict, "changed while Darkroom read it"):
+            backfill_decisions.send_as_is(world.opened, row_id, seen, None, NOW + 200)
+        world.opened.rollback()
+        world.opened.execute(update(MediaItem).where(MediaItem.id == item.id).values(bytes=size))
+        world.opened.commit()
+        with mock.patch.object(backfill_decisions.takeout_copies, "held_back", return_value={item.id}):
+            with self.assertRaisesRegex(backfill_decisions.Conflict, "removing a copy"):
+                backfill_decisions.send_as_is(world.opened, row_id, seen, None, NOW + 200)
+        world.opened.rollback()
+        self.assertEqual((world.opened.get(MediaItem, item.id, populate_existing=True).sha1, world.count(ManagedBackfillDecision), asked_for(world, row_id)),
+                         (recorded, 0, []))
+        self.assertEqual(path.read_bytes(), edited)
+
+    def test_asking_twice_records_one_decision_and_one_run(self):
+        world, item, _path, _old = changed_photo(self)
+        row_id = row_of(world, item.id).id
+        seen = backfill_decisions.file_now(world.opened, world.photos, row_id)
+        world.opened.rollback()
+        backfill_decisions.send_as_is(world.opened, row_id, seen, None, NOW + 200)
+        world.opened.commit()
+        for again in (lambda: backfill_decisions.send_as_is(world.opened, row_id, seen, None, NOW + 210),
+                      lambda: backfill_decisions.file_now(world.opened, world.photos, row_id)):
+            with self.assertRaises(backfill_decisions.Conflict):
+                again()
+            world.opened.rollback()
+        self.assertEqual((world.count(ManagedBackfillDecision), len(asked_for(world, row_id))), (1, 1))
+
+
+class SupplyTheCaptureTimeTests(unittest.TestCase):
+    def test_the_owners_time_is_sent_as_xmp_and_the_file_is_untouched(self):
+        world, item = unreadable_photo(self)
+        row_id = row_of(world, item.id).id
+        library = world.library()
+        with no_leaks(self, PHOTO, CANARY):
+            decision, run = backfill_decisions.capture_time(world.opened, row_id, 120, "2019-09-04T08:30:15", world.ids["jo"], NOW + 200)
+            world.opened.commit()
+        self.assertEqual((decision.action, decision.offset_minutes, decision.taken_local, decision.prior_reason, run.state),
+                         ("capture_time", 120, "2019-09-04T08:30:15", "unreadable", "queued"))
+        detail = world.opened.scalars(select(Event.detail).where(Event.type == backfill_decisions.TIME_EVENT)).one()
+        self.assertIn("+02:00", detail)
+        drained(world, tools=UNREADABLE)
+        self.assertEqual((row_of(world, item.id).outcome, len(world.uploads())), ("mapped", 1))
+        sidecars = [asset.sidecar for asset in world.fake.state.assets if asset.sidecar is not None]
+        self.assertTrue(any(b"2019-09-04T08:30:15+02:00" in sidecar for sidecar in sidecars), sidecars)
+        self.assertEqual(world.library(), library)
+
+    def test_a_time_the_place_or_the_calendar_cannot_hold_is_refused_and_nothing_is_recorded(self):
+        world, item = unreadable_photo(self)
+        row_id = row_of(world, item.id).id
+        for offset, local, message in ((None, "2019-09-04T08:30:15", "offset is required"), (7, "2019-09-04T08:30:15", "multiple of 15"),
+                                       (120, None, "capture time is required"), (120, "2019-09-04 08:30", "YYYY-MM-DD"), (120, "2999-01-01T00:00:00", "to tomorrow"),
+                                       (0, "2019-09-04T08:30:15", "different time zone")):
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(backfill_decisions.hold_resolutions.Refused, message):
+                    backfill_decisions.capture_time(world.opened, row_id, offset, local, None, NOW + 200)
+                world.opened.rollback()
+        self.assertEqual((world.count(ManagedBackfillDecision), asked_for(world, row_id)), (0, []))
+
+    def test_it_is_offered_only_for_an_unreadable_single_takeout_photo_and_not_twice_while_its_run_is_open(self):
+        world, item = unreadable_photo(self)
+        row_id = row_of(world, item.id).id
+        for action in (lambda: backfill_decisions.safe_name_for(world.opened, row_id, None, NOW + 200),
+                       lambda: backfill_decisions.file_now(world.opened, world.photos, row_id)):
+            with self.assertRaisesRegex(backfill_decisions.Conflict, "offered only"):
+                action()
+            world.opened.rollback()
+        with mock.patch.object(backfill, "live_half", return_value=True):
+            with self.assertRaisesRegex(backfill_decisions.Conflict, "Live Photo"):
+                backfill_decisions.capture_time(world.opened, row_id, 120, "2019-09-04T08:30:15", None, NOW + 200)
+        world.opened.rollback()
+        backfill_decisions.capture_time(world.opened, row_id, 120, "2019-09-04T08:30:15", None, NOW + 200)
+        world.opened.commit()
+        with self.assertRaisesRegex(backfill_decisions.Conflict, "checking this photo again"):
+            backfill_decisions.capture_time(world.opened, row_id, 120, "2019-09-04T08:30:16", None, NOW + 210)
+        world.opened.rollback()
+        self.assertEqual((world.count(ManagedBackfillDecision), len(asked_for(world, row_id))), (1, 1))
+
+
+class SendUnderASafeNameTests(unittest.TestCase):
+    def test_the_upload_carries_a_safe_name_and_the_file_keeps_its_own(self):
+        world, item, renamed = refused_name_photo(self)
+        row_id = row_of(world, item.id).id
+        with no_leaks(self, PHOTO, REFUSED_NAME, CANARY):
+            decision, run = backfill_decisions.safe_name_for(world.opened, row_id, world.ids["jo"], NOW + 200)
+            world.opened.commit()
+        self.assertEqual((decision.action, decision.upload_name, decision.prior_reason, run.state), ("safe_name", "IMG_5001.JPG", "name_refused", "queued"))
+        world.backfill(at=NOW + 250)
+        self.assertEqual(world.uploads(), [])
+        drained(world)
+        self.assertEqual((row_of(world, item.id).outcome, len(world.uploads()), renamed.exists()), ("mapped", 1, True))
+        self.assertIn("IMG_5001.JPG", [asset.name for asset in world.fake.state.assets])
+        self.assertEqual(world.opened.get(MediaItem, item.id, populate_existing=True).path, str(renamed.relative_to(world.root)))
+
+    def test_a_name_with_no_suffix_immich_takes_gets_no_safe_name(self):
+        self.assertEqual([backfill_decisions.safe_name(name) for name in ("a\\b.JPG", "x\udcff.heic", "\n.png", "noext", "a.jpg~", "a." + "j" * 11)],
+                         ["a_b.JPG", "x_.heic", "_.png", None, None, None])
+        world, item, _renamed = refused_name_photo(self)
+        row_id = row_of(world, item.id).id
+        with mock.patch.object(backfill_decisions, "safe_name", return_value=None):
+            with self.assertRaisesRegex(backfill_decisions.Conflict, "safe name"):
+                backfill_decisions.safe_name_for(world.opened, row_id, None, NOW + 200)
+        world.opened.rollback()
+        self.assertEqual((world.count(ManagedBackfillDecision), asked_for(world, row_id)), (0, []))
