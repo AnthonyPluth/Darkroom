@@ -1231,7 +1231,7 @@ def live_of(opened: Session, wanted: Sequence[tuple[Person, MediaItem]]) -> set[
             halves |= live_halves(opened, person, here, [item for item in mine if str(PurePosixPath(item.path).parent) == folder])
         ids = {item.id for item in mine}
         halves |= set(backfill_live.frozen(opened, person.id, str(person.immich_user_id), sorted(ids)).holds) & ids
-    return halves
+    return halves - {item_id for item_id, choice in live_choices(opened, halves).items() if choice.action in OWNER_ALONE}
 
 
 def receipt_query(intent: ManagedImportIntent, item: MediaItem) -> Select[int]:
