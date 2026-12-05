@@ -5,6 +5,7 @@
   import { apiCall } from "$lib/contract";
   import { nowSeconds, onDay, onDayAt, untilDay, when } from "$lib/format";
   import { Loader } from "$lib/loader.svelte";
+  import { duplicatesOf } from "$lib/exceptions";
   import { followLink } from "$lib/nav.svelte";
   import { accountExports, checkNowSentence, currentExport, earlierExports, exportChip, failedCaptures, failedDownloadSentence, freedTotal, heldTotal, importedPerPart, importedTotal, keptSentence, partImportState, retryDownloadSentence, retryImportNote, retryImportSentence, retryItemsNote, JOB_NAMES, jobSentence, lastExportSentence, latestJob, maybeCreated, maybeRenewed, openJob, renewNow, scheduleLive, partChip, partsLabel, reviewCount, sessionChip } from "$lib/view";
   import { exportProgress } from "$lib/progress";
@@ -323,7 +324,7 @@
               {@const retryNote = failedDownloadSentence(item)}
               {@const importNote = retryImportNote(item)}
               {@const itemsNote = retryItemsNote(item)}
-              {@const progress = exportProgress(item)}
+              {@const sentTo = duplicatesOf(item.id)}
               <tr>
                 <td data-label="Exported">{onDay(item.created_at ?? 0)}</td>
                 <td data-label="Parts">{item.part_count ?? "None"}</td>
@@ -344,12 +345,9 @@
                     {:else if item.status === "failed" && item.retry_refusal}
                       <span>{item.retry_refusal}</span>
                     {:else if review > 0}
-                      <span>{review} sent to review</span>
+                      <a class="font-semibold underline" href={sentTo} onclick={(e) => followLink(e, sentTo)}>{review} sent to review</a>
                     {/if}
                   </span>
-                  {#if progress}
-                    <div class="mt-2 w-full md:max-w-sm"><ProgressBar {progress} name="Import progress of the export started {onDay(item.created_at ?? 0)}" /></div>
-                  {/if}
                 </td>
               </tr>
             {/snippet}

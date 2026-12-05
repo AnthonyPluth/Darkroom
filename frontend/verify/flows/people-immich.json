@@ -4,7 +4,7 @@
   "allow_console": ["409"],
   "steps": [
     { "expect_text": { "selector": "section[aria-label='Immich, Avery Example']", "text": "New Takeout exports are imported the old way" } },
-    { "expect_text": { "selector": "section[aria-label='Immich, Avery Example']", "text": "One half of the Live Photo is missing" } },
+    { "expect_text": { "selector": "section[aria-label='Immich, Avery Example']", "text": "exceptions, open in Exceptions" } },
     { "expect_text": { "selector": "section[aria-label='Immich, Blair Example']", "text": "Switching on" } },
     { "expect_text": { "selector": "section[aria-label='Immich, Casey Example']", "text": "On for 3 days." } },
     { "screenshot": "states" },
@@ -21,6 +21,10 @@
     { "screenshot": "on" },
     { "demo_post": { "path": "/api/demo/immich", "body": { "person": "blair", "state": "pausing" } } },
     { "reload": true },
-    { "expect_text": { "selector": "section[aria-label='Immich, Blair Example']", "text": "Switching on" } }
+    { "expect_text": { "selector": "section[aria-label='Immich, Blair Example']", "text": "Switching on" } },
+    { "click": "section[aria-label='Immich, Avery Example'] a:has-text('open in Exceptions')" },
+    { "expect_text": { "selector": "h1", "text": "Exceptions" } },
+    { "expect_text": { "selector": "main", "text": "Avery Example · Backfill" } },
+    { "screenshot": "backfill-exceptions" }
   ]
 }

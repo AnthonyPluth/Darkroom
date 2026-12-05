@@ -2,10 +2,12 @@
   import { act } from "$lib/act";
   import type { ImmichChanged, ImmichPersonView, PersonView } from "$lib/api-types";
   import { apiCall } from "$lib/contract";
-  import { backfillFacts, backfillSentence, givenUpNote, sentenceOf, switchChip, switchSentence, switchSince, switchWaiting } from "$lib/view";
+  import { backfillLink, type Tally } from "$lib/exceptions";
+  import { followLink } from "$lib/nav.svelte";
+  import { backfillFacts, backfillSentence, givenUpNote, switchChip, switchSentence, switchSince, switchWaiting } from "$lib/view";
   import Chip from "../components/Chip.svelte";
 
-  let { person, view, now, onchanged }: { person: PersonView; view: ImmichPersonView; now: number; onchanged: () => Promise<void> } = $props();
+  let { person, view, exceptions, now, onchanged }: { person: PersonView; view: ImmichPersonView; exceptions: Tally | null; now: number; onchanged: () => Promise<void> } = $props();
 
   let busy = $state(0);
   let error = $state("");
@@ -14,6 +16,7 @@
   const sw = $derived(view.switch);
   const bf = $derived(view.backfill);
   const chip = $derived(switchChip(sw.state));
+  const open = $derived(backfillLink(person.id, exceptions));
   const since = $derived(switchSince(sw, now));
 
   async function change(request: () => Promise<ImmichChanged>): Promise<boolean> {
@@ -72,14 +75,10 @@
       </dl>
       <div class="flex flex-col gap-1">
         <span class="label">Exceptions</span>
-        {#if bf.exceptions.length === 0}
+        {#if open === null}
           <p class="text-ink-muted">None.</p>
         {:else}
-          <ul class="flex flex-col gap-1.5">
-            {#each bf.exceptions as row (row.reason)}
-              <li><b class="tabular-nums">{row.count}</b> {sentenceOf(row.text)}</li>
-            {/each}
-          </ul>
+          <a class="self-start font-semibold underline" href={open.path} onclick={(event) => followLink(event, open.path)}>{open.text}</a>
         {/if}
       </div>
       <div class="flex justify-end">

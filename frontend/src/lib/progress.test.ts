@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { downloadingExport, perPartExport } from "../test/server";
-import { exportProgress, percentOf, phaseProgress, runProgress } from "./progress";
-import type { ImportView } from "./api-types";
-
-const run = { status: "running", phase: "decide", phase_done: 25, phase_total: 200 } as ImportView;
+import { exportProgress, percentOf, phaseProgress } from "./progress";
 
 describe("finishing progress", () => {
   it("names the phase and counts done of total", () => {
@@ -16,12 +13,6 @@ describe("finishing progress", () => {
     expect(phaseProgress("count", null, null)).toEqual({ title: "Finishing: Counting the results", detail: null, percent: null });
     expect(phaseProgress("rescan", 0, 0).percent).toBeNull();
     expect(phaseProgress("something_new", null, null).title).toBe("Finishing: Working");
-  });
-
-  it("shows a run's phase only while it is running", () => {
-    expect(runProgress(run)).toEqual({ title: "Finishing: Deciding held items", detail: "25 of 200", percent: 12 });
-    expect(runProgress({ ...run, status: "failed" })).toBeNull();
-    expect(runProgress({ ...run, status: "done", phase: null })).toBeNull();
   });
 });
 

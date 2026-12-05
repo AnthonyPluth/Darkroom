@@ -84,8 +84,8 @@ describe("flowProblems", () => {
   });
 
   it("has the app's pages, each with a route", () => {
-    expect(PAGES.slice(0, 12)).toEqual(["sign-in", "status", "people", "exports", "imports", "exceptions", "exceptions-on-it", "exception-detail", "browser", "transfer", "immich-check", "manage"]);
-    expect(PAGES.slice(12).every((name) => name.startsWith("setup-"))).toBe(true);
+    expect(PAGES.slice(0, 14)).toEqual(["sign-in", "status", "people", "exports", "imports", "exceptions", "exceptions-on-it", "exceptions-export", "compare-export", "exception-detail", "browser", "transfer", "immich-check", "manage"]);
+    expect(PAGES.slice(14).every((name) => name.startsWith("setup-"))).toBe(true);
     expect(Object.keys(ROUTES)).toEqual(PAGES);
     expect(routeOf("setup-done")).toBe("/setup");
     expect(SIGNED_OUT_PAGES).toEqual(["sign-in"]);

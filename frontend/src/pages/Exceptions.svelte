@@ -4,7 +4,7 @@
   import { actGet, ignoreFailure } from "$lib/act";
   import { apiCall } from "$lib/contract";
   import {
-    PAST_THE_LAST_PAGE, addressOf, BASE, checkable, compareAddress, countAddress, detailAddress, emptyLine, filtersOf, groupAddress, groupKey, heading, listAddress, PAST_DECISIONS, personOptions, SHOWN_AT_FIRST, sourceOptions, stateLabels, STATES, sum, typeOptions,
+    PAST_THE_LAST_PAGE, addressOf, backFromCompare, checkable, compareAddress, countAddress, detailAddress, emptyLine, exportLine, filtersOf, groupAddress, groupKey, heading, listAddress, personOptions, SHOWN_AT_FIRST, sourceOptions, stateLabels, STATES, sum, typeOptions,
     type ExceptionState, type Filters,
   } from "$lib/exceptions";
   import { ago, nowSeconds } from "$lib/format";
@@ -18,12 +18,11 @@
   import LoadFailed from "../components/LoadFailed.svelte";
   import FormError from "../forms/FormError.svelte";
 
-  const backAddress = `${BASE}?type=possible_duplicate`;
 
   type Expanded = { rows: ExceptionRow[]; page: number; more: boolean; stale: boolean; total: number };
 
   const filters = $derived(filtersOf(router.search));
-  const filtered = $derived(filters.type !== null || filters.person !== null || filters.source !== null);
+  const filtered = $derived(filters.type !== null || filters.person !== null || filters.source !== null || filters.exportId != null);
   let showAll = $state(false);
   let expanded = $state<Record<string, Expanded>>({});
   let opening = $state<string | null>(null);
@@ -59,7 +58,7 @@
   const loader = new Loader(async () => {
     loads += 1;
     const wanted = filtersOf(router.search);
-    const unfiltered = wanted.type === null && wanted.person === null && wanted.source === null;
+    const unfiltered = wanted.type === null && wanted.person === null && wanted.source === null && wanted.exportId == null;
     const generation = unfiltered ? reservePending() : null;
     try {
       const [list, people, tabs, read] = await Promise.all([
@@ -94,7 +93,7 @@
   }
 
   function tab(state: ExceptionState): string {
-    return addressOf({ state, type: null, person: filters.person, source: filters.source });
+    return addressOf({ state, type: null, person: filters.person, source: filters.source, exportId: filters.exportId });
   }
 
   async function recount(group: ExceptionRow | null = null, every = false): Promise<void> {
@@ -118,7 +117,7 @@
   async function resize(group: ExceptionRow, started: number): Promise<void> {
     const key = groupKey(group);
     if (!expanded[key]) return;
-    const sized = await actGet(() => apiCall<"GET /api/exceptions">(groupAddress(group, PAST_THE_LAST_PAGE)), { onError: ignoreFailure });
+    const sized = await actGet(() => apiCall<"GET /api/exceptions">(groupAddress(group, PAST_THE_LAST_PAGE, filters.exportId)), { onError: ignoreFailure });
     const open = expanded[key];
     if (sized !== null && open && started === loads) {
       expanded = { ...expanded, [key]: { ...open, total: sized.total, more: open.more || (open.page + 1) * sized.page_size < sized.total } };
@@ -133,7 +132,7 @@
     const pages = await actGet(async () => {
       const found: Exceptions[] = [];
       for (let next = before?.stale ? 0 : page; next <= page; next++) {
-        found.push(await apiCall<"GET /api/exceptions">(groupAddress(row, next), { failed: "Couldn't load these photos" }));
+        found.push(await apiCall<"GET /api/exceptions">(groupAddress(row, next, filters.exportId), { failed: "Couldn't load these photos" }));
       }
       return found;
     }, { onError: (m) => (groupError = m) });
@@ -226,6 +225,8 @@
     });
   }
 
+  let comparing = $state<number | null>(null);
+
   function keyOf(row: ExceptionRow): string {
     return row.id === null ? `group-${groupKey(row)}` : `${row.kind}-${row.id}`;
   }
@@ -233,9 +234,16 @@
 
 {#if filters.compare !== null}
   <div class="flex flex-col gap-4">
-    <a class="inline-flex min-h-11 items-center self-start font-semibold" href={backAddress} onclick={(event) => followLink(event, backAddress)}>← Exceptions</a>
-    {#key filters.compare}
-      <ComparePair start={filters.compare} />
+    <a class="inline-flex min-h-11 items-center self-start font-semibold" href={backFromCompare(filters)} onclick={(event) => followLink(event, backFromCompare(filters))}>← Exceptions</a>
+    {#if filters.exportId != null}
+      {@const everyExport = compareAddress(comparing ?? (filters.compare > 0 ? filters.compare : null), { ...filters, exportId: null })}
+      <p class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <span>{exportLine(filters.exportId)}</span>
+        <a class="font-semibold underline" href={everyExport} onclick={(event) => followLink(event, everyExport)}>Show every export</a>
+      </p>
+    {/if}
+    {#key `${filters.compare}-${filters.exportId ?? ""}`}
+      <ComparePair start={filters.compare} exportId={filters.exportId ?? null} bind:current={comparing} />
     {/key}
   </div>
 {:else}
@@ -286,6 +294,13 @@
         </section>
       {/if}
       <section class="flex flex-col gap-3" aria-label="Filters">
+        {#if filters.exportId != null}
+          {@const everyExport = addressOf({ ...filters, exportId: null })}
+          <p class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <span>{exportLine(filters.exportId)}</span>
+            <a class="font-semibold underline" href={everyExport} onclick={(event) => followLink(event, everyExport)}>Show every export</a>
+          </p>
+        {/if}
         <div class="flex flex-col gap-1.5">
           <span class="label" id="type-filter">Type</span>
           <div class="flex gap-1.5 overflow-x-auto pb-0.5 md:flex-wrap md:overflow-visible" role="group" aria-labelledby="type-filter">
@@ -331,7 +346,7 @@
         {:else}
           <ul class="flex flex-col">
             {#each visible as entry (keyOf(entry.row))}
-              <ExceptionItem row={entry.row} people={data.people} now={data.now} compare={(id) => router.go(compareAddress(id))}
+              <ExceptionItem row={entry.row} people={data.people} now={data.now} compare={(id) => router.go(compareAddress(id, filters))}
                 expand={(row) => expand(row)} changed={() => recount(entry.group)} expanding={opening === groupKey(entry.row)} run={runOf(entry.row, entry.group, data.now)}
                 details={(entry.row.kind === "hold" || entry.row.kind === "backfill") && entry.row.id !== null ? detailAddress(entry.row.kind, entry.row.id, filters) : null} />
             {/each}
@@ -348,7 +363,7 @@
         {/if}
       </section>
       {#if filters.type === "possible_duplicate"}
-        <a class="inline-flex min-h-11 items-center self-start font-semibold underline" href={PAST_DECISIONS} onclick={(event) => followLink(event, PAST_DECISIONS)}>Past decisions</a>
+        <a class="inline-flex min-h-11 items-center self-start font-semibold underline" href={compareAddress(null, filters)} onclick={(event) => followLink(event, compareAddress(null, filters))}>Past decisions</a>
       {/if}
     {/if}
   </div>

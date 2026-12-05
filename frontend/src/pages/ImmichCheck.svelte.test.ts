@@ -29,7 +29,7 @@ const messy: ParityReport = {
     { code: "trashed", text: "The photo is in Immich's trash", count: 1, link: null },
   ],
   sections: [
-    { group: "held", title: "Held photos", count: 3, lines: [{ code: "unknown_offset", text: "The time zone is not known, so the photo waits for you", count: 3, link: { path: "/exceptions", label: "Exceptions" } }] },
+    { group: "held", title: "Held photos", count: 3, lines: [{ code: "unknown_offset", text: "The time zone is not known, so the photo waits for you", count: 3, link: { path: "/exceptions?type=unknown_offset&person=1", label: "Exceptions" } }] },
   ],
 };
 
@@ -62,6 +62,7 @@ describe("the Immich check", () => {
     await screen.findByLabelText("Match Immich");
     await userEvent.click(screen.getByRole("link", { name: "Open Exceptions" }));
     expect(router.path).toBe("/exceptions");
+    expect(router.search).toBe("?type=unknown_offset&person=1");
   });
 
   it("still links a line that names Review's old address, which opens Exceptions on possible duplicates", async () => {

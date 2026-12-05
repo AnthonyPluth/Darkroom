@@ -66,7 +66,7 @@ def report(request: Request) -> Annotated[Response, contract.ParityReport]:
             return json_response(waiting("no_person", NO_PERSON))
 
         def compute() -> managed_parity_view.View:
-            return managed_parity_view.build(facts_of(request, opened, person), at)
+            return managed_parity_view.build(facts_of(request, opened, person), at, person.id, managed_parity_view.tabs_of(opened, person.id))
 
         try:
             view = compute() if config.demo_allowed(request.settings) else CACHE.get(managed_parity_view.key_of(person), at, compute)

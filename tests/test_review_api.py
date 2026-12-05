@@ -15,7 +15,7 @@ from darkroom.server import auth, routes
 from darkroom.server.common import Principal
 from darkroom.server.api import review as review_api
 from darkroom.storage import paths
-from darkroom.storage.models import DedupeDecision, Event, MediaItem, Person, ReviewItem, User
+from darkroom.storage.models import DedupeDecision, Event, Export, MediaItem, Person, ReviewItem, User
 from tests.fixtures import media as fixtures
 from tests.import_world import NOW, sha1_of, tree
 from tests.privacy import no_leaks
@@ -58,6 +58,78 @@ class ReviewQueueTests(ReviewCase):
                                ("status=pending&after=x", "after must be a whole number")):
             with self.subTest(query=query):
                 self.assertEqual(self.call("GET", f"/api/review?{query}"), (400, {"error": message}))
+
+    def queue(self, query):
+        status, body = self.call("GET", f"/api/review?{query}")
+        return status, [row["id"] for row in body["reviews"]], body["pending"], body["before"]
+
+    def pair_in_another_export(self, status="pending", resolved_at=None):
+        first = self.decision_of(PAIR_NAME)
+        opened = self.opened
+        other = Export(account_id=self.world.account, kind="incremental", status="imported")
+        opened.add(other)
+        opened.flush()
+        decision = DedupeDecision(export_id=other.id, account_id=self.world.account, source_path="other/IMG.JPG", person_id=first.person_id,
+                                  matched_item_id=first.matched_item_id, tier=4, reason="perceptual distance 2", decided_by="auto", decided_at=2.0)
+        opened.add(decision)
+        opened.flush()
+        later = ReviewItem(decision_id=decision.id, status=status, resolved_at=resolved_at)
+        opened.add(later)
+        opened.commit()
+        return other.id, later.id
+
+    def kept_pairs(self, export_id, times):
+        first = self.decision_of(PAIR_NAME)
+        opened = self.opened
+        found = []
+        for number, resolved_at in enumerate(times):
+            decision = DedupeDecision(export_id=export_id, account_id=self.world.account, source_path=f"kept-{export_id}-{number}/IMG.JPG", person_id=first.person_id,
+                                      matched_item_id=first.matched_item_id, tier=4, reason="perceptual distance 2", decided_by="auto", decided_at=2.0)
+            opened.add(decision)
+            opened.flush()
+            row = ReviewItem(decision_id=decision.id, status="kept_both", resolved_at=resolved_at)
+            opened.add(row)
+            opened.flush()
+            found.append(row.id)
+        opened.commit()
+        return found
+
+    def test_the_undo_window_of_one_export_sets_how_many_of_its_past_decisions_are_listed(self):
+        other, _ = self.pair_in_another_export("undone", NOW)
+        old = NOW - review.UNDO_WINDOW - 10
+        mine = self.kept_pairs(self.export.id, (NOW - 1, old, old - 1))
+        theirs = self.kept_pairs(other, (NOW - 2, NOW - 3, NOW - 4))
+        with mock.patch.object(review_api, "now", lambda: NOW), mock.patch.object(review, "LIST_LIMIT", 0):
+            self.assertEqual(self.queue(f"status=kept_both&export={self.export.id}")[1], mine[:1])
+            self.assertEqual(self.queue(f"status=kept_both&export={other}")[1], theirs)
+            self.assertEqual(self.queue("status=kept_both")[1], [mine[0], *theirs])
+        with mock.patch.object(review_api, "now", lambda: NOW), mock.patch.object(review, "LIST_LIMIT", 2):
+            self.assertEqual(self.queue(f"status=kept_both&export={self.export.id}")[1], mine[:2])
+
+    def test_the_pending_queue_of_one_export_lists_counts_and_pages_only_that_export(self):
+        pair = self.pending().id
+        other, later = self.pair_in_another_export()
+        self.assertEqual(self.queue("status=pending"), (200, [pair, later], 2, 0))
+        self.assertEqual(self.queue(f"status=pending&export={self.export.id}"), (200, [pair], 1, 0))
+        self.assertEqual(self.queue(f"status=pending&export={other}"), (200, [later], 1, 0))
+        self.assertEqual(self.queue(f"status=pending&export={other}&after={pair}"), (200, [later], 1, 0))
+        self.assertEqual(self.queue(f"status=pending&export={self.export.id}&after={pair}"), (200, [], 1, 1))
+        self.assertEqual(self.call("GET", "/api/review?status=pending&export=x"), (400, {"error": "export must be a whole number"}))
+
+    def test_past_decisions_of_one_export_list_only_that_export_and_count_its_pending_pairs(self):
+        pair = self.pending()
+        other, later = self.pair_in_another_export("kept_both", NOW)
+        opened = self.opened
+        opened.get(ReviewItem, pair.id).status, opened.get(ReviewItem, pair.id).resolved_at = "kept_both", NOW - 1
+        opened.commit()
+        with mock.patch.object(review_api, "now", lambda: NOW):
+            self.assertEqual(self.queue("status=kept_both")[1], [later, pair.id])
+            for status in ("kept_both", None):
+                with self.subTest(status=status):
+                    asked = "" if status is None else f"status={status}&"
+                    self.assertEqual(self.queue(f"{asked}export={self.export.id}"), (200, [pair.id], 0, 0))
+                    self.assertEqual(self.queue(f"{asked}export={other}"), (200, [later], 0, 0))
+        self.assertEqual(self.call("GET", f"/api/review?status=kept_both&export={other}&after=1"), (400, {"error": "after is only for status=pending"}))
 
     def test_an_unknown_status_is_refused(self):
         self.assertEqual(self.call("GET", "/api/review?status=gone"), (400, {"error": "status is one of pending, kept_both, skipped, undone"}))
