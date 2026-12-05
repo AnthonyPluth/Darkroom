@@ -115,7 +115,7 @@ export interface Decisions {
 }
 
 export interface DemoBackfillBody {
-  state: "changed" | "live";
+  state: "changed" | "live" | "account";
 }
 
 export interface DemoImmichBody {
@@ -185,6 +185,15 @@ export interface Events {
   events: EventView[];
 }
 
+export interface ExceptionAccount {
+  id: number;
+  email: string;
+}
+
+export interface ExceptionAccountBody {
+  account_id: number;
+}
+
 export interface ExceptionBackfill {
   outcome: "mapped" | "exception" | "covered" | "declined" | "owner_declined";
   reason: string | null;
@@ -192,11 +201,12 @@ export interface ExceptionBackfill {
   listed: boolean;
   decisions: ExceptionBackfillDecision[];
   companions: ExceptionCompanion[];
+  accounts: ExceptionAccount[];
 }
 
 export interface ExceptionBackfillDecision {
   id: number;
-  action: "leave_out" | "send_as_is" | "capture_time" | "safe_name" | "companion" | "split" | "half_alone" | "accept_parts" | "new_live";
+  action: "leave_out" | "send_as_is" | "capture_time" | "safe_name" | "companion" | "split" | "half_alone" | "accept_parts" | "new_live" | "send_new" | "send_to_immich" | "source_account" | "off_pixels" | "retry_pixels" | "send_alone";
   prior_reason: string;
   decided_by: number | null;
   decided_at: number;
@@ -209,6 +219,8 @@ export interface ExceptionBackfillDecision {
   upload_name: string | null;
   companion_id: number | null;
   companion: string | null;
+  account_id: number | null;
+  account: string | null;
 }
 
 export interface ExceptionCaptureTimeBody {
@@ -1329,6 +1341,12 @@ export interface Endpoints {
   "POST /api/exceptions/backfill/{id}/half-alone": { body: never; reply: ExceptionSent };
   "POST /api/exceptions/backfill/{id}/accept-parts": { body: never; reply: ExceptionSent };
   "POST /api/exceptions/backfill/{id}/new-live-photo": { body: never; reply: ExceptionSent };
+  "POST /api/exceptions/backfill/{id}/new-copy": { body: never; reply: ExceptionSent };
+  "POST /api/exceptions/backfill/{id}/send-to-immich": { body: never; reply: ExceptionSent };
+  "POST /api/exceptions/backfill/{id}/source-account": { body: ExceptionAccountBody; reply: ExceptionSent };
+  "POST /api/exceptions/backfill/{id}/off-pixels": { body: never; reply: ExceptionDecided };
+  "POST /api/exceptions/backfill/{id}/retry-pixels": { body: never; reply: ExceptionSent };
+  "POST /api/exceptions/backfill/{id}/send-alone": { body: never; reply: ExceptionSent };
   "GET /api/parity": { body: never; reply: ParityReport };
   "GET /api/transfer/cameras": { body: never; reply: TransferCameras };
   "GET /api/transfer/cameras/{camera}/photos": { body: never; reply: TransferPhotos };

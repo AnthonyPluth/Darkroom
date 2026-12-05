@@ -157,7 +157,7 @@ class DemoTransfersBody(TypedDict):
 
 
 class DemoBackfillBody(TypedDict):
-    state: Literal["changed", "live"]
+    state: Literal["changed", "live", "account"]
 
 
 class DemoImmichBody(TypedDict):
@@ -889,7 +889,8 @@ class ExceptionHold(TypedDict):
 
 class ExceptionBackfillDecision(TypedDict):
     id: int
-    action: Literal["leave_out", "send_as_is", "capture_time", "safe_name", "companion", "split", "half_alone", "accept_parts", "new_live"]
+    action: Literal["leave_out", "send_as_is", "capture_time", "safe_name", "companion", "split", "half_alone", "accept_parts", "new_live", "send_new", "send_to_immich",
+                    "source_account", "off_pixels", "retry_pixels", "send_alone"]
     prior_reason: str
     decided_by: int | None
     decided_at: float
@@ -902,11 +903,18 @@ class ExceptionBackfillDecision(TypedDict):
     upload_name: str | None
     companion_id: int | None
     companion: str | None
+    account_id: int | None
+    account: str | None
 
 
 class ExceptionCompanion(TypedDict):
     id: int
     name: str
+
+
+class ExceptionAccount(TypedDict):
+    id: int
+    email: str
 
 
 class ExceptionBackfill(TypedDict):
@@ -916,6 +924,7 @@ class ExceptionBackfill(TypedDict):
     listed: bool
     decisions: list[ExceptionBackfillDecision]
     companions: list[ExceptionCompanion]
+    accounts: list[ExceptionAccount]
 
 
 class ExceptionDetail(TypedDict):
@@ -951,6 +960,10 @@ class ExceptionSent(TypedDict):
 
 class ExceptionCompanionBody(TypedDict):
     companion_id: int
+
+
+class ExceptionAccountBody(TypedDict):
+    account_id: int
 
 
 class ExceptionCaptureTimeBody(TypedDict):

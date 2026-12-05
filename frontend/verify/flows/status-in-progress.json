@@ -9,7 +9,7 @@
     { "expect_text": { "selector": "section[aria-label='In progress']", "text": "Part 3 of 8" } },
     { "expect_text": { "selector": "section[aria-label='In progress']", "text": "671 of 1,240 photos" } },
     { "expect_text": { "selector": "section[aria-label='In progress']", "text": "Finishing: Sending to Immich" } },
-    { "expect_text": { "selector": "article[aria-label='Backfill to Immich for Avery Example']", "text": "1 of 17 done" } },
+    { "expect_text": { "selector": "article[aria-label='Backfill to Immich for Avery Example']", "text": "2 of 18 done" } },
     { "expect_text": { "selector": "article[aria-label='Backfill to Immich for Avery Example']", "text": "16 left" } },
     { "expect_text": { "selector": "article[aria-label='Held photos waiting to upload']", "text": "3 released, not yet in Immich" } },
     { "expect_text": { "selector": "section[aria-label='In progress']", "text": "4.4 of 8.1 GB" } },

@@ -14,7 +14,7 @@ from darkroom.domain import (backfill, backfill_decisions, exports, hold_automat
                              takeout_copies)
 from darkroom.domain.ingest import hold_apply, offset_release, same_shot_apply, tick_steps
 from darkroom.storage import db
-from darkroom.storage.models import (DedupeDecision, Event, Export, ImmichAsset, ManagedBackfillDecision, ManagedBackfillItem, ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportIntent,
+from darkroom.storage.models import (DedupeDecision, Event, Export, GoogleAccount, ImmichAsset, ManagedBackfillDecision, ManagedBackfillItem, ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportIntent,
                                      ManagedImportReceipt, ManagedSameShotHold, MediaItem, PixelCopy, PixelPerson, ReviewItem, TakeoutEntry,
                                      TickAttempt)
 from darkroom.storage.paths import Photos
@@ -447,13 +447,13 @@ def review_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict[s
 
 
 def backfill_actions(reason: str | None, state: str, source: str | None = None, motion: str | None = None, path: str | None = None, chosen: bool = False,
-                     copied: bool = False, removing: bool = False, alone: bool = True, live: Sequence[str] = ()) -> list[str]:
+                     copied: bool = False, removing: bool = False, alone: bool = True, live: Sequence[str] = (), more: Sequence[str] = ()) -> list[str]:
     if state != "needs_you" or reason is None:
         return []
     sends = [] if copied else [action for action, wanted in backfill_decisions.OFFERED_FOR.items()
                                if reason == wanted and backfill_decisions.sendable(source, motion, path, action, chosen, removing, alone)]
     checkable = (*backfill.CHECK_AGAIN, backfill_decisions.OFFERED_FOR[backfill_decisions.SAFE_NAME]) if chosen else backfill.CHECK_AGAIN
-    return [*live, *sends] + [action for action, offered in ((CHECK_AGAIN, checkable), (LEAVE_OUT, () if copied else backfill.LEAVE_OUT)) if reason in offered]
+    return [*live, *more, *sends] + [action for action, offered in ((CHECK_AGAIN, checkable), (LEAVE_OUT, () if copied else backfill.LEAVE_OUT)) if reason in offered]
 
 
 def backfill_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict[str, object]]:
@@ -469,9 +469,10 @@ def backfill_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict
     alone = backfill_decisions.alone_of(opened, [listed_row.id for listed_row in found
                                                  if listed_row.reason in backfill_decisions.OFFERED_FOR.values() and listed_row.source == "takeout" and listed_row.motion is None])
     live = backfill_decisions.live_offers_of(opened, [listed_row[0] for listed_row in found if str(listed_row[2]) == "needs_you"])
+    more = backfill_decisions.more_offers_of(opened, [listed_row[0] for listed_row in found if str(listed_row[2]) == "needs_you"])
     for number, reason, state, _person, _export, path, _since, source, motion, chosen, item_id in found:
         rows[number]["actions"] = backfill_actions(reason, str(state), source, motion, path, bool(chosen), item_id in copied, item_id in removing, number in alone,
-                                                   live.get(number, []))
+                                                   live.get(number, []), more.get(number, []))
     return rows
 
 
@@ -615,6 +616,13 @@ def companion_names(opened: Session, decisions: Sequence[ManagedBackfillDecision
     return {number: PurePosixPath(path).name for number, path in found}
 
 
+def account_emails(opened: Session, decisions: Sequence[ManagedBackfillDecision]) -> dict[int, str]:
+    wanted = {decision.account_id for decision in decisions if decision.account_id is not None}
+    if not wanted:
+        return {}
+    return {number: email for number, email in opened.execute(select(GoogleAccount.id, GoogleAccount.email).where(GoogleAccount.id.in_(wanted))).all()}
+
+
 def pictured(opened: Session, kind: str, item_id: int) -> bool:
     if listed(opened, kind, item_id):
         return True
@@ -637,11 +645,15 @@ def backfill_detail(opened: Session, row_id: int, now: float) -> dict[str, objec
     else:
         state, kind, wrong = FINISHED, BACKFILL + item.outcome, BACKFILL_FINISHED.get(item.outcome, BACKFILL_FINISHED["mapped"])
     live = live_offers(opened, row_id, item.reason, state) if shown else []
+    more = backfill_decisions.more_offers(opened, row_id) if shown and state == "needs_you" else []
     actions = backfill_actions(item.reason, state, source, item.motion, path, backfill_decisions.chosen_for(opened, row_id),
                                item.reason in backfill.LEAVE_OUT and backfill.copied(opened, item.item_id),
                                bool(takeout_copies.removing(opened, [item.item_id])),
-                               bool(backfill_decisions.alone_of(opened, [row_id])) if item.reason in backfill_decisions.OFFERED_FOR.values() else True, live) if shown else []
-    names = companion_names(opened, decisions)
+                               bool(backfill_decisions.alone_of(opened, [row_id])) if item.reason in backfill_decisions.OFFERED_FOR.values() else True,
+                               live, more) if shown else []
+    names, emails = companion_names(opened, decisions), account_emails(opened, decisions)
+    if state == FINISHED and item.outcome == "mapped" and backfill.off_pixels(opened, item.item_id):
+        wrong = backfill_decisions.OFF_TEXT
     if item.outcome == backfill.OWNER_DECLINED and any(decision.undone_at is None for decision in decisions):
         actions = [UNDO]
     return {"kind": "backfill", "id": row_id, "type": kind, "state": state, "person_id": item.person_id, "source": "backfill", "export_id": export_id,
@@ -649,8 +661,10 @@ def backfill_detail(opened: Session, row_id: int, now: float) -> dict[str, objec
             "retried": state == "on_it", "actions": actions, "last_run": run_requests.latest(opened, "backfill", [row_id]).get(row_id),
             "runs": run_requests.of_item(opened, "backfill", row_id),
             "backfill": {"outcome": item.outcome, "reason": item.reason, "checked_at": item.checked_at, "listed": shown,
-                         "decisions": [backfill_decisions.view(decision) | {"companion": names.get(decision.companion_id or 0)} for decision in decisions],
-                         "companions": backfill_decisions.companions_of(opened, row_id) if backfill_decisions.COMPANION in live else []},
+                         "decisions": [backfill_decisions.view(decision) | {"companion": names.get(decision.companion_id or 0), "account": emails.get(decision.account_id or 0)}
+                                       for decision in decisions],
+                         "companions": backfill_decisions.companions_of(opened, row_id) if backfill_decisions.COMPANION in live else [],
+                         "accounts": backfill_decisions.account_choices(opened, item.person_id) if backfill_decisions.SOURCE_ACCOUNT in more else []},
             "step": dict(NO_STEP), "events": timeline(opened, backfill_decisions.subject_of(row_id))}
 
 
@@ -706,6 +720,34 @@ def accept_parts(opened: Session, row_id: int, person_id: int | None, now: float
 
 def new_live(opened: Session, row_id: int, person_id: int | None, now: float) -> dict[str, object]:
     return owner_sends(opened, row_id, lambda: backfill_decisions.new_live(opened, row_id, person_id, now), now)
+
+
+def send_new(opened: Session, row_id: int, person_id: int | None, now: float) -> dict[str, object]:
+    return owner_sends(opened, row_id, lambda: backfill_decisions.send_new(opened, row_id, person_id, now), now)
+
+
+def send_to_immich(opened: Session, row_id: int, person_id: int | None, now: float) -> dict[str, object]:
+    return owner_sends(opened, row_id, lambda: backfill_decisions.send_to_immich(opened, row_id, person_id, now), now)
+
+
+def retry_pixels(opened: Session, row_id: int, person_id: int | None, now: float) -> dict[str, object]:
+    return owner_sends(opened, row_id, lambda: backfill_decisions.retry_pixels(opened, row_id, person_id, now), now)
+
+
+def send_alone(opened: Session, row_id: int, person_id: int | None, now: float) -> dict[str, object]:
+    return owner_sends(opened, row_id, lambda: backfill_decisions.send_alone(opened, row_id, person_id, now), now)
+
+
+def source_account(opened: Session, row_id: int, account_id: int, person_id: int | None, now: float) -> dict[str, object]:
+    return owner_sends(opened, row_id, lambda: backfill_decisions.source_account(opened, row_id, account_id, person_id, now), now)
+
+
+def off_pixels(opened: Session, row_id: int, person_id: int | None, now: float) -> dict[str, object]:
+    db.write_lock(opened)
+    if not listed(opened, "backfill", row_id):
+        raise NoSuchException(row_id)
+    backfill_decisions.off_pixels(opened, row_id, person_id, now)
+    return backfill_detail(opened, row_id, now)
 
 
 def undo_leave_out(opened: Session, row_id: int, person_id: int | None, now: float) -> dict[str, object]:

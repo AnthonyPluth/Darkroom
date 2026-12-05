@@ -262,18 +262,18 @@ def pending(opened: Session, resolution_id: int) -> tuple[ManagedHoldResolution,
 
 
 def plan(row: ManagedHoldResolution, before: managed_metadata.Intended, tags: dict[str, object], google: xmp.GoogleMetadata,
-         name: str | None = None) -> managed_metadata.Intended:
+         name: str | None = None, corrects: bool = True) -> managed_metadata.Intended:
     wall = local_of(row.taken_local) if row.action == "capture_time" else None
     offset = row.offset_minutes if row.action != "drop_description" else (before.offset if before.taken_from in ("owner", "original") else None)
     instant = before.taken_utc if row.action == "drop_description" and before.taken_from in ("owner", "original") else None
     if row.action == "use_google":
         offset, instant = GOOGLE_OFFSET, google.taken_utc
     owner = managed_metadata.OwnerValues(offset, wall, instant, row.action == "drop_description")
-    return managed_metadata.intend(tags, google, before.kind, owner=owner, name=name)
+    return managed_metadata.intend(tags, google, before.kind, owner=owner, name=name, corrects=corrects)
 
 
 def apply(opened: Session, row: ManagedHoldResolution, receipt: ManagedImportReceipt, tags: dict[str, object], google: xmp.GoogleMetadata, now: float,
-          name: str | None = None) -> bool:
+          name: str | None = None, corrects: bool = True) -> bool:
     if row.state == "applied":
         return True
     previous = saved_receipt(receipt)
@@ -282,7 +282,7 @@ def apply(opened: Session, row: ManagedHoldResolution, receipt: ManagedImportRec
         return False
     if row.action == "use_google" and google.taken_utc is None:
         return False
-    intended = plan(row, before, tags, google, name)
+    intended = plan(row, before, tags, google, name, corrects)
     if before.taken_utc is not None and before.taken_utc != intended.taken_utc:
         return False
     db.write_lock(opened)
@@ -309,6 +309,36 @@ def undoable(receipt: ManagedImportReceipt, row: ManagedHoldResolution) -> bool:
     return row.state == "applied" and unsent(receipt) and restorable(row) is not None
 
 
+def restore(opened: Session, receipt: ManagedImportReceipt, saved: dict[str, object], now: float) -> bool:
+    changes: dict[str, object] = {"expected_metadata": saved["expected_metadata"], "metadata_hold": saved.get("metadata_hold"), "updated_at": now}
+    if "hold_facts" in saved:
+        changes["hold_facts"] = saved["hold_facts"]
+    result = opened.execute(update(ManagedImportReceipt).where(ManagedImportReceipt.id == receipt.id, ManagedImportReceipt.state == "prepared",
+                                                                ManagedImportReceipt.send_attempts == 0, ManagedImportReceipt.send_lease_until.is_(None))
+                            .values(**changes))
+    assert isinstance(result, CursorResult)
+    opened.expire(receipt)
+    return result.rowcount == 1
+
+
+def supersede(opened: Session, resolution_id: int, now: float) -> bool:
+    db.write_lock(opened)
+    row = opened.get(ManagedHoldResolution, resolution_id, populate_existing=True)
+    receipt = None if row is None else opened.get(ManagedImportReceipt, row.receipt_id, populate_existing=True)
+    if row is None or receipt is None or row.state not in OPEN:
+        opened.rollback()
+        return False
+    if row.state == "applied":
+        saved = restorable(row)
+        if not unsent(receipt) or saved is None or not restore(opened, receipt, saved, now):
+            opened.rollback()
+            return False
+    changed = opened.connection().execute(update(ManagedHoldResolution).where(ManagedHoldResolution.id == row.id, ManagedHoldResolution.state == row.state)
+                                         .values(state="superseded")).rowcount == 1
+    opened.commit()
+    return changed
+
+
 def undo(opened: Session, receipt_id: int, by: int | None, now: float) -> ManagedHoldResolution:
     db.write_lock(opened)
     receipt = opened.get(ManagedImportReceipt, receipt_id)
@@ -323,17 +353,8 @@ def undo(opened: Session, receipt_id: int, by: int | None, now: float) -> Manage
             raise Conflict(SENT)
         if saved is None:
             raise Conflict(UNREADABLE)
-        changes: dict[str, object] = {"expected_metadata": saved["expected_metadata"], "metadata_hold": saved.get("metadata_hold"), "updated_at": now}
-        if "hold_facts" in saved:
-            changes["hold_facts"] = saved["hold_facts"]
-        result = opened.execute(update(ManagedImportReceipt).where(ManagedImportReceipt.id == receipt_id, ManagedImportReceipt.state == "prepared",
-                                                                    ManagedImportReceipt.send_attempts == 0, ManagedImportReceipt.send_lease_until.is_(None))
-                                .values(**changes))
-        assert isinstance(result, CursorResult)
-        restored = result.rowcount
-        if restored != 1:
+        if not restore(opened, receipt, saved, now):
             raise Conflict(SENT)
-        opened.expire(receipt)
     changed = opened.connection().execute(update(ManagedHoldResolution).where(ManagedHoldResolution.id == row.id, ManagedHoldResolution.state == row.state)
                                          .values(state="undone", undone_at=now)).rowcount == 1
     if not changed:

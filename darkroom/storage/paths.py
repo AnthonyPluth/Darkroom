@@ -16,7 +16,7 @@ import tempfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Final
 
 from darkroom import monitoring
 
@@ -1903,8 +1903,12 @@ class LibraryUnavailable(OSError):
     pass
 
 
-def open_library_file(photos: Photos, person: str, relative: str) -> BinaryIO:
-    parts = library_parts(photos, person, relative, (("google-only",),))
+GOOGLE_ONLY_FOLDERS: Final = (("google-only",),)
+BACKFILL_FOLDERS: Final = (("google-only",), ("originals", "immich"))
+
+
+def open_library_file(photos: Photos, person: str, relative: str, folders: tuple[tuple[str, ...], ...] = GOOGLE_ONLY_FOLDERS) -> BinaryIO:
+    parts = library_parts(photos, person, relative, folders)
     with contextlib.ExitStack() as stack:
         try:
             folder = stack.enter_context(pinned_folder(photos, parts[:-1]))
@@ -1913,7 +1917,7 @@ def open_library_file(photos: Photos, person: str, relative: str) -> BinaryIO:
         fd = open_entry(parts[-1], folder, os.O_RDONLY)
     if not plain_file(os.fstat(fd)):
         os.close(fd)
-        raise LinkRefused("not a plain file in the person's google-only folder")
+        raise LinkRefused("not a plain file in the person's library")
     return os.fdopen(fd, "rb")
 
 

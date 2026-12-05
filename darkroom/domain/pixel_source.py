@@ -10,8 +10,8 @@ from sqlalchemy import Select, and_, delete, select
 from sqlalchemy.orm import Session
 
 from darkroom.storage import models, paths
-from darkroom.storage.models import (Export, GoogleAccount, ManagedAssetOrigin, ManagedAssetVersion, ManagedImportIntent, ManagedPixelSource, MediaItem, Person,
-                                     Pixel, PixelCopy)
+from darkroom.storage.models import (Export, GoogleAccount, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillDecision, ManagedBackfillItem, ManagedImportIntent,
+                                     ManagedPixelSource, MediaItem, Person, Pixel, PixelCopy, made_for)
 from darkroom.storage.paths import Photos
 
 if TYPE_CHECKING:
@@ -93,10 +93,15 @@ def phone_origin(opened: Session, version_id: int) -> bool:
 
 
 def takeout_accounts(opened: Session, version_id: int) -> set[int]:
-    return set(opened.execute(
+    exported = set(opened.execute(
         select(Export.account_id).select_from(ManagedAssetOrigin).join(ManagedImportIntent, ManagedImportIntent.id == ManagedAssetOrigin.intent_id)
         .join(Export, Export.id == ManagedImportIntent.export_id).where(ManagedAssetOrigin.version_id == version_id, ManagedAssetOrigin.kind == "takeout")
     ).scalars())
+    chosen = opened.execute(select(ManagedBackfillDecision.account_id).join(ManagedBackfillItem, ManagedBackfillItem.id == ManagedBackfillDecision.backfill_item_id)
+                            .join(ManagedAssetVersion, ManagedAssetVersion.id == ManagedBackfillItem.version_id)
+                            .where(ManagedBackfillItem.version_id == version_id, ManagedBackfillDecision.action == "source_account",
+                                   ManagedBackfillDecision.account_id.is_not(None), made_for(ManagedAssetVersion.sha1, ManagedAssetVersion.bytes))).scalars()
+    return exported | {int(account) for account in chosen if account is not None}
 
 
 def returns_home(opened: Session, version_id: int, account_id: int) -> bool:

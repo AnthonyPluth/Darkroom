@@ -9,6 +9,7 @@
   import FormError from "../forms/FormError.svelte";
   import BackfillActions from "./BackfillActions.svelte";
   import BackfillLive from "./BackfillLive.svelte";
+  import BackfillMore from "./BackfillMore.svelte";
   import BackfillSend from "./BackfillSend.svelte";
   import Chip from "./Chip.svelte";
   import HoldActions from "./HoldActions.svelte";
@@ -146,6 +147,8 @@
   <div class="flex min-w-0 flex-col gap-2 md:max-w-80 md:flex-row md:flex-wrap md:justify-end">
     {#if backfillOne && row.id !== null && row.state === "needs_you"}
       <BackfillLive id={row.id} offered={backfillOffered} sent={backfillSent} blocked={run?.busy ?? false} companions={backfillNow?.backfill?.companions ?? null} />
+      <BackfillMore id={row.id} offered={backfillOffered} sent={backfillSent} decided={backfillDecided} imported={decided} exportId={row.export_id}
+        blocked={run?.busy ?? false} accounts={backfillNow?.backfill?.accounts ?? null} />
       <BackfillSend id={row.id} offered={backfillOffered} sent={backfillSent} blocked={run?.busy ?? false} />
     {/if}
     {#if run && (row.state === "on_it" || checking)}

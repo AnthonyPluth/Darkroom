@@ -194,17 +194,17 @@ describe("the timeline", () => {
 });
 
 const leftOut = (extra: Partial<ExceptionBackfillDecision> = {}): ExceptionBackfillDecision => ({
-  id: 5, action: "leave_out", prior_reason: "missing", decided_by: 2, decided_at: NOW - 600, undone_at: null, undone_by: null, sha1: null, prior_sha1: null, offset_minutes: null, taken_local: null, upload_name: null, companion_id: null, companion: null, ...extra,
+  id: 5, action: "leave_out", prior_reason: "missing", decided_by: 2, decided_at: NOW - 600, undone_at: null, undone_by: null, sha1: null, prior_sha1: null, offset_minutes: null, taken_local: null, upload_name: null, companion_id: null, companion: null, account_id: null, account: null, ...extra,
 });
 const backfillItem: ExceptionDetail = {
   kind: "backfill", id: 12, type: "backfill_missing", state: "needs_you", person_id: 2, source: "backfill", export_id: null, name: "IMG_5120.JPG", since: NOW - 432_000,
   wrong: "The file is not a plain file in the folder any more.", next: null, retried: false, actions: ["check_again", "leave_out"], last_run: null, runs: [],
-  backfill: { outcome: "exception", reason: "missing", checked_at: NOW - 3600, listed: true, companions: [], decisions: [] }, step: NO_STEP, events: [],
+  backfill: { outcome: "exception", reason: "missing", checked_at: NOW - 3600, listed: true, companions: [], accounts: [], decisions: [] }, step: NO_STEP, events: [],
 };
 const leftOutItem: ExceptionDetail = {
   ...backfillItem, type: "backfill_owner_declined", state: "finished", actions: ["undo"], since: NOW - 600,
   wrong: "You chose to leave this photo out of Immich, so Darkroom does not send it. Undo puts it back where it was.",
-  backfill: { outcome: "owner_declined", reason: null, checked_at: NOW - 3600, listed: false, companions: [], decisions: [leftOut()] },
+  backfill: { outcome: "owner_declined", reason: null, checked_at: NOW - 3600, listed: false, companions: [], accounts: [], decisions: [leftOut()] },
   events: [{ id: 7, time: NOW - 600, type: "backfill_left_out", detail: "missing" }],
 };
 

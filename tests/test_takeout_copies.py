@@ -748,6 +748,8 @@ class ManagedPixelDependencyTests(CopiesCase):
 class BackfillTests(CopiesCase):
     def test_a_backfill_leaves_a_recorded_removal_to_the_reconcile_and_touches_no_file(self):
         self.pending(phone_loses=True)
+        self.jo.managed_backfill = backfill.ON
+        self.opened.commit()
         before = self.files()
         reader = mock.Mock(spec=["get_asset"])
         reader.get_asset.side_effect = immich.ImmichFailed("Immich could not be reached")

@@ -35,7 +35,7 @@ class BackfillActionsApiTests(ExceptionsOfEveryKindWorld):
     def test_needs_you_offers_check_again_and_leave_out_only_on_the_reasons_the_design_lists(self):
         needs_you = self.rows("?state=needs_you&source=backfill")
         self.assertEqual({key: row["actions"] for key, row in needs_you.items() if key[0] == "backfill"},
-                         {("backfill", 2): [], ("backfill", 3): ["check_again", "leave_out"], ("backfill", 6): []})
+                         {("backfill", 2): ["send_alone"], ("backfill", 3): ["check_again", "leave_out"], ("backfill", 6): []})
         self.assertTrue(all(row["actions"] == [] for row in self.rows("?state=on_it&source=backfill").values()))
         offered = {reason: exceptions.backfill_actions(reason, "needs_you") for reason in backfill.REASONS}
         self.assertEqual({reason for reason, actions in offered.items() if "check_again" in actions},

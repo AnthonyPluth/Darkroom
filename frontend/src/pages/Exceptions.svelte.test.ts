@@ -967,12 +967,12 @@ const missing: ExceptionRow = {
 };
 const missingDetail: ExceptionDetail = {
   ...missing, id: 4, state: "needs_you", runs: [], events: [], step: detail.step,
-  backfill: { outcome: "exception", reason: "missing", checked_at: NOW - 600, listed: true, companions: [], decisions: [] },
+  backfill: { outcome: "exception", reason: "missing", checked_at: NOW - 600, listed: true, companions: [], accounts: [], decisions: [] },
 };
 const leftOut: ExceptionDetail = {
   ...missingDetail, type: "backfill_owner_declined", state: "finished", actions: ["undo"], wrong: "You chose to leave this photo out of Immich, so Darkroom does not send it.",
-  backfill: { outcome: "owner_declined", reason: null, checked_at: NOW - 600, listed: false, companions: [],
-    decisions: [{ id: 1, action: "leave_out", prior_reason: "missing", decided_by: jo.id, decided_at: NOW, undone_at: null, undone_by: null, sha1: null, prior_sha1: null, offset_minutes: null, taken_local: null, upload_name: null, companion_id: null, companion: null }] },
+  backfill: { outcome: "owner_declined", reason: null, checked_at: NOW - 600, listed: false, companions: [], accounts: [],
+    decisions: [{ id: 1, action: "leave_out", prior_reason: "missing", decided_by: jo.id, decided_at: NOW, undone_at: null, undone_by: null, sha1: null, prior_sha1: null, offset_minutes: null, taken_local: null, upload_name: null, companion_id: null, companion: null, account_id: null, account: null }] },
 };
 const backfillRun = (extra: Partial<ExceptionRun> = {}) => run({ id: 70, kind: "backfill", item_id: 4, ...extra });
 const mapped = "Backfill: Immich holds it now.";
@@ -1123,7 +1123,7 @@ const changedRow: ExceptionRow = {
 const changedDetail: ExceptionDetail = { ...missingDetail, ...changedRow, id: 4, backfill: { ...missingDetail.backfill!, reason: "changed" } };
 const sentDecision = {
   id: 2, action: "send_as_is" as const, prior_reason: "changed", decided_by: jo.id, decided_at: NOW, undone_at: null, undone_by: null, sha1: "b".repeat(40), prior_sha1: "a".repeat(40),
-  offset_minutes: null, taken_local: null, upload_name: null, companion_id: null, companion: null,
+  offset_minutes: null, taken_local: null, upload_name: null, companion_id: null, companion: null, account_id: null, account: null,
 };
 
 describe("a backfill photo the owner sends", () => {
@@ -1301,5 +1301,129 @@ describe("a backfill Live Photo the owner chooses for", () => {
     await userEvent.click(within(row).getByRole("button", { name: "Send the half that is here alone" }));
     expect(await within(row).findByRole("alert")).toHaveTextContent(`${refusal} Reload the page to see where it is now.`);
     expect(within(row).getByRole("button", { name: "Send the half that is here alone" })).toBeEnabled();
+  });
+});
+
+describe("a backfill photo's last choices", () => {
+  const unknown: ExceptionRow = { ...changedRow, type: "backfill_no_source_account", wrong: "Immich holds it, but Darkroom doesn't know which Google account it came from.",
+    actions: ["source_account", "off_pixels"] };
+  const accounts = [{ id: 1, email: "family@x.test" }, { id: 2, email: "work@x.test" }];
+  const unknownDetail: ExceptionDetail = { ...changedDetail, ...unknown, id: 4, backfill: { ...changedDetail.backfill!, outcome: "mapped", reason: "no_source_account", accounts } };
+  const chosen = { ...sentDecision, action: "source_account" as const, prior_reason: "no_source_account", sha1: null, prior_sha1: null, account_id: 2, account: "work@x.test" };
+
+  for (const [type, action, label, path, you] of [
+    ["backfill_unusable", "send_new", "Send a new copy to this person’s library", "new-copy", "Send a new copy to this person’s library, check again, or leave it out of Immich."],
+    ["backfill_not_in_immich", "send_to_immich", "Send it to Immich", "send-to-immich", "Send it to Immich, or check again."],
+    ["backfill_pixel_refused", "retry_pixels", "Retry moving the Pixel copies", "retry-pixels", "Retry moving the Pixel copies, or check again."],
+    ["backfill_export_unfinished", "send_alone", "Send without its companions", "send-alone", "Send it without its companions."],
+  ] as const) {
+    it(`${label} comes first, queues its run and follows it`, async () => {
+      const extra = type === "backfill_unusable" ? ["check_again", "leave_out"] : type === "backfill_export_unfinished" ? [] : ["check_again"];
+      const row: ExceptionRow = { ...changedRow, type, actions: [action, ...extra] };
+      const server = show({
+        "GET /api/exceptions": listing([row]),
+        "GET /api/exceptions/backfill/4": { ...changedDetail, ...row },
+        [`POST /api/exceptions/backfill/4/${path}`]: reply(202, { exception: { ...changedDetail, ...row, actions: ["check_again"] }, run: backfillRun() }),
+        "GET /api/exceptions/runs/70": { run: backfillRun({ state: "done", step: "backfill", outcome: "done", finished_at: NOW, result: mapped }) },
+      });
+      const item = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+      expect(within(item).getByText(you)).toBeInTheDocument();
+      expect(within(item).getByRole("button", { name: label })).toHaveClass("btn-primary");
+      await userEvent.click(within(item).getByRole("button", { name: label }));
+      expect(await within(item).findByText(`Ran now, just now: ${mapped}`)).toBeInTheDocument();
+      expect(server.sent(`POST /api/exceptions/backfill/4/${path}`)).toHaveLength(1);
+    });
+  }
+
+  it("asks which Google account, sends the chosen one and follows the run", async () => {
+    const server = show({
+      "GET /api/exceptions": listing([unknown]),
+      "GET /api/exceptions/backfill/4": unknownDetail,
+      "POST /api/exceptions/backfill/4/source-account": reply(202, { exception: { ...unknownDetail, actions: [], backfill: { ...unknownDetail.backfill!, decisions: [chosen] } }, run: backfillRun() }),
+      "GET /api/exceptions/runs/70": { run: backfillRun({ state: "done", step: "backfill", outcome: "done", finished_at: NOW, result: mapped }) },
+    });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    expect(within(row).getByText("Choose the Google account it came from, or leave it off the Pixels.")).toBeInTheDocument();
+    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Choose the Google account", "Leave it off the Pixels"]);
+    await userEvent.click(within(row).getByRole("button", { name: "Choose the Google account" }));
+    const form = await within(row).findByRole("group", { name: "Choose the Google account" });
+    expect(within(form).getAllByRole("radio").map((radio) => radio.closest("label")?.textContent?.trim())).toEqual(["family@x.test", "work@x.test"]);
+    await userEvent.click(within(row).getByRole("button", { name: "Use this account" }));
+    expect(await within(row).findByRole("alert")).toHaveTextContent("Choose the Google account this photo came from.");
+    expect(server.sent("POST /api/exceptions/backfill/4/source-account")).toHaveLength(0);
+    await userEvent.click(within(form).getByRole("radio", { name: "work@x.test" }));
+    await userEvent.click(within(row).getByRole("button", { name: "Use this account" }));
+    expect(await within(row).findByText(`Ran now, just now: ${mapped}`)).toBeInTheDocument();
+    expect(server.sent("POST /api/exceptions/backfill/4/source-account").map((request) => request.body)).toEqual([{ account_id: 2 }]);
+  });
+
+  it("says no Google account is left instead of opening an empty form", async () => {
+    const server = show({ "GET /api/exceptions": listing([unknown]), "GET /api/exceptions/backfill/4": { ...unknownDetail, backfill: { ...unknownDetail.backfill!, accounts: [] } } });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    await userEvent.click(within(row).getByRole("button", { name: "Choose the Google account" }));
+    expect(await within(row).findByRole("alert")).toHaveTextContent("No Google account serves this person now. Reload the page to see where it is now.");
+    expect(within(row).queryByRole("group", { name: "Choose the Google account" })).not.toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Choose the Google account" })).toBeEnabled();
+    expect(server.sent("POST /api/exceptions/backfill/4/source-account")).toHaveLength(0);
+  });
+
+  it("says it couldn't load the Google accounts and opens no form when the detail fails", async () => {
+    const server = show({ "GET /api/exceptions": listing([unknown]), "GET /api/exceptions/backfill/4": reply(500, {}) });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    await userEvent.click(within(row).getByRole("button", { name: "Choose the Google account" }));
+    expect(await within(row).findByRole("alert")).toHaveTextContent("Couldn't load the Google accounts");
+    expect(within(row).queryByRole("group", { name: "Choose the Google account" })).not.toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Choose the Google account" })).toBeEnabled();
+    expect(server.sent("POST /api/exceptions/backfill/4/source-account")).toHaveLength(0);
+  });
+
+  it("cancels the account form without sending anything", async () => {
+    const server = show({ "GET /api/exceptions": listing([unknown]), "GET /api/exceptions/backfill/4": unknownDetail });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    await userEvent.click(within(row).getByRole("button", { name: "Choose the Google account" }));
+    await within(row).findByRole("group", { name: "Choose the Google account" });
+    await userEvent.click(within(row).getByRole("button", { name: "Cancel" }));
+    expect(within(row).getByRole("button", { name: "Choose the Google account" })).toHaveFocus();
+    expect(server.sent("POST /api/exceptions/backfill/4/source-account")).toHaveLength(0);
+  });
+
+  it("leaves it off the Pixels at once and counts again", async () => {
+    const finished = { ...unknownDetail, type: "backfill_mapped", state: "finished" as const, wrong: "Immich holds this photo, and you chose to leave it off the Pixels.", actions: [] };
+    const server = show({
+      "GET /api/exceptions": listing([unknown]),
+      "GET /api/exceptions/backfill/4": unknownDetail,
+      "POST /api/exceptions/backfill/4/off-pixels": { exception: finished },
+    });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    await userEvent.click(within(row).getByRole("button", { name: "Leave it off the Pixels" }));
+    await waitFor(() => expect(within(row).queryByRole("button", { name: "Leave it off the Pixels" })).not.toBeInTheDocument());
+    expect(server.sent("POST /api/exceptions/backfill/4/off-pixels")).toHaveLength(1);
+  });
+
+  it("retries a failed export's import and says what happens next", async () => {
+    const failed: ExceptionRow = { ...changedRow, type: "backfill_export_unfinished", export_id: 9, actions: ["retry_import"] };
+    const server = show({
+      "GET /api/exceptions": listing([failed]),
+      "GET /api/exceptions/backfill/4": { ...changedDetail, ...failed },
+      "POST /api/exports/9/import": { export_id: 9, status: "importing", stage: null, per_part: false },
+    });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    expect(within(row).getByText("Retry the export’s import.")).toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("button", { name: "Retry the export’s import" }));
+    expect(await within(row).findByText("Darkroom is importing the export again and backfills this photo once that import finishes.")).toBeInTheDocument();
+    expect(server.sent("POST /api/exports/9/import")).toHaveLength(1);
+  });
+
+  it("shows a refusal and keeps the choice", async () => {
+    const refusal = "That Google account doesn't serve this person: choose one of the accounts listed for the photo.";
+    show({ "GET /api/exceptions": listing([unknown]), "GET /api/exceptions/backfill/4": unknownDetail,
+      "POST /api/exceptions/backfill/4/source-account": reply(409, { error: refusal }) });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    await userEvent.click(within(row).getByRole("button", { name: "Choose the Google account" }));
+    const form = await within(row).findByRole("group", { name: "Choose the Google account" });
+    await userEvent.click(within(form).getByRole("radio", { name: "family@x.test" }));
+    await userEvent.click(within(row).getByRole("button", { name: "Use this account" }));
+    expect(await within(row).findByRole("alert")).toHaveTextContent(`${refusal} Reload the page to see where it is now.`);
+    expect(within(row).getByRole("group", { name: "Choose the Google account" })).toBeInTheDocument();
   });
 });

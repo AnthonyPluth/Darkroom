@@ -589,7 +589,8 @@
           "state": {
             "enum": [
               "changed",
-              "live"
+              "live",
+              "account"
             ]
           }
         },
@@ -871,9 +872,43 @@
         ],
         "type": "object"
       },
+      "ExceptionAccount": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "email",
+          "id"
+        ],
+        "type": "object"
+      },
+      "ExceptionAccountBody": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "account_id"
+        ],
+        "type": "object"
+      },
       "ExceptionBackfill": {
         "additionalProperties": false,
         "properties": {
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/ExceptionAccount"
+            },
+            "type": "array"
+          },
           "checked_at": {
             "type": "number"
           },
@@ -913,6 +948,7 @@
           }
         },
         "required": [
+          "accounts",
           "checked_at",
           "companions",
           "decisions",
@@ -925,6 +961,26 @@
       "ExceptionBackfillDecision": {
         "additionalProperties": false,
         "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "account_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "action": {
             "enum": [
               "leave_out",
@@ -935,7 +991,13 @@
               "split",
               "half_alone",
               "accept_parts",
-              "new_live"
+              "new_live",
+              "send_new",
+              "send_to_immich",
+              "source_account",
+              "off_pixels",
+              "retry_pixels",
+              "send_alone"
             ]
           },
           "companion": {
@@ -1049,6 +1111,8 @@
           }
         },
         "required": [
+          "account",
+          "account_id",
           "action",
           "companion",
           "companion_id",
@@ -7195,9 +7259,72 @@
         "x-auth": "session"
       }
     },
+    "/api/exceptions/backfill/{id}/new-copy": {
+      "post": {
+        "operationId": "send_new",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExceptionSent"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
     "/api/exceptions/backfill/{id}/new-live-photo": {
       "post": {
         "operationId": "new_live",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExceptionSent"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/exceptions/backfill/{id}/off-pixels": {
+      "post": {
+        "operationId": "off_pixels",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExceptionDecided"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/exceptions/backfill/{id}/retry-pixels": {
+      "post": {
+        "operationId": "retry_pixels",
         "responses": {
           "2XX": {
             "content": {
@@ -7237,9 +7364,82 @@
         "x-auth": "session"
       }
     },
+    "/api/exceptions/backfill/{id}/send-alone": {
+      "post": {
+        "operationId": "send_alone",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExceptionSent"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
     "/api/exceptions/backfill/{id}/send-as-is": {
       "post": {
         "operationId": "send_as_is",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExceptionSent"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/exceptions/backfill/{id}/send-to-immich": {
+      "post": {
+        "operationId": "send_to_immich",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExceptionSent"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/exceptions/backfill/{id}/source-account": {
+      "post": {
+        "operationId": "source_account",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExceptionAccountBody"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "2XX": {
             "content": {

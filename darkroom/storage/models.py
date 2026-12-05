@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from sqlalchemy import BigInteger, Boolean, CheckConstraint, ColumnElement, Float, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -487,12 +489,17 @@ BACKFILL_DECLINED = "outcome != 'declined' OR (reason IS NULL AND version_id IS 
 BACKFILL_OWNER_DECLINED = "outcome != 'owner_declined' OR (reason IS NULL AND version_id IS NULL)"
 BACKFILL_DECISION_OPEN = "undone_at IS NULL AND action = 'leave_out'"
 BACKFILL_DECISION_LIVE = ("companion", "split", "half_alone", "accept_parts", "new_live")
-BACKFILL_DECISION_ACTIONS = ("leave_out", "send_as_is", "capture_time", "safe_name", *BACKFILL_DECISION_LIVE)
+BACKFILL_DECISION_MORE = ("send_new", "send_to_immich", "source_account", "off_pixels", "retry_pixels", "send_alone")
+BACKFILL_DECISION_ACTIONS = ("leave_out", "send_as_is", "capture_time", "safe_name", *BACKFILL_DECISION_LIVE, *BACKFILL_DECISION_MORE)
+BACKFILL_DECISION_ACCOUNT = "(action = 'source_account' AND account_id IS NOT NULL) OR (action != 'source_account' AND account_id IS NULL)"
 BACKFILL_DECISION_COMPANION = ("(action = 'companion' AND companion_id IS NOT NULL AND companion_id != backfill_item_id) OR "
                                "(action != 'companion' AND companion_id IS NULL)")
 BACKFILL_DECISION_SENT = ("(action = 'send_as_is' AND prior_sha1 IS NOT NULL AND prior_bytes IS NOT NULL AND sha1 IS NOT NULL AND length(sha1) = 40 "
                           "AND bytes IS NOT NULL AND bytes > 0) OR "
-                          "(action != 'send_as_is' AND prior_sha1 IS NULL AND prior_bytes IS NULL AND sha1 IS NULL AND bytes IS NULL)")
+                          "(action IN ('send_new', 'send_to_immich', 'source_account', 'off_pixels', 'retry_pixels', 'send_alone') "
+                          "AND prior_sha1 IS NULL AND prior_bytes IS NULL AND sha1 IS NOT NULL AND bytes IS NOT NULL) OR "
+                          "(action NOT IN ('send_as_is', 'send_new', 'send_to_immich', 'source_account', 'off_pixels', 'retry_pixels', 'send_alone') "
+                          "AND prior_sha1 IS NULL AND prior_bytes IS NULL AND sha1 IS NULL AND bytes IS NULL)")
 BACKFILL_DECISION_TIME = ("(action = 'capture_time' AND offset_minutes IS NOT NULL AND offset_minutes >= -720 AND offset_minutes <= 840 "
                           "AND (offset_minutes / 15) * 15 = offset_minutes AND taken_local IS NOT NULL AND length(taken_local) = 19) OR "
                           "(action != 'capture_time' AND offset_minutes IS NULL AND taken_local IS NULL)")
@@ -535,6 +542,7 @@ class ManagedBackfillDecision(Base):
         CheckConstraint(BACKFILL_DECISION_TIME, name="ck_managed_backfill_decisions_time"),
         CheckConstraint(BACKFILL_DECISION_NAME, name="ck_managed_backfill_decisions_name"),
         CheckConstraint(BACKFILL_DECISION_COMPANION, name="ck_managed_backfill_decisions_companion"),
+        CheckConstraint(BACKFILL_DECISION_ACCOUNT, name="ck_managed_backfill_decisions_account"),
         Index("ix_managed_backfill_decisions_item", "backfill_item_id", "id"),
         Index("uq_managed_backfill_decisions_open", "backfill_item_id", unique=True, sqlite_where=text(BACKFILL_DECISION_OPEN),
               postgresql_where=text(BACKFILL_DECISION_OPEN)),
@@ -556,6 +564,7 @@ class ManagedBackfillDecision(Base):
     taken_local: Mapped[str | None] = mapped_column(String)
     upload_name: Mapped[str | None] = mapped_column(String)
     companion_id: Mapped[int | None] = mapped_column(ForeignKey("managed_backfill_items.id", ondelete="CASCADE", name="fk_managed_backfill_decisions_companion"))
+    account_id: Mapped[int | None] = mapped_column(ForeignKey("google_accounts.id", ondelete="CASCADE", name="fk_managed_backfill_decisions_account"))
 
 
 class ManagedEnrichmentGap(Base):
@@ -734,6 +743,11 @@ UNKNOWN_SHA1 = ""
 
 def known_contents() -> ColumnElement[bool]:
     return MediaItem.sha1 != UNKNOWN_SHA1
+
+
+def made_for(sha1: Any, size: Any) -> ColumnElement[bool]:
+    decision = ManagedBackfillDecision
+    return decision.action.not_in(BACKFILL_DECISION_MORE) | ((decision.sha1 == sha1) & (decision.bytes == size))
 
 
 CATALOGUE_FOLDER = "immich-catalogue"

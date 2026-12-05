@@ -10,11 +10,11 @@ from typing import Final
 from sqlalchemy import ColumnElement, and_, exists, or_, select
 from sqlalchemy.orm import Session
 
-from darkroom.domain import (backfill, backfill_live, dedupe, events, hold_resolutions, managed_compound, managed_ingest, media, pixel_folder, run_requests,
-                             takeout_copies, xmp)
+from darkroom.domain import (accounts, backfill, backfill_live, dedupe, events, hold_resolutions, managed_compound, managed_ingest, media, pixel_folder,
+                             run_requests, takeout_copies, xmp)
 from darkroom.storage import db, paths
-from darkroom.storage.models import (DedupeDecision, ManagedBackfillDecision, ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedImportIntent, MediaItem, Person,
-                                     RunRequest)
+from darkroom.storage.models import (DedupeDecision, Export, GoogleAccount, ManagedBackfillDecision, ManagedBackfillItem, ManagedCompound,
+                                     ManagedCompoundMember, ManagedImportIntent, MediaItem, Person, RunRequest, made_for)
 from darkroom.storage.paths import Photos
 
 LEAVE_OUT: Final = "leave_out"
@@ -22,7 +22,7 @@ LEFT_OUT_EVENT: Final = "backfill_left_out"
 UNDONE_EVENT: Final = "backfill_left_out_undone"
 NOT_OFFERED: Final = "This photo can't be left out of Immich: that is offered only for a photo that needs you for a reason Darkroom does not retry."
 RUNNING: Final = "Darkroom is checking this photo again now. Wait for that run to finish, then decide."
-MAY_BE_SENT: Final = "This photo may already be in Immich, so it can't be left out."
+MAY_BE_SENT: Final = backfill.MAY_BE_SENT
 NOT_LEFT_OUT: Final = "This photo is not left out of Immich, so there is nothing to undo."
 SEND_AS_IS: Final = "send_as_is"
 CAPTURE_TIME: Final = backfill.OWNER_TIME
@@ -37,7 +37,7 @@ GONE: Final = "The file is not in the folder now, so there is nothing to send. P
 EMPTY: Final = "The file in the folder is empty, so there is nothing to send."
 SAME: Final = "The file has the bytes Darkroom recorded again, so Check again sends it as it was."
 MOVED: Final = "The file or its record changed while Darkroom read it. Try again."
-REMOVING: Final = "Darkroom is removing a copy of this photo now. Wait for that to finish, then decide."
+REMOVING: Final = backfill.REMOVING
 NO_SAFE_NAME: Final = "Darkroom can't make a safe name for this file: its name has no suffix Immich takes."
 CHOSEN: Final = "You already chose this for the photo. Check again sends it."
 COMPANION: Final = backfill.OWNER_COMPANION
@@ -58,6 +58,33 @@ NOT_LIVE: Final = "This is offered only for a photo from Google Takeout that nee
 LIVE_CHOSEN: Final = "You already chose how to send this Live Photo. Check again sends it that way."
 NOT_A_CANDIDATE: Final = "That photo can't be this one's companion: choose a still or a video from the same folder and export that also needs you."
 NO_PAIR_HELD: Final = "Darkroom holds no Live Photo of this pair to send again, so there is nothing to send as a new Live Photo."
+SEND_NEW: Final = "send_new"
+SEND_TO_IMMICH: Final = "send_to_immich"
+SOURCE_ACCOUNT: Final = backfill.OWNER_ACCOUNT
+OFF_PIXELS: Final = backfill.OWNER_OFF_PIXELS
+RETRY_PIXELS: Final = backfill.OWNER_RETRY_PIXELS
+SEND_ALONE: Final = backfill.OWNER_SEND_ALONE
+RETRY_IMPORT: Final = "retry_import"
+CHECK_AGAIN: Final = "check_again"
+MORE_FOR: Final = {SEND_NEW: "unusable", SEND_TO_IMMICH: "not_in_immich", SOURCE_ACCOUNT: "no_source_account", OFF_PIXELS: "no_source_account",
+                   RETRY_PIXELS: "pixel_refused", SEND_ALONE: "export_unfinished"}
+MAPPED_FOR: Final = (SOURCE_ACCOUNT, OFF_PIXELS, RETRY_PIXELS)
+MORE_EVENTS: Final = {
+    SEND_NEW: ("backfill_send_new", "Its owner chose to send a new copy to this person's library; Darkroom sends it only where Immich holds no usable copy of "
+                                    "these bytes for this person."),
+    SEND_TO_IMMICH: ("backfill_send_to_immich", "Its owner chose to send it to Immich; Darkroom sends it only where Immich holds no copy of these bytes for this person."),
+    SOURCE_ACCOUNT: ("backfill_source_account", "Its owner chose the Google account it came from; Darkroom never sends it to that account's Pixels."),
+    OFF_PIXELS: ("backfill_off_pixels", "Its owner chose to leave it off the Pixels; Immich keeps its copy."),
+    RETRY_PIXELS: ("backfill_retry_pixels", "Its owner asked Darkroom to move its Pixel copies to the Immich original again."),
+    SEND_ALONE: ("backfill_send_alone", "Its owner chose to send it without its companions; Darkroom sends it as a single photo."),
+}
+NOT_MORE: Final = "This is offered only for a photo that needs you for that reason."
+NOT_SINGLE: Final = backfill.NOT_SINGLE
+NOT_EXPIRED: Final = backfill.NOT_EXPIRED
+NO_ACCOUNT: Final = "That Google account doesn't serve this person: choose one of the accounts listed for the photo."
+HELD_TWICE: Final = backfill.HELD_TWICE
+IN_IMMICH: Final = backfill.IN_IMMICH
+OFF_TEXT: Final = "Immich holds this photo, and you chose to leave it off the Pixels."
 UNSAFE: Final = re.compile("[\r\n\x00/\\\\\ud800-\udfff]")
 SUFFIX: Final = re.compile(r"[A-Za-z0-9]{1,10}")
 STEM_LIMIT: Final = 200
@@ -98,7 +125,7 @@ def of_item(opened: Session, row_id: int) -> list[ManagedBackfillDecision]:
 def view(row: ManagedBackfillDecision) -> dict[str, object]:
     return {"id": row.id, "action": row.action, "prior_reason": row.prior_reason, "decided_by": row.decided_by_person_id, "decided_at": row.decided_at,
             "undone_at": row.undone_at, "undone_by": row.undone_by_person_id, "sha1": row.sha1, "prior_sha1": row.prior_sha1, "offset_minutes": row.offset_minutes,
-            "taken_local": row.taken_local, "upload_name": row.upload_name, "companion_id": row.companion_id}
+            "taken_local": row.taken_local, "upload_name": row.upload_name, "companion_id": row.companion_id, "account_id": row.account_id}
 
 
 def item_of(opened: Session, row_id: int) -> ManagedBackfillItem:
@@ -558,3 +585,151 @@ def new_live(opened: Session, row_id: int, person_id: int | None, now: float) ->
     run, _ = run_requests.queue(opened, run_requests.BACKFILL, row.id, person_id, now)
     opened.flush()
     return decision, run
+
+
+def decided_of(opened: Session, item_ids: Collection[int]) -> dict[int, set[str]]:
+    found: dict[int, set[str]] = {}
+    if item_ids:
+        for item_id, action in opened.execute(select(ManagedBackfillItem.item_id, ManagedBackfillDecision.action)
+                                              .join(ManagedBackfillDecision, ManagedBackfillDecision.backfill_item_id == ManagedBackfillItem.id)
+                                              .join(MediaItem, MediaItem.id == ManagedBackfillItem.item_id)
+                                              .where(ManagedBackfillItem.item_id.in_(sorted(set(item_ids))), ManagedBackfillDecision.undone_at.is_(None),
+                                                     made_for(MediaItem.sha1, MediaItem.bytes))):
+            found.setdefault(item_id, set()).add(action)
+    return found
+
+
+@dataclass(frozen=True)
+class More:
+    refusals: dict[str, str | None]
+    extra: list[str]
+
+    def offers(self) -> list[str]:
+        return [action for action, refusal in self.refusals.items() if refusal is None] + self.extra
+
+
+def more_of(opened: Session, row_ids: Collection[int]) -> dict[int, More]:
+    if not row_ids:
+        return {}
+    found = opened.execute(select(ManagedBackfillItem, MediaItem, Person).join(MediaItem, MediaItem.id == ManagedBackfillItem.item_id)
+                           .join(Person, Person.id == ManagedBackfillItem.person_id)
+                           .where(ManagedBackfillItem.id.in_(sorted(set(row_ids))), ManagedBackfillItem.reason.in_(set(MORE_FOR.values())))
+                           .order_by(ManagedBackfillItem.id).execution_options(populate_existing=True)).all()
+    if not found:
+        return {}
+    items = [item.id for _row, item, _person in found]
+    running = running_of(opened, [row.id for row, _item, _person in found])
+    decided = decided_of(opened, items)
+    facts = backfill.send_facts(opened, [(row, item, person) for row, item, person in found if row.reason in (MORE_FOR[SEND_NEW], MORE_FOR[SEND_TO_IMMICH],
+                                                                                                           MORE_FOR[SEND_ALONE])])
+    gone = takeout_copies.removing(opened, items)
+    copied = backfill.copied_of(opened, items)
+    exports = {item.export_id for row, item, _person in found if item.export_id is not None and row.reason == MORE_FOR[SEND_ALONE]}
+    status = dict(opened.execute(select(Export.id, Export.status).where(Export.id.in_(sorted(exports)))).all()) if exports else {}
+    serving = {person_id: bool(accounts.accounts_serving(opened, person_id)) for person_id in {person.id for row, _item, person in found if row.reason == MORE_FOR[SOURCE_ACCOUNT]}}
+
+    def refusal(row: ManagedBackfillItem, item: MediaItem, person: Person, action: str) -> str | None:
+        if row.outcome != ("mapped" if action in MAPPED_FOR else "exception"):
+            return NOT_MORE
+        if row.id in running:
+            return RUNNING
+        if item.id in gone:
+            return REMOVING
+        if action in MAPPED_FOR:
+            if OFF_PIXELS in decided.get(item.id, set()):
+                return NOT_MORE
+            return NO_ACCOUNT if action == SOURCE_ACCOUNT and not serving.get(person.id) else None
+        return backfill.send_refusal(action, row, item, person, facts) or (CHOSEN if action in decided.get(item.id, set()) else None)
+
+    result: dict[int, More] = {}
+    for row, item, person in found:
+        refusals = {action: refusal(row, item, person, action) for action, reason in MORE_FOR.items() if reason == row.reason}
+        extra: list[str] = []
+        idle = row.outcome == "exception" and row.id not in running
+        if row.reason == MORE_FOR[RETRY_PIXELS] and None in refusals.values():
+            extra.append(CHECK_AGAIN)
+        elif row.reason == MORE_FOR[SEND_ALONE] and idle and item.export_id is not None and status.get(item.export_id) == "failed":
+            extra.append(RETRY_IMPORT)
+        elif (row.reason == MORE_FOR[SEND_ALONE] and idle and item.id not in gone and SEND_ALONE in decided.get(item.id, set())
+              and item.id not in copied):
+            extra.append(CHECK_AGAIN)
+        result[row.id] = More(refusals, extra)
+    return result
+
+
+def more_offers_of(opened: Session, row_ids: Collection[int]) -> dict[int, list[str]]:
+    return {row_id: found.offers() for row_id, found in more_of(opened, row_ids).items()}
+
+
+def more_offers(opened: Session, row_id: int) -> list[str]:
+    return more_offers_of(opened, [row_id]).get(row_id, [])
+
+
+def more_offered(opened: Session, row_id: int, action: str) -> ManagedBackfillItem:
+    row = item_of(opened, row_id)
+    found = more_of(opened, [row_id]).get(row_id)
+    refusal = NOT_MORE if found is None else found.refusals.get(action, NOT_MORE)
+    if refusal is not None:
+        raise Conflict(refusal)
+    return row
+
+
+def account_choices(opened: Session, person_id: int) -> list[dict[str, object]]:
+    serving = accounts.accounts_serving(opened, person_id)
+    if not serving:
+        return []
+    found = opened.execute(select(GoogleAccount.id, GoogleAccount.email).where(GoogleAccount.id.in_(sorted(serving)))
+                           .order_by(GoogleAccount.email, GoogleAccount.id)).all()
+    return [{"id": number, "email": email} for number, email in found]
+
+
+def more(opened: Session, row: ManagedBackfillItem, action: str, person_id: int | None, now: float, account: int | None = None) -> ManagedBackfillDecision:
+    item = opened.get(MediaItem, row.item_id)
+    if item is None:
+        raise Conflict(NOT_MORE)
+    decision = ManagedBackfillDecision(backfill_item_id=row.id, action=action, prior_reason=str(row.reason), prior_since=row.since, decided_by_person_id=person_id,
+                                       decided_at=now, account_id=account, sha1=item.sha1, bytes=item.bytes)
+    opened.add(decision)
+    kind, text = MORE_EVENTS[action]
+    events.record(opened, now, kind, subject_of(row.id), text)
+    return decision
+
+
+def sent_by_run(opened: Session, row_id: int, action: str, person_id: int | None, now: float, account: int | None = None) -> Decided:
+    db.write_lock(opened)
+    row = more_offered(opened, row_id, action)
+    if action == SOURCE_ACCOUNT and account not in {found["id"] for found in account_choices(opened, row.person_id)}:
+        raise Conflict(NO_ACCOUNT)
+    decision = more(opened, row, action, person_id, now, account)
+    run, _ = run_requests.queue(opened, run_requests.BACKFILL, row.id, person_id, now)
+    opened.flush()
+    return decision, run
+
+
+def send_new(opened: Session, row_id: int, person_id: int | None, now: float) -> Decided:
+    return sent_by_run(opened, row_id, SEND_NEW, person_id, now)
+
+
+def send_to_immich(opened: Session, row_id: int, person_id: int | None, now: float) -> Decided:
+    return sent_by_run(opened, row_id, SEND_TO_IMMICH, person_id, now)
+
+
+def retry_pixels(opened: Session, row_id: int, person_id: int | None, now: float) -> Decided:
+    return sent_by_run(opened, row_id, RETRY_PIXELS, person_id, now)
+
+
+def send_alone(opened: Session, row_id: int, person_id: int | None, now: float) -> Decided:
+    return sent_by_run(opened, row_id, SEND_ALONE, person_id, now)
+
+
+def source_account(opened: Session, row_id: int, account_id: int, person_id: int | None, now: float) -> Decided:
+    return sent_by_run(opened, row_id, SOURCE_ACCOUNT, person_id, now, account_id)
+
+
+def off_pixels(opened: Session, row_id: int, person_id: int | None, now: float) -> ManagedBackfillDecision:
+    db.write_lock(opened)
+    row = more_offered(opened, row_id, OFF_PIXELS)
+    decision = more(opened, row, OFF_PIXELS, person_id, now)
+    row.reason, row.since, row.checked_at = None, now, now
+    opened.flush()
+    return decision
