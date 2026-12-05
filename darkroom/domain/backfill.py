@@ -212,7 +212,8 @@ def live_choices(opened: Session, item_ids: Collection[int]) -> dict[int, Choice
                           .order_by(decision.id)).all()
     found: dict[int, Choice] = {}
     for item_id, action, partner_id in rows:
-        found[item_id] = Choice(action, partner_id if action == OWNER_COMPANION else None)
+        if action in OWNER_ALONE or item_id not in found or found[item_id].action not in OWNER_ALONE:
+            found[item_id] = Choice(action, partner_id if action == OWNER_COMPANION else None)
     return found
 
 
@@ -1106,7 +1107,7 @@ class Backfill:
         choices = live_choices(self.opened, pending_ids)
         choices |= live_choices(self.opened, {choice.partner for choice in choices.values() if choice.partner is not None} - choices.keys())
         alone = {item_id for item_id, choice in choices.items() if choice.action in OWNER_ALONE}
-        chosen = self.chosen = chosen_pairs(choices, sources)
+        chosen = self.chosen = {item_id: pair for item_id, pair in chosen_pairs(choices, sources).items() if not frozen.pairs.keys() & set(pair.items)}
         recorded = backfill_live.recorded(self.opened, self.person.id, halves - frozen.holds.keys(), sources.keys()) if halves else backfill_live.Groups({}, {})
         pairs = recorded.pairs | chosen | frozen.pairs
         for item in waiting:
@@ -1174,6 +1175,8 @@ def takeout_held(opened: Session, person: Person, item: MediaItem) -> bool:
     own = (MediaItem.person_id == person.id, known_contents(), google_only(person), transfer_ledger.not_transferred(person.id, MediaItem.sha1))
     if opened.scalar(select(MediaItem.id).where(MediaItem.id == item.id, *own)) is None:
         return True
+    if alone_chosen(opened, item.id):
+        return False
     alone = select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == item.id, ManagedBackfillItem.person_id == person.id,
                                                  ManagedBackfillItem.motion.is_not(None), ManagedBackfillItem.outcome != COVERED)
     if opened.execute(alone.limit(1)).first() is not None:

@@ -102,7 +102,7 @@ class BackfillLiveChoicesApiTests(ExceptionsOfEveryKindWorld):
     def test_a_listed_photo_that_may_already_be_in_immich_is_offered_only_the_choice_about_what_immich_holds(self):
         with Session(self.engine) as opened:
             item_id = opened.get(ManagedBackfillItem, actions.MISSING).item_id
-            opened.add(ManagedImportReceipt(intent_id=2, resource_key=f"{backfill.KEY}{item_id}", compound_key=f"{backfill.KEY}{item_id}", source_sha1=SHA1,
+            opened.add(ManagedImportReceipt(id=actions.RECEIPT, intent_id=2, resource_key=f"{backfill.KEY}{item_id}", compound_key=f"{backfill.KEY}{item_id}", source_sha1=SHA1,
                                             expected_bytes=5, expected_metadata="{}", updated_at=1.0))
             opened.commit()
         for reason, offered, refused in (("live_partial", ["check_again"], "half-alone"), ("live_ambiguous", ["check_again"], "split"),
