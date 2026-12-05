@@ -805,7 +805,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0062")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0084")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0085")
             for table, _, point, _ in columns:
                 self.assertIsNone(connection.exec_driver_sql(f"SELECT {point} FROM {table}").scalar_one())
             config.attributes["connection"] = connection
@@ -852,7 +852,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0063")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0084")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0085")
             config.attributes["connection"] = connection
             command.downgrade(config, "0063")
             self.assertEqual(connection.exec_driver_sql("SELECT status, hold_path FROM review_items").one(), ("pending", "_inbox/jo/review/export-1/a.jpg"))
@@ -1554,6 +1554,55 @@ class MigrationTests(unittest.TestCase):
             connection.exec_driver_sql("INSERT INTO managed_backfill_decisions (backfill_item_id, action, prior_reason, prior_since, decided_at) "
                                        "VALUES (1, 'send_as_is', 'changed', 1.0, 2.0)")
         db.migrate(self.engine)
+
+    def test_0085_the_owners_live_photo_choices_keep_their_companion_in_shape_and_are_kept_on_undo(self):
+        self.start_at("0084")
+        config = db.alembic_config(self.engine)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
+            for number in (1, 2, 3):
+                connection.exec_driver_sql("INSERT INTO media_items (id, person_id, source, path, sha1, bytes, indexed_at) "
+                                           f"VALUES ({number}, 1, 'takeout', 'jo/google-only/{number}.jpg', 'ab', 7, 1.0)")
+                connection.exec_driver_sql("INSERT INTO managed_backfill_items (id, person_id, item_id, outcome, reason, checked_at, since) "
+                                           f"VALUES ({number}, 1, {number}, 'exception', 'live_ambiguous', 1.0, 1.0)")
+            connection.exec_driver_sql("INSERT INTO managed_backfill_decisions (backfill_item_id, action, prior_reason, prior_since, decided_at, upload_name) "
+                                       "VALUES (1, 'safe_name', 'name_refused', 1.0, 2.0, 'a.jpg')")
+            before = snapshot(connection, ("people", "media_items", "managed_backfill_items", "managed_backfill_decisions"), " ORDER BY id")
+        db.migrate(self.engine)
+        decision = ("INSERT INTO managed_backfill_decisions (backfill_item_id, action, prior_reason, prior_since, decided_at, undone_at, companion_id) "
+                    "VALUES ({item}, '{action}', 'live_ambiguous', 1.0, 2.0, {undone}, {companion})")
+        plain = {"item": 1, "undone": "NULL", "companion": "NULL"}
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+            self.assertIsNone(connection.exec_driver_sql("SELECT companion_id FROM managed_backfill_decisions").scalar_one())
+            for good in (plain | {"action": "companion", "companion": "2"}, plain | {"item": 2, "action": "companion", "companion": "1"},
+                         *(plain | {"action": action} for action in ("split", "half_alone", "accept_parts", "new_live", "new_live"))):
+                connection.exec_driver_sql(decision.format(**good))
+        for label, statement in (("a companion without its companion", decision.format(**plain | {"action": "companion"})),
+                                 ("a photo as its own companion", decision.format(**plain | {"action": "companion", "companion": "1"})),
+                                 ("a companion that is no backfill item", decision.format(**plain | {"action": "companion", "companion": "99"})),
+                                 ("a split carrying a companion", decision.format(**plain | {"action": "split", "companion": "2"})),
+                                 ("an undone choice", decision.format(**plain | {"action": "accept_parts", "undone": "3.0"})),
+                                 ("an invented choice", decision.format(**plain | {"action": "relink"}))):
+            with self.subTest(label), self.assertRaises(IntegrityError), self.engine.begin() as connection:
+                connection.exec_driver_sql(statement)
+        with self.assertRaisesRegex(RuntimeError, "Live Photo choices for backfill photos are kept"), self.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0084")
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("DELETE FROM managed_backfill_decisions WHERE action IN ('companion', 'split', 'half_alone', 'accept_parts', 'new_live')")
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0084")
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+        with self.assertRaises(IntegrityError), self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO managed_backfill_decisions (backfill_item_id, action, prior_reason, prior_since, decided_at) "
+                                       "VALUES (1, 'split', 'live_ambiguous', 1.0, 2.0)")
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql(decision.format(**plain | {"item": 3, "action": "companion", "companion": "2"}))
+            connection.exec_driver_sql("DELETE FROM managed_backfill_items WHERE id = 2")
+            self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM managed_backfill_decisions WHERE action = 'companion'").scalar_one(), 0)
 
     def test_0054_retention_attestations_hold_one_active_record_of_each_kind_in_its_shape_and_keep_them_on_undo(self):
         self.start_at("0051")
