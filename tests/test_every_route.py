@@ -14,7 +14,7 @@ PEOPLE_AND_STATUS_ROUTES = {
     "GET /api/people", "POST /api/people", "PATCH /api/people/{id}", "DELETE /api/people/{id}",
     "GET /api/accounts", "POST /api/accounts", "PATCH /api/accounts/{id}", "DELETE /api/accounts/{id}",
     "POST /api/accounts/{id}/connect", "POST /api/accounts/{id}/schedule", "POST /api/accounts/{id}/schedule/checked", "POST /api/accounts/{id}/schedule/renew", "GET /api/browser/view",
-    "GET /api/pixels", "POST /api/pixels", "PATCH /api/pixels/{id}", "DELETE /api/pixels/{id}", "GET /api/status", "GET /api/version", "GET /api/retention", "GET /api/events", "POST /api/demo/syncthing", "POST /api/demo/immich", "POST /api/demo/transfers", "POST /api/demo/parity", "GET /api/parity",
+    "GET /api/pixels", "POST /api/pixels", "PATCH /api/pixels/{id}", "DELETE /api/pixels/{id}", "GET /api/status", "GET /api/version", "GET /api/retention", "GET /api/events", "POST /api/demo/syncthing", "POST /api/demo/immich", "POST /api/demo/transfers", "POST /api/demo/parity", "POST /api/demo/backfill", "GET /api/parity",
     "POST /api/pixels/{id}/pair", "POST /api/pixels/{id}/release-folder", "GET /api/pairing/device", "GET /api/pairing/waiting",
     "GET /api/immich/people", "POST /api/people/{id}/managed-backfill",
 }

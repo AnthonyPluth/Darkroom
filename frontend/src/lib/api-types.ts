@@ -114,6 +114,10 @@ export interface Decisions {
   page_size: number;
 }
 
+export interface DemoBackfillBody {
+  state: "changed";
+}
+
 export interface DemoImmichBody {
   person: string;
   state: "not_ready" | "pausing" | "on";
@@ -1257,6 +1261,7 @@ export interface Endpoints {
   "POST /api/demo/immich": { body: DemoImmichBody; reply: Ok };
   "POST /api/demo/transfers": { body: DemoTransfersBody; reply: Ok };
   "POST /api/demo/parity": { body: DemoParityBody; reply: Ok };
+  "POST /api/demo/backfill": { body: DemoBackfillBody; reply: Ok };
   "GET /api/people": { body: never; reply: People };
   "POST /api/people": { body: PersonCreateBody; reply: PersonReply };
   "PATCH /api/people/{id}": { body: PersonPatchBody; reply: PersonReply };

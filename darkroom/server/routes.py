@@ -35,6 +35,7 @@ ROUTES: tuple[Route, ...] = (
     Route("POST", "/api/demo/immich", demo.immich_state, "session"),
     Route("POST", "/api/demo/transfers", demo.transfers_state, "session"),
     Route("POST", "/api/demo/parity", demo.parity_state, "session"),
+    Route("POST", "/api/demo/backfill", demo.backfill_state, "session"),
     Route("GET", "/api/people", people.list_people, "session"),
     Route("POST", "/api/people", people.create_person, "session"),
     Route("PATCH", "/api/people/{id}", people.update_person, "session"),

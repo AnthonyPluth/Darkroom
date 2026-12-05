@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Final
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, and_, exists, or_, select
 from sqlalchemy.orm import Session
 
 from darkroom.domain import backfill, dedupe, events, hold_resolutions, managed_ingest, media, pixel_folder, run_requests, takeout_copies, xmp
@@ -36,6 +36,7 @@ SAME: Final = "The file has the bytes Darkroom recorded again, so Check again se
 MOVED: Final = "The file or its record changed while Darkroom read it. Try again."
 REMOVING: Final = "Darkroom is removing a copy of this photo now. Wait for that to finish, then decide."
 NO_SAFE_NAME: Final = "Darkroom can't make a safe name for this file: its name has no suffix Immich takes."
+CHOSEN: Final = "You already chose this for the photo. Check again sends it."
 UNSAFE: Final = re.compile("[\r\n\x00/\\\\\ud800-\udfff]")
 SUFFIX: Final = re.compile(r"[A-Za-z0-9]{1,10}")
 STEM_LIMIT: Final = 200
@@ -127,10 +128,21 @@ def safe_name(name: str) -> str | None:
     return found if managed_ingest.nameable(found) else None
 
 
-def sendable(source: str | None, motion: str | None, path: str | None, action: str) -> bool:
-    if source != "takeout" or motion is not None or path is None:
+def chosen() -> ColumnElement[bool]:
+    decision = ManagedBackfillDecision
+    same = or_(decision.action == SAFE_NAME, and_(decision.action == SEND_AS_IS, decision.sha1 == MediaItem.sha1))
+    return exists(select(decision.id).where(decision.backfill_item_id == ManagedBackfillItem.id, decision.undone_at.is_(None), same))
+
+
+def sendable(source: str | None, motion: str | None, path: str | None, action: str, already: bool = False) -> bool:
+    if source != "takeout" or motion is not None or path is None or (already and action != CAPTURE_TIME):
         return False
     return action != SAFE_NAME or safe_name(PurePosixPath(path).name) is not None
+
+
+def chosen_for(opened: Session, row_id: int) -> bool:
+    found = select(ManagedBackfillItem.id).join(MediaItem, MediaItem.id == ManagedBackfillItem.item_id).where(ManagedBackfillItem.id == row_id, chosen())
+    return opened.execute(found.limit(1)).first() is not None
 
 
 def offered(opened: Session, row_id: int, action: str) -> tuple[ManagedBackfillItem, MediaItem, Person]:
@@ -146,6 +158,8 @@ def offered(opened: Session, row_id: int, action: str) -> tuple[ManagedBackfillI
         raise Conflict(MAY_BE_SENT)
     if backfill.live_half(opened, person, item):
         raise Conflict(LIVE)
+    if action != CAPTURE_TIME and chosen_for(opened, row_id):
+        raise Conflict(CHOSEN)
     return row, item, person
 
 

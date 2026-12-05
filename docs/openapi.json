@@ -583,6 +583,18 @@
         ],
         "type": "object"
       },
+      "DemoBackfillBody": {
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "const": "changed"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
       "DemoImmichBody": {
         "additionalProperties": false,
         "properties": {
@@ -6784,6 +6796,37 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DecisionReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/demo/backfill": {
+      "post": {
+        "operationId": "backfill_state",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DemoBackfillBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
                 }
               }
             },

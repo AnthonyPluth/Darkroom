@@ -1,12 +1,15 @@
+import unittest
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from darkroom.domain import backfill, backfill_decisions, exceptions, run_requests
+from darkroom.domain import backfill, backfill_decisions, demo, exceptions, run_requests
 from darkroom.server import routes
 from darkroom.storage.models import Event, ManagedBackfillDecision, ManagedBackfillItem, ManagedImportReceipt, MediaItem, RunRequest
 from tests.privacy import no_leaks
 from tests.test_exceptions_list import ROW_KEYS, ExceptionsOfEveryKindWorld, capital
 from tests.test_managed_holds import COORDINATE, DESCRIPTION, OWNER, SHA1
+from tests import test_transfer_start
 
 DETAIL_KEYS = ROW_KEYS - {"count", "ids"} | {"runs", "backfill", "step", "events"}
 MISSING = 3
@@ -226,6 +229,9 @@ class BackfillActionsApiTests(ExceptionsOfEveryKindWorld):
             made = opened.scalars(select(RunRequest)).one()
             run_requests.start(opened, made.id, 10.0)
             run_requests.finish(opened, made.id, "done", "backfill", "unchanged", "Backfill: tried again; it still needs a look.", 11.0)
+        self.assertEqual(self.call("GET", f"/api/exceptions/backfill/{MISSING}")[1]["actions"], ["leave_out"])
+        self.assertEqual(self.rows("?state=needs_you&source=backfill")[("backfill", MISSING)]["actions"], ["leave_out"])
+        self.assertEqual(self.sends("safe-name"), (409, {"error": backfill_decisions.CHOSEN}))
         status, body = self.sends("leave-out")
         self.assertEqual(status, 200, body)
         self.assertEqual([decision["action"] for decision in body["exception"]["backfill"]["decisions"]], ["safe_name", "leave_out"])
@@ -239,3 +245,30 @@ class BackfillActionsApiTests(ExceptionsOfEveryKindWorld):
         status, body = self.call("GET", f"/api/exceptions/runs/{made['id']}")
         self.assertEqual((status, body["run"]["outcome"]), (200, "unchanged"))
         self.assertEqual(capital("missing"), exceptions.wrong_for("backfill_missing"))
+
+    def test_the_demo_reset_is_not_there_outside_a_demo(self):
+        self.assertEqual(self.call("POST", "/api/demo/backfill", {"state": "changed"}), (404, {"error": "not found"}))
+
+
+class DemoChangedOnDiskTests(unittest.TestCase):
+    setUp = test_transfer_start.DemoServerTests.setUp
+    call = test_transfer_start.DemoServerTests.call
+
+    def changed(self):
+        rows = self.call("GET", "/api/exceptions?state=needs_you&source=backfill&grouped=0")[1]["rows"]
+        return next(row for row in rows if row["name"] == demo.CHANGED_ON_DISK)
+
+    def test_the_demo_photo_changed_on_disk_is_sent_as_it_is_now_and_the_reset_puts_it_back(self):
+        row = self.changed()
+        self.assertEqual((row["type"], row["actions"]), ("backfill_changed", ["send_as_is", "check_again", "leave_out"]))
+        before = self.call("GET", f"/api/exceptions/backfill/{row['id']}")[1]
+        status, body = self.call("POST", f"/api/exceptions/backfill/{row['id']}/send-as-is")
+        self.assertEqual((status, body["run"]["state"], body["exception"]["backfill"]["decisions"][0]["prior_sha1"]), (202, "queued", demo.CHANGED_SHA1))
+        self.assertEqual(body["exception"]["actions"], ["check_again", "leave_out"])
+        self.assertEqual(self.call("POST", f"/api/exceptions/backfill/{row['id']}/send-as-is"), (409, {"error": backfill_decisions.RUNNING}))
+        self.assertEqual(self.call("POST", "/api/demo/backfill", {"state": "changed"}), (200, {"ok": True}))
+        after = self.call("GET", f"/api/exceptions/backfill/{row['id']}")[1]
+        self.assertEqual((after["backfill"]["decisions"], after["runs"], after["events"], after["actions"]), ([], [], [], before["actions"]))
+        self.assertEqual(self.call("POST", f"/api/exceptions/backfill/{row['id']}/send-as-is")[0], 202)
+        for body in ({}, {"state": "sideways"}):
+            self.assertEqual(self.call("POST", "/api/demo/backfill", body)[0], 400)

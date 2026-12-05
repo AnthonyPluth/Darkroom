@@ -156,6 +156,10 @@ class DemoTransfersBody(TypedDict):
     state: Literal["seeded", "moves_unreadable"]
 
 
+class DemoBackfillBody(TypedDict):
+    state: Literal["changed"]
+
+
 class DemoImmichBody(TypedDict):
     person: str
     state: Literal["not_ready", "pausing", "on"]
