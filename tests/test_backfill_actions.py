@@ -572,3 +572,58 @@ class ASendWhoseRunEndedEarlyTests(unittest.TestCase):
         self.assertEqual((row_of(world, item.id).outcome, path.read_bytes(), len(world.uploads())), ("mapped", now_bytes, 1))
         self.assertIn(now_bytes, [asset.data for asset in world.fake.state.assets])
         self.assertNotIn(old, [asset.data for asset in world.fake.state.assets])
+
+
+class ASendWhoseFileChangedAgainTests(unittest.TestCase):
+    def test_the_newest_bytes_can_be_sent_once_the_run_finds_the_file_changed_again_and_the_same_bytes_only_once(self):
+        world, item, path, old = changed_photo(self)
+        row_id = row_of(world, item.id).id
+        first = path.read_bytes()
+        seen = exceptions.file_now(world.opened, world.photos, row_id)
+        world.opened.rollback()
+        exceptions.send_as_is(world.opened, row_id, seen, None, NOW + 200)
+        world.opened.commit()
+        self.assertNotIn("send_as_is", exceptions.backfill_detail(world.opened, row_id, NOW + 210)["actions"])
+        world.opened.rollback()
+        newest = first + b"edited again"
+        path.write_bytes(newest)
+        drained(world)
+        world.opened.expire_all()
+        self.assertEqual((row_of(world, item.id).outcome, row_of(world, item.id).reason, world.uploads()), ("exception", "changed", []))
+        self.assertEqual(exceptions.backfill_rows(world.opened, [row_id], NOW + 310)[row_id]["actions"], ["send_as_is", "check_again", "leave_out"])
+        self.assertEqual(exceptions.backfill_detail(world.opened, row_id, NOW + 310)["actions"], ["send_as_is", "check_again", "leave_out"])
+        world.opened.rollback()
+        seen = exceptions.file_now(world.opened, world.photos, row_id)
+        world.opened.rollback()
+        self.assertEqual((seen.recorded_sha1, seen.sha1), (sha1(first), sha1(newest)))
+        exceptions.send_as_is(world.opened, row_id, seen, None, NOW + 320)
+        world.opened.commit()
+        for again in (lambda: exceptions.send_as_is(world.opened, row_id, seen, None, NOW + 330), lambda: exceptions.file_now(world.opened, world.photos, row_id)):
+            with self.assertRaisesRegex(backfill_decisions.Conflict, "checking this photo again"):
+                again()
+            world.opened.rollback()
+        sent = world.opened.scalars(select(ManagedBackfillDecision).where(ManagedBackfillDecision.backfill_item_id == row_id).order_by(ManagedBackfillDecision.id)).all()
+        self.assertEqual([(decision.action, decision.prior_sha1, decision.sha1) for decision in sent],
+                         [("send_as_is", sha1(old), sha1(first)), ("send_as_is", sha1(first), sha1(newest))])
+        self.assertEqual(len(asked_for(world, row_id)), 2)
+        drained(world, at=NOW + 400)
+        self.assertEqual((row_of(world, item.id).outcome, path.read_bytes(), len(world.uploads())), ("mapped", newest, 1))
+        self.assertIn(newest, [asset.data for asset in world.fake.state.assets])
+        self.assertNotIn(first, [asset.data for asset in world.fake.state.assets])
+
+    def test_a_send_whose_run_has_not_looked_at_the_file_yet_is_not_offered_again(self):
+        world, item, path, _old = changed_photo(self)
+        row_id = row_of(world, item.id).id
+        seen = exceptions.file_now(world.opened, world.photos, row_id)
+        world.opened.rollback()
+        exceptions.send_as_is(world.opened, row_id, seen, None, NOW + 200)
+        world.opened.commit()
+        path.write_bytes(path.read_bytes() + b"edited again")
+        runner(world, at=NOW + 300, backfill_tools=NO_PAUSE, share_problem=lambda opened: "moved").drain(world.opened)
+        world.opened.expire_all()
+        self.assertEqual(exceptions.backfill_detail(world.opened, row_id, NOW + 310)["actions"], ["check_again", "leave_out"])
+        world.opened.rollback()
+        with self.assertRaisesRegex(backfill_decisions.Conflict, "already chose"):
+            exceptions.send_as_is(world.opened, row_id, seen, None, NOW + 320)
+        world.opened.rollback()
+        self.assertEqual(world.count(ManagedBackfillDecision), 1)

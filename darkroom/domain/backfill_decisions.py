@@ -130,7 +130,8 @@ def safe_name(name: str) -> str | None:
 
 def chosen() -> ColumnElement[bool]:
     decision = ManagedBackfillDecision
-    same = or_(decision.action == SAFE_NAME, and_(decision.action == SEND_AS_IS, decision.sha1 == MediaItem.sha1))
+    unchecked = and_(decision.sha1 == MediaItem.sha1, decision.decided_at >= ManagedBackfillItem.checked_at)
+    same = or_(decision.action == SAFE_NAME, and_(decision.action == SEND_AS_IS, unchecked))
     return exists(select(decision.id).where(decision.backfill_item_id == ManagedBackfillItem.id, decision.undone_at.is_(None), same))
 
 
