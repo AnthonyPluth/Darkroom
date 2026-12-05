@@ -1,13 +1,15 @@
 import ast
+import dataclasses
 import json
 import unittest
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
 
 from sqlalchemy import delete, select, update
 
-from darkroom.domain import backfill, backfill_decisions, hold_resolutions, run_requests
+from darkroom.domain import backfill, backfill_decisions, hold_resolutions, managed_metadata, run_requests
 from darkroom.domain.ingest import finish_export, hold_apply, same_shot_apply
 from darkroom.storage.models import Alert, DuplicateRemoval, Export, ImmichAsset, ManagedBackfillDecision, ManagedBackfillItem, Person, ManagedHoldResolution, ManagedImportReceipt, ManagedSameShotHold, MediaItem
 from tests.import_world import DAY, NOW
@@ -15,7 +17,7 @@ from tests.test_backfill_actions import drained, row_of
 from tests.test_backfill import BackfillWorld
 from tests.fakes.immich import FakeAsset
 from tests.test_backfill_last_actions import state, unrecorded_phone, unusable_phone
-from tests.test_backfill_last_safety import held, late, record_transfer, removal_of
+from tests.test_backfill_last_safety import REAL_INTEND, STILL as LIVE_STILL, VIDEO as LIVE_VIDEO, expired_pair, held, late, record_transfer, removal_of
 from tests.test_managed_hold_apply import NAME, without_time
 from tests.test_managed_ingest import OWNER
 
@@ -280,7 +282,7 @@ class GateRefusalTests(unittest.TestCase):
                 self.assertEqual((len(world.uploads()) - before, outcome(world, resolution_id, receipt_id)), (0, ("applied", "outcome_unknown")))
                 self.assertEqual(world.opened.get(ManagedImportReceipt, receipt_id).expected_metadata, sent)
                 self.assertEqual(messages(world, resolution_id), [TRIED.format(backfill.GATE[reason][0][:1].upper() + backfill.GATE[reason][0][1:])])
-                self.assertEqual(world.opened.scalars(select(Alert.key).where(Alert.key.like("managed:resolution-%"))).all(), [f"managed:resolution-refused:{resolution_id}"])
+                self.assertEqual(world.opened.scalars(select(Alert.key).where(Alert.key.like("managed:resolution-%"))).all(), [f"managed:resolution-stopped:{resolution_id}"])
 
     def test_a_transferred_photo_whose_hold_decision_ends_is_left_as_it_was_and_raises_no_stuck_alert(self):
         world, phone, receipt_id = held_phone(self, "send_to_immich")
@@ -375,3 +377,120 @@ class OneGateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def held_as(hold):
+    def intend(*args, **kwargs):
+        return dataclasses.replace(REAL_INTEND(*args, **kwargs), hold=hold, taken_utc=None, offset=None, taken_from=None)
+    return intend
+
+
+def borrowed_alone(test, hold="no_instant"):
+    world, _export = expired_pair(test)
+    still, video = world.google_only_item(LIVE_STILL), world.google_only_item(LIVE_VIDEO)
+    video.sidecar_json, video.sidecar_from_still = still.sidecar_json, True
+    world.opened.commit()
+    backfill_decisions.send_alone(world.opened, row_of(world, video.id).id, None, NOW + 200)
+    world.opened.commit()
+    with mock.patch.object(managed_metadata, "intend", held_as(hold)):
+        drained(world)
+    receipt = receipt_of(world, video)
+    test.assertEqual((receipt.state, receipt.metadata_hold), ("prepared", hold))
+    return world, video, receipt.id
+
+
+def intended(world, receipt_id):
+    world.opened.expire_all()
+    return managed_metadata.intended_of(world.opened.get(ManagedImportReceipt, receipt_id).expected_metadata)
+
+
+STILL_TIME = 1_500_000_000.0
+
+
+def by_owner(world, receipt_id):
+    row = hold_resolutions.resolve(world.opened, receipt_id, "capture_time", -240, "2017-07-14T02:40:00", None, NOW + 400)
+    world.opened.commit()
+    return row.id
+
+
+class BorrowedSidecarTests(unittest.TestCase):
+    def test_a_video_sent_without_its_companions_with_the_stills_sidecar_takes_the_owners_capture_time_and_is_sent(self):
+        world, _video, receipt_id = borrowed_alone(self)
+        resolution_id = by_owner(world, receipt_id)
+        tick(world)
+        found = intended(world, receipt_id)
+        self.assertEqual((outcome(world, resolution_id, receipt_id), len(world.uploads())), (("applied", "committed"), 1))
+        self.assertEqual((found.taken_from, found.taken_utc, found.offset), ("owner", datetime(2017, 7, 14, 6, 40, 0, tzinfo=UTC).timestamp(), -240))
+
+    def test_its_hold_resolution_reads_the_borrowed_sidecar_as_the_run_did_filling_gaps_and_correcting_nothing(self):
+        world, _video, receipt_id = borrowed_alone(self, "unknown_offset")
+        planned = []
+
+        def watched(*args, **kwargs):
+            planned.append(kwargs.get("corrects"))
+            return REAL_INTEND(*args, **kwargs)
+        row = hold_resolutions.resolve(world.opened, receipt_id, "offset", -240, None, None, NOW + 400)
+        world.opened.commit()
+        with mock.patch.object(managed_metadata, "intend", watched):
+            tick(world)
+        found = intended(world, receipt_id)
+        self.assertEqual((planned[:1], found.taken_from, found.taken_utc, found.offset), ([False], "owner", STILL_TIME, -240))
+        self.assertEqual((outcome(world, row.id, receipt_id), len(world.uploads())), (("applied", "committed"), 1))
+
+    def test_a_video_with_the_stills_sidecar_not_chosen_to_go_alone_keeps_the_guard(self):
+        world, video, receipt_id = borrowed_alone(self)
+        world.opened.execute(delete(ManagedBackfillDecision).where(ManagedBackfillDecision.backfill_item_id == row_of(world, video.id).id))
+        world.opened.commit()
+        resolution_id = by_owner(world, receipt_id)
+        tick(world, NOW + 2 * DAY)
+        self.assertEqual((outcome(world, resolution_id, receipt_id), world.uploads(), messages(world, resolution_id)), (("recorded", "prepared"), [], [UNREADABLE]))
+
+
+def refused_as(reason):
+    return mock.patch.object(backfill, "refusal", return_value=reason)
+
+
+def kinds(world, resolution_id):
+    world.opened.expire_all()
+    return world.opened.execute(select(Alert.key, Alert.closed.is_not(None)).where(Alert.key.like(f"managed:resolution-%:{resolution_id}")).order_by(Alert.id)).all()
+
+
+class AlertSequenceTests(unittest.TestCase):
+    def waiting(self, reason):
+        world, _phone, receipt_id = held_phone(self, "send_to_immich")
+        resolution_id = resolve(world, receipt_id)
+        with refused_as(reason):
+            tick(world)
+            tick(world, NOW + 2 * DAY)
+        self.assertEqual(messages(world, resolution_id), [TEXTS[reason]])
+        return world, receipt_id, resolution_id
+
+    def test_a_decision_that_waits_for_a_day_then_ends_says_it_ended(self):
+        world, receipt_id, resolution_id = self.waiting(backfill.HELD_TWICE)
+        with refused_as(backfill.IN_IMMICH):
+            tick(world, NOW + 3 * DAY)
+        self.assertEqual(outcome(world, resolution_id, receipt_id), ("superseded", "prepared"))
+        self.assertEqual(messages(world, resolution_id), [TEXTS[backfill.HELD_TWICE], TEXTS[backfill.IN_IMMICH]])
+        self.assertEqual(kinds(world, resolution_id), [(f"managed:resolution-refused:{resolution_id}", True), (f"managed:resolution-ended:{resolution_id}", True)])
+
+    def test_a_decision_that_waits_for_a_day_then_stops_after_an_unknown_upload_says_it_stopped(self):
+        world, _phone, receipt_id = held_phone(self, "send_to_immich")
+        resolution_id = resolve(world, receipt_id)
+        world.fake.state.intercept = lambda method, path, slug: 503 if (method, path) == ("POST", "/api/assets") else None
+        tick(world)
+        world.fake.state.intercept = None
+        with refused_as(backfill.NOT_SINGLE):
+            tick(world, NOW + 600)
+            tick(world, NOW + 2 * DAY)
+        with refused_as(backfill.NOT_CHOSEN):
+            tick(world, NOW + 3 * DAY)
+        self.assertEqual(outcome(world, resolution_id, receipt_id), ("applied", "outcome_unknown"))
+        self.assertEqual(messages(world, resolution_id), [TEXTS[backfill.NOT_SINGLE],
+                                                          TRIED.format("The choice to send it no longer stands, or it was made for other bytes of the file.")])
+        self.assertEqual([key for key, _closed in kinds(world, resolution_id)], [f"managed:resolution-refused:{resolution_id}", f"managed:resolution-stopped:{resolution_id}"])
+
+    def test_a_decision_that_waits_for_a_day_then_is_sent_raises_nothing_more_and_leaves_no_alert_open(self):
+        world, receipt_id, resolution_id = self.waiting(backfill.NOT_SINGLE)
+        tick(world, NOW + 3 * DAY)
+        self.assertEqual((outcome(world, resolution_id, receipt_id), messages(world, resolution_id)), (("applied", "committed"), [TEXTS[backfill.NOT_SINGLE]]))
+        self.assertEqual(kinds(world, resolution_id), [(f"managed:resolution-refused:{resolution_id}", True)])

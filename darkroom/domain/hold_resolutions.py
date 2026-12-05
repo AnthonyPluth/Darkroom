@@ -262,18 +262,18 @@ def pending(opened: Session, resolution_id: int) -> tuple[ManagedHoldResolution,
 
 
 def plan(row: ManagedHoldResolution, before: managed_metadata.Intended, tags: dict[str, object], google: xmp.GoogleMetadata,
-         name: str | None = None) -> managed_metadata.Intended:
+         name: str | None = None, corrects: bool = True) -> managed_metadata.Intended:
     wall = local_of(row.taken_local) if row.action == "capture_time" else None
     offset = row.offset_minutes if row.action != "drop_description" else (before.offset if before.taken_from in ("owner", "original") else None)
     instant = before.taken_utc if row.action == "drop_description" and before.taken_from in ("owner", "original") else None
     if row.action == "use_google":
         offset, instant = GOOGLE_OFFSET, google.taken_utc
     owner = managed_metadata.OwnerValues(offset, wall, instant, row.action == "drop_description")
-    return managed_metadata.intend(tags, google, before.kind, owner=owner, name=name)
+    return managed_metadata.intend(tags, google, before.kind, owner=owner, name=name, corrects=corrects)
 
 
 def apply(opened: Session, row: ManagedHoldResolution, receipt: ManagedImportReceipt, tags: dict[str, object], google: xmp.GoogleMetadata, now: float,
-          name: str | None = None) -> bool:
+          name: str | None = None, corrects: bool = True) -> bool:
     if row.state == "applied":
         return True
     previous = saved_receipt(receipt)
@@ -282,7 +282,7 @@ def apply(opened: Session, row: ManagedHoldResolution, receipt: ManagedImportRec
         return False
     if row.action == "use_google" and google.taken_utc is None:
         return False
-    intended = plan(row, before, tags, google, name)
+    intended = plan(row, before, tags, google, name, corrects)
     if before.taken_utc is not None and before.taken_utc != intended.taken_utc:
         return False
     db.write_lock(opened)

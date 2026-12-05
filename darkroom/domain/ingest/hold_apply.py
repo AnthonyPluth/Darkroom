@@ -40,6 +40,7 @@ class Source:
     sidecar: str | None = field(repr=False)
     entry: TakeoutEntry | None = None
     item: MediaItem | None = None
+    corrects: bool = True
 
 
 ImportSource = Callable[[ExitStack, ManagedImportReceipt, Export, Person], Source]
@@ -60,7 +61,8 @@ def backfill_source(opened: Session, photos: Photos, stack: ExitStack, receipt: 
     item_id = holds.number_after(receipt.resource_key, backfill.KEY)
     item = None if item_id is None else opened.get(MediaItem, item_id, populate_existing=True)
     phone = item is not None and backfill.phone_original(person, item)
-    if item is None or (item.source != "takeout" and not phone) or item.export_id != intent.export_id or item.sidecar_from_still:
+    if (item is None or (item.source != "takeout" and not phone) or item.export_id != intent.export_id
+            or (item.sidecar_from_still and not backfill.sent_alone(opened, item.id))):
         raise UnreadableSource
     if (item.sha1, item.bytes) != (receipt.source_sha1, receipt.expected_bytes):
         raise NotSendable(backfill.CHANGED)
@@ -69,7 +71,7 @@ def backfill_source(opened: Session, photos: Photos, stack: ExitStack, receipt: 
     if not phone and backfill.takeout_held(opened, person, item):
         raise UnreadableSource
     handle = stack.enter_context(paths.open_library_file(photos, person.slug, item.path, backfill.read_folders(person, item)))
-    return Source(handle, Path(item.path).name, item.sidecar_json, item=item)
+    return Source(handle, Path(item.path).name, item.sidecar_json, item=item, corrects=not item.sidecar_from_still)
 
 
 def source_of(opened: Session, photos: Photos, stack: ExitStack, receipt: ManagedImportReceipt, intent: ManagedImportIntent, person: Person,
@@ -291,7 +293,7 @@ def apply_one(opened: Session, settings: config.Settings, photos: Photos, row: M
         source = source_of(opened, photos, stack, receipt, intent, person, import_source)
         tags = tags_of(source, receipt, tools.read)
         google = xmp.GoogleMetadata.of(source.sidecar)
-        if not hold_resolutions.apply(opened, row, receipt, tags, google, now, source.filename):
+        if not hold_resolutions.apply(opened, row, receipt, tags, google, now, source.filename, source.corrects):
             if row.action == "use_google" and google.taken_utc is None:
                 alert_waiting(opened, settings, row, receipt, now, tools, "google",
                               "Darkroom could not find Google's capture time to apply the hold resolution. It keeps the copy and tries again.")
@@ -325,7 +327,7 @@ def not_sendable(opened: Session, settings: config.Settings, row: ManagedHoldRes
         alert_waiting(opened, settings, row, receipt, now, tools, "refused", f"{WAITING_TEXT} {sentence[:1].upper()}{sentence[1:]} {WAITING_AFTER}")
         return "not_sendable"
     if not hold_resolutions.supersede(opened, row.id, now):
-        alert_waiting(opened, settings, row, receipt, now, tools, "refused", f"{TRIED_TEXT} {sentence[:1].upper()}{sentence[1:]} {TRIED_AFTER}", at_once=True)
+        alert_waiting(opened, settings, row, receipt, now, tools, "stopped", f"{TRIED_TEXT} {sentence[:1].upper()}{sentence[1:]} {TRIED_AFTER}", at_once=True)
         return "not_sendable"
     db.write_lock(opened)
     intent = opened.get(ManagedImportIntent, receipt.intent_id, populate_existing=True)
@@ -334,7 +336,7 @@ def not_sendable(opened: Session, settings: config.Settings, row: ManagedHoldRes
     if person is not None and item_id is not None and reason != backfill.NOT_OWNED:
         backfill.reopen(opened, person, item_id, now)
     about = alerts.NOBODY if intent is None else alerts.person(intent.person_id)
-    managed_ingest.once(opened, settings, f"managed:resolution-refused:{row.id}", f"receipt {receipt.id}",
+    managed_ingest.once(opened, settings, f"managed:resolution-ended:{row.id}", f"receipt {receipt.id}",
                         f"{ENDED_TEXT} {sentence[:1].upper()}{sentence[1:]} {ENDED_AFTER}", now, tools.notifier, about)
     opened.commit()
     return "ended"
