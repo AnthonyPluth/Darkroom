@@ -766,7 +766,8 @@
       "frontend": [
         "frontend/src/lib/pending.svelte.ts",
         "frontend/src/pages/Exceptions.svelte",
-        "frontend/src/pages/Status.svelte"
+        "frontend/src/pages/Status.svelte",
+        "frontend/src/people/ImmichControls.svelte"
       ],
       "tests": [
         "tests/test_every_route.py",

@@ -1,6 +1,6 @@
-import type { ExceptionRow, PersonView } from "./api-types";
+import type { ExceptionRow, Exceptions, PersonView } from "./api-types";
 import { actionLabels, holdLabels, isHoldAction } from "./holds";
-import { when } from "./format";
+import { count, when } from "./format";
 
 export type ExceptionState = ExceptionRow["state"];
 export type Described = Pick<ExceptionRow, "kind" | "type" | "actions" | "next" | "since" | "person_id" | "source" | "export_id"> & { state: ExceptionState | "finished"; count?: number };
@@ -118,6 +118,22 @@ export function exportLine(exportId: number): string {
 
 export function duplicatesOf(exportId: number): string {
   return addressOf({ state: "needs_you", type: POSSIBLE_DUPLICATE, person: null, source: null, exportId });
+}
+
+export type Tally = { needsYou: number; onIt: number };
+export const UNCOUNTED = "Couldn't count them here. Open in Exceptions";
+
+export function tallyOf(needsYou: Pick<Exceptions, "counts"> | null, onIt: Pick<Exceptions, "counts"> | null, personId: number): Tally | null {
+  if (needsYou === null || onIt === null) return null;
+  return { needsYou: needsYou.counts.person[String(personId)] ?? 0, onIt: onIt.counts.person[String(personId)] ?? 0 };
+}
+
+export function backfillLink(personId: number, tally: Tally | null): { text: string; path: string } | null {
+  const total = tally === null ? null : tally.needsYou + tally.onIt;
+  if (total === 0) return null;
+  const state: ExceptionState = tally !== null && tally.needsYou === 0 ? "on_it" : "needs_you";
+  const path = addressOf({ state, type: null, person: String(personId), source: "backfill" });
+  return { text: total === null ? UNCOUNTED : `${count(total, "exception")}, open in Exceptions`, path };
 }
 
 export const PAST_DECISIONS = `${BASE}?compare`;
