@@ -4,7 +4,7 @@
   import { actGet, ignoreFailure } from "$lib/act";
   import { apiCall } from "$lib/contract";
   import {
-    PAST_THE_LAST_PAGE, addressOf, BASE, checkable, compareAddress, countAddress, detailAddress, emptyLine, exportLine, filtersOf, groupAddress, groupKey, heading, listAddress, PAST_DECISIONS, personOptions, SHOWN_AT_FIRST, sourceOptions, stateLabels, STATES, sum, typeOptions,
+    PAST_THE_LAST_PAGE, addressOf, backFromCompare, checkable, compareAddress, countAddress, detailAddress, emptyLine, exportLine, filtersOf, groupAddress, groupKey, heading, listAddress, personOptions, SHOWN_AT_FIRST, sourceOptions, stateLabels, STATES, sum, typeOptions,
     type ExceptionState, type Filters,
   } from "$lib/exceptions";
   import { ago, nowSeconds } from "$lib/format";
@@ -18,7 +18,6 @@
   import LoadFailed from "../components/LoadFailed.svelte";
   import FormError from "../forms/FormError.svelte";
 
-  const backAddress = `${BASE}?type=possible_duplicate`;
 
   type Expanded = { rows: ExceptionRow[]; page: number; more: boolean; stale: boolean; total: number };
 
@@ -227,9 +226,9 @@
 
 {#if filters.compare !== null}
   <div class="flex flex-col gap-4">
-    <a class="inline-flex min-h-11 items-center self-start font-semibold" href={backAddress} onclick={(event) => followLink(event, backAddress)}>← Exceptions</a>
+    <a class="inline-flex min-h-11 items-center self-start font-semibold" href={backFromCompare(filters)} onclick={(event) => followLink(event, backFromCompare(filters))}>← Exceptions</a>
     {#key filters.compare}
-      <ComparePair start={filters.compare} />
+      <ComparePair start={filters.compare} exportId={filters.exportId ?? null} />
     {/key}
   </div>
 {:else}
@@ -332,7 +331,7 @@
         {:else}
           <ul class="flex flex-col">
             {#each visible as entry (keyOf(entry.row))}
-              <ExceptionItem row={entry.row} people={data.people} now={data.now} compare={(id) => router.go(compareAddress(id))}
+              <ExceptionItem row={entry.row} people={data.people} now={data.now} compare={(id) => router.go(compareAddress(id, filters))}
                 expand={(row) => expand(row)} changed={() => recount(entry.group)} expanding={opening === groupKey(entry.row)} run={runOf(entry.row, entry.group, data.now)}
                 details={(entry.row.kind === "hold" || entry.row.kind === "backfill") && entry.row.id !== null ? detailAddress(entry.row.kind, entry.row.id, filters) : null} />
             {/each}
@@ -349,7 +348,7 @@
         {/if}
       </section>
       {#if filters.type === "possible_duplicate"}
-        <a class="inline-flex min-h-11 items-center self-start font-semibold underline" href={PAST_DECISIONS} onclick={(event) => followLink(event, PAST_DECISIONS)}>Past decisions</a>
+        <a class="inline-flex min-h-11 items-center self-start font-semibold underline" href={compareAddress(null, filters)} onclick={(event) => followLink(event, compareAddress(null, filters))}>Past decisions</a>
       {/if}
     {/if}
   </div>

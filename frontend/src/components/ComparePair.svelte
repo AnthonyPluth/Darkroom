@@ -15,7 +15,7 @@
 
   type Saved = { id: number; message: string };
 
-  let { start }: { start: number } = $props();
+  let { start, exportId = null }: { start: number; exportId?: number | null } = $props();
 
   let saved = $state<Saved | null>(null);
   let busy = $state(false);
@@ -25,7 +25,8 @@
   let after: number | null = untrack(() => (start > 1 ? start - 1 : null));
 
   function pendingPage(from: number | null) {
-    return apiCall<"GET /api/review">(`/api/review?status=pending${from === null ? "" : `&after=${from}`}`, { failed: "Couldn't load the review queue" });
+    const within = exportId === null ? "" : `&export=${exportId}`;
+    return apiCall<"GET /api/review">(`/api/review?status=pending${within}${from === null ? "" : `&after=${from}`}`, { failed: "Couldn't load the review queue" });
   }
 
   const loader = new Loader(async () => {

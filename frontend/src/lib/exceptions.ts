@@ -136,14 +136,17 @@ export function backfillLink(personId: number, tally: Tally | null): { text: str
   return { text: total === null ? UNCOUNTED : `${count(total, "exception")}, open in Exceptions`, path };
 }
 
-export const PAST_DECISIONS = `${BASE}?compare`;
-
 export function detailAddress(kind: string, id: number, filters: Omit<Filters, "compare">): string {
   return `${BASE}/${kind}/${id}?${query(filters, true)}`;
 }
 
-export function compareAddress(id: number): string {
-  return `${BASE}?compare=${id}`;
+export function compareAddress(id: number | null, filters: Omit<Filters, "compare">): string {
+  const found = query(filters, false);
+  return `${BASE}?compare${id === null ? "" : `=${id}`}${found ? `&${found}` : ""}`;
+}
+
+export function backFromCompare(filters: Omit<Filters, "compare">): string {
+  return addressOf({ ...filters, type: filters.type ?? POSSIBLE_DUPLICATE });
 }
 
 export function listAddress(filters: Omit<Filters, "compare">): `/api/exceptions?${string}` {

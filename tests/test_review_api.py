@@ -15,7 +15,7 @@ from darkroom.server import auth, routes
 from darkroom.server.common import Principal
 from darkroom.server.api import review as review_api
 from darkroom.storage import paths
-from darkroom.storage.models import DedupeDecision, Event, MediaItem, Person, ReviewItem, User
+from darkroom.storage.models import DedupeDecision, Event, Export, MediaItem, Person, ReviewItem, User
 from tests.fixtures import media as fixtures
 from tests.import_world import NOW, sha1_of, tree
 from tests.privacy import no_leaks
@@ -56,6 +56,33 @@ class ReviewQueueTests(ReviewCase):
         self.assertEqual((status, [listed["id"] for listed in body["reviews"]], body["before"]), (200, [pair], 0))
         for query, message in (("status=kept_both&after=1", "after is only for status=pending"), ("after=1", "after is only for status=pending"),
                                ("status=pending&after=x", "after must be a whole number")):
+            with self.subTest(query=query):
+                self.assertEqual(self.call("GET", f"/api/review?{query}"), (400, {"error": message}))
+
+    def queue(self, query):
+        status, body = self.call("GET", f"/api/review?{query}")
+        return status, [row["id"] for row in body["reviews"]], body["pending"], body["before"]
+
+    def test_the_pending_queue_of_one_export_lists_counts_and_pages_only_that_export(self):
+        pair = self.pending().id
+        first = self.decision_of(PAIR_NAME)
+        opened = self.opened
+        other = Export(account_id=self.world.account, kind="incremental", status="imported")
+        opened.add(other)
+        opened.flush()
+        decision = DedupeDecision(export_id=other.id, account_id=self.world.account, source_path="other/IMG.JPG", person_id=first.person_id,
+                                  matched_item_id=first.matched_item_id, tier=4, reason="perceptual distance 2", decided_by="auto", decided_at=2.0)
+        opened.add(decision)
+        opened.flush()
+        later = ReviewItem(decision_id=decision.id, status="pending")
+        opened.add(later)
+        opened.commit()
+        self.assertEqual(self.queue("status=pending"), (200, [pair, later.id], 2, 0))
+        self.assertEqual(self.queue(f"status=pending&export={self.export.id}"), (200, [pair], 1, 0))
+        self.assertEqual(self.queue(f"status=pending&export={other.id}"), (200, [later.id], 1, 0))
+        self.assertEqual(self.queue(f"status=pending&export={other.id}&after={pair}"), (200, [later.id], 1, 0))
+        self.assertEqual(self.queue(f"status=pending&export={self.export.id}&after={pair}"), (200, [], 1, 1))
+        for query, message in (("status=kept_both&export=1", "export is only for status=pending"), ("status=pending&export=x", "export must be a whole number")):
             with self.subTest(query=query):
                 self.assertEqual(self.call("GET", f"/api/review?{query}"), (400, {"error": message}))
 

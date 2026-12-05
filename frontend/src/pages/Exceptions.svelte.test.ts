@@ -98,11 +98,33 @@ describe("Needs you", () => {
     expect(`${location.pathname}${location.search}`).toBe("/exceptions?type=possible_duplicate");
   });
 
+  it("keeps every filter through Compare, so the pairs and the way back stay within that export", async () => {
+    const server = show({ "GET /api/review": { reviews: [], pending: 0, before: 0 } }, "/exceptions?type=possible_duplicate&person=none&source=import&export=1");
+    const row = await screen.findByRole("listitem", { name: "IMG_0101.JPG" });
+    await userEvent.click(within(row).getByRole("button", { name: "Compare" }));
+    expect(`${location.pathname}${location.search}`).toBe("/exceptions?compare=3&type=possible_duplicate&person=none&source=import&export=1");
+    expect(await screen.findByRole("heading", { level: 1, name: "Possible duplicates" })).toBeInTheDocument();
+    await waitFor(() => expect(server.sent("GET /api/review?status=pending&export=1&after=2")).toHaveLength(1));
+    await userEvent.click(screen.getByRole("link", { name: "← Exceptions" }));
+    expect(`${location.pathname}${location.search}`).toBe("/exceptions?type=possible_duplicate&person=none&source=import&export=1");
+    expect(await screen.findByText("Only the photos of Takeout export #1.")).toBeInTheDocument();
+  });
+
+  it("keeps the export through Past decisions and back", async () => {
+    const server = show({ "GET /api/exceptions": listing([]), "GET /api/review": { reviews: [], pending: 0, before: 0 } }, "/exceptions?type=possible_duplicate&export=1");
+    await userEvent.click(await screen.findByRole("link", { name: "Past decisions" }));
+    expect(`${location.pathname}${location.search}`).toBe("/exceptions?compare&type=possible_duplicate&export=1");
+    expect(await screen.findByRole("heading", { level: 2, name: "Past decisions" })).toBeInTheDocument();
+    expect(server.sent("GET /api/review?status=pending&export=1")).toHaveLength(1);
+    await userEvent.click(screen.getByRole("link", { name: "← Exceptions" }));
+    expect(`${location.pathname}${location.search}`).toBe("/exceptions?type=possible_duplicate&export=1");
+  });
+
   it("keeps Past decisions and their Undo reachable from possible duplicates when no pair is pending", async () => {
     show({ "GET /api/exceptions": listing([]), "GET /api/review?status=pending": { reviews: [], pending: 0, before: 0 }, "GET /api/review": { reviews: [], pending: 0, before: 0 } }, "/exceptions?type=possible_duplicate");
     expect(await screen.findByText("Nothing matches these filters.")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("link", { name: "Past decisions" }));
-    expect(`${location.pathname}${location.search}`).toBe("/exceptions?compare");
+    expect(`${location.pathname}${location.search}`).toBe("/exceptions?compare&type=possible_duplicate");
     expect(await screen.findByRole("heading", { level: 1, name: "Possible duplicates" })).toBeInTheDocument();
     expect(await screen.findByRole("heading", { level: 2, name: "Past decisions" })).toBeInTheDocument();
   });

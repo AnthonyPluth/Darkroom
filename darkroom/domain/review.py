@@ -186,22 +186,26 @@ def undoable_count(opened: Session, status: str | None, now: float) -> int:
     return int(opened.execute(query).scalar_one())
 
 
-def listing(opened: Session, status: str | None, now: float, after: int | None = None) -> list[dict[str, object]]:
+def listing(opened: Session, status: str | None, now: float, after: int | None = None, export: int | None = None) -> list[dict[str, object]]:
     query = select(ReviewItem, DedupeDecision).join(DedupeDecision, DedupeDecision.id == ReviewItem.decision_id)
     if status is not None:
         query = query.where(ReviewItem.status == status)
     if after is not None:
         query = query.where(ReviewItem.id > after)
+    if export is not None:
+        query = query.where(DedupeDecision.export_id == export)
     order = (ReviewItem.id,) if status == "pending" else (ReviewItem.resolved_at.desc().nulls_last(), ReviewItem.id.desc())
     limit = LIST_LIMIT if status == "pending" else max(LIST_LIMIT, undoable_count(opened, status, now))
     rows = opened.execute(query.order_by(*order).limit(limit)).all()
     return [summary(opened, review, decision) for review, decision in rows]
 
 
-def pending_count(opened: Session, up_to: int | None = None) -> int:
+def pending_count(opened: Session, up_to: int | None = None, export: int | None = None) -> int:
     query = select(func.count(ReviewItem.id)).where(ReviewItem.status == "pending")
     if up_to is not None:
         query = query.where(ReviewItem.id <= up_to)
+    if export is not None:
+        query = query.join(DedupeDecision, DedupeDecision.id == ReviewItem.decision_id).where(DedupeDecision.export_id == export)
     return int(opened.execute(query).scalar_one())
 
 
