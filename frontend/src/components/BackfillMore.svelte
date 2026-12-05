@@ -80,6 +80,10 @@
       }, { busy: (on) => (busy = on), onError: failed });
       if (!ok) return;
     }
+    if (candidates.length === 0) {
+      error = "No Google account serves this person now. Reload the page to see where it is now.";
+      return;
+    }
     choosing = true;
     await tick();
     form?.querySelector<HTMLElement>("input")?.focus();

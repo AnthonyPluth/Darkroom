@@ -1140,6 +1140,26 @@ describe("a backfill Live Photo the owner chooses for", () => {
     expect(within(row).queryByRole("group", { name: "Choose the companion" })).not.toBeInTheDocument();
   });
 
+  it("says there is no photo left to pair with instead of opening an empty form", async () => {
+    const server = show({ "GET /api/exceptions": listing([unclear]), "GET /api/exceptions/backfill/4": { ...unclearDetail, backfill: { ...unclearDetail.backfill!, companions: [] } } });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    await userEvent.click(within(row).getByRole("button", { name: "Choose the companion" }));
+    expect(await within(row).findByRole("alert")).toHaveTextContent("No photo is left to pair with this one. Reload the page to see where it is now.");
+    expect(within(row).queryByRole("group", { name: "Choose the companion" })).not.toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Choose the companion" })).toBeEnabled();
+    expect(server.sent("POST /api/exceptions/backfill/4/companion")).toHaveLength(0);
+  });
+
+  it("says it couldn't load the companions and opens no form when the detail fails", async () => {
+    const server = show({ "GET /api/exceptions": listing([unclear]), "GET /api/exceptions/backfill/4": reply(500, {}) });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    await userEvent.click(within(row).getByRole("button", { name: "Choose the companion" }));
+    expect(await within(row).findByRole("alert")).toHaveTextContent("Couldn't load the companions");
+    expect(within(row).queryByRole("group", { name: "Choose the companion" })).not.toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Choose the companion" })).toBeEnabled();
+    expect(server.sent("POST /api/exceptions/backfill/4/companion")).toHaveLength(0);
+  });
+
   it("cancels the companion form without sending anything", async () => {
     const server = show({ "GET /api/exceptions": listing([unclear]), "GET /api/exceptions/backfill/4": unclearDetail });
     const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
@@ -1237,6 +1257,26 @@ describe("a backfill photo's last choices", () => {
     await userEvent.click(within(row).getByRole("button", { name: "Use this account" }));
     expect(await within(row).findByText(`Ran now, just now: ${mapped}`)).toBeInTheDocument();
     expect(server.sent("POST /api/exceptions/backfill/4/source-account").map((request) => request.body)).toEqual([{ account_id: 2 }]);
+  });
+
+  it("says no Google account is left instead of opening an empty form", async () => {
+    const server = show({ "GET /api/exceptions": listing([unknown]), "GET /api/exceptions/backfill/4": { ...unknownDetail, backfill: { ...unknownDetail.backfill!, accounts: [] } } });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    await userEvent.click(within(row).getByRole("button", { name: "Choose the Google account" }));
+    expect(await within(row).findByRole("alert")).toHaveTextContent("No Google account serves this person now. Reload the page to see where it is now.");
+    expect(within(row).queryByRole("group", { name: "Choose the Google account" })).not.toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Choose the Google account" })).toBeEnabled();
+    expect(server.sent("POST /api/exceptions/backfill/4/source-account")).toHaveLength(0);
+  });
+
+  it("says it couldn't load the Google accounts and opens no form when the detail fails", async () => {
+    const server = show({ "GET /api/exceptions": listing([unknown]), "GET /api/exceptions/backfill/4": reply(500, {}) });
+    const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    await userEvent.click(within(row).getByRole("button", { name: "Choose the Google account" }));
+    expect(await within(row).findByRole("alert")).toHaveTextContent("Couldn't load the Google accounts");
+    expect(within(row).queryByRole("group", { name: "Choose the Google account" })).not.toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Choose the Google account" })).toBeEnabled();
+    expect(server.sent("POST /api/exceptions/backfill/4/source-account")).toHaveLength(0);
   });
 
   it("cancels the account form without sending anything", async () => {

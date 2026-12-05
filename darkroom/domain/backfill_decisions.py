@@ -329,15 +329,19 @@ def side_of(path: str) -> str | None:
     return "still" if backfill.is_still(found) else "video" if backfill.is_video(found) else None
 
 
-def takeout_folders(opened: Session, item_ids: Collection[int]) -> dict[int, set[tuple[int, PurePosixPath]]]:
+def takeout_sources(opened: Session, item_ids: Collection[int]) -> dict[int, set[tuple[int, PurePosixPath]]]:
     decision = DedupeDecision
     found: dict[int, set[tuple[int, PurePosixPath]]] = {}
     for item_id, export_id, source in opened.execute(select(decision.takeout_item_id, decision.export_id, decision.source_path)
                                                      .where(decision.takeout_item_id.in_(sorted(item_ids)), decision.source_path.is_not(None),
                                                             decision.reversed_at.is_(None))):
         if item_id is not None:
-            found.setdefault(item_id, set()).add((export_id, PurePosixPath(str(source)).parent))
+            found.setdefault(item_id, set()).add((export_id, PurePosixPath(str(source))))
     return found
+
+
+def one_group(mine: set[tuple[int, PurePosixPath]], theirs: set[tuple[int, PurePosixPath]]) -> bool:
+    return any(export_id == other_export and backfill.named_together(source, other) for export_id, source in mine for other_export, other in theirs)
 
 
 Pairing = tuple[ManagedBackfillItem, MediaItem]
@@ -354,16 +358,16 @@ def candidates_of(opened: Session, asked: list[Pairing]) -> dict[int, list[Pairi
                            .order_by(MediaItem.path, MediaItem.id)).all()
     others = [(other_row, other) for other_row, other in found if side_of(other.path) is not None]
     wanted = {item.id for _, item in asked} | {other.id for _, other in others}
-    folders = takeout_folders(opened, wanted)
+    sources = takeout_sources(opened, wanted)
     chosen = backfill.live_choices(opened, [other.id for _, other in others])
     copied = backfill.copied_of(opened, [other.id for _, other in others]) | takeout_copies.removing(opened, [other.id for _, other in others])
     running = running_of(opened, [other_row.id for other_row, _ in others])
     result: dict[int, list[Pairing]] = {}
     for row, item in asked:
-        side, mine = side_of(item.path), {folder for folder in folders.get(item.id, set()) if folder[0] == item.export_id}
+        side, mine = side_of(item.path), {source for source in sources.get(item.id, set()) if source[0] == item.export_id}
         result[row.id] = [(other_row, other) for other_row, other in others
                           if other_row.id != row.id and other_row.person_id == row.person_id and other.export_id == item.export_id
-                          and side is not None and side_of(other.path) == backfill.OTHER[side] and mine & folders.get(other.id, set())
+                          and side is not None and side_of(other.path) == backfill.OTHER[side] and one_group(mine, sources.get(other.id, set()))
                           and other.id not in chosen and other.id not in copied and other_row.id not in running]
     return result
 
@@ -587,22 +591,17 @@ def phone_halves(opened: Session, asked: Sequence[tuple[Person, MediaItem]]) -> 
     ids = sorted({item.id for _person, item in asked})
     halves = {number for number in opened.scalars(select(ImmichAsset.original_item_id).where(
         ImmichAsset.original_item_id.in_(ids), or_(ImmichAsset.linked_asset_id.is_not(None), ImmichAsset.kind == "live_video"))) if number is not None}
-    people: dict[int, tuple[Person, list[tuple[MediaItem, PurePosixPath, tuple[str, set[str]]]]]] = {}
+    people: dict[int, tuple[Person, list[tuple[MediaItem, PurePosixPath]]]] = {}
     for person, item in asked:
         path = PurePosixPath(item.path)
-        if item.id not in halves and (found := backfill.keys(path)) is not None:
-            people.setdefault(person.id, (person, []))[1].append((item, path, found))
+        if item.id not in halves and backfill.keys(path) is not None:
+            people.setdefault(person.id, (person, []))[1].append((item, path))
     for person, mine in people.values():
-        nearby = or_(*(MediaItem.path.startswith(f"{folder}/", autoescape=True) for folder in sorted({str(path.parent) for _item, path, _found in mine})))
+        nearby = or_(*(MediaItem.path.startswith(f"{folder}/", autoescape=True) for folder in sorted({str(path.parent) for _item, path in mine})))
         beside = opened.execute(select(MediaItem.id, MediaItem.path).where(MediaItem.person_id == person.id, MediaItem.source == "phone", nearby)
                                 .order_by(MediaItem.id)).all()
-        for item, path, (kind, names) in mine:
-            for other_id, other_path in beside:
-                other = PurePosixPath(other_path)
-                theirs = backfill.keys(other)
-                if other_id != item.id and other.parent == path.parent and theirs is not None and theirs[0] == backfill.OTHER[kind] and theirs[1] & names:
-                    halves.add(item.id)
-                    break
+        halves |= {item.id for item, path in mine if any(other_id != item.id and backfill.named_together(path, PurePosixPath(other_path))
+                                                         for other_id, other_path in beside)}
     return halves
 
 

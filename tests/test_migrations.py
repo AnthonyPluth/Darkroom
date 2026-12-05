@@ -80,6 +80,18 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(drift, [])
         self.assertEqual(set(inspect(self.engine).get_table_names()) - {"alembic_version"}, set(metadata.tables))
 
+    def test_every_name_the_migrations_and_models_give_fits_postgresqls_63_characters(self):
+        db.migrate(self.engine)
+        found = inspect(self.engine)
+        names = set(found.get_table_names())
+        for table in found.get_table_names():
+            names.update(column["name"] for column in found.get_columns(table))
+            for listed in (found.get_foreign_keys(table), found.get_indexes(table), found.get_unique_constraints(table), found.get_check_constraints(table)):
+                names.update(str(item["name"]) for item in listed if item.get("name"))
+        for table in metadata.tables.values():
+            names.update(str(item.name) for item in (*table.constraints, *table.indexes) if isinstance(item.name, str))
+        self.assertEqual(sorted(name for name in names if len(name) > 63), [])
+
     def test_0001_baseline_can_be_undone(self):
         db.migrate(self.engine)
         config = db.alembic_config(self.engine)

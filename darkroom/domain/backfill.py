@@ -1290,7 +1290,7 @@ def live_of(opened: Session, wanted: Sequence[tuple[Person, MediaItem]]) -> set[
             halves |= live_halves(opened, person, here, [item for item in mine if str(PurePosixPath(item.path).parent) == folder])
         ids = {item.id for item in mine}
         halves |= set(backfill_live.frozen(opened, person.id, str(person.immich_user_id), sorted(ids)).holds) & ids
-    return halves
+    return halves - {item_id for item_id, choice in live_choices(opened, halves).items() if choice.action in OWNER_ALONE}
 
 
 def receipt_query(intent: ManagedImportIntent, item: MediaItem) -> Select[int]:
@@ -1323,6 +1323,11 @@ def keys(path: PurePosixPath) -> tuple[str, set[str]] | None:
 
 
 OTHER: Final = {"still": "video", "video": "still"}
+
+
+def named_together(one: PurePosixPath, other: PurePosixPath) -> bool:
+    mine, theirs = keys(one), keys(other)
+    return mine is not None and theirs is not None and theirs[0] == OTHER[mine[0]] and one.parent == other.parent and bool(mine[1] & theirs[1])
 
 
 class Companions:

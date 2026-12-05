@@ -10,7 +10,7 @@ depends_on = None
 TABLE = "managed_backfill_decisions"
 ACTION = "ck_managed_backfill_decisions_action"
 ACCOUNT = "ck_managed_backfill_decisions_account"
-FOREIGN = "fk_managed_backfill_decisions_account_id_google_accounts"
+FOREIGN = "fk_managed_backfill_decisions_account"
 ACTION_BEFORE = "action IN ('leave_out', 'send_as_is', 'capture_time', 'safe_name', 'companion', 'split', 'half_alone', 'accept_parts', 'new_live')"
 ACTION_AFTER = ("action IN ('leave_out', 'send_as_is', 'capture_time', 'safe_name', 'companion', 'split', 'half_alone', 'accept_parts', 'new_live', "
                 "'send_new', 'send_to_immich', 'source_account', 'off_pixels', 'retry_pixels', 'send_alone')")

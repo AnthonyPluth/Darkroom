@@ -558,8 +558,8 @@ class ManagedBackfillDecision(Base):
     offset_minutes: Mapped[int | None] = mapped_column(Integer)
     taken_local: Mapped[str | None] = mapped_column(String)
     upload_name: Mapped[str | None] = mapped_column(String)
-    companion_id: Mapped[int | None] = mapped_column(ForeignKey("managed_backfill_items.id", ondelete="CASCADE"))
-    account_id: Mapped[int | None] = mapped_column(ForeignKey("google_accounts.id", ondelete="CASCADE"))
+    companion_id: Mapped[int | None] = mapped_column(ForeignKey("managed_backfill_items.id", ondelete="CASCADE", name="fk_managed_backfill_decisions_companion"))
+    account_id: Mapped[int | None] = mapped_column(ForeignKey("google_accounts.id", ondelete="CASCADE", name="fk_managed_backfill_decisions_account"))
 
 
 class ManagedEnrichmentGap(Base):

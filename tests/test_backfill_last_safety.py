@@ -669,6 +669,16 @@ class GuardTests(unittest.TestCase):
             hold_apply.backfill_source(world.opened, world.photos, stack, receipt, world.opened.get(ManagedImportIntent, receipt.intent_id),
                                        world.opened.get(Person, phone.person_id))
 
+    def test_a_phone_original_beside_another_groups_video_in_the_same_folder_is_a_single_photo(self):
+        world, phone = unusable_phone(self, {"library_id": str(uuid.uuid4())})
+        world.original("jo", "immich/2024/IMG_7009.MOV", world.data(phone)[:64] + b"another group's video")
+        world.index_all()
+        row_id = row_of(world, phone.id).id
+        self.assertEqual(backfill_decisions.more_offers(world.opened, row_id), ["send_new"])
+        world.original("jo", "immich/2024/IMG_7001.MOV", world.data(phone)[:64] + b"this photo's video")
+        world.index_all()
+        self.assertEqual(backfill_decisions.more_offers(world.opened, row_id), [])
+
 
 if __name__ == "__main__":
     unittest.main()

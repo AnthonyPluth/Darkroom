@@ -10,7 +10,7 @@ depends_on = None
 TABLE = "managed_backfill_decisions"
 ACTION = "ck_managed_backfill_decisions_action"
 COMPANION = "ck_managed_backfill_decisions_companion"
-FOREIGN = "fk_managed_backfill_decisions_companion_id_managed_backfill_items"
+FOREIGN = "fk_managed_backfill_decisions_companion"
 ACTION_BEFORE = "action IN ('leave_out', 'send_as_is', 'capture_time', 'safe_name')"
 ACTION_AFTER = "action IN ('leave_out', 'send_as_is', 'capture_time', 'safe_name', 'companion', 'split', 'half_alone', 'accept_parts', 'new_live')"
 COMPANION_RULE = ("(action = 'companion' AND companion_id IS NOT NULL AND companion_id != backfill_item_id) OR "

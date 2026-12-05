@@ -1,10 +1,13 @@
 import unittest
 import uuid
+from datetime import datetime
+from pathlib import PurePosixPath
 from unittest import mock
 
 from sqlalchemy import delete, event, func, select, update
 
-from darkroom.domain import backfill, backfill_decisions, backfill_live, exceptions, managed_compound, retention_gate, run_requests, takeout_copies, third_copies
+from darkroom.domain import (backfill, backfill_decisions, backfill_live, exceptions, managed_compound, media, retention_gate, run_requests, takeout_copies, third_copies,
+                             xmp)
 from darkroom.storage.models import (DedupeDecision, DuplicateRemoval, Event, ManagedBackfillDecision, ManagedBackfillItem, ManagedCompound,
                                      ManagedImportIntent, ManagedImportReceipt, MediaItem, Person, RunRequest)
 from tests.fakes.immich import FakeAsset
@@ -540,6 +543,22 @@ class AgreementTests(unittest.TestCase):
         self.assertEqual((conf["none"], conf["new_live"], conf["accept_parts"]), (["accept_parts", "new_live"], ["accept_parts", "new_live"], []))
 
 
+    def test_a_photo_chosen_to_go_alone_is_offered_what_answers_its_own_problem_and_its_partner_is_not_list_detail_and_route_agree(self):
+        for build in (alone_split, alone_half, alone_accepted, alone_partner):
+            world, names = build(self)
+            for name, alone in names.items():
+                number = row_id(world, name)
+                for action, reason in backfill_decisions.OFFERED_FOR.items():
+                    with self.subTest(build=build.__name__, name=name, reason=reason):
+                        needing(world, number, reason)
+                        listed, detail, accepted = single_answers(world, number)
+                        for offered in backfill_decisions.OFFERED_FOR:
+                            self.assertEqual((offered in listed, offered in detail), (accepted[offered], accepted[offered]), offered)
+                        self.assertEqual([offered for offered in accepted if accepted[offered]], [action] if alone else [])
+                        if build is alone_accepted:
+                            self.assertTrue(backfill.copied(world.opened, world.google_only_item(name).id))
+            self.assertEqual(sent_alone(world), 0)
+
 class RemovalInProgressTests(unittest.TestCase):
     def test_no_live_choice_is_offered_or_taken_while_a_copy_it_would_send_is_being_removed(self):
         world = ambiguous_world(self)
@@ -761,3 +780,162 @@ class AloneChoiceTests(unittest.TestCase):
         backfill_decisions.accept_parts(world.opened, row_id(world, STILL), None, NOW + 200)
         world.opened.commit()
         self.assertFalse(backfill.takeout_held(world.opened, person, still))
+
+
+def single_answers(world, number):
+    world.opened.expire_all()
+    listed = exceptions.backfill_rows(world.opened, [number], NOW + 300)[number]["actions"]
+    detail = exceptions.backfill_detail(world.opened, number, NOW + 300)["actions"]
+    world.opened.rollback()
+    item = world.opened.get(MediaItem, world.opened.get(ManagedBackfillItem, number).item_id)
+    seen = backfill_decisions.Seen(item.path, item.sha1, item.bytes, "f" * 40, item.bytes)
+    google = xmp.GoogleMetadata.of(item.sidecar_json)
+    offset = media.wall_clock_at(media.local_to_utc(datetime(2019, 9, 4, 8, 30, 15), 0), google.lat, google.lon)[1] or 0
+    routes = {"send_as_is": lambda: exceptions.send_as_is(world.opened, number, seen, None, NOW + 300),
+              "capture_time": lambda: exceptions.capture_time(world.opened, number, offset, "2019-09-04T08:30:15", None, NOW + 300),
+              "safe_name": lambda: exceptions.safe_name(world.opened, number, None, NOW + 300)}
+    accepted = {}
+    for action, choose in routes.items():
+        try:
+            choose()
+            accepted[action] = True
+        except backfill_decisions.Conflict:
+            accepted[action] = False
+        world.opened.rollback()
+    return listed, detail, accepted
+
+
+def needing(world, number, reason):
+    world.opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.id == number).values(outcome="exception", reason=reason))
+    world.opened.commit()
+
+
+def alone_split(test):
+    world = ambiguous_world(test)
+    backfill_decisions.split(world.opened, row_id(world, STILL), None, NOW + 200)
+    world.opened.execute(delete(RunRequest))
+    world.opened.commit()
+    return world, {STILL: True, VIDEO: True}
+
+
+def alone_half(test):
+    world = BackfillWorld(test)
+    world.run_managed(one_half_each(world), parts=1)
+    world.backfill()
+    backfill_decisions.half_alone(world.opened, row_id(world, "IMG_3002.MOV"), None, NOW + 200)
+    world.opened.execute(delete(RunRequest))
+    world.opened.commit()
+    return world, {"IMG_3002.MOV": True}
+
+
+def alone_accepted(test):
+    world, _trashed = trashed_world(test)
+    backfill_decisions.accept_parts(world.opened, row_id(world, STILL), None, NOW + 200)
+    world.opened.execute(delete(RunRequest))
+    world.opened.commit()
+    return world, {STILL: False, VIDEO: False}
+
+
+def alone_partner(test):
+    world = ambiguous_world(test)
+    still_row, video_row = row_id(world, STILL), row_id(world, VIDEO)
+    backfill_decisions.companion(world.opened, still_row, video_row, None, NOW + 200)
+    world.opened.execute(delete(RunRequest))
+    world.opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.id.in_([still_row, video_row])).values(reason="live_partial"))
+    world.opened.commit()
+    backfill_decisions.half_alone(world.opened, video_row, None, NOW + 300)
+    world.opened.execute(delete(RunRequest))
+    world.opened.commit()
+    return world, {VIDEO: True, STILL: False}
+
+
+def sent_alone(world):
+    return world.opened.scalar(select(func.count()).select_from(ManagedBackfillDecision).where(ManagedBackfillDecision.action.in_(list(backfill_decisions.OFFERED_FOR))))
+
+
+class AloneSinglePhotoTests(unittest.TestCase):
+    def test_a_photo_chosen_to_go_alone_whose_copy_is_being_removed_is_not_sent_as_it_is_now(self):
+        for build, name in ((alone_split, STILL), (alone_half, "IMG_3002.MOV")):
+            with self.subTest(build=build.__name__):
+                world, _names = build(self)
+                number = row_id(world, name)
+                needing(world, number, "changed")
+                removing(world, name)
+                world.opened.commit()
+                listed, detail, accepted = single_answers(world, number)
+                self.assertEqual(("send_as_is" in listed, "send_as_is" in detail, accepted["send_as_is"]), (False, False, False))
+                item = world.google_only_item(name)
+                seen = backfill_decisions.Seen(item.path, item.sha1, item.bytes, "f" * 40, item.bytes)
+                with self.assertRaisesRegex(backfill_decisions.Conflict, "removing a copy"):
+                    exceptions.send_as_is(world.opened, number, seen, None, NOW + 300)
+                world.opened.rollback()
+                self.assertEqual(sent_alone(world), 0)
+
+    def test_a_photo_that_changed_after_it_was_split_can_be_sent_as_it_is_now_and_goes_alone(self):
+        world, _names = alone_split(self)
+        still = world.google_only_item(STILL)
+        path = world.root / still.path
+        edited = path.read_bytes() + b"edited"
+        path.write_bytes(edited)
+        ran(world, [STILL])
+        self.assertEqual(outcome(world, STILL), ("exception", "changed"))
+        number = row_id(world, STILL)
+        self.assertIn("send_as_is", exceptions.backfill_rows(world.opened, [number], NOW + 310)[number]["actions"])
+        world.opened.rollback()
+        seen = exceptions.file_now(world.opened, world.photos, number)
+        world.opened.rollback()
+        exceptions.send_as_is(world.opened, number, seen, None, NOW + 320)
+        world.opened.commit()
+        drained(world, NOW + 400)
+        self.assertEqual((outcome(world, STILL), [asset.data for asset in world.fake.state.assets if asset.name == STILL], linked_assets(world)),
+                         (("mapped", None), [edited], []))
+        self.assertEqual(path.read_bytes(), edited)
+
+
+B_STILL, B_VIDEO, B_OTHER = "IMG_3003.HEIC", "IMG_3003.MOV", "IMG_3003.MP4"
+
+
+def two_groups(builder):
+    ambiguous(builder)
+    builder.live_photo("IMG_3003", part=0)
+    builder.video(B_OTHER)
+
+
+def names_of(found):
+    return sorted(str(companion["name"]) for companion in found)
+
+
+class OneGroupTests(unittest.TestCase):
+    def test_send_separately_and_the_companions_stay_within_the_photos_own_group_in_a_shared_year_folder(self):
+        world = BackfillWorld(self)
+        world.run_managed(two_groups, parts=1)
+        world.backfill()
+        self.assertEqual(world.report(), {"live_ambiguous": [STILL, VIDEO, OTHER, B_STILL, B_VIDEO, B_OTHER]})
+        folders = {str(PurePosixPath(source).parent) for source in world.opened.scalars(select(DedupeDecision.source_path).where(DedupeDecision.source_path.is_not(None)))}
+        self.assertEqual(len(folders), 1)
+        rows = {name: row_id(world, name) for name in (STILL, VIDEO, OTHER, B_STILL, B_VIDEO, B_OTHER)}
+        for asked, expected in ((STILL, [VIDEO, OTHER]), (VIDEO, [STILL]), (B_STILL, [B_VIDEO, B_OTHER]), (B_OTHER, [B_STILL])):
+            with self.subTest(asked=asked):
+                self.assertEqual(names_of(backfill_decisions.companions_of(world.opened, rows[asked])), sorted(expected))
+                self.assertEqual(names_of(exceptions.backfill_detail(world.opened, rows[asked], NOW + 300)["backfill"]["companions"]), sorted(expected))
+                world.opened.rollback()
+        for other in (B_VIDEO, B_OTHER):
+            with self.subTest(other=other), self.assertRaisesRegex(backfill_decisions.Conflict, "can't be this one's companion"):
+                exceptions.companion(world.opened, rows[STILL], rows[other], None, NOW + 300)
+            world.opened.rollback()
+        exceptions.split(world.opened, rows[STILL], None, NOW + 300)
+        world.opened.commit()
+        decided = set(world.opened.scalars(select(ManagedBackfillDecision.backfill_item_id)))
+        queued = set(world.opened.scalars(select(RunRequest.item_id)))
+        self.assertEqual((decided, queued), ({rows[STILL], rows[VIDEO], rows[OTHER]}, {rows[STILL], rows[VIDEO], rows[OTHER]}))
+        listed = exceptions.backfill_rows(world.opened, [rows[name] for name in (B_STILL, B_VIDEO, B_OTHER)], NOW + 310)
+        for name in (B_STILL, B_VIDEO, B_OTHER):
+            with self.subTest(name=name):
+                self.assertEqual(listed[rows[name]]["actions"][:2], ["companion", "split"])
+                self.assertEqual(exceptions.backfill_detail(world.opened, rows[name], NOW + 310)["actions"][:2], ["companion", "split"])
+                world.opened.rollback()
+        self.assertEqual(names_of(backfill_decisions.companions_of(world.opened, rows[B_STILL])), [B_VIDEO, B_OTHER])
+        exceptions.companion(world.opened, rows[B_STILL], rows[B_VIDEO], None, NOW + 320)
+        world.opened.commit()
+        self.assertEqual(backfill.live_choices(world.opened, [world.google_only_item(B_STILL).id]),
+                         {world.google_only_item(B_STILL).id: backfill.Choice("companion", world.google_only_item(B_VIDEO).id)})
