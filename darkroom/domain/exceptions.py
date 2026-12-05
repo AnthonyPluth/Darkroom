@@ -37,6 +37,7 @@ STEPS: Final = {
 RECEIPT_FIELDS: Final = ("state", "upload_outcome", "send_attempts", "send_lease_until", "bytes_verified_at", "metadata_verified_at", "committed_at", "updated_at")
 NO_STEP: Final = {"last_step": None, "outcome": None, "tries": None, "last_try_at": None, "next_try_at": None, "tick_started_at": None, "step_started_at": None}
 RECEIPT_RESTS: Final = (offset_release.HELD_REST, offset_release.UNSENT_REST, same_shot_apply.REST, managed_ingest.KEPT_REST)
+BOUNDED_READS: Final = "recheck"
 
 
 class NoSuchException(LookupError):
@@ -124,7 +125,7 @@ def step_memory(opened: Session, receipt_id: int, resolution_ids: list[int]) -> 
 
 
 def reads_of(opened: Session, in_flight: ManagedHoldResolution | None) -> dict[str, int] | None:
-    if in_flight is None or in_flight.action not in hold_resolutions.POST_UPLOAD:
+    if in_flight is None or in_flight.action != BOUNDED_READS:
         return None
     tries = opened.scalar(select(TickAttempt.tries).where(TickAttempt.kind == hold_apply.REST, TickAttempt.number == in_flight.id))
     return {"done": tries or 0, "of": tick_steps.POLLS_ACROSS_TICKS}

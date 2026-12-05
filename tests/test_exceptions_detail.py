@@ -139,6 +139,11 @@ class ExceptionDetailTests(HoldsWorld):
         self.assertIsNone(self.detail("hold", 1)["hold"]["reads"])
         self.assertIsNone(self.detail("hold", 4)["hold"]["reads"])
 
+    def test_a_decision_that_keeps_waiting_on_immich_has_no_reads_left_to_count(self):
+        self.add(ManagedHoldResolution(id=1, receipt_id=2, hold="not_enriched", action="accept", state="recorded", decided_at=5.0),
+                 self.attempt(hold_apply.REST, 1, "hold resolutions", "unchanged", 7, 30.0, 990.0, 20.0, 300.0))
+        self.assertIsNone(self.detail("hold", 2)["hold"]["reads"])
+
     def test_the_timeline_is_this_photos_events_oldest_first_and_only_the_newest_ones(self):
         self.add(*(Event(time=float(10 + number), type=f"step_{number}", subject="receipt 1", detail=None) for number in range(4)),
                  Event(time=11.5, type="other", subject="receipt 11", detail=None), Event(time=11.5, type="other", subject="review 1", detail=None))
