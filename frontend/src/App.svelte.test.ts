@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { router } from "$lib/nav.svelte";
 import { pending } from "$lib/pending.svelte";
 import { session } from "$lib/session.svelte";
-import { devVersion, emptyStatus, joAccount, me, reply, serve, signInAlert } from "./test/server";
+import { devVersion, emptyStatus, joAccount, me, reply, seededStatus, serve, signInAlert } from "./test/server";
 import App from "./App.svelte";
 
 const LABELS = ["Status", "Exceptions", "Exports", "Setup"];
@@ -252,6 +252,26 @@ describe("Setup", () => {
       expect(await screen.findByRole("heading", { level: 1, name: HEADINGS[path] })).toBeInTheDocument();
       expect(within(screen.getByRole("navigation", { name: "Main" })).getByRole("link", { name: "Setup" })).toHaveAttribute("aria-current", "page");
       await userEvent.click(within(screen.getByRole("navigation", { name: "Main" })).getByRole("link", { name: "Status" }));
+      expect(await screen.findByRole("heading", { level: 1, name: "Status" })).toBeInTheDocument();
+    }
+  });
+
+  it("follows the Pixels tile, the backfill card and a person's needs on Status straight to People and devices", async () => {
+    const backfill = { kind: "backfill", id: 4, name: "Avery Example", done: 8700, left: 1300, exceptions: 4 };
+    start({ ...quiet, "GET /api/status": { ...seededStatus, in_progress: [backfill] } });
+    const links = [
+      () => within(screen.getByRole("region", { name: "At a glance" })).getByRole("link", { name: /^Pixels needing a look/ }),
+      () => within(screen.getByRole("region", { name: "In progress" })).getByRole("link", { name: "Open People" }),
+      () => within(screen.getByRole("article", { name: "Sam Example" })).getByRole("link"),
+    ];
+    for (const link of links) {
+      await screen.findByRole("region", { name: "In progress" });
+      await userEvent.click(link());
+      expect(location.pathname).toBe("/people");
+      expect(await screen.findByRole("heading", { level: 1, name: "People and devices" })).toBeInTheDocument();
+      for (const nav of navs()) expect(within(nav).getByRole("link", { name: "Setup" })).toHaveAttribute("aria-current", "page");
+      expect(screen.getByRole("link", { name: "← Setup" })).toHaveAttribute("href", "/manage");
+      await userEvent.click(within(navs()[0]).getByRole("link", { name: "Status" }));
       expect(await screen.findByRole("heading", { level: 1, name: "Status" })).toBeInTheDocument();
     }
   });
