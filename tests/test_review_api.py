@@ -78,6 +78,34 @@ class ReviewQueueTests(ReviewCase):
         opened.commit()
         return other.id, later.id
 
+    def kept_pairs(self, export_id, times):
+        first = self.decision_of(PAIR_NAME)
+        opened = self.opened
+        found = []
+        for number, resolved_at in enumerate(times):
+            decision = DedupeDecision(export_id=export_id, account_id=self.world.account, source_path=f"kept-{export_id}-{number}/IMG.JPG", person_id=first.person_id,
+                                      matched_item_id=first.matched_item_id, tier=4, reason="perceptual distance 2", decided_by="auto", decided_at=2.0)
+            opened.add(decision)
+            opened.flush()
+            row = ReviewItem(decision_id=decision.id, status="kept_both", resolved_at=resolved_at)
+            opened.add(row)
+            opened.flush()
+            found.append(row.id)
+        opened.commit()
+        return found
+
+    def test_the_undo_window_of_one_export_sets_how_many_of_its_past_decisions_are_listed(self):
+        other, _ = self.pair_in_another_export("undone", NOW)
+        old = NOW - review.UNDO_WINDOW - 10
+        mine = self.kept_pairs(self.export.id, (NOW - 1, old, old - 1))
+        theirs = self.kept_pairs(other, (NOW - 2, NOW - 3, NOW - 4))
+        with mock.patch.object(review_api, "now", lambda: NOW), mock.patch.object(review, "LIST_LIMIT", 0):
+            self.assertEqual(self.queue(f"status=kept_both&export={self.export.id}")[1], mine[:1])
+            self.assertEqual(self.queue(f"status=kept_both&export={other}")[1], theirs)
+            self.assertEqual(self.queue("status=kept_both")[1], [mine[0], *theirs])
+        with mock.patch.object(review_api, "now", lambda: NOW), mock.patch.object(review, "LIST_LIMIT", 2):
+            self.assertEqual(self.queue(f"status=kept_both&export={self.export.id}")[1], mine[:2])
+
     def test_the_pending_queue_of_one_export_lists_counts_and_pages_only_that_export(self):
         pair = self.pending().id
         other, later = self.pair_in_another_export()

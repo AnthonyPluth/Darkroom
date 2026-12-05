@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
-import dataclasses
 from dataclasses import dataclass
 from typing import Final
 from urllib.parse import urlencode
@@ -11,9 +10,9 @@ from sqlalchemy import String, literal, or_, select
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.orm import Session
 
-from darkroom.domain import backfill, exceptions, holds, managed_parity_command
+from darkroom.domain import backfill, exceptions, holds, managed_parity, managed_parity_command
 from darkroom.providers import immich
-from darkroom.storage.models import ManagedBackfillItem, ManagedImportReceipt, Person
+from darkroom.storage.models import DedupeDecision, ManagedBackfillItem, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, Person, ReviewItem
 
 WEB_LIMIT: Final = 200
 TTL_SECONDS: Final = 60.0
@@ -99,8 +98,6 @@ TYPE_OF: Final[dict[tuple[str, str], str]] = {("review", "review_pending"): exce
                                               **{("held", hold): hold for hold in holds.ACTIONS},
                                               **{("backfill", reason): exceptions.BACKFILL + reason for reason in backfill.REASONS}}
 IN_FLIGHT: Final = ("holds", "resolution_recorded")
-DECIDED: Final = (None, ("on_it",))
-FALLBACK: Final[dict[str, tuple[str | None, tuple[str, ...]]]] = {"backfill": ("backfill", exceptions.STATES), "held": DECIDED, "pending enrichment": DECIDED}
 
 
 Key = tuple[int, str, str]
@@ -111,13 +108,7 @@ Spot = tuple[str, str, str | None]
 
 @dataclass(frozen=True)
 class Tabs:
-    types: dict[str, str]
-    sources: dict[str, tuple[str, ...]]
-    states: tuple[str, ...]
-    held: dict[str, tuple[Spot, ...]] = dataclasses.field(default_factory=dict)
-
-    def has(self, state: str, source: str | None) -> bool:
-        return state in (self.states if source is None else self.sources.get(source, ()))
+    spots: dict[tuple[str, str], tuple[Spot, ...]]
 
 
 def key_of(person: Person) -> Key:
@@ -178,37 +169,40 @@ def exceptions_path(state: str, kind: str | None, person_id: int | None, source:
 
 
 def tabs_of(opened: Session, person_id: int) -> Tabs:
-    types: dict[str, str] = {}
-    sources: dict[str, tuple[str, ...]] = {}
-    states: list[str] = []
-    for state in exceptions.STATES:
-        counts, _ = exceptions.counted(opened, exceptions.everything(), exceptions.Wanted(state, person=person_id))
-        for kind, number in counts["type"].items():
-            if number:
-                types.setdefault(kind, state)
-        for source, number in counts["source"].items():
-            if number:
-                sources[source] = (*sources.get(source, ()), state)
-        if any(counts["type"].values()):
-            states.append(state)
-    return Tabs(types, sources, tuple(states), backfill_holds(opened, person_id))
+    items = exceptions.everything()
+    where = {(str(kind), int(number)): (str(state), str(found), None if source is None else str(source))
+             for kind, number, state, found, source in opened.execute(select(items.c.kind, items.c.id, items.c.state, items.c.type, items.c.source)
+                                                                     .where(items.c.person_id == person_id, items.c.id.is_not(None)))}
+    photos: dict[tuple[str, str], set[tuple[str, int]]] = {}
+    for key, photo in photos_of(opened, person_id):
+        photos.setdefault(key, set()).add(photo)
+    return Tabs({key: tuple(sorted({where[photo] for photo in found if photo in where}, key=str)) for key, found in photos.items()})
 
 
-def backfill_holds(opened: Session, person_id: int) -> dict[str, tuple[Spot, ...]]:
-    row, shown = ManagedBackfillItem, exceptions.hold_items().subquery("held")
+def photos_of(opened: Session, person_id: int) -> list[tuple[tuple[str, str], tuple[str, int]]]:
+    row, receipt, intent = ManagedBackfillItem, ManagedImportReceipt, ManagedImportIntent
     item_id = sql_cast(row.item_id, String)
     keys = (literal(holds.BACKFILL_SINGLE, String) + item_id, literal(holds.BACKFILL_HALF, String) + item_id)
-    found = opened.execute(select(row.reason, shown.c.state, shown.c.type, shown.c.source).distinct()
-                           .select_from(row).join(ManagedImportReceipt, or_(ManagedImportReceipt.id == row.receipt_id, ManagedImportReceipt.resource_key.in_(keys)))
-                           .join(shown, shown.c.id == ManagedImportReceipt.id)
-                           .where(row.person_id == person_id, row.reason.is_not(None), shown.c.person_id == person_id)).all()
-    spots: dict[str, tuple[Spot, ...]] = {}
-    for reason, state, kind, source in found:
-        spots[str(reason)] = (*spots.get(str(reason), ()), (str(state), str(kind), None if source is None else str(source)))
-    return spots
+    found: list[tuple[tuple[str, str], tuple[str, int]]] = []
+    found += [(("backfill", str(reason)), ("backfill", number))
+              for number, reason in opened.execute(select(row.id, row.reason).where(row.person_id == person_id, row.reason.is_not(None)))]
+    found += [(("backfill", str(reason)), ("hold", number))
+              for reason, number in opened.execute(select(row.reason, receipt.id).join(receipt, or_(receipt.id == row.receipt_id, receipt.resource_key.in_(keys)))
+                                                   .where(row.person_id == person_id, row.reason.is_not(None)))]
+    found += [(("pending enrichment", "pending_enrichment") if hold == "not_enriched" else ("held", str(hold)), ("hold", number))
+              for number, hold in opened.execute(select(receipt.id, receipt.metadata_hold).join(intent, intent.id == receipt.intent_id)
+                                                 .where(intent.person_id == person_id, intent.kind == "import", receipt.state != managed_parity.RECEIPT_COMMITTED,
+                                                        receipt.metadata_hold.is_not(None), managed_parity.not_declined()))]
+    found += [(IN_FLIGHT, ("hold", number))
+              for number in opened.scalars(select(ManagedHoldResolution.receipt_id).join(receipt, receipt.id == ManagedHoldResolution.receipt_id)
+                                           .join(intent, intent.id == receipt.intent_id).where(intent.person_id == person_id, ManagedHoldResolution.state == "recorded"))]
+    found += [(("review", "review_pending"), ("review", number))
+              for number in opened.scalars(select(ReviewItem.id).join(DedupeDecision, DedupeDecision.id == ReviewItem.decision_id)
+                                           .where(DedupeDecision.person_id == person_id, ReviewItem.status == "pending"))]
+    return found
 
 
-def held_link(spots: tuple[Spot, ...], person_id: int | None) -> Link:
+def narrowest(spots: tuple[Spot, ...], person_id: int | None) -> Link:
     state = next(state for state in exceptions.STATES if any(spot[0] == state for spot in spots))
     here = [spot for spot in spots if spot[0] == state]
     kinds, sources = {spot[1] for spot in here}, {spot[2] for spot in here}
@@ -218,20 +212,13 @@ def held_link(spots: tuple[Spot, ...], person_id: int | None) -> Link:
 def link_of(group: str, code: str, person_id: int | None = None, tabs: Tabs | None = None) -> Link | None:
     if (group, code) in ELSEWHERE:
         return Link(*ELSEWHERE[(group, code)])
+    if tabs is not None:
+        spots = tabs.spots.get((group, code), ())
+        return narrowest(spots, person_id) if spots else None
     if (group, code) == IN_FLIGHT:
-        return Link(exceptions_path("on_it", None, person_id), EXCEPTIONS) if tabs is None or tabs.has("on_it", None) else None
+        return Link(exceptions_path("on_it", None, person_id), EXCEPTIONS)
     kind = TYPE_OF.get((group, code))
-    if kind is None:
-        return None
-    if tabs is None:
-        return Link(exceptions_path("needs_you", kind, person_id), EXCEPTIONS)
-    if kind in tabs.types:
-        return Link(exceptions_path(tabs.types[kind], kind, person_id), EXCEPTIONS)
-    if group == "backfill" and tabs.held.get(code):
-        return held_link(tabs.held[code], person_id)
-    source, states = FALLBACK.get(group, (None, ()))
-    state = next((state for state in states if tabs.has(state, source)), None)
-    return None if state is None else Link(exceptions_path(state, None, person_id, source), EXCEPTIONS)
+    return None if kind is None else Link(exceptions_path("needs_you", kind, person_id), EXCEPTIONS)
 
 
 def build(found: managed_parity_command.Facts, at: float, person_id: int | None = None, tabs: Tabs | None = None) -> View:

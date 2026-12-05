@@ -131,9 +131,9 @@ class ReportTests(ParityApiCase):
         section = next(section for section in found["sections"] if section["group"] == "backfill")
         by_code = {line["code"]: line for line in section["lines"]}
         self.assertEqual({code: line["link"] for code, line in by_code.items()}, {
-            "export_unfinished": {"path": "/exceptions?state=on_it&type=backfill_export_unfinished&person=1", "label": "Exceptions"},
-            "live_partial": {"path": "/exceptions?type=backfill_live_partial&person=1", "label": "Exceptions"},
-            "same_shot": {"path": "/exceptions?type=backfill_same_shot&person=1", "label": "Exceptions"}})
+            "export_unfinished": {"path": "/exceptions?state=on_it&type=backfill_export_unfinished&person=1&source=backfill", "label": "Exceptions"},
+            "live_partial": {"path": "/exceptions?type=backfill_live_partial&person=1&source=backfill", "label": "Exceptions"},
+            "same_shot": {"path": "/exceptions?type=backfill_same_shot&person=1&source=backfill", "label": "Exceptions"}})
         for line in section["lines"]:
             with self.subTest(code=line["code"]):
                 listed = self.get("/api" + line["link"]["path"] + ("&" if "?" in line["link"]["path"] else "?") + "grouped=0")[1]
@@ -143,23 +143,26 @@ class ReportTests(ParityApiCase):
         self.assertEqual((section["count"], found["exception_total"] >= 3), (3, True))
 
     def test_each_line_with_photos_in_exceptions_links_there_filtered_by_its_reason_its_tab_and_the_person(self):
-        tabs = managed_parity_view.Tabs({"backfill_pending": "on_it", "backfill_missing": "needs_you", "unknown_offset": "needs_you", "not_enriched": "on_it",
-                                         "possible_duplicate": "needs_you"},
-                                        {"backfill": ("needs_you", "on_it")}, ("needs_you", "on_it"))
+        tabs = managed_parity_view.Tabs({
+            ("backfill", "pending"): (("on_it", "backfill_pending", "backfill"),), ("backfill", "missing"): (("needs_you", "backfill_missing", "backfill"),),
+            ("held", "unknown_offset"): (("needs_you", "unknown_offset", "import"),), ("held", "not_settled"): (("on_it", "skipped", "import"),),
+            ("held", "mismatch"): (), ("pending enrichment", "pending_enrichment"): (("on_it", "not_enriched", "import"),),
+            ("review", "review_pending"): (("needs_you", "possible_duplicate", "import"),),
+            ("holds", "resolution_recorded"): (("on_it", "decision", "import"), ("on_it", "read_back", "backfill"))})
         links = {(group, code): managed_parity_view.link_of(group, code, 7, tabs) for group, code in (
             ("backfill", "pending"), ("backfill", "missing"), ("backfill", "changed"), ("held", "unknown_offset"), ("held", "not_settled"), ("held", "mismatch"),
             ("pending enrichment", "pending_enrichment"), ("review", "review_pending"), ("holds", "resolution_recorded"), ("exports", "export_unfinished"),
             ("exports", "entry_unsettled"), ("exports", "no_receipt"), ("in progress", "in_progress"), ("compounds", "compound_open"), ("compounds", "compound_held:live_partial"),
             ("unmapped", "unmapped_phone"))}
         self.assertEqual({key: None if link is None else link.path for key, link in links.items()}, {
-            ("backfill", "pending"): "/exceptions?state=on_it&type=backfill_pending&person=7",
-            ("backfill", "missing"): "/exceptions?type=backfill_missing&person=7",
-            ("backfill", "changed"): "/exceptions?person=7&source=backfill",
-            ("held", "unknown_offset"): "/exceptions?type=unknown_offset&person=7",
-            ("held", "not_settled"): "/exceptions?state=on_it&person=7",
+            ("backfill", "pending"): "/exceptions?state=on_it&type=backfill_pending&person=7&source=backfill",
+            ("backfill", "missing"): "/exceptions?type=backfill_missing&person=7&source=backfill",
+            ("backfill", "changed"): None,
+            ("held", "unknown_offset"): "/exceptions?type=unknown_offset&person=7&source=import",
+            ("held", "not_settled"): "/exceptions?state=on_it&type=skipped&person=7&source=import",
             ("held", "mismatch"): None,
-            ("pending enrichment", "pending_enrichment"): "/exceptions?state=on_it&type=not_enriched&person=7",
-            ("review", "review_pending"): "/exceptions?type=possible_duplicate&person=7",
+            ("pending enrichment", "pending_enrichment"): "/exceptions?state=on_it&type=not_enriched&person=7&source=import",
+            ("review", "review_pending"): "/exceptions?type=possible_duplicate&person=7&source=import",
             ("holds", "resolution_recorded"): "/exceptions?state=on_it&person=7",
             ("exports", "export_unfinished"): "/exports",
             ("exports", "entry_unsettled"): "/exports",
@@ -172,20 +175,19 @@ class ReportTests(ParityApiCase):
         self.assertEqual(managed_parity_view.link_of("backfill", "missing").path, "/exceptions?type=backfill_missing")
         self.assertEqual(managed_parity_view.link_of("backfill", "something_new"), None)
 
-    def test_a_line_whose_type_exceptions_does_not_list_opens_the_tab_its_photos_are_on_or_has_no_link(self):
-        cases = (
-            (managed_parity_view.Tabs({}, {"backfill": ("on_it",)}, ("on_it",)), {
-                ("backfill", "changed"): "/exceptions?state=on_it&person=7&source=backfill", ("held", "unknown_offset"): "/exceptions?state=on_it&person=7",
-                ("pending enrichment", "pending_enrichment"): "/exceptions?state=on_it&person=7", ("holds", "resolution_recorded"): "/exceptions?state=on_it&person=7",
-                ("review", "review_pending"): None}),
-            (managed_parity_view.Tabs({"unknown_offset": "needs_you"}, {"import": ("needs_you",)}, ("needs_you",)), {
-                ("backfill", "changed"): None, ("held", "unknown_offset"): "/exceptions?type=unknown_offset&person=7", ("held", "no_instant"): None,
-                ("pending enrichment", "pending_enrichment"): None, ("holds", "resolution_recorded"): None, ("review", "review_pending"): None}),
-        )
-        for tabs, expected in cases:
-            with self.subTest(tabs=tabs):
-                found = {key: managed_parity_view.link_of(*key, 7, tabs) for key in expected}
-                self.assertEqual({key: None if link is None else link.path for key, link in found.items()}, expected)
+    def test_a_line_opens_the_narrowest_filter_that_holds_all_its_photos_on_the_tab_it_opens(self):
+        cases = {
+            "on both tabs, Needs you first": ((("on_it", "skipped", "import"), ("needs_you", "unknown_offset", "import")), "/exceptions?type=unknown_offset&person=7&source=import"),
+            "two types on one tab, no type": ((("needs_you", "backfill_live_partial", "backfill"), ("needs_you", "unknown_offset", "backfill")), "/exceptions?person=7&source=backfill"),
+            "two sources on one tab, no source": ((("on_it", "skipped", "import"), ("on_it", "skipped", "backfill")), "/exceptions?state=on_it&type=skipped&person=7"),
+            "the other tab's types and sources do not widen it": ((("needs_you", "unknown_offset", "import"), ("on_it", "skipped", "backfill"), ("on_it", "decision", "kept")),
+                                                                  "/exceptions?type=unknown_offset&person=7&source=import"),
+            "no photo in Exceptions, no link": ((), None),
+        }
+        for label, (spots, expected) in cases.items():
+            with self.subTest(label):
+                link = managed_parity_view.link_of("backfill", "live_partial", 7, managed_parity_view.Tabs({("backfill", "live_partial"): spots}))
+                self.assertEqual(None if link is None else link.path, expected)
 
 
 class CapTests(ParityApiCase):
@@ -477,13 +479,21 @@ class DemoTests(unittest.TestCase):
                 row.receipt_id = receipt.id
                 opened.add(ManagedHoldResolution(receipt_id=receipt.id, hold="unknown_offset", action="skip", state="recorded", decided_at=1.0))
 
+    def hold_one_backfill_photo_undecided(self, engine):
+        with db.session(engine, writing=True) as opened:
+            row = opened.scalars(select(ManagedBackfillItem).where(ManagedBackfillItem.reason == "live_partial").order_by(ManagedBackfillItem.id)).first()
+            decided = select(ManagedHoldResolution.receipt_id).where(ManagedHoldResolution.state.in_(hold_resolutions.OPEN))
+            row.receipt_id = opened.scalars(select(ManagedImportReceipt.id).where(ManagedImportReceipt.metadata_hold == "unknown_offset", ManagedImportReceipt.id.not_in(decided))
+                                            .order_by(ManagedImportReceipt.id)).first()
+
     def photos_of(self, engine, person_id, group, code):
         receipt, intent = ManagedImportReceipt, ManagedImportIntent
         with db.session(engine) as opened:
             if group in ("held", "pending enrichment"):
                 hold = "not_enriched" if group == "pending enrichment" else code
                 return {("hold", number) for number in opened.scalars(select(receipt.id).join(intent, intent.id == receipt.intent_id)
-                                                                     .where(intent.person_id == person_id, receipt.metadata_hold == hold))}
+                                                                     .where(intent.person_id == person_id, intent.kind == "import", receipt.state != "committed",
+                                                                            receipt.metadata_hold == hold))}
             if group == "holds":
                 return {("hold", number) for number in opened.scalars(select(ManagedHoldResolution.receipt_id).join(receipt, receipt.id == ManagedHoldResolution.receipt_id)
                                                                      .join(intent, intent.id == receipt.intent_id)
@@ -501,29 +511,36 @@ class DemoTests(unittest.TestCase):
         self.assertLessEqual(found["total"], found["page_size"])
         return {(row["kind"], row["id"]) for row in found["rows"]}
 
-    def test_every_link_opens_a_list_that_holds_the_lines_photos_whatever_was_decided_for_the_held_ones(self):
+    def test_every_link_opens_the_narrowest_list_that_holds_all_the_lines_photos_on_its_tab_whatever_was_decided(self):
         choices = {"nothing decided": lambda engine: self.resolve_every_hold(engine, lambda action: False),
                    "skipped": lambda engine: self.resolve_every_hold(engine, lambda action: action == "skip"),
                    "a decision waiting": lambda engine: self.resolve_every_hold(engine, lambda action: action not in ("skip", *hold_resolutions.POST_UPLOAD)),
                    "being read back": lambda engine: self.resolve_every_hold(engine, lambda action: action in hold_resolutions.POST_UPLOAD),
-                   "backfill photos held and skipped": self.hold_backfill_photos_and_skip_them}
+                   "backfill photos held and skipped": self.hold_backfill_photos_and_skip_them,
+                   "one backfill photo held, undecided, beside its reason's row": self.hold_one_backfill_photo_undecided}
         for label, decide in choices.items():
             with self.subTest(decided=label):
                 parity.CACHE.clear()
                 base, headers = self.served()
                 decide(self.engine)
+                with db.session(self.engine) as opened:
+                    person = opened.scalar(select(Person.id).where(Person.slug == "avery"))
+                tabs = {state: self.listed(base, headers, f"/exceptions?state={state}&person={person}") for state in ("needs_you", "on_it")}
                 found = json.loads(fetch(base, "GET", "/api/parity", headers)[2])
-                lines = [(section["group"], line) for section in found["sections"] for line in section["lines"] if line["link"] and line["link"]["path"].startswith("/exceptions")]
-                self.assertTrue(lines)
+                lines = [(section["group"], line) for section in found["sections"] for line in section["lines"] if section["group"] in ("backfill", "held", "pending enrichment", "review", "holds")]
+                self.assertTrue(any(line["link"] for _, line in lines))
                 for group, line in lines:
-                    path = line["link"]["path"]
-                    query = parse_qs(urlsplit(path).query)
-                    person, state = int(query["person"][0]), query.get("state", ["needs_you"])[0]
-                    on_tab = self.listed(base, headers, f"/exceptions?state={state}&person={person}")
-                    photos = self.photos_of(self.engine, person, group, line["code"]) & on_tab
-                    with self.subTest(code=line["code"], path=path):
-                        self.assertTrue(photos)
-                        self.assertLessEqual(photos, self.listed(base, headers, path))
+                    photos = self.photos_of(self.engine, person, group, line["code"])
+                    shown = {state: photos & tabs[state] for state in tabs}
+                    with self.subTest(code=line["code"], link=line["link"]):
+                        if not shown["needs_you"] and not shown["on_it"]:
+                            self.assertIsNone(line["link"])
+                            continue
+                        path = line["link"]["path"]
+                        query = parse_qs(urlsplit(path).query)
+                        state = query.get("state", ["needs_you"])[0]
+                        self.assertEqual((state, query["person"]), ("needs_you" if shown["needs_you"] else "on_it", [str(person)]))
+                        self.assertLessEqual(shown[state], self.listed(base, headers, path))
 
     def test_each_demo_state_shows_its_own_page(self):
         base, headers = self.served()
@@ -822,3 +839,17 @@ class StatementCountTests(ParityApiCase):
         many, found = self.statements()
         self.assertEqual(many, few)
         self.assertEqual(found["exception_total"] >= 60, True)
+
+    def test_the_number_of_queries_does_not_grow_with_the_linked_lines(self):
+        def reasons(chosen):
+            with db.session(self.world.engine, writing=True) as opened:
+                rows = opened.scalars(select(ManagedBackfillItem).order_by(ManagedBackfillItem.id))
+                for row, reason in zip(rows, chosen, strict=False):
+                    row.outcome, row.reason = "exception", reason
+        def linked(found):
+            return sum(1 for section in found["sections"] for line in section["lines"] if line["link"])
+        reasons(("missing",))
+        few, one = self.statements()
+        reasons(("missing", "changed", "live_partial", "same_shot"))
+        many, four = self.statements()
+        self.assertEqual((many, linked(one), linked(four)), (few, 1, 4))
