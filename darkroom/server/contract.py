@@ -1157,6 +1157,45 @@ class ReassignBody(TypedDict):
     person_id: int
 
 
+SwitchableAlert = Literal["syncthing_down", "syncthing_settings_failed", "syncthing_version", "share_check_failed", "pixel_held"]
+
+
+class SwitchSetting(TypedDict):
+    on: bool
+    default: bool
+
+
+class NumberSetting(TypedDict):
+    value: int
+    default: int
+    least: int
+    most: int | None
+
+
+class AlertSetting(TypedDict):
+    kind: SwitchableAlert
+    title: str
+    on: bool
+
+
+class SettingsView(TypedDict):
+    third_copy_removal: SwitchSetting
+    third_copy_min_age_days: NumberSetting
+    third_copy_per_run: NumberSetting
+    import_stall_minutes: NumberSetting
+    pixel_folder_cap_gb: NumberSetting
+    alerts: list[AlertSetting]
+
+
+class SettingsBody(TypedDict):
+    third_copy_removal: NotRequired[bool]
+    third_copy_min_age_days: NotRequired[int]
+    third_copy_per_run: NotRequired[int]
+    import_stall_minutes: NotRequired[int]
+    pixel_folder_cap_gb: NotRequired[int]
+    alerts_off: NotRequired[list[SwitchableAlert]]
+
+
 class SetupSetting(TypedDict):
     variable: str
     source: Literal["environment", "stored", "default"]

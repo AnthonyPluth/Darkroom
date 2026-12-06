@@ -204,7 +204,7 @@ class ServeAndCheckConfigTests(unittest.TestCase):
         self.assertIn(run.SOURCES_HEADING, out)
         for line in ("  DARKROOM_PUBLIC_URL: environment", "  IMMICH_URL: stored", "  OIDC_CLIENT_SECRET: default"):
             self.assertIn(line, out.splitlines())
-        self.assertEqual(sum(line.startswith("  ") for line in out.splitlines()), len(stored_settings.REGISTRY))
+        self.assertEqual(sum(line.startswith("  ") for line in out.splitlines()), len(stored_settings.REGISTRY) + len(config.TUNABLES))
 
     def test_check_config_without_a_database_creates_none(self):
         code, out, _ = self.check_config()

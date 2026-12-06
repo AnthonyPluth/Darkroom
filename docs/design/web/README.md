@@ -517,7 +517,7 @@ Status: **signed off by the owner on 2026-11-16 (https://github.com/AnthonyPluth
 
 Status: **approved by the owner on 2026-11-18**, in the Claude Code session that built #421. The owner said they "don't need to sign off, just make the change", then answered "Yes, About card on Status" when asked to confirm where it goes. Those words reached the building agent through the coordinating session. Recorded on #16 (https://github.com/AnthonyPluth/Darkroom/issues/16#issuecomment-6986445014), the design issue, where the owner can correct the record.
 
-- **Where.** A card titled "About", last on the Status page, after Recent events. Darkroom has no Settings page, so no navigation item is added.
+- **Where.** A card titled "About", last on the Status page, after Recent events. When this was approved Darkroom had no Settings page, so no navigation item was added. A Settings page under Setup now exists (#773); its design awaits the owner's sign-off on #773, and the About card stays on Status.
 - **What.** One row, "Version": the release and the build's short commit, `v4.7.1 (abc1234)`. A build without a release version (an image built from a checkout, or a local run) shows `dev (abc1234)` when it knows its commit and `dev` when it doesn't.
 - **Style.** The existing card, its `dl` row and the muted label (`text-ink-muted`), as in the person cards. No new token, colour or component.
 - **Failure.** The version loads on its own (`GET /api/version`, signed in only). While it loads the row reads "Loading...", and when it can't load, "Couldn't load the version" (muted). The rest of the page, its alerts included, is unchanged either way.

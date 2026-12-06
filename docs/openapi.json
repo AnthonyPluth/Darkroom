@@ -198,6 +198,32 @@
         ],
         "type": "object"
       },
+      "AlertSetting": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "syncthing_down",
+              "syncthing_settings_failed",
+              "syncthing_version",
+              "share_check_failed",
+              "pixel_held"
+            ]
+          },
+          "on": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "on",
+          "title"
+        ],
+        "type": "object"
+      },
       "AlertView": {
         "additionalProperties": false,
         "properties": {
@@ -4334,6 +4360,37 @@
         ],
         "type": "object"
       },
+      "NumberSetting": {
+        "additionalProperties": false,
+        "properties": {
+          "default": {
+            "type": "integer"
+          },
+          "least": {
+            "type": "integer"
+          },
+          "most": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "value": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "default",
+          "least",
+          "most",
+          "value"
+        ],
+        "type": "object"
+      },
       "Ok": {
         "additionalProperties": false,
         "properties": {
@@ -5607,6 +5664,75 @@
         "required": [],
         "type": "object"
       },
+      "SettingsBody": {
+        "additionalProperties": false,
+        "properties": {
+          "alerts_off": {
+            "items": {
+              "enum": [
+                "syncthing_down",
+                "syncthing_settings_failed",
+                "syncthing_version",
+                "share_check_failed",
+                "pixel_held"
+              ]
+            },
+            "type": "array"
+          },
+          "import_stall_minutes": {
+            "type": "integer"
+          },
+          "pixel_folder_cap_gb": {
+            "type": "integer"
+          },
+          "third_copy_min_age_days": {
+            "type": "integer"
+          },
+          "third_copy_per_run": {
+            "type": "integer"
+          },
+          "third_copy_removal": {
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "SettingsView": {
+        "additionalProperties": false,
+        "properties": {
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/AlertSetting"
+            },
+            "type": "array"
+          },
+          "import_stall_minutes": {
+            "$ref": "#/components/schemas/NumberSetting"
+          },
+          "pixel_folder_cap_gb": {
+            "$ref": "#/components/schemas/NumberSetting"
+          },
+          "third_copy_min_age_days": {
+            "$ref": "#/components/schemas/NumberSetting"
+          },
+          "third_copy_per_run": {
+            "$ref": "#/components/schemas/NumberSetting"
+          },
+          "third_copy_removal": {
+            "$ref": "#/components/schemas/SwitchSetting"
+          }
+        },
+        "required": [
+          "alerts",
+          "import_stall_minutes",
+          "pixel_folder_cap_gb",
+          "third_copy_min_age_days",
+          "third_copy_per_run",
+          "third_copy_removal"
+        ],
+        "type": "object"
+      },
       "SetupAddressBody": {
         "additionalProperties": false,
         "properties": {
@@ -5879,6 +6005,22 @@
           "people",
           "syncthing",
           "worker_last_seen"
+        ],
+        "type": "object"
+      },
+      "SwitchSetting": {
+        "additionalProperties": false,
+        "properties": {
+          "default": {
+            "type": "boolean"
+          },
+          "on": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "default",
+          "on"
         ],
         "type": "object"
       },
@@ -8406,6 +8548,56 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ReviewReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/settings": {
+      "get": {
+        "operationId": "settings_view",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      },
+      "post": {
+        "operationId": "change_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsView"
                 }
               }
             },

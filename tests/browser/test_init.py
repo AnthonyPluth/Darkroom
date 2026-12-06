@@ -52,24 +52,26 @@ def handed(value):
 
 class PlanTests(unittest.TestCase):
     def test_the_app_gets_every_setting_it_reads_except_the_browser_token(self):
-        read = set(re.findall(r'env(?:_list|_flag)?\("([A-Z0-9_]+)"', (ROOT / "darkroom/config.py").read_text())) | set(app_config.REMOVED_ALERT_VARIABLES)
+        read = (set(re.findall(r'env(?:_list|_flag)?\("([A-Z0-9_]+)"', (ROOT / "darkroom/config.py").read_text())) | set(app_config.REMOVED_ALERT_VARIABLES)
+                | {tunable.variable for tunable in app_config.TUNABLES})
         self.assertEqual(set(plan.APP_SETTINGS), read - {"DARKROOM_BROWSER_TOKEN_FD", "DARKROOM_VIEWER_SECRET_FD", "DARKROOM_SYNCTHING_KEY_FD", "DARKROOM_ONE_CONTAINER",
                                                          plan.SYNCTHING_SWITCH, plan.MANAGED_RELEASE_SWITCH, plan.PIXEL_SOURCE_SWITCH})
         env = plan.app_env(GIVEN)
         self.assertEqual((env[plan.TOKEN_FD], env[plan.VIEWER_FD], env[plan.ONE_CONTAINER]), (plan.PIPE["token"], plan.PIPE["viewer"], "1"))
-        self.assertFalse({"HOSTNAME", "PYTHON_SHA256", "POLL_SECONDS", "BROWSER_WORKERS", "PLAYWRIGHT_BROWSERS_PATH"} & set(env))
-        self.assertEqual((env["DARKROOM_BROWSER_TOKEN"], env["DARKROOM_VNC_SECRET"]), ("set", "set"))
+        self.assertFalse({"HOSTNAME", "PYTHON_SHA256", "PLAYWRIGHT_BROWSERS_PATH"} & set(env))
+        self.assertEqual((env["DARKROOM_BROWSER_TOKEN"], env["DARKROOM_VNC_SECRET"], env["POLL_SECONDS"], env["BROWSER_WORKERS"]), ("set", "set", "set", "set"))
         self.assertFalse({GIVEN["DARKROOM_BROWSER_TOKEN"], GIVEN["DARKROOM_VNC_SECRET"]} & set(env.values()))
         self.assertEqual(env["DARKROOM_SECRET_KEY"], "key-canary")
         self.assertEqual(env["PATH"], "/app/.venv/bin:/usr/local/bin:/usr/bin:/bin")
 
     def test_the_worker_gets_what_it_reads_and_no_darkroom_secret(self):
-        read = set(re.findall(r'env\("([A-Z0-9_]+)"', (ROOT / "darkroom_browser/config.py").read_text())) | {"TZ", "BROWSER_CHANNEL"}
+        read = set(re.findall(r'env\("([A-Z0-9_]+)"', (ROOT / "darkroom_browser/config.py").read_text())) | {"TZ"}
         env = plan.worker_env(GIVEN)
         self.assertEqual(read - set(env) - set(plan.WORKER_SETTINGS), set())
         self.assertNotIn("DARKROOM_PORT", env)
         self.assertNotIn("DARKROOM_PORT", plan.worker_env({}))
-        self.assertEqual((env["PHOTOS_ROOT"], env["DISPLAY"], env["TZ"], env["POLL_SECONDS"], env["BROWSER_WORKERS"]), ("/share", ":99", "Europe/Paris", "5", "2"))
+        self.assertEqual((env["PHOTOS_ROOT"], env["DISPLAY"], env["TZ"]), ("/share", ":99", "Europe/Paris"))
+        self.assertFalse({"POLL_SECONDS", "BROWSER_WORKERS", "BROWSER_CHANNEL"} & set(env))
         self.assertFalse({*APP_SECRETS, "DARKROOM_BROWSER_TOKEN", "DARKROOM_VNC_SECRET", "DARKROOM_URL", "HOSTNAME"} & set(env))
 
     def test_the_worker_and_the_app_get_the_same_browser_root(self):

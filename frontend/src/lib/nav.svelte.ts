@@ -1,4 +1,5 @@
 import { SUMMARY as IMMICH_CHECK_INTRO } from "./parity";
+import { SETTINGS_INTRO } from "./settings";
 import { INTRO as MOVE_PHOTOS_INTRO } from "./transfer";
 
 export type Page = { path: string; label: string };
@@ -23,6 +24,7 @@ export const SETUP_PAGES: readonly SetupPage[] = [
   { path: "/transfer", label: "Move photos", intro: MOVE_PHOTOS_INTRO },
   { path: "/browser", label: "Browser", intro: BROWSER_INTRO },
   { path: "/immich-check", label: "Immich check", intro: IMMICH_CHECK_INTRO },
+  { path: "/settings", label: "Settings", intro: SETTINGS_INTRO },
 ];
 
 export function underSetup(page: Page | null): boolean {

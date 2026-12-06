@@ -37,6 +37,12 @@ export interface Accounts {
   accounts: AccountView[];
 }
 
+export interface AlertSetting {
+  kind: "syncthing_down" | "syncthing_settings_failed" | "syncthing_version" | "share_check_failed" | "pixel_held";
+  title: string;
+  on: boolean;
+}
+
 export interface AlertView {
   id: number;
   kind: string;
@@ -777,6 +783,13 @@ export interface MediaView {
   lon: number | null;
 }
 
+export interface NumberSetting {
+  value: number;
+  default: number;
+  least: number;
+  most: number | null;
+}
+
 export interface Ok {
   ok: boolean;
 }
@@ -1049,6 +1062,24 @@ export interface ScheduleCheckedBody {
   found?: boolean;
 }
 
+export interface SettingsBody {
+  third_copy_removal?: boolean;
+  third_copy_min_age_days?: number;
+  third_copy_per_run?: number;
+  import_stall_minutes?: number;
+  pixel_folder_cap_gb?: number;
+  alerts_off?: ("syncthing_down" | "syncthing_settings_failed" | "syncthing_version" | "share_check_failed" | "pixel_held")[];
+}
+
+export interface SettingsView {
+  third_copy_removal: SwitchSetting;
+  third_copy_min_age_days: NumberSetting;
+  third_copy_per_run: NumberSetting;
+  import_stall_minutes: NumberSetting;
+  pixel_folder_cap_gb: NumberSetting;
+  alerts: AlertSetting[];
+}
+
 export interface SetupAddressBody {
   public_url: string;
 }
@@ -1104,6 +1135,11 @@ export interface Status {
   in_progress: (InProgressTransfer | InProgressFinding | InProgressImport | InProgressBackfill | InProgressHeld | InProgressDownload)[];
   alerts: AlertView[];
   syncthing: SyncthingCard;
+}
+
+export interface SwitchSetting {
+  on: boolean;
+  default: boolean;
 }
 
 export interface SyncthingCard {
@@ -1292,6 +1328,8 @@ export interface Endpoints {
   "DELETE /api/people/{id}": { body: never; reply: Ok };
   "GET /api/immich/people": { body: never; reply: ImmichControls };
   "POST /api/people/{id}/managed-backfill": { body: ManagedBackfillBody; reply: ImmichChanged };
+  "GET /api/settings": { body: never; reply: SettingsView };
+  "POST /api/settings": { body: SettingsBody; reply: SettingsView };
   "GET /api/accounts": { body: never; reply: Accounts };
   "POST /api/accounts": { body: AccountCreateBody; reply: AccountReply };
   "PATCH /api/accounts/{id}": { body: AccountPatchBody; reply: AccountReply };

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import math
 import os
@@ -8,7 +9,7 @@ from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
@@ -16,7 +17,7 @@ from sqlalchemy.orm import Session
 from darkroom import config, dates, monitoring
 from darkroom.domain import accounts, backfill, events, immich_reconcile, same_shot, transfer_ledger
 from darkroom.providers import immich
-from darkroom.storage import db, paths
+from darkroom.storage import db, paths, stored_settings
 from darkroom.storage.models import (DedupeDecision, DuplicateRemoval, Export, ExportPart, ImmichAsset, ManagedAssetVersion, ManagedBackfillItem, ManagedEnrichmentGap,
                                      ManagedHoldResolution, ManagedImportReceipt, ManagedPixelSource, ManagedSameShotHold, MediaItem, Person, PixelCopy, ReviewItem,
                                      ThirdCopyCheck, ThirdCopyRemoval, TransferItem, known_contents, on_unraid)
@@ -36,7 +37,7 @@ CUSTODY: Final[dict[str, str]] = {
     "other_owner": "immich_other_owner", "unavailable": "immich_missing",
 }
 REASONS: Final[dict[str, str]] = {
-    "removal_off": "DARKROOM_THIRD_COPY_REMOVAL is not 1, so nothing is deleted",
+    "removal_off": "removal is off on the Settings page, or its stored switch cannot be read, so nothing is deleted",
     "managed_imports_off": "the person's Immich-managed imports are not on, so a later Takeout could still place beside the file",
     "no_immich_key": "the person's Immich user or key is missing or cannot be read, so Immich cannot be asked",
     "not_mapped": "the backfill has not mapped the file to a verified Immich asset",
@@ -46,7 +47,7 @@ REASONS: Final[dict[str, str]] = {
     "pair_too_large": "too many files look like halves of one Live Photo",
     "pair_link_differs": "Immich does not link the Live Photo's halves the way Darkroom recorded them",
     "google_unproven": "no unreversed automatic tier 1 or 2 match in a finished Takeout of an account serving the person shows Google Photos holds it",
-    "too_recent": "a proof is younger than DARKROOM_THIRD_COPY_MIN_AGE_DAYS",
+    "too_recent": "a proof is younger than the minimum age on the Settings page",
     "pixel_copy_unplaced": "a Pixel copy of it is queued or placed and not yet confirmed and pruned",
     "pixel_copy_from_file": "a Pixel copy of it has no Immich source, so a re-queue would read this file",
     "duplicate_removal_pending": "a losing-copy removal involving it is pending",
@@ -378,6 +379,11 @@ def record(opened: Session, person: Person, members: list[Member], now: float) -
     return rows
 
 
+def stored_now(opened: Session, settings: config.Settings) -> config.Settings:
+    values = stored_settings.tunable_values(stored_settings.stored_tunables(opened))
+    return dataclasses.replace(settings, third_copy_removal=values["third_copy_removal"] is True, third_copy_min_age_days=cast(int, values["third_copy_min_age_days"]))
+
+
 def lock(opened: Session, person: Person) -> None:
     opened.commit()
     db.write_lock(opened)
@@ -457,13 +463,16 @@ def remove(opened: Session, settings: config.Settings, photos: Photos, person: P
     try:
         immich_refusal(reader, database_refusal(opened, person, settings, group, now))
         lock(opened, person)
+        current = stored_now(opened, settings)
+        if current.third_copy_removal is not True:
+            raise Refused("removal_off")
         if person.immich_user_id != reader.owner_id:
             raise Refused("immich_user_changed")
-        members = database_refusal(opened, person, settings, group, now)
+        members = database_refusal(opened, person, current, group, now)
         if not still_proved(members, rows):
             raise Refused("file_changed")
         immich_refusal(reader, members)
-        if any(opened.get(ThirdCopyRemoval, row.id, populate_existing=True) is None or row.state != "pending" for row in rows):
+        if not still_pending(opened, rows):
             raise Refused("file_changed")
     except Refused as refused:
         opened.rollback()
@@ -517,6 +526,8 @@ def finish_pending(opened: Session, settings: config.Settings, photos: Photos, p
     for row in pending:
         groups.setdefault(row.group_key, []).append(row)
     for rows in groups.values():
+        if report.refused["removal_off"]:
+            return
         if budget.removals is not None and len(rows) > budget.removals:
             report.refused["not_checked"] += len(rows)
             continue
@@ -524,6 +535,10 @@ def finish_pending(opened: Session, settings: config.Settings, photos: Photos, p
         report.resumed += len(rows)
         resume(opened, settings, photos, person, reader, rows, now, report)
         budget.spend(report.removed - before)
+
+
+def still_pending(opened: Session, rows: list[ThirdCopyRemoval]) -> bool:
+    return all(opened.get(ThirdCopyRemoval, row.id, populate_existing=True) is not None and row.state == "pending" for row in rows)
 
 
 def resume(opened: Session, settings: config.Settings, photos: Photos, person: Person, reader: immich.ManagedReader | None, rows: list[ThirdCopyRemoval],
@@ -536,6 +551,17 @@ def resume(opened: Session, settings: config.Settings, photos: Photos, person: P
             report.refused["folder_unavailable"] += len(rows)
             return
     present = [row for row, (at_name, claimed, _) in zip(rows, states, strict=True) if at_name or claimed]
+    if len(present) < len(rows):
+        lock(opened, person)
+        if stored_now(opened, settings).third_copy_removal is not True:
+            opened.rollback()
+            report.refused["removal_off"] += len(rows) - len(present)
+            if present:
+                refuse_rows(opened, photos, person, present, "removal_off", now, report)
+            return
+        if not still_pending(opened, rows):
+            opened.rollback()
+            return
     for row, (at_name, claimed, sidecar_aside) in zip(rows, states, strict=True):
         if at_name or claimed:
             continue
@@ -616,7 +642,7 @@ def budget_for(settings: config.Settings, dry_run: bool, checks: int | None) -> 
 def run_person(opened: Session, settings: config.Settings, photos: Photos, person: Person, now: float, readers: Readers, dry_run: bool,
                checks: int | None = None, budget: Budget | None = None) -> Report:
     report = Report()
-    if not dry_run and not settings.third_copy_removal:
+    if not dry_run and not (settings.third_copy_removal and stored_now(opened, settings).third_copy_removal is True):
         report.refused["removal_off"] += len(candidates(opened, person))
         put_back(opened, photos, person, now, report)
         return report
@@ -624,6 +650,9 @@ def run_person(opened: Session, settings: config.Settings, photos: Photos, perso
     reader = person_reader(settings, person, readers)
     if not dry_run:
         finish_pending(opened, settings, photos, person, reader, now, report, budget)
+        if report.refused["removal_off"]:
+            put_back(opened, photos, person, now, report)
+            return report
     waiting = candidates(opened, person)
     report.candidates = len(waiting)
     if person.managed_imports != ON:
@@ -646,6 +675,9 @@ def run_person(opened: Session, settings: config.Settings, photos: Photos, perso
         before = report.removed
         seen.update(attempt(opened, settings, photos, person, reader, item, now, dry_run, report, budget.removals))
         budget.spend(report.removed - before)
+        if report.refused["removal_off"]:
+            report.refused["removal_off"] += sum(1 for left in waiting[position + 1:] if left not in seen)
+            break
     opened.rollback()
     return report
 
@@ -702,7 +734,7 @@ def run_all(opened: Session, settings: config.Settings, photos: Photos, now: flo
 def status_lines(opened: Session, settings: config.Settings) -> list[str]:
     counted = Counter(opened.scalars(select(ThirdCopyRemoval.state)))
     gone = opened.scalar(select(func.count(ThirdCopyRemoval.id)).where(ThirdCopyRemoval.state == "removed", ThirdCopyRemoval.reason == FOUND_GONE)) or 0
-    switch = "on" if settings.third_copy_removal else "off (set DARKROOM_THIRD_COPY_REMOVAL=1 to turn it on)"
+    switch = "on" if settings.third_copy_removal else "off (turn it on on the Settings page)"
     return [f"third-copy removal: {switch}", f"minimum age of both proofs: {config.third_copy_min_age_days(settings)} days",
             f"most files removed per run: {config.third_copy_per_run(settings)}",
             f"recorded: {counted['removed']} removed (of which {gone} found gone after a restart), {counted['pending']} pending, {counted['refused']} refused at removal time"]

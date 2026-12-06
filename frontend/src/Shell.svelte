@@ -13,6 +13,7 @@
   import Exports from "./pages/Exports.svelte";
   import People from "./pages/People.svelte";
   import Placeholder from "./pages/Placeholder.svelte";
+  import Settings from "./pages/Settings.svelte";
   import Status from "./pages/Status.svelte";
   import Transfer from "./pages/Transfer.svelte";
 
@@ -97,6 +98,8 @@
         <Transfer />
       {:else if page?.path === "/immich-check"}
         <ImmichCheck />
+      {:else if page?.path === "/settings"}
+        <Settings />
       {:else if page?.path === MANAGE_PATH}
         <Manage />
       {:else if page}

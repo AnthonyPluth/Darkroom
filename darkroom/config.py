@@ -3,9 +3,10 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 from urllib.parse import urlsplit
 
 
@@ -23,15 +24,6 @@ def env_list(name: str, default: str = "") -> tuple[str, ...]:
 
 def whole_number(raw: str) -> int:
     return int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 9 else 0
-
-
-UNREADABLE = -1
-
-
-def whole_number_or(raw: str, default: int) -> int:
-    if not raw:
-        return default
-    return int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 9 else UNREADABLE
 
 
 def env_flag(name: str) -> bool:
@@ -226,8 +218,6 @@ def load() -> Settings:
         immich_admin_key=env("IMMICH_ADMIN_KEY"),
         browser_token=browser_token(),
         timezone=env("TZ", "UTC"),
-        pixel_folder_cap_gb=whole_number(env("PIXEL_FOLDER_CAP_GB", "50")),
-        import_stall_minutes=whole_number(env("DARKROOM_IMPORT_STALL_MINUTES", str(IMPORT_STALL_DEFAULT))),
         resend_api_key=env("RESEND_API_KEY"),
         alert_email_from=env("ALERT_EMAIL_FROM"),
         alert_email_to=env("ALERT_EMAIL_TO"),
@@ -240,11 +230,7 @@ def load() -> Settings:
         blank_in_environment=frozenset(entry.variable for entry in STORABLE if entry.variable in os.environ and not env(entry.variable)),
         browser_root=Path(env("DARKROOM_BROWSER_ROOT")) if env("DARKROOM_BROWSER_ROOT") else None,
         syncthing_key=syncthing_key(),
-        alerts_off=env_list("DARKROOM_ALERTS_OFF"),
         build=read_build(),
-        third_copy_removal=env_flag("DARKROOM_THIRD_COPY_REMOVAL"),
-        third_copy_min_age_days=whole_number_or(env("DARKROOM_THIRD_COPY_MIN_AGE_DAYS"), THIRD_COPY_MIN_AGE_DEFAULT),
-        third_copy_per_run=whole_number_or(env("DARKROOM_THIRD_COPY_PER_RUN"), THIRD_COPY_PER_RUN_DEFAULT),
     )
 
 
@@ -417,18 +403,10 @@ def problems(settings: Settings) -> list[str]:
         found.append("DARKROOM_PUBLIC_URL has a port that is not a number from 0 to 65535")
     if bool(settings.oidc_issuer) != bool(settings.oidc_client_id):
         found.append("OIDC_ISSUER and OIDC_CLIENT_ID go together; set both or neither")
-    return (found + auth_problems(settings) + pixel_cap_problems(settings) + resend_problems(settings) + allowed_hosts_problems(settings)
-            + alerts_off_problems(settings) + import_stall_problems(settings) + third_copy_problems(settings))
+    return found + auth_problems(settings) + resend_problems(settings) + allowed_hosts_problems(settings)
 
 
 SWITCHABLE_ALERTS = ("syncthing_down", "syncthing_settings_failed", "syncthing_version", "share_check_failed", "pixel_held")
-
-
-def alerts_off_problems(settings: Settings) -> list[str]:
-    unknown = [kind for kind in settings.alerts_off if kind not in SWITCHABLE_ALERTS]
-    if not unknown:
-        return []
-    return [f"DARKROOM_ALERTS_OFF names {len(unknown)} unknown alert kind{'' if len(unknown) == 1 else 's'}; it takes only {', '.join(SWITCHABLE_ALERTS)}"]
 
 
 def port_problem(address: str) -> bool:
@@ -547,33 +525,21 @@ def resend_problems(settings: Settings) -> list[str]:
     return found
 
 
-IMPORT_STALL_DEFAULT = 30
 IMPORT_STALL_LEAST = 5
 IMPORT_STALL_MOST = 24 * 60
+THIRD_COPY_MIN_AGE_LEAST = 7
+THIRD_COPY_MIN_AGE_MOST = 3650
+THIRD_COPY_PER_RUN_LEAST = 1
+THIRD_COPY_PER_RUN_MOST = 200
+PIXEL_FOLDER_CAP_LEAST = 1
+LONGEST_NUMBER = 9
 
 
 def import_stall_minutes(settings: Settings) -> int:
     return min(max(settings.import_stall_minutes, IMPORT_STALL_LEAST), IMPORT_STALL_MOST)
 
 
-def import_stall_problems(settings: Settings) -> list[str]:
-    if IMPORT_STALL_LEAST <= settings.import_stall_minutes <= IMPORT_STALL_MOST:
-        return []
-    return [f"DARKROOM_IMPORT_STALL_MINUTES must be a whole number of minutes from {IMPORT_STALL_LEAST} to {IMPORT_STALL_MOST} "
-            f"(the default is {IMPORT_STALL_DEFAULT}); Darkroom uses the nearest of those meanwhile"]
-
-
-THIRD_COPY_MIN_AGE_DEFAULT = 30
-THIRD_COPY_MIN_AGE_LEAST = 7
-THIRD_COPY_MIN_AGE_MOST = 3650
-THIRD_COPY_PER_RUN_DEFAULT = 20
-THIRD_COPY_PER_RUN_LEAST = 1
-THIRD_COPY_PER_RUN_MOST = 200
-
-
 def third_copy_min_age_days(settings: Settings) -> int:
-    if settings.third_copy_min_age_days == UNREADABLE:
-        return THIRD_COPY_MIN_AGE_DEFAULT
     return min(max(settings.third_copy_min_age_days, THIRD_COPY_MIN_AGE_LEAST), THIRD_COPY_MIN_AGE_MOST)
 
 
@@ -581,25 +547,118 @@ def third_copy_per_run(settings: Settings) -> int:
     return min(max(settings.third_copy_per_run, THIRD_COPY_PER_RUN_LEAST), THIRD_COPY_PER_RUN_MOST)
 
 
-def third_copy_problems(settings: Settings) -> list[str]:
-    found = []
-    if settings.third_copy_min_age_days == UNREADABLE:
-        found.append(f"DARKROOM_THIRD_COPY_MIN_AGE_DAYS is not a whole number of days from {THIRD_COPY_MIN_AGE_LEAST} to {THIRD_COPY_MIN_AGE_MOST}; "
-                     f"Darkroom uses the default, {THIRD_COPY_MIN_AGE_DEFAULT}, meanwhile")
-    elif not THIRD_COPY_MIN_AGE_LEAST <= settings.third_copy_min_age_days <= THIRD_COPY_MIN_AGE_MOST:
-        found.append(f"DARKROOM_THIRD_COPY_MIN_AGE_DAYS must be a whole number of days from {THIRD_COPY_MIN_AGE_LEAST} to {THIRD_COPY_MIN_AGE_MOST} "
-                     f"(the default is {THIRD_COPY_MIN_AGE_DEFAULT}); Darkroom uses the nearest of those meanwhile")
-    if not THIRD_COPY_PER_RUN_LEAST <= settings.third_copy_per_run <= THIRD_COPY_PER_RUN_MOST:
-        found.append(f"DARKROOM_THIRD_COPY_PER_RUN must be a whole number from {THIRD_COPY_PER_RUN_LEAST} to {THIRD_COPY_PER_RUN_MOST} "
-                     f"(the default is {THIRD_COPY_PER_RUN_DEFAULT}); Darkroom uses the nearest of those meanwhile")
-    return found
+TunableKind = Literal["switch", "number", "kinds"]
+TunableValue = bool | int | tuple[str, ...]
 
 
-def pixel_cap_problems(settings: Settings) -> list[str]:
-    if settings.pixel_folder_cap_gb >= 1:
-        return []
-    return ["PIXEL_FOLDER_CAP_GB must be a whole number of gigabytes, at least 1 (the default is 50)"]
+@dataclass(frozen=True)
+class Tunable:
+    name: str
+    variable: str
+    kind: TunableKind
+    least: int = 0
+    most: int | None = None
+
+
+TUNABLES = (
+    Tunable("third_copy_removal", "DARKROOM_THIRD_COPY_REMOVAL", "switch"),
+    Tunable("third_copy_min_age_days", "DARKROOM_THIRD_COPY_MIN_AGE_DAYS", "number", THIRD_COPY_MIN_AGE_LEAST, THIRD_COPY_MIN_AGE_MOST),
+    Tunable("third_copy_per_run", "DARKROOM_THIRD_COPY_PER_RUN", "number", THIRD_COPY_PER_RUN_LEAST, THIRD_COPY_PER_RUN_MOST),
+    Tunable("import_stall_minutes", "DARKROOM_IMPORT_STALL_MINUTES", "number", IMPORT_STALL_LEAST, IMPORT_STALL_MOST),
+    Tunable("alerts_off", "DARKROOM_ALERTS_OFF", "kinds"),
+    Tunable("pixel_folder_cap_gb", "PIXEL_FOLDER_CAP_GB", "number", PIXEL_FOLDER_CAP_LEAST),
+)
+
+
+def default_of(tunable: Tunable) -> TunableValue:
+    return cast(TunableValue, Settings.__dataclass_fields__[tunable.name].default)
+
+
+def in_bounds(tunable: Tunable, value: int) -> bool:
+    return tunable.least <= value and (tunable.most is None or value <= tunable.most) and len(str(value)) <= LONGEST_NUMBER
+
+
+def switched_off(kinds: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(kind for kind in SWITCHABLE_ALERTS if kind in kinds)
+
+
+def tunable_value(tunable: Tunable, raw: str | None) -> TunableValue | None:
+    if raw is None:
+        return None
+    text = raw.strip()
+    if tunable.kind == "switch":
+        return {"1": True, "0": False}.get(text)
+    if tunable.kind == "kinds":
+        kinds = comma_list(text)
+        return switched_off(kinds) if all(kind in SWITCHABLE_ALERTS for kind in kinds) and len(set(kinds)) == len(kinds) else None
+    if not (text.isascii() and text.isdigit() and len(text) <= LONGEST_NUMBER):
+        return None
+    return int(text) if in_bounds(tunable, int(text)) else None
+
+
+def tunable_text(value: TunableValue) -> str:
+    if isinstance(value, tuple):
+        return ",".join(switched_off(value))
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    return str(value)
+
+
+def tunable_shown(value: TunableValue) -> str:
+    if isinstance(value, tuple):
+        return ", ".join(value) if value else "none"
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    return str(value)
+
+
+def tunable_rule(tunable: Tunable) -> str:
+    if tunable.kind == "switch":
+        return "1 or 0"
+    if tunable.kind == "kinds":
+        return f"a comma-separated list of {', '.join(SWITCHABLE_ALERTS)}"
+    return f"a whole number from {tunable.least} to {tunable.most}" if tunable.most is not None else f"a whole number, at least {tunable.least}"
+
+
+def carried_note(tunable: Tunable, value: TunableValue) -> str:
+    return (f"{tunable.variable} is no longer read: its value ({tunable_shown(value)}) was moved to the Settings page, where it is changed from now on; "
+            f"remove {tunable.variable} from the environment")
+
+
+def ignored_tunable_note(tunable: Tunable) -> str:
+    return f"{tunable.variable} is set and ignored: the Settings page holds this value now; change it there and remove {tunable.variable} from the environment"
+
+
+def invalid_tunable_note(tunable: Tunable) -> str:
+    return (f"{tunable.variable} is set and ignored: it is not a valid value ({tunable_rule(tunable)}), so it was not moved to the Settings page and "
+            f"the default, {tunable_shown(default_of(tunable))}, applies; set the value on the Settings page and remove {tunable.variable} from the environment")
+
+
+def pending_tunable_note(tunable: Tunable, value: TunableValue) -> str:
+    return (f"{tunable.variable} will be moved to the Settings page at the next start ({tunable_shown(value)}) and then ignored; "
+            f"remove {tunable.variable} from the environment once it is")
+
+
+def removal_on_note(note: str, tunable: Tunable) -> str:
+    return (f"{note}. Note: third-copy removal is ON, as the Settings page stores it, and {tunable.variable}=0 no longer stops it; "
+            "to stop it, turn it off on the Settings page")
+
+
+def tunables_in_environment(given: Mapping[str, str]) -> dict[Tunable, str]:
+    return {tunable: given.get(tunable.variable, "").strip() for tunable in TUNABLES if given.get(tunable.variable, "").strip()}
+
+
+REMOVED_WORKER_VARIABLES = ("POLL_SECONDS", "BROWSER_WORKERS", "BROWSER_CHANNEL")
+
+
+def ignored_worker_variables() -> tuple[str, ...]:
+    return tuple(name for name in REMOVED_WORKER_VARIABLES if env(name))
+
+
+def ignored_worker_note(names: tuple[str, ...]) -> str:
+    return (f"{', '.join(names)} {'is' if len(names) == 1 else 'are'} set and ignored: the browser worker asks for a job every 15 seconds, runs up to 3 jobs "
+            "at once and starts Google Chrome, falling back to Chromium, and none of that is set by a variable any more, so remove these lines (docs/deploy/browser.md)")
 
 
 def refuses_to_start(settings: Settings) -> list[str]:
-    return misused(settings) + pixel_cap_problems(settings) + browser_root_problems(settings)
+    return misused(settings) + browser_root_problems(settings)

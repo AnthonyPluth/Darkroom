@@ -475,7 +475,8 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
         review_transport(settings, engine, at)
 
     def tend(at: float) -> None:
-        photos, readers = share_photos, pixel_readers(live())
+        current = live()
+        photos, readers = share_photos, pixel_readers(current)
         with db.session(engine) as opened:
             if share_stopped(opened, at):
                 return
@@ -489,8 +490,8 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
                 monitoring.log("pixel folders not tended: the share was bound again during the check; tending at the next cycle")
                 return
             reconcile_transport(scheduler, settings, opened, photos, at, force=True)
-            tended = pixel_folder.tend(opened, photos, settings.pixel_folder_cap_gb * pixel_folder.GIGABYTE, at, readers)
-            pixel_folder.alert_held(opened, live(), at)
+            tended = pixel_folder.tend(opened, photos, current.pixel_folder_cap_gb * pixel_folder.GIGABYTE, at, readers)
+            pixel_folder.alert_held(opened, current, at)
             held = len(scheduler.placed_copies.held_pixels(opened))
         monitoring.log("pixel folders tended", placed=tended.placed, pruned=tended.pruned, skipped=tended.skipped, deferred=tended.deferred,
                        failed=tended.failed, refused=tended.refused, held=held)

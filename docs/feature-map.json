@@ -298,6 +298,30 @@
       ]
     },
     {
+      "route": "GET /api/settings",
+      "auth": "session",
+      "handler": "darkroom.server.api.settings.settings_view",
+      "frontend": [
+        "frontend/src/pages/Settings.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_settings_page.py"
+      ]
+    },
+    {
+      "route": "POST /api/settings",
+      "auth": "session",
+      "handler": "darkroom.server.api.settings.change_settings",
+      "frontend": [
+        "frontend/src/pages/Settings.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_settings_page.py"
+      ]
+    },
+    {
       "route": "GET /api/accounts",
       "auth": "session",
       "handler": "darkroom.server.api.accounts.list_accounts",

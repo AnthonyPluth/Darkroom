@@ -31,6 +31,7 @@ class Effective:
     sources: dict[str, Source]
     problems: tuple[str, ...] = ()
     recorded: dict[str, str] = field(default_factory=dict)
+    tunables: dict[str, tuple[str | None, str | None]] = field(default_factory=dict)
 
 
 def has_table(engine: Engine) -> bool:
@@ -78,8 +79,22 @@ def combined(settings: config.Settings, rows: dict[str, tuple[str | None, str | 
             continue
         changes[entry.field] = found
         sources[entry.variable] = "stored"
+    changes |= tunable_values(rows)
     recorded = {name: value for name in RECORDED for value in (rows.get(name, (None, None))[0],) if value}
-    return Effective(dataclasses.replace(settings, **changes), sources, tuple(problems), recorded)
+    tunables = {tunable.name: rows[tunable.name] for tunable in config.TUNABLES if tunable.name in rows}
+    return Effective(dataclasses.replace(settings, **changes), sources, tuple(problems), recorded, tunables)
+
+
+def stored_tunable(tunable: config.Tunable, rows: dict[str, tuple[str | None, str | None]]) -> config.TunableValue | None:
+    return config.tunable_value(tunable, rows.get(tunable.name, (None, None))[0])
+
+
+def tunable_values(rows: dict[str, tuple[str | None, str | None]]) -> dict[str, config.TunableValue]:
+    values: dict[str, config.TunableValue] = {}
+    for tunable in config.TUNABLES:
+        found = stored_tunable(tunable, rows)
+        values[tunable.name] = config.default_of(tunable) if found is None else found
+    return values
 
 
 def effective(settings: config.Settings, engine: Engine) -> Effective:
@@ -107,6 +122,15 @@ def store(opened: Session, variable: str, plain: str, key: str, now: float) -> N
         raise NotStorable(f"{variable} is not a setting Darkroom stores")
     value, sealed = (None, secretbox.seal(plain, key)) if entry.secret else (plain, None)
     db.upsert(opened, StoredSetting, {"name": variable, "value": value, "value_sealed": sealed, "updated": now}, ("name",))
+
+
+def stored_tunables(opened: Session) -> dict[str, tuple[str | None, str | None]]:
+    names = [tunable.name for tunable in config.TUNABLES]
+    return {row.name: (row.value, row.value_sealed) for row in opened.scalars(select(StoredSetting).where(StoredSetting.name.in_(names)).execution_options(populate_existing=True))}
+
+
+def store_tunable(opened: Session, tunable: config.Tunable, value: config.TunableValue, now: float) -> None:
+    db.upsert(opened, StoredSetting, {"name": tunable.name, "value": config.tunable_text(value), "value_sealed": None, "updated": now}, ("name",))
 
 
 def recorded_share(opened: Session) -> str | None:

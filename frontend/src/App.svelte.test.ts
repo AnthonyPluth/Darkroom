@@ -9,8 +9,8 @@ import { devVersion, emptyStatus, joAccount, me, reply, seededStatus, serve, sig
 import App from "./App.svelte";
 
 const LABELS = ["Status", "Exceptions", "Exports", "Setup"];
-const SETUP_LABELS = ["People and devices", "Imports", "Move photos", "Browser", "Immich check"];
-const HEADINGS: Record<string, string> = { "/people": "People and devices", "/imports": "Imports", "/transfer": "Move photos", "/browser": "Remote browser", "/immich-check": "Immich check" };
+const SETUP_LABELS = ["People and devices", "Imports", "Move photos", "Browser", "Immich check", "Settings"];
+const HEADINGS: Record<string, string> = { "/people": "People and devices", "/imports": "Imports", "/transfer": "Move photos", "/browser": "Remote browser", "/immich-check": "Immich check", "/settings": "Settings" };
 const COUNT = "GET /api/exceptions?state=needs_you&grouped=0&page=99999";
 const noExceptions = { state: "needs_you", rows: [], counts: { state: {}, type: {}, person: {}, source: {} }, total: 0, grouped: true, page: 0, page_size: 100 };
 const quiet = { "GET /api/me": me, "GET /api/status": emptyStatus, "GET /api/version": devVersion, "GET /api/events": { events: [] }, "GET /api/people": { people: [] }, "GET /api/accounts": { accounts: [joAccount] }, "GET /api/pixels": { pixels: [], syncthing: [] }, "GET /api/pairing/device": { device_id: "DRKROOM-AAAAAAA" }, "GET /api/exceptions": noExceptions };
@@ -181,7 +181,7 @@ describe("signed in", () => {
 describe("Setup", () => {
   const navs = () => [screen.getByRole("navigation", { name: "Main" }), screen.getByRole("navigation", { name: "Main tabs" })];
 
-  it("lists the five setup pages at /manage, each with its intro, and marks Setup current with no badge", async () => {
+  it("lists the six setup pages at /manage, each with its intro, and marks Setup current with no badge", async () => {
     history.replaceState(null, "", "/manage");
     router.sync();
     start({ ...quiet, [COUNT]: { ...noExceptions, total: 4 } });
@@ -190,7 +190,7 @@ describe("Setup", () => {
     const list = screen.getByRole("navigation", { name: "Setup pages" });
     const links = within(list).getAllByRole("link");
     expect(links.map((a) => a.querySelector("b")?.textContent)).toEqual(SETUP_LABELS);
-    expect(links.map((a) => a.getAttribute("href"))).toEqual(["/people", "/imports", "/transfer", "/browser", "/immich-check"]);
+    expect(links.map((a) => a.getAttribute("href"))).toEqual(["/people", "/imports", "/transfer", "/browser", "/immich-check", "/settings"]);
     expect(links[0]).toHaveTextContent("Who the family is, and which Google accounts and Pixels serve them.");
     expect(links[4]).toHaveTextContent("Compares the photos Darkroom recorded as sent to Immich with what Immich holds right now.");
     for (const nav of navs()) {

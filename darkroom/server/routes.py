@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from darkroom.server import auth, viewer, wizard
-from darkroom.server.api import accounts, browser, browser_internal, demo, exceptions, exports, holds, immich_controls, imports, parity, people, pixels, retention, review, status, transfer
+from darkroom.server.api import accounts, browser, browser_internal, demo, exceptions, exports, holds, immich_controls, imports, parity, people, pixels, retention, review, settings, status, transfer
 from darkroom.server.api import wizard as setup
 from darkroom.server.common import Request, Response
 
@@ -42,6 +42,8 @@ ROUTES: tuple[Route, ...] = (
     Route("DELETE", "/api/people/{id}", people.delete_person, "session"),
     Route("GET", "/api/immich/people", immich_controls.list_controls, "session"),
     Route("POST", "/api/people/{id}/managed-backfill", immich_controls.set_managed_backfill, "session"),
+    Route("GET", "/api/settings", settings.settings_view, "session"),
+    Route("POST", "/api/settings", settings.change_settings, "session"),
     Route("GET", "/api/accounts", accounts.list_accounts, "session"),
     Route("POST", "/api/accounts", accounts.create_account, "session"),
     Route("PATCH", "/api/accounts/{id}", accounts.update_account, "session"),

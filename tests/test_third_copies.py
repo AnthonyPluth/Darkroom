@@ -17,12 +17,12 @@ from sqlalchemy.orm import Session
 
 import run
 from darkroom import config, monitoring
-from darkroom.domain import share_check, third_copies, takeout_copies
+from darkroom.domain import app_settings, share_check, third_copies, takeout_copies
 from darkroom.server import jobs
 from darkroom.storage import db, paths, secretbox
 from darkroom.storage.models import (
     DedupeDecision, DuplicateRemoval, Event, Export, ExportPart, GoogleAccount, ManagedAssetVersion, ManagedBackfillItem, ManagedEnrichmentGap, ManagedImportIntent,
-    ManagedHoldResolution, ManagedImportReceipt, ManagedPixelSource, ManagedSameShotHold, MediaItem, Person, Pixel, PixelCopy, ReviewItem, ThirdCopyCheck, ThirdCopyRemoval, Transfer,
+    ManagedHoldResolution, ManagedImportReceipt, ManagedPixelSource, ManagedSameShotHold, MediaItem, Person, Pixel, PixelCopy, ReviewItem, StoredSetting, ThirdCopyCheck, ThirdCopyRemoval, Transfer,
     TransferItem,
 )
 from tests.fakes.immich import FakeAsset, FakeImmich, FakePerson
@@ -51,6 +51,8 @@ def uuid(number):
 
 
 class World(unittest.TestCase):
+    SWITCH = "1"
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -75,6 +77,12 @@ class World(unittest.TestCase):
         self.settings = dataclasses.replace(config.load(), third_copy_removal=True, third_copy_min_age_days=30, third_copy_per_run=20, secret_key=SECRET,
                                             immich_url=self.fake.url, immich_admin_key=ADMIN_KEY, demo=False)
         self.counter = 0
+        if self.SWITCH is not None:
+            self.store_switch(self.SWITCH)
+
+    def store_switch(self, text):
+        with db.session(self.engine, writing=True) as opened:
+            db.upsert(opened, StoredSetting, {"name": "third_copy_removal", "value": text, "value_sealed": None, "updated": 1.0}, ("name",))
 
     def export(self, google_id, status="imported"):
         self.exports = getattr(self, "exports", 0) + 1
@@ -926,6 +934,159 @@ class SwitchedOff(World):
         self.assertEqual([row.state for row in self.removals()], ["removed"])
 
 
+class SwitchedOffDuringARun(World):
+    def turn_off(self, other):
+        app_settings.change(other, {"third_copy_removal": False}, None, NOW)
+
+    def test_turning_removal_off_between_two_removals_of_one_run_keeps_the_second_file(self):
+        first = self.photo()
+        second = self.photo(name="IMG_0002.JPG", captured=1_600_100_000.0)
+        real = paths.claim_third_copy
+        claimed = []
+
+        def turn_off_before_the_second_claim(*args, **kwargs):
+            if claimed:
+                with db.session(self.engine, writing=True) as other:
+                    self.turn_off(other)
+            claimed.append(args[2])
+            return real(*args, **kwargs)
+
+        with mock.patch.object(paths, "claim_third_copy", side_effect=turn_off_before_the_second_claim):
+            report = self.remove()
+        self.assertEqual((report.removed, report.refused["removal_off"]), (1, 1))
+        self.assertEqual(len(claimed), 2)
+        kept = second if claimed[0] == first.path else first
+        self.assertFalse(self.on_disk(first if kept is second else second))
+        self.assertEqual(sha1((self.root / kept.path).read_bytes()), kept.sha1)
+        self.assertEqual(sorted((row.state, row.reason) for row in self.removals()), [("refused", "removal_off"), ("removed", None)])
+        self.assertEqual(next(row for row in self.removals() if row.state == "refused").path, kept.path)
+
+    def test_turning_removal_off_after_a_file_is_set_aside_puts_it_back(self):
+        item = self.photo()
+        real = paths.claim_third_copy
+
+        def claim_then_turn_off(*args, **kwargs):
+            found = real(*args, **kwargs)
+            with db.session(self.engine, writing=True) as other:
+                self.turn_off(other)
+            return found
+
+        with mock.patch.object(paths, "claim_third_copy", side_effect=claim_then_turn_off), \
+                mock.patch.object(paths, "drop_third_copy", side_effect=AssertionError("nothing is deleted once removal is off")):
+            report = self.remove()
+        self.assertEqual((report.removed, report.refused["removal_off"]), (0, 1))
+        self.assertEqual(sha1((self.root / item.path).read_bytes()), item.sha1)
+        self.assertEqual([(row.state, row.reason) for row in self.removals()], [("refused", "removal_off")])
+
+    def test_a_run_built_while_removal_was_on_removes_nothing_once_the_stored_switch_is_off_or_unreadable(self):
+        for text in ("0", "maybe"):
+            with self.subTest(text=text):
+                item = self.photo(name=f"IMG_{text}.JPG")
+                self.store_switch(text)
+                with mock.patch.object(paths, "drop_third_copy", side_effect=AssertionError("nothing is deleted while removal is off")):
+                    report = self.remove()
+                self.assertEqual(report.removed, 0)
+                self.assertTrue(self.on_disk(item))
+        self.assertEqual(self.removals(), [])
+
+    def test_a_recorded_removal_is_not_finished_once_the_stored_switch_is_off(self):
+        item = self.photo()
+        self.crash_after_claim()
+        self.assertFalse(self.on_disk(item))
+        self.store_switch("0")
+        with mock.patch.object(paths, "drop_third_copy", side_effect=AssertionError("nothing is deleted while removal is off")):
+            report = self.remove()
+        self.assertEqual((report.removed, report.resumed, report.refused["removal_off"]), (0, 0, 1))
+        self.assertEqual(sha1((self.root / item.path).read_bytes()), item.sha1)
+        self.assertEqual([(row.state, row.reason) for row in self.removals()], [("refused", "removal_off")])
+
+    def test_a_minimum_age_raised_during_a_run_applies_under_the_lock(self):
+        item = self.photo()
+        real = paths.claim_third_copy
+
+        def claim_then_raise(*args, **kwargs):
+            found = real(*args, **kwargs)
+            with db.session(self.engine, writing=True) as other:
+                app_settings.change(other, {"third_copy_min_age_days": 3650}, None, NOW)
+            return found
+
+        with mock.patch.object(paths, "claim_third_copy", side_effect=claim_then_raise):
+            report = self.remove()
+        self.assertEqual((report.removed, report.refused["too_recent"]), (0, 1))
+        self.assertEqual(sha1((self.root / item.path).read_bytes()), item.sha1)
+        self.assertEqual([(row.state, row.reason) for row in self.removals()], [("refused", "too_recent")])
+
+
+class SwitchedOffBeforeARecordedRemovalIsFinished(World):
+    def half_finished(self):
+        item = self.takeout_copy()
+        with mock.patch.object(paths, "drop_losing_sidecar", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.remove()
+        self.opened.rollback()
+        self.assertFalse(self.on_disk(item))
+        self.assertTrue(self.sidecar(item).exists())
+        return item
+
+    def test_turning_removal_off_while_immich_access_is_checked_leaves_a_half_finished_removal_pending_and_its_sidecar_on_disk(self):
+        item = self.half_finished()
+        real = third_copies.person_reader
+
+        def turn_off_then_read(*args, **kwargs):
+            with db.session(self.engine, writing=True) as other:
+                app_settings.change(other, {"third_copy_removal": False}, None, NOW)
+            return real(*args, **kwargs)
+
+        with mock.patch.object(third_copies, "person_reader", side_effect=turn_off_then_read), \
+                mock.patch.object(paths, "drop_third_copy", side_effect=AssertionError("nothing is deleted once removal is off")):
+            report = self.remove()
+        self.assertEqual((report.removed, report.gone, report.refused["removal_off"]), (0, 0, 1))
+        self.assertTrue(self.sidecar(item).exists())
+        self.assertEqual([(row.state, row.removed_at) for row in self.removals()], [("pending", None)])
+        self.store_switch("1")
+        report = self.remove()
+        self.assertEqual((report.gone, report.resumed), (1, 1))
+        self.assertFalse(self.sidecar(item).exists())
+        self.assertEqual([row.state for row in self.removals()], ["removed"])
+
+    def test_a_half_finished_removal_is_finished_under_the_write_lock(self):
+        self.half_finished()
+        blocked = []
+        real = paths.drop_third_copy
+
+        def drop(*args, **kwargs):
+            blocked.append(LockedRemoval.write_blocked(self))
+            return real(*args, **kwargs)
+
+        with mock.patch.object(paths, "drop_third_copy", side_effect=drop):
+            self.assertEqual(self.remove().gone, 1)
+        self.assertEqual(blocked, [True])
+
+
+class EveryDeletionReadsTheSwitchUnderTheLock(unittest.TestCase):
+    CHANGES = {"drop_third_copy", "claim_third_copy", "restore_third_copy"}
+    READS = {"third_copy_state", "third_copy_contents", "third_copy_sidecar", "NotAThirdCopy", "OutsideRoot"}
+
+    def test_every_drop_follows_a_lock_and_a_read_of_the_stored_switch_and_every_other_change_is_a_reversible_set_aside_or_put_back(self):
+        source = Path(third_copies.__file__).read_text()
+        found = {}
+        for function in ast.walk(ast.parse(source)):
+            if not isinstance(function, ast.FunctionDef):
+                continue
+            calls = sorted(((node.lineno, node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", ""), node)
+                            for node in ast.walk(function) if isinstance(node, ast.Call)), key=lambda call: (call[2].lineno, call[2].col_offset))
+            for line, name, node in calls:
+                if isinstance(node.func, ast.Attribute) and getattr(node.func.value, "id", "") == "paths":
+                    self.assertIn(name, self.CHANGES | self.READS, f"{function.name} calls paths.{name}, which this test does not know")
+                    found.setdefault(name, set()).add(function.name)
+                    if name == "drop_third_copy":
+                        before = [called for at, called, _ in calls if at < line]
+                        self.assertIn("lock", before, f"{function.name} drops a file without the write lock")
+                        self.assertIn("stored_now", before, f"{function.name} drops a file without reading the stored switch")
+        self.assertEqual(found["drop_third_copy"], {"remove", "resume"})
+        self.assertEqual(found["claim_third_copy"], {"claim"})
+        self.assertEqual(found["restore_third_copy"], {"restored"})
+
+
 class ImmichUnderTheLock(World):
     def test_an_asset_trashed_in_immich_just_before_the_lock_keeps_the_file(self):
         item = self.photo()
@@ -1117,16 +1278,54 @@ class Sidecars(World):
 
 
 class DailyJob(World):
+    SWITCH = None
+
     def setUp(self):
         super().setUp()
         self.settings = dataclasses.replace(self.settings, photos_root=self.root)
 
-    def run_job(self, **changes):
-        scheduler = jobs.build(dataclasses.replace(self.settings, **changes), self.engine, NOW)
+    def run_job(self, third_copy_removal=True, scheduler=None, **changes):
+        self.store_switch("1" if third_copy_removal else "0")
+        return self.run_built(scheduler or jobs.build(dataclasses.replace(self.settings, **changes), self.engine, NOW))
+
+    def run_built(self, scheduler):
         with mock.patch.object(monitoring, "log", wraps=monitoring.log) as log:
             scheduler.run_one("third_copies", NOW)
         self.opened.expire_all()
         return [call.args[0] for call in log.call_args_list], log
+
+    def test_with_nothing_stored_the_job_removes_nothing_whatever_the_settings_it_was_built_with(self):
+        item = self.photo()
+        bound_share(self.engine, self.root)
+        self.run_built(jobs.build(dataclasses.replace(self.settings, third_copy_removal=True), self.engine, NOW))
+        self.assertTrue(self.on_disk(item))
+        self.assertEqual(self.removals(), [])
+        self.assertEqual(self.fake.requests(), [])
+
+    def test_an_unreadable_stored_switch_is_off(self):
+        item = self.photo()
+        bound_share(self.engine, self.root)
+        for text in ("yes", "true", "", "2"):
+            with self.subTest(text=text):
+                self.store_switch(text)
+                self.run_built(jobs.build(self.settings, self.engine, NOW))
+                self.assertTrue(self.on_disk(item))
+                self.assertEqual(self.removals(), [])
+
+    def test_the_job_reads_the_stored_switch_and_limits_at_each_run_without_a_restart(self):
+        first = self.photo()
+        bound_share(self.engine, self.root)
+        scheduler = jobs.build(dataclasses.replace(self.settings, third_copy_removal=False), self.engine, NOW)
+        self.run_job(third_copy_removal=True, scheduler=scheduler)
+        self.assertFalse(self.on_disk(first))
+        second = self.photo(name="IMG_0002.JPG")
+        self.run_job(third_copy_removal=False, scheduler=scheduler)
+        self.assertTrue(self.on_disk(second))
+        with db.session(self.engine, writing=True) as opened:
+            db.upsert(opened, StoredSetting, {"name": "third_copy_min_age_days", "value": "3650", "value_sealed": None, "updated": 1.0}, ("name",))
+        self.run_job(third_copy_removal=True, scheduler=scheduler)
+        self.assertTrue(self.on_disk(second))
+        self.assertEqual([row.state for row in self.removals()], ["removed"])
 
     def test_the_job_runs_daily_at_its_hour(self):
         job = jobs.build(self.settings, self.engine, NOW).jobs["third_copies"]
@@ -1168,6 +1367,7 @@ class DailyJob(World):
 
     def test_with_the_switch_off_the_job_puts_a_set_aside_file_back(self):
         item = self.photo()
+        self.store_switch("1")
         self.crash_after_claim()
         bound_share(self.engine, self.root)
         self.run_job(third_copy_removal=False)
@@ -1176,11 +1376,13 @@ class DailyJob(World):
 
 
 class Command(World):
-    def call(self, *args, url=None):
+    SWITCH = None
+
+    def call(self, *args, url=None, extra=None):
         data = tempfile.TemporaryDirectory()
         self.addCleanup(data.cleanup)
         values = {"DARKROOM_PHOTOS_ROOT": str(self.root), "DARKROOM_DATA_DIR": data.name, "DARKROOM_SECRET_KEY": SECRET, "DARKROOM_PUBLIC_URL": "https://d.example",
-                  "DATABASE_URL": url or self.engine.url.render_as_string(hide_password=False), "IMMICH_URL": self.fake.url, "IMMICH_ADMIN_KEY": ADMIN_KEY}
+                  "DATABASE_URL": url or self.engine.url.render_as_string(hide_password=False), "IMMICH_URL": self.fake.url, "IMMICH_ADMIN_KEY": ADMIN_KEY} | (extra or {})
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.dict(os.environ, values, clear=True), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
                 mock.patch.object(run, "utc_now", return_value=datetime.fromtimestamp(NOW, UTC)):
@@ -1192,9 +1394,17 @@ class Command(World):
         self.photo()
         code, out, err = self.call("status")
         self.assertEqual((code, err), (0, ""))
-        self.assertIn("third-copy removal: off (set DARKROOM_THIRD_COPY_REMOVAL=1 to turn it on)", out.splitlines())
+        self.assertIn("third-copy removal: off (turn it on on the Settings page)", out.splitlines())
         self.assertIn("recorded: 0 removed (of which 0 found gone after a restart), 0 pending, 0 refused at removal time", out.splitlines())
         self.assertNotIn("would remove", out)
+
+    def test_status_reads_the_switch_and_limits_from_the_settings_page_not_the_environment(self):
+        with db.session(self.engine, writing=True) as opened:
+            for name, text in (("third_copy_removal", "1"), ("third_copy_min_age_days", "45"), ("third_copy_per_run", "5")):
+                db.upsert(opened, StoredSetting, {"name": name, "value": text, "value_sealed": None, "updated": 1.0}, ("name",))
+        code, out, err = self.call("status", extra={"DARKROOM_THIRD_COPY_REMOVAL": "0", "DARKROOM_THIRD_COPY_PER_RUN": "9"})
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out.splitlines()[:3], ["third-copy removal: on", "minimum age of both proofs: 45 days", "most files removed per run: 5"])
 
     def test_a_dry_run_lists_and_removes_nothing(self):
         item = self.photo(name=f"{NAME_CANARY}.JPG")
