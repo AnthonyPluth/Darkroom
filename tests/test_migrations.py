@@ -817,7 +817,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0062")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0086")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0087")
             for table, _, point, _ in columns:
                 self.assertIsNone(connection.exec_driver_sql(f"SELECT {point} FROM {table}").scalar_one())
             config.attributes["connection"] = connection
@@ -864,7 +864,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0063")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0086")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0087")
             config.attributes["connection"] = connection
             command.downgrade(config, "0063")
             self.assertEqual(connection.exec_driver_sql("SELECT status, hold_path FROM review_items").one(), ("pending", "_inbox/jo/review/export-1/a.jpg"))
@@ -1668,6 +1668,35 @@ class MigrationTests(unittest.TestCase):
             connection.exec_driver_sql(decision.format(**plain | {"item": 2, "action": "source_account", "account": "1"}))
             connection.exec_driver_sql("DELETE FROM google_accounts WHERE id = 1")
             self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM managed_backfill_decisions WHERE action = 'source_account'").scalar_one(), 0)
+
+    def test_0087_receipts_are_found_by_their_resource_key_alone_and_keep_every_row_either_way(self):
+        self.start_at("0086")
+        config = db.alembic_config(self.engine)
+        receipt = ("INSERT INTO managed_import_receipts (id, intent_id, resource_key, compound_key, source_sha1, expected_bytes, expected_metadata, updated_at, "
+                   "metadata_hold) VALUES ({number}, 1, '{key}', '{key}', '{sha1}', 5, '{{}}', 1.0, 'unknown_offset')")
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
+            connection.exec_driver_sql("INSERT INTO managed_import_intents (id, person_id, kind, owner_id, resource_manifest, created_at) VALUES (1, 1, 'backfill', 'o', '{}', 1.0)")
+            for number, key in ((1, "backfill:media-item:7"), (2, "media-item:7"), (3, "takeout-entry:7")):
+                connection.exec_driver_sql(receipt.format(number=number, key=key, sha1="b" * 40))
+            before = snapshot(connection, ("people", "managed_import_intents", "managed_import_receipts"), " ORDER BY id")
+        named = "ix_managed_import_receipts_resource_key"
+        self.assertNotIn(named, {index["name"] for index in inspect(self.engine).get_indexes("managed_import_receipts")})
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+            self.assertIn({"name": named, "column_names": ["resource_key"], "unique": False},
+                          [{field: index[field] for field in ("name", "column_names", "unique")} for index in inspect(connection).get_indexes("managed_import_receipts")])
+            connection.exec_driver_sql(receipt.format(number=4, key="backfill:media-item:7", sha1="c" * 40))
+        with self.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0086")
+            self.assertNotIn(named, {index["name"] for index in inspect(connection).get_indexes("managed_import_receipts")})
+            self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM managed_import_receipts WHERE resource_key = 'backfill:media-item:7'").scalar_one(), 2)
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
 
     def test_0054_retention_attestations_hold_one_active_record_of_each_kind_in_its_shape_and_keep_them_on_undo(self):
         self.start_at("0051")

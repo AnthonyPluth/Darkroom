@@ -152,6 +152,7 @@ class ManagedImportReceipt(Base):
                         name="ck_managed_import_receipts_commit"),
         Index("ix_managed_import_receipts_intent_state", "intent_id", "state"),
         Index("ix_managed_import_receipts_catalog_binding", "id", "intent_id", "asset_id", "source_sha1", "state", unique=True),
+        Index("ix_managed_import_receipts_resource_key", "resource_key"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     intent_id: Mapped[int] = mapped_column(ForeignKey("managed_import_intents.id", ondelete="RESTRICT"), nullable=False)
