@@ -1017,6 +1017,76 @@ class SwitchedOffDuringARun(World):
         self.assertEqual([(row.state, row.reason) for row in self.removals()], [("refused", "too_recent")])
 
 
+class SwitchedOffBeforeARecordedRemovalIsFinished(World):
+    def half_finished(self):
+        item = self.takeout_copy()
+        with mock.patch.object(paths, "drop_losing_sidecar", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.remove()
+        self.opened.rollback()
+        self.assertFalse(self.on_disk(item))
+        self.assertTrue(self.sidecar(item).exists())
+        return item
+
+    def test_turning_removal_off_while_immich_access_is_checked_leaves_a_half_finished_removal_pending_and_its_sidecar_on_disk(self):
+        item = self.half_finished()
+        real = third_copies.person_reader
+
+        def turn_off_then_read(*args, **kwargs):
+            with db.session(self.engine, writing=True) as other:
+                app_settings.change(other, {"third_copy_removal": False}, None, NOW)
+            return real(*args, **kwargs)
+
+        with mock.patch.object(third_copies, "person_reader", side_effect=turn_off_then_read), \
+                mock.patch.object(paths, "drop_third_copy", side_effect=AssertionError("nothing is deleted once removal is off")):
+            report = self.remove()
+        self.assertEqual((report.removed, report.gone, report.refused["removal_off"]), (0, 0, 1))
+        self.assertTrue(self.sidecar(item).exists())
+        self.assertEqual([(row.state, row.removed_at) for row in self.removals()], [("pending", None)])
+        self.store_switch("1")
+        report = self.remove()
+        self.assertEqual((report.gone, report.resumed), (1, 1))
+        self.assertFalse(self.sidecar(item).exists())
+        self.assertEqual([row.state for row in self.removals()], ["removed"])
+
+    def test_a_half_finished_removal_is_finished_under_the_write_lock(self):
+        self.half_finished()
+        blocked = []
+        real = paths.drop_third_copy
+
+        def drop(*args, **kwargs):
+            blocked.append(LockedRemoval.write_blocked(self))
+            return real(*args, **kwargs)
+
+        with mock.patch.object(paths, "drop_third_copy", side_effect=drop):
+            self.assertEqual(self.remove().gone, 1)
+        self.assertEqual(blocked, [True])
+
+
+class EveryDeletionReadsTheSwitchUnderTheLock(unittest.TestCase):
+    CHANGES = {"drop_third_copy", "claim_third_copy", "restore_third_copy"}
+    READS = {"third_copy_state", "third_copy_contents", "third_copy_sidecar", "NotAThirdCopy", "OutsideRoot"}
+
+    def test_every_drop_follows_a_lock_and_a_read_of_the_stored_switch_and_every_other_change_is_a_reversible_set_aside_or_put_back(self):
+        source = Path(third_copies.__file__).read_text()
+        found = {}
+        for function in ast.walk(ast.parse(source)):
+            if not isinstance(function, ast.FunctionDef):
+                continue
+            calls = sorted(((node.lineno, node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", ""), node)
+                            for node in ast.walk(function) if isinstance(node, ast.Call)), key=lambda call: (call[2].lineno, call[2].col_offset))
+            for line, name, node in calls:
+                if isinstance(node.func, ast.Attribute) and getattr(node.func.value, "id", "") == "paths":
+                    self.assertIn(name, self.CHANGES | self.READS, f"{function.name} calls paths.{name}, which this test does not know")
+                    found.setdefault(name, set()).add(function.name)
+                    if name == "drop_third_copy":
+                        before = [called for at, called, _ in calls if at < line]
+                        self.assertIn("lock", before, f"{function.name} drops a file without the write lock")
+                        self.assertIn("stored_now", before, f"{function.name} drops a file without reading the stored switch")
+        self.assertEqual(found["drop_third_copy"], {"remove", "resume"})
+        self.assertEqual(found["claim_third_copy"], {"claim"})
+        self.assertEqual(found["restore_third_copy"], {"restored"})
+
+
 class ImmichUnderTheLock(World):
     def test_an_asset_trashed_in_immich_just_before_the_lock_keeps_the_file(self):
         item = self.photo()

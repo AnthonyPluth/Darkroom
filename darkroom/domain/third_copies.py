@@ -472,7 +472,7 @@ def remove(opened: Session, settings: config.Settings, photos: Photos, person: P
         if not still_proved(members, rows):
             raise Refused("file_changed")
         immich_refusal(reader, members)
-        if any(opened.get(ThirdCopyRemoval, row.id, populate_existing=True) is None or row.state != "pending" for row in rows):
+        if not still_pending(opened, rows):
             raise Refused("file_changed")
     except Refused as refused:
         opened.rollback()
@@ -537,6 +537,10 @@ def finish_pending(opened: Session, settings: config.Settings, photos: Photos, p
         budget.spend(report.removed - before)
 
 
+def still_pending(opened: Session, rows: list[ThirdCopyRemoval]) -> bool:
+    return all(opened.get(ThirdCopyRemoval, row.id, populate_existing=True) is not None and row.state == "pending" for row in rows)
+
+
 def resume(opened: Session, settings: config.Settings, photos: Photos, person: Person, reader: immich.ManagedReader | None, rows: list[ThirdCopyRemoval],
            now: float, report: Report) -> None:
     states = []
@@ -547,6 +551,17 @@ def resume(opened: Session, settings: config.Settings, photos: Photos, person: P
             report.refused["folder_unavailable"] += len(rows)
             return
     present = [row for row, (at_name, claimed, _) in zip(rows, states, strict=True) if at_name or claimed]
+    if len(present) < len(rows):
+        lock(opened, person)
+        if stored_now(opened, settings).third_copy_removal is not True:
+            opened.rollback()
+            report.refused["removal_off"] += len(rows) - len(present)
+            if present:
+                refuse_rows(opened, photos, person, present, "removal_off", now, report)
+            return
+        if not still_pending(opened, rows):
+            opened.rollback()
+            return
     for row, (at_name, claimed, sidecar_aside) in zip(rows, states, strict=True):
         if at_name or claimed:
             continue
