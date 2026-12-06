@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from darkroom import config, monitoring, oidc
 from darkroom.providers import exiftool, immich, resend
 from darkroom.dates import utc_now
-from darkroom.domain import demo, immich_reconcile, index, legacy, managed_backfill_command, managed_parity_command, managed_switch, retention_gate, reupload_candidates, share_bind, share_check, third_copies, video_times
+from darkroom.domain import app_settings, demo, immich_reconcile, index, legacy, managed_backfill_command, managed_parity_command, managed_switch, retention_gate, reupload_candidates, share_bind, share_check, third_copies, video_times
 from darkroom.domain.managed_switch_command import Result
 from darkroom.domain.ingest import run as ingest_run
 from darkroom.domain.ingest import unpack
@@ -56,6 +56,10 @@ def check_config() -> int:
         print(f"config: warning: {config.MANAGED_RELEASE_IGNORED}", file=sys.stderr)
     if config.pixel_source_switch_set():
         print(f"config: warning: {config.PIXEL_SOURCE_IGNORED}", file=sys.stderr)
+    for note in ignored_notes():
+        print(f"config: warning: {note}", file=sys.stderr)
+    for note in app_settings.environment_notes(loaded.tunables, os.environ):
+        print(f"config: warning: {note}", file=sys.stderr)
     unbound = share_warning(loaded)
     if unbound:
         print(f"config: warning: {unbound}", file=sys.stderr)
@@ -63,6 +67,8 @@ def check_config() -> int:
     print(SYNCTHING_ON)
     print(key_origin_line(settings, missing_key))
     for line in source_lines(loaded):
+        print(line)
+    for line in page_lines(loaded):
         print(line)
     if not found:
         print("Configuration looks complete.")
@@ -109,6 +115,17 @@ def source_lines(loaded: stored_settings.Effective) -> list[str]:
 
 
 SOURCES_HEADING = "Where each setting comes from (the environment, then a stored value, then the default; secret values are never shown):"
+PAGE_HEADING = "Values on the Settings page (stored in the database, or the default; the environment no longer sets them):"
+
+
+def page_lines(loaded: stored_settings.Effective) -> list[str]:
+    shown = app_settings.current(loaded.tunables)
+    return [PAGE_HEADING, *(f"  {name}: {config.tunable_shown(found.value)} ({'stored' if found.stored else 'default'})" for name, found in shown.items())]
+
+
+def ignored_notes() -> list[str]:
+    ignored = config.ignored_worker_variables()
+    return [config.ignored_worker_note(ignored)] if ignored else []
 
 
 def seal_secret() -> int:
@@ -743,6 +760,8 @@ def serve() -> int:
         monitoring.log(config.MANAGED_RELEASE_IGNORED, level="warning")
     if config.pixel_source_switch_set():
         monitoring.log(config.PIXEL_SOURCE_IGNORED, level="warning")
+    for note in ignored_notes():
+        monitoring.log(note, level="warning")
     migrate(settings)
     try:
         Photos(settings.photos_root).share_inbox()
@@ -755,6 +774,8 @@ def serve() -> int:
         engine.dispose()
         print(f"config: {refused}", file=sys.stderr)
         return 1
+    for note in app_settings.carry_over(engine, os.environ, utc_now().timestamp()):
+        monitoring.log(note, level="warning")
     loaded = stored_settings.effective(settings, engine)
     settings = loaded.settings
     unusable = [*loaded.problems, *config.refuses_to_start(settings)]

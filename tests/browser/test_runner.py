@@ -943,33 +943,22 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(config.problems(good), [])
             self.assertEqual(len(config.problems(config.Settings("", Path(folder), ":99", 15.0, "w"))), 1)
             self.assertEqual(len(config.problems(config.Settings("short", Path(folder), ":99", 15.0, "w"))), 1)
-            self.assertEqual(len(config.problems(config.Settings(TOKEN, Path(folder) / "missing", ":99", 0.0, "w"))), 2)
+            self.assertEqual(len(config.problems(config.Settings(TOKEN, Path(folder) / "missing", ":99", 15.0, "w"))), 1)
 
     def test_load_reads_the_environment(self):
         from unittest import mock
 
-        with mock.patch.dict("os.environ", {"DARKROOM_PORT": "8123", "DARKROOM_BROWSER_TOKEN_FD": str(handed(TOKEN)), "PHOTOS_ROOT": "/p", "POLL_SECONDS": "5", "WORKER_NAME": "w1"}, clear=True):
+        with mock.patch.dict("os.environ", {"DARKROOM_PORT": "8123", "DARKROOM_BROWSER_TOKEN_FD": str(handed(TOKEN)), "PHOTOS_ROOT": "/p", "WORKER_NAME": "w1"}, clear=True):
             loaded = config.load()
-        self.assertEqual((loaded.token, str(loaded.photos_root), loaded.display, loaded.poll_seconds, loaded.worker_name), (TOKEN, "/p", ":99", 5.0, "w1"))
+        self.assertEqual((loaded.token, str(loaded.photos_root), loaded.display, loaded.worker_name), (TOKEN, "/p", ":99", "w1"))
 
-    def test_browser_workers_defaults_to_three_and_is_read_from_the_environment(self):
+    def test_the_poll_and_the_number_of_workers_are_fixed_whatever_the_environment_says(self):
         from unittest import mock
 
-        with mock.patch.dict("os.environ", {"DARKROOM_BROWSER_TOKEN_FD": str(handed(TOKEN)), "PHOTOS_ROOT": "/p"}, clear=True):
-            self.assertEqual(config.load().workers, 3)
-        for raw, read in (("1", 1), (" 5 ", 5), ("8", 8), ("0", 0), ("9", 9), ("two", 0), ("-1", 0), ("2.5", 0), ("", 3)):
-            with self.subTest(raw=raw), mock.patch.dict("os.environ", {"DARKROOM_BROWSER_TOKEN_FD": str(handed(TOKEN)), "PHOTOS_ROOT": "/p", "BROWSER_WORKERS": raw}, clear=True):
-                self.assertEqual(config.load().workers, read)
-
-    def test_browser_workers_must_be_between_one_and_the_most(self):
-        with tempfile.TemporaryDirectory() as folder:
-            for workers in (1, 3, config.MOST_WORKERS):
-                with self.subTest(workers=workers):
-                    self.assertEqual(config.problems(config.Settings(TOKEN, Path(folder), ":99", 15.0, "w", workers=workers)), [])
-            for workers in (0, -1, config.MOST_WORKERS + 1):
-                with self.subTest(workers=workers):
-                    self.assertEqual(config.problems(config.Settings(TOKEN, Path(folder), ":99", 15.0, "w", workers=workers)),
-                                     [f"BROWSER_WORKERS must be a whole number from 1 to {config.MOST_WORKERS}"])
+        for values in ({}, {"POLL_SECONDS": "1", "BROWSER_WORKERS": "1"}, {"POLL_SECONDS": "x", "BROWSER_WORKERS": "9"}):
+            with self.subTest(values=values), mock.patch.dict("os.environ", {"DARKROOM_BROWSER_TOKEN_FD": str(handed(TOKEN)), "PHOTOS_ROOT": "/p", **values}, clear=True):
+                loaded = config.load()
+                self.assertEqual((loaded.poll_seconds, loaded.workers), (15.0, 3))
 
     def test_a_separate_browser_root_is_read_and_must_be_absolute(self):
         from unittest import mock

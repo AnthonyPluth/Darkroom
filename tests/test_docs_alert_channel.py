@@ -11,6 +11,7 @@ NTFY_HISTORY = {
     "darkroom/config.py": "the warning for a leftover NTFY_* variable in an old .env",
     "darkroom/server/jobs.py": "the startup warning for a leftover NTFY_* variable",
     "tests/test_resend.py": "the test of that warning",
+    "tests/test_config.py": "the environment allowlist names the NTFY_* variables still read for that warning",
     SELF: "this check",
 }
 

@@ -392,6 +392,21 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Expects to see:** `Immich check`, `1`, `Immich has no such photo that you can read`, `The time zone is not known`, `Exceptions`, `Missing time zone`, `Immich stopped answering partway through`, `no Immich user and key saved, so there is nothing to compare`.
 - **Drive it:** `tools/control flow immich-check`; or `poetry run python tools/verify.py run --flow immich-check`.
 
+## Settings (`settings`)
+
+- **Reach it:** the navigation's Setup (`/manage`), then Settings, at `/settings`; control `tools/control goto settings`.
+- **Drive it:** `tools/control goto settings`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="settings"`.
+
+### Flows on Settings
+
+#### `settings`
+
+- **Starts at:** `settings`.
+- **Widths:** phone, desktop.
+- **Touches:** `button:has-text('Turn removal on…')`, `[role=dialog] button:has-text('Cancel')`, `button[aria-label='Turn off: Pixel folder held']`, `button[aria-label='Turn on: Pixel folder held']`.
+- **Expects to see:** `Settings`, `Removal off`, `python run.py third-copies dry-run`, `Saved.`.
+- **Drive it:** `tools/control flow settings`; or `poetry run python tools/verify.py run --flow settings`.
+
 ## Setup (`manage`)
 
 - **Reach it:** the navigation's Setup, at `/manage`; control `tools/control goto manage`.

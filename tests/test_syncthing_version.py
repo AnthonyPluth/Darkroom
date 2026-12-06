@@ -150,8 +150,8 @@ class AppSettingTests(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent
         page = (root / "docs/deploy/one-container.md").read_text()
         section = page[page.index("## Syncthing: always on"):page.index("## Moving from the two containers")]
-        example = next(line for line in (root / ".env.example").read_text().splitlines() if line.startswith("# No longer supported, and ignored: Darkroom's own Syncthing is always on"))
-        for text in (run.SYNCTHING_ON, section, example):
+        self.assertNotIn("DARKROOM_SYNCTHING", (root / ".env.example").read_text())
+        for text in (run.SYNCTHING_ON, section):
             with self.subTest(text=text[:40]):
                 self.assertNotRegex(text.lower(), r"nothing syncs|syncs nothing|later release|no folder or device is configured")
                 self.assertIn("device ID", text)

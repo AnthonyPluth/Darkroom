@@ -28,12 +28,59 @@ def check_config(case: unittest.TestCase, extra: dict[str, str], *canaries: str)
     return code, out.getvalue(), err.getvalue()
 
 
-class ConfigTests(unittest.TestCase):
-    def test_every_variable_config_reads_is_in_env_example(self):
-        read = set(re.findall(r'env(?:_list|_flag)?\("([A-Z0-9_]+)"', (ROOT / "darkroom/config.py").read_text()))
+FOR_PEOPLE = {"DARKROOM_PUBLIC_URL", "DARKROOM_SECRET_KEY", "DATABASE_URL", "OIDC_ISSUER", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET", "OIDC_ALLOWED_GROUPS",
+              "OIDC_ALLOWED_EMAILS", "IMMICH_URL", "IMMICH_ADMIN_KEY", "RESEND_API_KEY", "ALERT_EMAIL_FROM", "ALERT_EMAIL_TO", "DARKROOM_ALLOW_NO_AUTH",
+              "DARKROOM_ALLOWED_HOSTS", "DARKROOM_WIZARD", "TZ"}
+SET_BY_THE_IMAGE_THE_INIT_OR_THE_DEMO = {"DARKROOM_HOST", "DARKROOM_PORT", "DARKROOM_PHOTOS_ROOT", "DARKROOM_DATA_DIR", "DARKROOM_BROWSER_ROOT", "DARKROOM_ONE_CONTAINER",
+                                "DARKROOM_BROWSER_TOKEN_FD", "DARKROOM_VIEWER_SECRET_FD", "DARKROOM_SYNCTHING_KEY_FD", "DARKROOM_DEMO"}
+READ_ONLY_TO_WARN_OR_CARRY_OVER = {"NTFY_URL", "NTFY_TOPIC", "NTFY_TOKEN", "DARKROOM_BROWSER_TOKEN", "DARKROOM_URL", "VNC_URL", "DARKROOM_VNC_SECRET",
+                                   "DARKROOM_SYNCTHING", "DARKROOM_MANAGED_RELEASE_VERIFIED", "DARKROOM_MANAGED_RELEASE", "DARKROOM_PIXEL_IMMICH_SOURCE",
+                                   "POLL_SECONDS", "BROWSER_WORKERS", "BROWSER_CHANNEL", "DARKROOM_THIRD_COPY_REMOVAL", "DARKROOM_THIRD_COPY_MIN_AGE_DAYS",
+                                   "DARKROOM_THIRD_COPY_PER_RUN", "DARKROOM_IMPORT_STALL_MINUTES", "DARKROOM_ALERTS_OFF", "PIXEL_FOLDER_CAP_GB"}
+NO_NEW_VARIABLES = ("darkroom/ or run.py reads an environment variable that is not on this list. AGENTS.md, 'No new environment variables': a new knob is a "
+                    "fixed default or a value on the Settings page (a stored setting); only what must be known before the database is open, or what the "
+                    "container hands over, comes from the environment")
+READS = re.compile(r'(?:env|env_flag|env_list|environ\.get|getenv)\(\s*"([A-Z][A-Z0-9_]*)"|environ\[\s*"([A-Z][A-Z0-9_]*)"')
+WORKER_READS = {"TZ", "DARKROOM_BROWSER_TOKEN_FD", "PHOTOS_ROOT", "DISPLAY", "WORKER_NAME", "BROWSER_ROOT"}
+WHOLE_ENVIRONMENT = {"darkroom/config.py", "darkroom/providers/exiftool.py", "darkroom/tls.py", "run.py"}
+
+
+def python_files() -> list[Path]:
+    return [*sorted((ROOT / "darkroom").rglob("*.py")), ROOT / "run.py"]
+
+
+def variables_read() -> set[str]:
+    named = {first or second for path in python_files() for first, second in READS.findall(path.read_text())}
+    indirect = {*config.REMOVED_ALERT_VARIABLES, *config.REMOVED_BROWSER_VARIABLES, *config.REMOVED_WORKER_VARIABLES, *(entry.variable for entry in config.STORABLE),
+                *(tunable.variable for tunable in config.TUNABLES)}
+    return named | indirect
+
+
+class EnvironmentAllowlistTests(unittest.TestCase):
+    def test_the_variables_darkroom_reads_are_exactly_the_allowlist(self):
+        self.assertEqual(sorted(variables_read() - (FOR_PEOPLE | SET_BY_THE_IMAGE_THE_INIT_OR_THE_DEMO | READ_ONLY_TO_WARN_OR_CARRY_OVER)), [], NO_NEW_VARIABLES)
+        self.assertEqual(sorted((FOR_PEOPLE | SET_BY_THE_IMAGE_THE_INIT_OR_THE_DEMO | READ_ONLY_TO_WARN_OR_CARRY_OVER) - variables_read()), [])
+
+    def test_the_worker_reads_only_what_the_init_hands_it(self):
+        read = {first or second for path in sorted((ROOT / "darkroom_browser").rglob("*.py")) for first, second in READS.findall(path.read_text())}
+        self.assertEqual(sorted(read), sorted(WORKER_READS), NO_NEW_VARIABLES)
+
+    def test_only_these_modules_touch_the_environment_directly(self):
+        touching = {str(path.relative_to(ROOT)) for path in python_files() if re.search(r"\bos\.environ\b|\bgetenv\b|\benviron\b", path.read_text())}
+        self.assertEqual(sorted(touching - WHOLE_ENVIRONMENT), [], NO_NEW_VARIABLES)
+
+    def test_env_example_lists_exactly_what_a_person_may_need_to_set(self):
         documented = set(re.findall(r"^#?\s*([A-Z][A-Z0-9_]+)=", (ROOT / ".env.example").read_text(), re.MULTILINE))
-        self.assertTrue(read)
-        self.assertEqual(sorted(read - documented), [])
+        self.assertEqual(sorted(documented - {"PHOTOS_ROOT", "DARKROOM_TAG", "PUID", "PGID"}), sorted(FOR_PEOPLE))
+
+    def test_the_init_hands_the_app_every_variable_it_may_still_carry_over(self):
+        from darkroom_init import plan
+
+        self.assertEqual({tunable.variable for tunable in config.TUNABLES} - set(plan.APP_SETTINGS), set())
+        self.assertEqual(set(config.REMOVED_WORKER_VARIABLES) - set(plan.REMOVED_SETTINGS), set())
+
+
+class ConfigTests(unittest.TestCase):
 
     def test_defaults(self):
         with mock.patch.dict(os.environ, {}, clear=True):
@@ -49,8 +96,7 @@ class ConfigTests(unittest.TestCase):
         for value in ("", "0", "unexpected", "1"):
             with self.subTest(value=value), mock.patch.dict(os.environ, {"DARKROOM_MANAGED_RELEASE_VERIFIED": value}, clear=True):
                 self.assertEqual(config.load(), unset)
-        self.assertEqual(re.findall(r"^.*DARKROOM_MANAGED_RELEASE_VERIFIED.*$", (ROOT / ".env.example").read_text(), re.MULTILINE).count("# DARKROOM_MANAGED_RELEASE_VERIFIED="), 1)
-        self.assertFalse(re.search(r"^DARKROOM_MANAGED_RELEASE_VERIFIED=", (ROOT / ".env.example").read_text(), re.MULTILINE))
+        self.assertNotIn("DARKROOM_MANAGED_RELEASE_VERIFIED", (ROOT / ".env.example").read_text())
 
     def test_the_browser_root_is_unset_unless_given_and_must_be_absolute(self):
         with mock.patch.dict(os.environ, {}, clear=True):
@@ -105,37 +151,30 @@ class ConfigTests(unittest.TestCase):
 
 
 class ThirdCopySettingsTests(unittest.TestCase):
-    def loaded(self, **values):
-        with mock.patch.dict(os.environ, values, clear=True):
-            return config.load()
+    def read(self, name, raw):
+        from darkroom.storage import stored_settings
+
+        return getattr(stored_settings.combined(config.load(), {name: (raw, None)}).settings, name)
 
     def test_removal_is_on_only_for_exactly_1(self):
-        self.assertFalse(self.loaded().third_copy_removal)
+        with mock.patch.dict(os.environ, {"DARKROOM_THIRD_COPY_REMOVAL": "1"}, clear=True):
+            self.assertFalse(config.load().third_copy_removal)
         for raw, on in (("1", True), (" 1 ", True), ("0", False), ("", False), ("true", False), ("yes", False), ("on", False), ("2", False)):
             with self.subTest(raw):
-                self.assertEqual(self.loaded(DARKROOM_THIRD_COPY_REMOVAL=raw).third_copy_removal, on)
+                self.assertEqual(self.read("third_copy_removal", raw), on)
 
-    def test_the_minimum_age_uses_the_default_when_it_cannot_be_read_and_the_nearest_bound_when_out_of_range(self):
-        for raw, used, problem in (("", 30, False), ("30", 30, False), ("7", 7, False), ("45", 45, False), ("3650", 3650, False), ("30d", 30, True),
-                                   ("4 weeks", 30, True), ("-5", 30, True), ("1.5", 30, True), ("3", 7, True), ("0", 7, True), ("99999", 3650, True)):
+    def test_the_minimum_age_and_the_per_run_cap_are_the_default_unless_stored_within_their_bounds(self):
+        for raw, used in (("", 30), ("30", 30), ("7", 7), ("45", 45), ("3650", 3650), ("30d", 30), ("4 weeks", 30), ("-5", 30), ("1.5", 30), ("3", 30), ("0", 30), ("99999", 30)):
             with self.subTest(raw):
-                settings = self.loaded(DARKROOM_THIRD_COPY_MIN_AGE_DAYS=raw)
-                self.assertEqual(config.third_copy_min_age_days(settings), used)
-                self.assertEqual(any("DARKROOM_THIRD_COPY_MIN_AGE_DAYS" in line for line in config.third_copy_problems(settings)), problem)
-        self.assertEqual(config.third_copy_min_age_days(self.loaded()), config.THIRD_COPY_MIN_AGE_DEFAULT)
-
-    def test_the_per_run_cap_uses_the_nearest_bound_and_never_more(self):
-        for raw, used, problem in (("", 20, False), ("1", 1, False), ("5", 5, False), ("200", 200, False), ("0", 1, True), ("500", 200, True), ("x", 1, True)):
+                self.assertEqual(self.read("third_copy_min_age_days", raw), used)
+        for raw, used in (("", 20), ("1", 1), ("5", 5), ("200", 200), ("0", 20), ("500", 20), ("x", 20)):
             with self.subTest(raw):
-                settings = self.loaded(DARKROOM_THIRD_COPY_PER_RUN=raw)
-                self.assertEqual(config.third_copy_per_run(settings), used)
-                self.assertEqual(any("DARKROOM_THIRD_COPY_PER_RUN" in line for line in config.third_copy_problems(settings)), problem)
-        self.assertEqual(config.third_copy_per_run(self.loaded()), config.THIRD_COPY_PER_RUN_DEFAULT)
+                self.assertEqual(self.read("third_copy_per_run", raw), used)
 
     def test_check_config_reports_an_unreadable_minimum_age(self):
-        _, out, err = check_config(self, {"DARKROOM_THIRD_COPY_MIN_AGE_DAYS": "30d"})
-        self.assertIn("DARKROOM_THIRD_COPY_MIN_AGE_DAYS is not a whole number of days", out + err)
-        self.assertIn("uses the default, 30, meanwhile", out + err)
+        _, _, err = check_config(self, {"DARKROOM_THIRD_COPY_MIN_AGE_DAYS": "30d"})
+        self.assertIn("DARKROOM_THIRD_COPY_MIN_AGE_DAYS is set and ignored: it is not a valid value (a whole number from 7 to 3650)", err)
+        self.assertIn("the default, 30, applies", err)
 
 
 class LocalHostTests(unittest.TestCase):
@@ -284,16 +323,12 @@ class AuthProblemTests(unittest.TestCase):
         self.assertNotIn(canary, err.getvalue())
         self.assertNotIn("vnc.canary.example", err.getvalue())
 
-    def test_the_pixel_folder_cap_is_whole_gigabytes_and_at_least_one_or_darkroom_refuses_to_start(self):
-        self.assertEqual(settings_from().pixel_folder_cap_gb, 50)
-        self.assertEqual(settings_from(PIXEL_FOLDER_CAP_GB="20").pixel_folder_cap_gb, 20)
-        self.assertEqual(config.refuses_to_start(settings_from(PIXEL_FOLDER_CAP_GB="20")), [])
-        for value in ("0", "-5", "50GB", "1.5", "\u00b2"):
+    def test_a_pixel_folder_cap_in_the_environment_never_stops_darkroom_starting(self):
+        for value in ("20", "0", "-5", "50GB", "1.5", "\u00b2"):
             with self.subTest(value=value):
-                bad = settings_from(PIXEL_FOLDER_CAP_GB=value)
-                self.assertEqual(bad.pixel_folder_cap_gb, 0)
-                self.assertIn("PIXEL_FOLDER_CAP_GB", " ".join(config.refuses_to_start(bad)))
-                self.assertIn("PIXEL_FOLDER_CAP_GB", " ".join(config.problems(bad)))
+                settings = settings_from(PIXEL_FOLDER_CAP_GB=value)
+                self.assertEqual(settings.pixel_folder_cap_gb, 50)
+                self.assertEqual(config.refuses_to_start(settings), [])
 
 
 SWITCH_CANARY = "a-switch-value-canary-0123456789abcdef0123"
@@ -406,16 +441,14 @@ PIXEL_CANARY = "a-pixel-source-value-canary-0123456789abcdef"
 
 
 class RemovedPixelSourceSwitchTests(unittest.TestCase):
-    def test_the_old_variable_changes_no_setting_and_is_only_a_commented_line_in_env_example(self):
+    def test_the_old_variable_changes_no_setting_and_is_not_in_env_example(self):
         with mock.patch.dict(os.environ, {}, clear=True):
             unset = config.load()
         self.assertFalse(hasattr(unset, "pixel_immich_source"))
         for value in ("", "0", "1", "unexpected"):
             with self.subTest(value=value), mock.patch.dict(os.environ, {"DARKROOM_PIXEL_IMMICH_SOURCE": value}, clear=True):
                 self.assertEqual(config.load(), unset)
-        example = (ROOT / ".env.example").read_text()
-        self.assertEqual(re.findall(r"^.*DARKROOM_PIXEL_IMMICH_SOURCE.*$", example, re.MULTILINE).count("# DARKROOM_PIXEL_IMMICH_SOURCE="), 1)
-        self.assertFalse(re.search(r"^DARKROOM_PIXEL_IMMICH_SOURCE=", example, re.MULTILINE))
+        self.assertNotIn("DARKROOM_PIXEL_IMMICH_SOURCE", (ROOT / ".env.example").read_text())
 
     def test_any_value_that_is_not_blank_counts_as_set(self):
         for value in ("0", "1", "true", " 1 ", PIXEL_CANARY):

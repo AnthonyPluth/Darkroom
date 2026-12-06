@@ -130,10 +130,12 @@ class OpenContextTests(unittest.TestCase):
         module = types.SimpleNamespace(sync_playwright=lambda: fake)
         stderr = io.StringIO()
         with (tempfile.TemporaryDirectory() as directory, mock.patch.dict(sys.modules, {"playwright.sync_api": module, "playwright": types.SimpleNamespace(sync_api=module)}),
-              mock.patch.dict("os.environ", {"BROWSER_CHANNEL": requested}), mock.patch.object(live, "choose_channel", lambda r: "chrome" if r == "chrome" else None),
+              mock.patch.dict("os.environ", {"BROWSER_CHANNEL": "chromium"}), mock.patch.object(live, "choose_channel", lambda r: "chrome" if r == "chrome" else None),
               contextlib.redirect_stderr(stderr)):
             try:
-                return live.open_context(Path(directory) / "_browser" / "3" / "profile", Path(directory)), stderr.getvalue()
+                opened = live.open_context(Path(directory) / "_browser" / "3" / "profile", Path(directory)) if requested == "chrome" else \
+                    live.open_context(Path(directory) / "_browser" / "3" / "profile", Path(directory), requested)
+                return opened, stderr.getvalue()
             except Exception as error:
                 return error, stderr.getvalue()
 

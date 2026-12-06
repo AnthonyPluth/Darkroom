@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any
 
 from darkroom_browser import monitoring, selectors
-from darkroom_browser.config import env
 from darkroom_browser.context import DownloadInterrupted, Look, PartClick
 from darkroom_browser.jobs.download import downloads_folder, remove_download, share_tree, sweep_downloads
 from darkroom_browser.launch import CHROME_CHANNEL, BrowserLaunchFailed, choose_channel, launch_failure_reason, launch_options
@@ -236,7 +235,7 @@ def launch_context(playwright: Any, profile_dir: Path, downloads: Path, channel:
     raise AssertionError("no browser launch attempted")
 
 
-def open_context(profile_dir: Path, working_root: Path) -> Live:
+def open_context(profile_dir: Path, working_root: Path, channel: str = CHROME_CHANNEL) -> Live:
     from playwright.sync_api import sync_playwright
 
     downloads = downloads_folder(profile_dir, working_root)
@@ -244,7 +243,7 @@ def open_context(profile_dir: Path, working_root: Path) -> Live:
     profile_dir.mkdir(parents=True, exist_ok=True)
     playwright = sync_playwright().start()
     try:
-        context = launch_context(playwright, profile_dir, downloads, choose_channel(env("BROWSER_CHANNEL", CHROME_CHANNEL)))
+        context = launch_context(playwright, profile_dir, downloads, choose_channel(channel))
     except BaseException:
         playwright.stop()
         raise

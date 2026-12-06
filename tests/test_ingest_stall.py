@@ -408,13 +408,14 @@ class StallWatchTests(unittest.TestCase):
         self.assertEqual(self.open_alerts(), [])
 
     def test_the_stall_time_is_configurable_and_held_to_a_bounded_range(self):
+        from darkroom.storage import stored_settings
+
         self.assertEqual(settings_from().import_stall_minutes, 30)
-        for raw, used in (("10", 10), ("1", 5), ("0", 5), ("junk", 5), ("100000", 1440)):
+        self.assertEqual(settings_from(DARKROOM_IMPORT_STALL_MINUTES="10").import_stall_minutes, 30)
+        for raw, used in (("10", 10), ("5", 5), ("1440", 1440), ("1", 30), ("0", 30), ("junk", 30), ("100000", 30)):
             with self.subTest(raw=raw):
-                settings = settings_from(DARKROOM_IMPORT_STALL_MINUTES=raw)
+                settings = stored_settings.combined(settings_from(), {"import_stall_minutes": (raw, None)}).settings
                 self.assertEqual(config.import_stall_minutes(settings), used)
-                self.assertEqual(bool(config.import_stall_problems(settings)), raw != "10")
-        self.assertEqual(config.import_stall_problems(settings_from()), [])
         shorter = dataclasses.replace(self.world.settings, import_stall_minutes=10)
         self.working()
         self.watch.review(self.world.opened, shorter, self.beat, NOW)

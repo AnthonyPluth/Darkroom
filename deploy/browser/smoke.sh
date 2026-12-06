@@ -15,8 +15,9 @@ done
 if [ "$ready" != true ]; then cat "$log"; exit 1; fi
 
 for channel in chrome chromium; do
-  if ! BROWSER_CHANNEL="$channel" python - 2>"$log" <<'PY'
+  if ! python - "$channel" 2>"$log" <<'PY'
 import os
+import sys
 import tempfile
 from pathlib import Path
 
@@ -24,7 +25,7 @@ from darkroom_browser.live import open_context
 
 assert os.geteuid() != 0
 with tempfile.TemporaryDirectory() as directory:
-    browser = open_context(Path(directory) / "_browser" / "1" / "profile", Path(directory))
+    browser = open_context(Path(directory) / "_browser" / "1" / "profile", Path(directory), sys.argv[1])
     try:
         browser.goto("data:text/html,<title>Darkroom browser smoke</title><p>renderer ready</p>")
         assert "renderer ready" in browser.content()

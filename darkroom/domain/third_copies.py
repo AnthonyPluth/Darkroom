@@ -702,7 +702,7 @@ def run_all(opened: Session, settings: config.Settings, photos: Photos, now: flo
 def status_lines(opened: Session, settings: config.Settings) -> list[str]:
     counted = Counter(opened.scalars(select(ThirdCopyRemoval.state)))
     gone = opened.scalar(select(func.count(ThirdCopyRemoval.id)).where(ThirdCopyRemoval.state == "removed", ThirdCopyRemoval.reason == FOUND_GONE)) or 0
-    switch = "on" if settings.third_copy_removal else "off (set DARKROOM_THIRD_COPY_REMOVAL=1 to turn it on)"
+    switch = "on" if settings.third_copy_removal else "off (turn it on on the Settings page)"
     return [f"third-copy removal: {switch}", f"minimum age of both proofs: {config.third_copy_min_age_days(settings)} days",
             f"most files removed per run: {config.third_copy_per_run(settings)}",
             f"recorded: {counted['removed']} removed (of which {gone} found gone after a restart), {counted['pending']} pending, {counted['refused']} refused at removal time"]

@@ -163,12 +163,12 @@ class TransportWordingTests(unittest.TestCase):
         self.assertTrue(both.endswith("the runbook says what to look for. It also has 2 files Darkroom did not put there."))
 
     def test_alerts_off_takes_only_the_new_kinds(self):
-        base = config.load()
-        self.assertEqual(config.alerts_off_problems(dataclasses.replace(base, alerts_off=("pixel_held", "syncthing_down"))), [])
-        self.assertEqual(config.alerts_off_problems(dataclasses.replace(base, alerts_off=("sign_in_needed", "nope"))),
-                         ["DARKROOM_ALERTS_OFF names 2 unknown alert kinds; it takes only syncthing_down, syncthing_settings_failed, syncthing_version, share_check_failed, pixel_held"])
+        switch = next(tunable for tunable in config.TUNABLES if tunable.name == "alerts_off")
+        self.assertEqual(config.tunable_value(switch, "pixel_held, syncthing_down"), ("syncthing_down", "pixel_held"))
+        self.assertIsNone(config.tunable_value(switch, "sign_in_needed,nope"))
+        self.assertIsNone(config.tunable_value(switch, "pixel_held,sign_in_needed"))
         with mock.patch.dict(os.environ, {"DARKROOM_ALERTS_OFF": "pixel_held, syncthing_down"}):
-            self.assertEqual(config.load().alerts_off, ("pixel_held", "syncthing_down"))
+            self.assertEqual(config.load().alerts_off, ())
 
 
 DEVICE_CANARY = "CANARY7-DEVICEI-DXXXXXX-YYYYYYY-ZZZZZZZ-AAAAAAA-BBBBBBB-CCCCCCC"

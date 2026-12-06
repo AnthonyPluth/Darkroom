@@ -22,7 +22,7 @@ from darkroom.server import jobs
 from darkroom.storage import db, paths, secretbox
 from darkroom.storage.models import (
     DedupeDecision, DuplicateRemoval, Event, Export, ExportPart, GoogleAccount, ManagedAssetVersion, ManagedBackfillItem, ManagedEnrichmentGap, ManagedImportIntent,
-    ManagedHoldResolution, ManagedImportReceipt, ManagedPixelSource, ManagedSameShotHold, MediaItem, Person, Pixel, PixelCopy, ReviewItem, ThirdCopyCheck, ThirdCopyRemoval, Transfer,
+    ManagedHoldResolution, ManagedImportReceipt, ManagedPixelSource, ManagedSameShotHold, MediaItem, Person, Pixel, PixelCopy, ReviewItem, StoredSetting, ThirdCopyCheck, ThirdCopyRemoval, Transfer,
     TransferItem,
 )
 from tests.fakes.immich import FakeAsset, FakeImmich, FakePerson
@@ -1121,12 +1121,52 @@ class DailyJob(World):
         super().setUp()
         self.settings = dataclasses.replace(self.settings, photos_root=self.root)
 
-    def run_job(self, **changes):
-        scheduler = jobs.build(dataclasses.replace(self.settings, **changes), self.engine, NOW)
+    def store_switch(self, text):
+        with db.session(self.engine, writing=True) as opened:
+            db.upsert(opened, StoredSetting, {"name": "third_copy_removal", "value": text, "value_sealed": None, "updated": 1.0}, ("name",))
+
+    def run_job(self, third_copy_removal=True, scheduler=None, **changes):
+        self.store_switch("1" if third_copy_removal else "0")
+        return self.run_built(scheduler or jobs.build(dataclasses.replace(self.settings, **changes), self.engine, NOW))
+
+    def run_built(self, scheduler):
         with mock.patch.object(monitoring, "log", wraps=monitoring.log) as log:
             scheduler.run_one("third_copies", NOW)
         self.opened.expire_all()
         return [call.args[0] for call in log.call_args_list], log
+
+    def test_with_nothing_stored_the_job_removes_nothing_whatever_the_settings_it_was_built_with(self):
+        item = self.photo()
+        bound_share(self.engine, self.root)
+        self.run_built(jobs.build(dataclasses.replace(self.settings, third_copy_removal=True), self.engine, NOW))
+        self.assertTrue(self.on_disk(item))
+        self.assertEqual(self.removals(), [])
+        self.assertEqual(self.fake.requests(), [])
+
+    def test_an_unreadable_stored_switch_is_off(self):
+        item = self.photo()
+        bound_share(self.engine, self.root)
+        for text in ("yes", "true", "", "2"):
+            with self.subTest(text=text):
+                self.store_switch(text)
+                self.run_built(jobs.build(self.settings, self.engine, NOW))
+                self.assertTrue(self.on_disk(item))
+                self.assertEqual(self.removals(), [])
+
+    def test_the_job_reads_the_stored_switch_and_limits_at_each_run_without_a_restart(self):
+        first = self.photo()
+        bound_share(self.engine, self.root)
+        scheduler = jobs.build(dataclasses.replace(self.settings, third_copy_removal=False), self.engine, NOW)
+        self.run_job(third_copy_removal=True, scheduler=scheduler)
+        self.assertFalse(self.on_disk(first))
+        second = self.photo(name="IMG_0002.JPG")
+        self.run_job(third_copy_removal=False, scheduler=scheduler)
+        self.assertTrue(self.on_disk(second))
+        with db.session(self.engine, writing=True) as opened:
+            db.upsert(opened, StoredSetting, {"name": "third_copy_min_age_days", "value": "3650", "value_sealed": None, "updated": 1.0}, ("name",))
+        self.run_job(third_copy_removal=True, scheduler=scheduler)
+        self.assertTrue(self.on_disk(second))
+        self.assertEqual([row.state for row in self.removals()], ["removed"])
 
     def test_the_job_runs_daily_at_its_hour(self):
         job = jobs.build(self.settings, self.engine, NOW).jobs["third_copies"]
@@ -1176,11 +1216,11 @@ class DailyJob(World):
 
 
 class Command(World):
-    def call(self, *args, url=None):
+    def call(self, *args, url=None, extra=None):
         data = tempfile.TemporaryDirectory()
         self.addCleanup(data.cleanup)
         values = {"DARKROOM_PHOTOS_ROOT": str(self.root), "DARKROOM_DATA_DIR": data.name, "DARKROOM_SECRET_KEY": SECRET, "DARKROOM_PUBLIC_URL": "https://d.example",
-                  "DATABASE_URL": url or self.engine.url.render_as_string(hide_password=False), "IMMICH_URL": self.fake.url, "IMMICH_ADMIN_KEY": ADMIN_KEY}
+                  "DATABASE_URL": url or self.engine.url.render_as_string(hide_password=False), "IMMICH_URL": self.fake.url, "IMMICH_ADMIN_KEY": ADMIN_KEY} | (extra or {})
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.dict(os.environ, values, clear=True), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
                 mock.patch.object(run, "utc_now", return_value=datetime.fromtimestamp(NOW, UTC)):
@@ -1192,9 +1232,17 @@ class Command(World):
         self.photo()
         code, out, err = self.call("status")
         self.assertEqual((code, err), (0, ""))
-        self.assertIn("third-copy removal: off (set DARKROOM_THIRD_COPY_REMOVAL=1 to turn it on)", out.splitlines())
+        self.assertIn("third-copy removal: off (turn it on on the Settings page)", out.splitlines())
         self.assertIn("recorded: 0 removed (of which 0 found gone after a restart), 0 pending, 0 refused at removal time", out.splitlines())
         self.assertNotIn("would remove", out)
+
+    def test_status_reads_the_switch_and_limits_from_the_settings_page_not_the_environment(self):
+        with db.session(self.engine, writing=True) as opened:
+            for name, text in (("third_copy_removal", "1"), ("third_copy_min_age_days", "45"), ("third_copy_per_run", "5")):
+                db.upsert(opened, StoredSetting, {"name": name, "value": text, "value_sealed": None, "updated": 1.0}, ("name",))
+        code, out, err = self.call("status", extra={"DARKROOM_THIRD_COPY_REMOVAL": "0", "DARKROOM_THIRD_COPY_PER_RUN": "9"})
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out.splitlines()[:3], ["third-copy removal: on", "minimum age of both proofs: 45 days", "most files removed per run: 5"])
 
     def test_a_dry_run_lists_and_removes_nothing(self):
         item = self.photo(name=f"{NAME_CANARY}.JPG")
