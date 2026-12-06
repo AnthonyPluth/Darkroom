@@ -124,6 +124,39 @@ class CarryOverTests(unittest.TestCase):
         self.assertEqual(len(notes), 2)
         self.assertTrue(all("set and ignored" in note and "Settings page" in note for note in notes))
 
+    def test_an_unreadable_stored_value_is_never_replaced_so_removal_stays_off(self):
+        stored(self.engine, third_copy_removal="maybe", third_copy_per_run="")
+        notes = self.carry({"DARKROOM_THIRD_COPY_REMOVAL": "1", "DARKROOM_THIRD_COPY_PER_RUN": "5"})
+        self.assertEqual(stored_rows(self.engine), {"third_copy_removal": "maybe", "third_copy_per_run": ""})
+        self.assertEqual(setting_events(self.engine), [])
+        self.assertTrue(all("set and ignored" in note for note in notes))
+        found = stored_settings.effective(settings_from(), self.engine).settings
+        self.assertFalse(found.third_copy_removal)
+        self.assertEqual(app_settings.environment_notes(stored_settings.stored_values(self.engine), {"DARKROOM_THIRD_COPY_REMOVAL": "1"}), [notes[0]])
+
+    def test_with_removal_stored_on_the_note_says_plainly_that_it_is_on_whatever_the_variable_says(self):
+        for text in ("0", "1", "off", "maybe"):
+            with self.subTest(text=text):
+                stored(self.engine, third_copy_removal="1")
+                notes = self.carry({"DARKROOM_THIRD_COPY_REMOVAL": text})
+                checked = app_settings.environment_notes(stored_settings.stored_values(self.engine), {"DARKROOM_THIRD_COPY_REMOVAL": text})
+                for note in (*notes, *checked):
+                    self.assertIn("third-copy removal is ON", note)
+                    self.assertIn("turn it off on the Settings page", note)
+                    self.assertIn("DARKROOM_THIRD_COPY_REMOVAL=0 no longer stops it", note)
+                self.assertEqual(stored_rows(self.engine), {"third_copy_removal": "1"})
+
+    def test_removal_carried_over_on_says_it_is_on_and_off_or_unreadable_says_nothing_of_the_kind(self):
+        notes = self.carry({"DARKROOM_THIRD_COPY_REMOVAL": "1"})
+        self.assertIn("third-copy removal is ON", notes[0])
+        self.assertIn("turn it off on the Settings page", notes[0])
+        for value in ("0", "maybe"):
+            with self.subTest(value=value):
+                stored(self.engine, third_copy_removal=value)
+                notes = self.carry({"DARKROOM_THIRD_COPY_REMOVAL": "1"})
+                checked = app_settings.environment_notes(stored_settings.stored_values(self.engine), {"DARKROOM_THIRD_COPY_REMOVAL": "1"})
+                self.assertNotIn("is ON", notes[0] + checked[0])
+
     def test_carrying_over_twice_stores_once(self):
         self.carry({"DARKROOM_IMPORT_STALL_MINUTES": "10"})
         notes = self.carry({"DARKROOM_IMPORT_STALL_MINUTES": "20"})

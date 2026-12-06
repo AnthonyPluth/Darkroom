@@ -639,6 +639,11 @@ def pending_tunable_note(tunable: Tunable, value: TunableValue) -> str:
             f"remove {tunable.variable} from the environment once it is")
 
 
+def removal_on_note(note: str, tunable: Tunable) -> str:
+    return (f"{note}. Note: third-copy removal is ON, as the Settings page stores it, and {tunable.variable}=0 no longer stops it; "
+            "to stop it, turn it off on the Settings page")
+
+
 def tunables_in_environment(given: Mapping[str, str]) -> dict[Tunable, str]:
     return {tunable: given.get(tunable.variable, "").strip() for tunable in TUNABLES if given.get(tunable.variable, "").strip()}
 

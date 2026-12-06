@@ -54,13 +54,27 @@ def change(opened: Session, wanted: Mapping[str, config.TunableValue], by: int |
     return done
 
 
-def note_for(tunable: config.Tunable, raw: str, rows: Rows, carrying: bool) -> str:
-    if stored_settings.stored_tunable(tunable, rows) is not None:
+REMOVAL = BY_NAME["third_copy_removal"]
+
+
+def plain_note(tunable: config.Tunable, raw: str, rows: Rows, carrying: bool) -> str:
+    if tunable.name in rows:
         return config.ignored_tunable_note(tunable)
     value = config.tunable_value(tunable, raw)
     if value is None:
         return config.invalid_tunable_note(tunable)
     return config.carried_note(tunable, value) if carrying else config.pending_tunable_note(tunable, value)
+
+
+def removal_on_after(raw: str, rows: Rows, carrying: bool) -> bool:
+    if REMOVAL.name in rows:
+        return stored_settings.stored_tunable(REMOVAL, rows) is True
+    return carrying and config.tunable_value(REMOVAL, raw) is True
+
+
+def note_for(tunable: config.Tunable, raw: str, rows: Rows, carrying: bool) -> str:
+    note = plain_note(tunable, raw, rows, carrying)
+    return config.removal_on_note(note, tunable) if tunable == REMOVAL and removal_on_after(raw, rows, carrying) else note
 
 
 def environment_notes(rows: Rows, given: Mapping[str, str]) -> list[str]:
@@ -77,7 +91,7 @@ def carry_over(engine: Engine, given: Mapping[str, str], now: float) -> list[str
         for tunable, raw in found.items():
             notes.append(note_for(tunable, raw, rows, carrying=True))
             value = config.tunable_value(tunable, raw)
-            if stored_settings.stored_tunable(tunable, rows) is not None or value is None:
+            if tunable.name in rows or value is None:
                 continue
             stored_settings.store_tunable(opened, tunable, value, now)
             if value != config.default_of(tunable):
