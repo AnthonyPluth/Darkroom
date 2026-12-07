@@ -11,7 +11,7 @@ dependencies = [
     "pyjwt[crypto] (>=2.8,<3.0)",
     "pillow (>=13.0,<14.0)",
     "imagehash (>=4.3,<5.0)",
-    "pillow-heif (>=0.20,<2.0)",
+    "pillow-heif (>=1.9.0,<2.0)",
     "timezonefinder (>=9.2,<10.0)",
 ]
 
@@ -24,7 +24,7 @@ package-mode = false
 [tool.poetry.group.dev.dependencies]
 ruff = "0.17.6"
 mypy = "2.4.1"
-coverage = "7.17.5"
+coverage = "7.18.0"
 unittest-parallel = "1.8.6"
 pip-audit = "2.10.1"
 zizmor = "1.33.1"
