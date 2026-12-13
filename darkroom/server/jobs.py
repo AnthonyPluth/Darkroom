@@ -81,7 +81,8 @@ class Scheduler:
                 monitoring.log("job failed", job=job.name, error=type(error).__name__)
                 return
             monitoring.log("job postponed: the database was busy", job=job.name)
-            job.next_due = min(job.next_due, now + BUSY_RETRY_SECONDS)
+            if job.interval is not None:
+                job.next_due = min(job.next_due, now + time.monotonic() - began + BUSY_RETRY_SECONDS)
         except Exception as error:
             monitoring.log("job failed", job=job.name, error=type(error).__name__)
         finally:
@@ -199,11 +200,16 @@ def tend_checks_placed_copies(scheduler: Scheduler) -> bool:
 
 
 def recheck_sessions(settings: Settings, engine: Engine, at: float) -> oidc.RecheckSummary:
-    with db.session(engine) as opened:
-        summary = oidc.recheck_due(opened, settings, at)
+    summary = oidc.RecheckSummary()
+    try:
+        with db.session(engine) as opened:
+            summary = oidc.recheck_due(opened, settings, at, summary)
+    finally:
         if summary.notable():
-            events.record(opened, at, "sessions_rechecked", "sessions", summary.detail())
-    monitoring.log("sessions rechecked", checked=summary.checked, kept=summary.kept, ended=summary.ended, capped=summary.capped, unreachable=summary.unreachable)
+            with db.session(engine) as opened:
+                events.record(opened, at, "sessions_rechecked", "sessions", summary.detail())
+    monitoring.log("sessions rechecked", checked=summary.checked, kept=summary.kept, ended=summary.ended, capped=summary.capped, unreachable=summary.unreachable,
+                   postponed=summary.postponed)
     return summary
 
 

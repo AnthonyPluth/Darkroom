@@ -12,7 +12,7 @@ from darkroom.server import jobs
 from darkroom.domain import renewal
 from darkroom.storage import db
 from darkroom.storage.models import Alert, GoogleAccount
-from tests.shared import add_person, bound_share, own_database
+from tests.shared import add_person, bound_share, own_database, settings_from
 
 
 def at(day, hour, minute=0):
@@ -250,16 +250,16 @@ class SchedulerTests(unittest.TestCase):
         scheduler.jobs["often"].next_due = float("inf")
         self.assertEqual(scheduler.run_due(0), ["hourly"])
         scheduler.wait(5)
-        self.assertEqual(scheduler.jobs["hourly"].next_due, jobs.BUSY_RETRY_SECONDS)
+        self.assertAlmostEqual(scheduler.jobs["hourly"].next_due, jobs.BUSY_RETRY_SECONDS, delta=1)
         self.assertEqual(scheduler.run_due(jobs.BUSY_RETRY_SECONDS - 1), [])
-        self.assertEqual(scheduler.run_due(jobs.BUSY_RETRY_SECONDS), ["hourly"])
+        self.assertEqual(scheduler.run_due(jobs.BUSY_RETRY_SECONDS + 1), ["hourly"])
         scheduler.wait(5)
-        self.assertEqual(scheduler.jobs["hourly"].next_due, jobs.BUSY_RETRY_SECONDS + 3600)
+        self.assertEqual(scheduler.jobs["hourly"].next_due, jobs.BUSY_RETRY_SECONDS + 1 + 3600)
         scheduler.jobs["often"].next_due = 100
         self.assertEqual(scheduler.run_due(100), ["often"])
         scheduler.wait(5)
         self.assertEqual(scheduler.jobs["often"].next_due, 130)
-        self.assertEqual(calls, [0, jobs.BUSY_RETRY_SECONDS, 100])
+        self.assertEqual(calls, [0, jobs.BUSY_RETRY_SECONDS + 1, 100])
 
     def test_a_job_that_fails_otherwise_keeps_its_interval(self):
         scheduler = jobs.Scheduler()
@@ -272,7 +272,7 @@ class SchedulerTests(unittest.TestCase):
         scheduler.wait(5)
         self.assertEqual(scheduler.jobs["hourly"].next_due, 3600)
 
-    def test_a_daily_job_postponed_because_the_database_was_busy_is_tried_again_within_a_minute(self):
+    def test_a_daily_job_postponed_because_the_database_was_busy_waits_for_its_next_day(self):
         scheduler = jobs.Scheduler("UTC")
 
         def locked_out(now):
@@ -281,7 +281,23 @@ class SchedulerTests(unittest.TestCase):
         scheduler.daily_at("nightly", 3, locked_out, now=at(1, 1))
         self.assertEqual(scheduler.run_due(at(1, 3)), ["nightly"])
         scheduler.wait(5)
-        self.assertEqual(scheduler.jobs["nightly"].next_due, at(1, 3) + jobs.BUSY_RETRY_SECONDS)
+        self.assertEqual(scheduler.jobs["nightly"].next_due, at(2, 3))
+        self.assertEqual(scheduler.run_due(at(1, 3, 1)), [])
+
+    def test_the_busy_retry_counts_from_when_the_job_gave_up_not_from_its_start(self):
+        scheduler = jobs.Scheduler()
+        clock = [1000.0]
+
+        def long_then_locked_out(now):
+            clock[0] += 500
+            raise OperationalError("SELECT", {}, type("LockNotAvailable", (Exception,), {"sqlstate": "55P03"})("lock timeout"))
+
+        scheduler.every("hourly", 3600, long_then_locked_out)
+        with mock.patch.object(jobs.time, "monotonic", lambda: clock[0]):
+            scheduler.run_due(0)
+            scheduler.wait(5)
+        self.assertEqual(scheduler.jobs["hourly"].next_due, 500 + jobs.BUSY_RETRY_SECONDS)
+        self.assertEqual(scheduler.run_due(502), [])
 
     def test_a_job_with_its_own_thread_that_fails_is_logged_and_runs_again(self):
         from unittest import mock
@@ -406,6 +422,44 @@ class BuildTests(unittest.TestCase):
             found = events.recent(opened)
             self.assertEqual([(e.type, e.detail) for e in found], [("sessions_rechecked", "checked=3 kept=1 ended=1 capped=0 unreachable=1")])
 
+    def test_a_busy_postponed_third_copy_run_is_not_due_again_that_day(self):
+        engine = own_database(self)
+        scheduler = jobs.build(settings_from(), engine, at(1, 1))
+        job = scheduler.jobs["third_copies"]
+        ran = []
+
+        def locked_out(now):
+            ran.append(now)
+            raise OperationalError("SELECT", {}, type("LockNotAvailable", (Exception,), {"sqlstate": "55P03"})("lock timeout"))
+
+        job.run = locked_out
+        first = job.next_due
+        for name, other in scheduler.jobs.items():
+            if name != "third_copies":
+                other.next_due = float("inf")
+        self.assertEqual(scheduler.run_due(first), ["third_copies"])
+        scheduler.wait(5)
+        self.assertEqual(job.next_due, scheduler.next_daily(jobs.THIRD_COPY_HOUR, first))
+        self.assertGreaterEqual(job.next_due, first + 23 * 3600)
+        for minute in range(1, 60):
+            self.assertEqual(scheduler.run_due(first + 60 * minute), [])
+        self.assertEqual(ran, [first])
+
+    def test_sessions_ended_before_the_recheck_fails_still_get_their_event(self):
+        from darkroom import oidc
+
+        engine = own_database(self)
+        scheduler = jobs.build(config.load(), engine)
+
+        def ends_one_then_breaks(opened, settings, now, summary):
+            summary.checked, summary.ended = 1, 1
+            raise RuntimeError("boom")
+
+        with mock.patch.object(oidc, "recheck_due", ends_one_then_breaks), self.assertRaises(RuntimeError):
+            scheduler.run_one("sessions.recheck", 10.0)
+        with db.session(engine) as opened:
+            self.assertEqual([(e.type, e.detail) for e in events.recent(opened)], [("sessions_rechecked", "checked=1 kept=0 ended=1 capped=0 unreachable=0")])
+
     def test_the_index_job_indexes_each_person(self):
         import tempfile
         from pathlib import Path
@@ -452,7 +506,7 @@ class BuildTests(unittest.TestCase):
             release.wait(10)
             return real(opened, settings, at, tools)
 
-        def recheck(opened, settings, at):
+        def recheck(opened, settings, at, summary=None):
             rechecked.append(at)
             return oidc.RecheckSummary()
 
