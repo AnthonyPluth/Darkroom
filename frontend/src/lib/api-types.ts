@@ -975,6 +975,9 @@ export interface PixelSyncthing {
   completion: number | null;
   last_seen: number | null;
   others: string[];
+  checking_since: number | null;
+  checked_copies: number | null;
+  copies_to_check: number | null;
 }
 
 export interface PixelView {

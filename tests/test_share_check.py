@@ -442,7 +442,7 @@ class BindShareTests(ShareWorld):
         self.assertEqual(self.run_bind()[0], 0)
         with mock.patch.object(monitoring, "log", wraps=monitoring.log) as log:
             scheduler.run_one("pixels.tend", NOW + 2 * HOUR)
-        log.assert_any_call("placed copies checked", checked=2, intact=0, requeued=2, adopted=0, unaccounted=0, held=1)
+        log.assert_any_call("placed copies checked", checked=2, of=2, hashed=2, intact=0, requeued=2, adopted=0, unaccounted=0, held=1, checking=0, stopped=False)
         log.assert_any_call("pixel folders tended", placed=2, pruned=0, skipped=0, deferred=0, failed=0, refused=0, held=0)
         self.assertTrue(self.copy_path(self.jo_pixel, missing).is_file())
         self.assertTrue(self.copy_path(self.jo_pixel, queued).is_file())

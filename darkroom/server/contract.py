@@ -48,6 +48,9 @@ class PixelSyncthing(TypedDict):
     completion: float | None
     last_seen: float | None
     others: list[str]
+    checking_since: float | None
+    checked_copies: int | None
+    copies_to_check: int | None
 
 
 class SyncthingCard(TypedDict):

@@ -546,9 +546,9 @@ class ReconcilerTests(unittest.TestCase):
 
     def test_a_pixel_held_before_the_placed_copy_check_has_run_is_recorded_as_checking(self):
         self.held.add(self.jo_pixel)
-        transport.reconcile(self.opened, self.client, self.photos, lambda pixel_id: pixel_id in self.held, None, NOW, checked=False)
+        transport.reconcile(self.opened, self.client, self.photos, lambda pixel_id: pixel_id in self.held, None, NOW, proven=lambda pixel_id: False)
         self.assertEqual((self.opened.get(PixelTransport, self.jo_pixel).error, self.opened.get(PixelTransport, self.sam_pixel).error), (transport.CHECKING, None))
-        transport.reconcile(self.opened, self.client, self.photos, lambda pixel_id: pixel_id in self.held, None, NOW + 1, checked=True)
+        transport.reconcile(self.opened, self.client, self.photos, lambda pixel_id: pixel_id in self.held, None, NOW + 1)
         self.assertEqual(self.opened.get(PixelTransport, self.jo_pixel).error, transport.HELD)
 
     def test_a_reconcile_after_the_version_gate_kept_syncthing_off_records_that_it_runs_again(self):
