@@ -80,6 +80,21 @@ class KeeperTests(unittest.TestCase):
         self.assertEqual(target.read_text(), "")
         self.assertEqual(kept_log.recent(self.data).lines, [])
 
+    def test_a_hard_linked_file_is_neither_written_nor_read_and_the_call_never_raises(self):
+        elsewhere = made_folder(self)
+        photo = elsewhere / "photo.jpg"
+        photo.write_bytes(b"\xff\xd8\xff made-up photo bytes")
+        before = photo.read_bytes()
+        (self.data / kept_log.FOLDER).mkdir()
+        os.link(photo, self.data / kept_log.FOLDER / "app.jsonl")
+        with mock.patch.object(kept_log, "MOST_BYTES", 1):
+            self.keeper.keep(1.0, "event", {"n": 1})
+        self.assertEqual(photo.read_bytes(), before)
+        self.assertEqual(sorted(path.name for path in (self.data / kept_log.FOLDER).iterdir()), ["app.jsonl"])
+        line = json.dumps({"time": 2.0, "process": "app", "event": "from the other file", "fields": {}}) + "\n"
+        photo.write_text(line)
+        self.assertEqual(kept_log.recent(self.data).lines, [])
+
     def test_lines_from_many_threads_each_arrive_whole(self):
         def write(thread):
             for index in range(50):

@@ -72,6 +72,10 @@ def open_logs(data_dir: Path, create: bool) -> int:
         os.close(data)
 
 
+def only_link(found: os.stat_result) -> bool:
+    return stat.S_ISREG(found.st_mode) and found.st_nlink == 1
+
+
 def write_whole(fd: int, data: bytes) -> None:
     while data:
         data = data[os.write(fd, data):]
@@ -102,7 +106,7 @@ class Keeper:
         try:
             fd = os.open(self.current, APPEND, 0o600, dir_fd=folder)
             try:
-                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                if not only_link(os.fstat(fd)):
                     return
                 write_whole(fd, data)
                 size = os.fstat(fd).st_size
@@ -118,7 +122,7 @@ def read_tail(folder: int, name: str) -> bytes:
     fd = os.open(name, READ, dir_fd=folder)
     try:
         found = os.fstat(fd)
-        if not stat.S_ISREG(found.st_mode):
+        if not only_link(found):
             return b""
         size = found.st_size
         start = max(0, size - READ_AT_MOST)
