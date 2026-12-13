@@ -12,10 +12,13 @@
   import Chip from "../components/Chip.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
 
-  const loader = new Loader(async () => ({ report: await apiCall<"GET /api/parity">("/api/parity", { failed: FAILED }), now: nowSeconds() }));
+  const loader = new Loader(async (signal) => ({ report: await apiCall<"GET /api/parity">("/api/parity", { failed: FAILED, signal }), now: nowSeconds() }));
   let again = $state(false);
 
-  onMount(() => void loader.load());
+  onMount(() => {
+    void loader.load();
+    return () => loader.stop();
+  });
 
   async function recheck(): Promise<void> {
     again = true;

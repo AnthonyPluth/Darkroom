@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, ApiError, OFFLINE, SESSION_ENDED, SIGNED_OUT, signInUrl, UNREACHABLE } from "./api";
+import { api, ApiError, OFFLINE, SESSION_ENDED, SIGNED_OUT, signInUrl, TIMEOUT_MS, UNREACHABLE } from "./api";
 
 const reply = (body: unknown, status = 200) => Promise.resolve(new Response(body === undefined ? null : JSON.stringify(body), { status }));
 let fetchMock: ReturnType<typeof vi.fn>;
@@ -79,6 +79,71 @@ describe("api", () => {
     fetchMock.mockReturnValue(Promise.resolve(answer));
     await expect(api("/api/x")).rejects.toMatchObject({ status: 401 });
     expect(answer.bodyUsed).toBe(true);
+  });
+});
+
+describe("a request that takes too long or is no longer wanted", () => {
+  const hanging = (_path: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+    const aborted = () => reject(new DOMException("aborted", "AbortError"));
+    if (init.signal?.aborted) aborted();
+    init.signal?.addEventListener("abort", aborted);
+  });
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("gives up on a GET after the timeout with the existing unreachable message", async () => {
+    fetchMock.mockImplementation(hanging);
+    const asked = api("/api/x").catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(TIMEOUT_MS - 1);
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const err = await asked;
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ message: UNREACHABLE, status: 0 });
+  });
+
+  it("gives up when the body is still arriving at the timeout", async () => {
+    fetchMock.mockImplementation((_path: string, init: RequestInit) => Promise.resolve({
+      status: 200, ok: true,
+      json: () => new Promise((_resolve, reject) => init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))),
+    }));
+    const asked = api("/api/x").catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(TIMEOUT_MS);
+    expect(await asked).toMatchObject({ message: UNREACHABLE, status: 0 });
+  });
+
+  it("leaves an action to finish however long it takes", async () => {
+    let answer: (value: Response) => void = () => {};
+    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => { answer = resolve; }));
+    const sent = api("/api/x", { method: "POST", body: {} });
+    await vi.advanceTimersByTimeAsync(TIMEOUT_MS * 3);
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(false);
+    answer(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    expect(await sent).toEqual({ ok: true });
+  });
+
+  it("answers before the timeout as before, and stops the timer", async () => {
+    fetchMock.mockReturnValue(reply({ a: 1 }));
+    expect(await api("/api/x")).toEqual({ a: 1 });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("aborts when the page that asked is gone, without calling it a timeout", async () => {
+    fetchMock.mockImplementation(hanging);
+    const page = new AbortController();
+    const asked = api("/api/x", { signal: page.signal }).catch((e: unknown) => e);
+    page.abort();
+    const err = await asked;
+    expect(err).not.toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ name: "AbortError" });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("fails at once when the page is already gone", async () => {
+    fetchMock.mockImplementation(hanging);
+    const page = new AbortController();
+    page.abort();
+    await expect(api("/api/x", { signal: page.signal })).rejects.toMatchObject({ name: "AbortError" });
   });
 });
 

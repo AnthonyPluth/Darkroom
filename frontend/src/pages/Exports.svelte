@@ -17,12 +17,12 @@
   const REFRESH_MS = 10_000;
   const DOWNLOAD_LIMIT = 5;
 
-  const loader = new Loader(async () => {
+  const loader = new Loader(async (signal) => {
     const [accounts, jobs, exports, imports] = await Promise.all([
-      apiCall<"GET /api/accounts">("/api/accounts", { failed: "Couldn't load the Google accounts" }),
-      apiCall<"GET /api/browser/jobs">("/api/browser/jobs", { failed: "Couldn't load the browser jobs" }),
-      apiCall<"GET /api/exports">("/api/exports", { failed: "Couldn't load the exports" }),
-      apiCall<"GET /api/imports">("/api/imports", { failed: "Couldn't load the imports" }),
+      apiCall<"GET /api/accounts">("/api/accounts", { failed: "Couldn't load the Google accounts", signal }),
+      apiCall<"GET /api/browser/jobs">("/api/browser/jobs", { failed: "Couldn't load the browser jobs", signal }),
+      apiCall<"GET /api/exports">("/api/exports", { failed: "Couldn't load the exports", signal }),
+      apiCall<"GET /api/imports">("/api/imports", { failed: "Couldn't load the imports", signal }),
     ]);
     return { accounts: accounts.accounts, jobs: jobs.jobs, exports: exports.exports, schedules: exports.schedules, imports: imports.imports, now: nowSeconds() };
   });
@@ -35,8 +35,7 @@
 
   onMount(() => {
     void loader.load();
-    const timer = setInterval(() => void loader.poll(), REFRESH_MS);
-    return () => clearInterval(timer);
+    return loader.every(REFRESH_MS);
   });
 
   async function start(accountId: number, request: () => Promise<unknown>): Promise<void> {

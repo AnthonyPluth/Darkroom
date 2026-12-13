@@ -18,11 +18,11 @@
   let canFullscreen = $state(false);
   let viewerError = $state("");
 
-  const loader = new Loader(async () => {
+  const loader = new Loader(async (signal) => {
     const [view, accounts, jobs] = await Promise.all([
-      apiCall<"GET /api/browser/view">("/api/browser/view", { failed: "Couldn't load the remote browser" }),
-      apiCall<"GET /api/accounts">("/api/accounts", { failed: "Couldn't load the Google accounts" }),
-      apiCall<"GET /api/browser/jobs">("/api/browser/jobs", { failed: "Couldn't load the browser jobs" }),
+      apiCall<"GET /api/browser/view">("/api/browser/view", { failed: "Couldn't load the remote browser", signal }),
+      apiCall<"GET /api/accounts">("/api/accounts", { failed: "Couldn't load the Google accounts", signal }),
+      apiCall<"GET /api/browser/jobs">("/api/browser/jobs", { failed: "Couldn't load the browser jobs", signal }),
     ]);
     return { view, accounts: accounts.accounts, jobs: jobs.jobs, now: nowSeconds() };
   });
@@ -37,9 +37,9 @@
     window.addEventListener("focus", focusChanged);
     window.addEventListener("blur", focusChanged);
     void loader.load();
-    const timer = setInterval(() => void loader.poll(), REFRESH_MS);
+    const polling = loader.every(REFRESH_MS);
     return () => {
-      clearInterval(timer);
+      polling();
       document.removeEventListener("fullscreenchange", changed);
       document.removeEventListener("focusin", focusChanged);
       document.removeEventListener("focusout", focusChanged);

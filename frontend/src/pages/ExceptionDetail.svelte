@@ -40,21 +40,22 @@
   onDestroy(() => {
     gone = true;
     watch.stop();
+    loader.stop();
   });
 
-  async function found(kind: string, id: number): Promise<ExceptionDetail | null> {
+  async function found(kind: string, id: number, signal: AbortSignal): Promise<ExceptionDetail | null> {
     try {
-      return await apiCall<"GET /api/exceptions/{kind}/{id}">(`/api/exceptions/${kind}/${id}`, { failed: "Couldn't load this photo" });
+      return await apiCall<"GET /api/exceptions/{kind}/{id}">(`/api/exceptions/${kind}/${id}`, { failed: "Couldn't load this photo", signal });
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 404) return null;
       throw failure;
     }
   }
 
-  const loader = new Loader<Shown>(async () => {
+  const loader = new Loader<Shown>(async (signal) => {
     const target = exceptionDetailOf(router.path);
     if (target === null) return { kind: "missing" };
-    const [detail, people] = await Promise.all([found(target.kind, target.id), apiCall<"GET /api/people">("/api/people", { failed: "Couldn't load the people" })]);
+    const [detail, people] = await Promise.all([found(target.kind, target.id, signal), apiCall<"GET /api/people">("/api/people", { failed: "Couldn't load the people", signal })]);
     return detail === null ? { kind: "missing" } : { kind: "found", detail, people: people.people, now: nowSeconds() };
   }, (shown) => {
     if (shown.kind === "found") follow(shown.detail);
