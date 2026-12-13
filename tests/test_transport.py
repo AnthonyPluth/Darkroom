@@ -658,6 +658,54 @@ class ReconcilerTests(unittest.TestCase):
             self.assertEqual(self.fake.ignores[identity], ["*.xmp"])
             self.assertIsNone(tick(at + 60))
 
+    def test_a_scan_is_asked_only_for_folders_the_last_reconcile_approved_and_resumed_that_are_still_unpaused(self):
+        moving = transport.Transport()
+        both = {self.jo_pixel, self.sam_pixel}
+
+        def tick(at, share_problem=None):
+            return moving.tick(self.opened, self.client, self.photos, lambda pixel_id: pixel_id in self.held, share_problem, at, True)
+
+        self.assertEqual(moving.scan(self.client, both), 0)
+        self.assertEqual(self.fake.scans, [])
+        tick(NOW)
+        self.assertEqual(moving.scan(self.client, both), 2)
+        self.assertEqual(sorted(self.fake.scans), sorted(self.folder_id(pixel_id) for pixel_id in both))
+        self.fake.scans.clear()
+        self.assertEqual(moving.scan(self.client, set()), 0)
+        self.held.add(self.sam_pixel)
+        tick(NOW + 60)
+        self.assertEqual(moving.scan(self.client, both), 1)
+        self.assertEqual(self.fake.scans, [self.folder_id(self.jo_pixel)])
+        self.fake.scans.clear()
+        self.fake.folders[self.folder_id(self.jo_pixel)]["paused"] = True
+        self.assertEqual(moving.scan(self.client, both), 0)
+        self.assertEqual(self.fake.scans, [])
+        self.held.clear()
+        tick(NOW + 120, share_problem="moved")
+        self.assertEqual(moving.scan(self.client, both), 0)
+        self.fake.forgetful = True
+        tick(NOW + 180)
+        self.assertEqual(moving.scan(self.client, both), 0)
+        self.fake.forgetful = False
+        tick(NOW + 240)
+        moving.pause(self.opened, self.client, "moved", NOW + 300)
+        self.assertEqual(moving.scan(self.client, both), 0)
+        self.assertEqual(self.fake.scans, [])
+
+    def test_a_scan_changes_no_pause_approval_or_share_and_a_failing_syncthing_is_quiet(self):
+        moving = transport.Transport()
+        moving.tick(self.opened, self.client, self.photos, lambda pixel_id: False, None, NOW, True)
+        self.fake.requests.clear()
+        self.fake.errors.add(self.folder_id(self.jo_pixel))
+        with no_leaks(self, KEY, JO_DEVICE, str(self.photos.root)), mock.patch.object(transport.monitoring, "log") as logged:
+            self.assertEqual(moving.scan(self.client, {self.jo_pixel, self.sam_pixel}), 1)
+        self.assertEqual({(received.method, received.path) for received in self.fake.requests},
+                         {("GET", "/rest/config/folders"), ("POST", "/rest/db/scan")})
+        logged.assert_called_once_with("syncthing asked to scan pixel folders", scanned=1, failed=1)
+        with mock.patch.object(syncthing.Client, "folders", side_effect=syncthing.SyncthingFailed("Syncthing answered 500", 500)):
+            self.assertEqual(moving.scan(self.client, {self.jo_pixel}), 0)
+        self.assertEqual(moving.resumed, frozenset({self.jo_pixel, self.sam_pixel}))
+
 
 class FolderIdTests(unittest.TestCase):
     def test_only_darkrooms_own_folder_ids_name_a_pixel(self):
@@ -799,6 +847,37 @@ class SchedulerTests(unittest.TestCase):
         scheduler.run_one("syncthing.reconcile", 160.0)
         self.assertEqual({received.method for received in self.fake.requests}, {"GET"})
         self.assertTrue(scheduler.jobs["syncthing.reconcile"].own_thread)
+
+    def test_a_tend_that_places_or_prunes_asks_syncthing_to_scan_that_folder_outside_any_writing_transaction(self):
+        from tests.shared import writers_during
+
+        scheduler = self.serving()
+        with writers_during(self, self.engine, syncthing.Client, "scan") as seen:
+            scheduler.run_one("pixels.tend", 105.0)
+        self.assertTrue((self.root / f"_pixels/{self.pixel}/jo/a.jpg").is_file())
+        self.assertEqual(self.fake.scans, [transport.folder_of(self.pixel)])
+        self.assertEqual(seen, ["committed"])
+        scheduler.run_one("pixels.tend", 3700.0)
+        self.assertEqual(self.fake.scans, [transport.folder_of(self.pixel)])
+        with mock.patch.object(pixel_folder, "confirms_copy", return_value=True):
+            scheduler.run_one("pixels.tend", 7300.0)
+        self.assertFalse((self.root / f"_pixels/{self.pixel}/jo/a.jpg").exists())
+        self.assertEqual(self.fake.scans, [transport.folder_of(self.pixel)] * 2)
+
+    def test_a_tend_asks_no_scan_for_a_held_folder_or_without_syncthing(self):
+        from darkroom.server import jobs
+
+        scheduler = self.serving()
+        with mock.patch.object(pixel_check.PlacedCopyCheck, "held", return_value=True):
+            scheduler.run_one("pixels.tend", 105.0)
+        self.assertTrue((self.root / f"_pixels/{self.pixel}/jo/a.jpg").is_file())
+        self.assertTrue(self.folder() is None or self.folder()["paused"])
+        self.assertNotIn(self.pixel, scheduler.transport.resumed)
+        self.assertEqual(self.fake.scans, [])
+        unkeyed = self.serving(dataclasses.replace(self.settings, syncthing_key=""))
+        with mock.patch.object(jobs.pixel_folder, "tend", return_value=pixel_folder.Tended(placed=1, changed={self.pixel})):
+            unkeyed.run_one("pixels.tend", 105.0)
+        self.assertEqual(self.fake.scans, [])
 
     def test_a_startup_reconcile_that_raises_does_not_stop_the_service_from_starting(self):
         with mock.patch.object(transport.Transport, "tick", side_effect=PermissionError("made-up lstat refusal")), \

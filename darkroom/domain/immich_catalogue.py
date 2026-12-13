@@ -272,7 +272,8 @@ class CatalogueRun(immich_reconcile.Run):
     def candidates(self) -> list[int]:
         due = or_(ImmichAsset.pixel_refusal.is_(None), ImmichAsset.pixel_refusal.not_in(READ_AGAIN_LATER), ImmichAsset.pixel_checked_at <= self.now - RECHECK_SECONDS)
         return list(self.opened.execute(
-            select(ImmichAsset.id).where(*held_in_immich(self.person.id), ~served_by_every_pixel(self.person.id), due)
+            select(ImmichAsset.id).where(*held_in_immich(self.person.id), ~served_by_every_pixel(self.person.id),
+                                         ImmichAsset.pixel_refusal.is_(None) if self.fresh_only else due)
             .order_by(ImmichAsset.pixel_checked_at.is_not(None), ImmichAsset.pixel_checked_at, ImmichAsset.id)
         ).scalars())
 
@@ -286,6 +287,7 @@ class CatalogueRun(immich_reconcile.Run):
         for position, row_id in enumerate(waiting):
             if position >= SWEEP_CAP or clock() - started >= SWEEP_SECONDS:
                 self.sweep.waiting = len(waiting) - position
+                self.report.sweep_unfinished = self.sweep.queued > 0
                 break
             row = self.opened.get(ImmichAsset, row_id, populate_existing=True)
             if row is None:
