@@ -15,7 +15,7 @@ from darkroom import oidc, tls
 from darkroom.storage import db, secretbox
 from darkroom.storage.models import AuthPending, AuthSession, User
 from tests.fakes.oidc_provider import CLIENT_ID, CLIENT_SECRET, REFRESH_PREFIX, FakeProvider
-from tests.shared import own_database, settings_from
+from tests.shared import own_database, settings_from, write_elsewhere, writers_during
 
 NOW = 1_700_000_000.0
 
@@ -669,6 +669,48 @@ class RecheckTests(ProviderCase):
             self.recheck()
             with db.session(self.engine) as opened:
                 oidc.logout(opened, self.settings, self.token, NOW + 3 * 86_400)
+
+    def second_session(self):
+        query, state, _ = self.begin()
+        token, _ = self.finish(query, state, self.grant(query, code="code-canary-second", groups=["parents"]))
+        self.provider.token_requests.clear()
+        return token
+
+    def test_another_writer_is_never_kept_waiting_while_the_provider_is_asked(self):
+        other = self.second_session()
+        with db.session(self.engine) as opened:
+            opened.add(AuthSession(token_hash="old", sub="user-1", created=NOW - 40 * 86_400, expires=NOW - 1))
+        oidc.forget_caches()
+        with writers_during(self, self.engine, oidc, "fetch_json") as seen:
+            summary = self.recheck()
+        self.assertEqual((summary.checked, summary.kept), (2, 2))
+        self.assertGreaterEqual(len(seen), 2)
+        self.assertEqual(set(seen), {"committed"})
+        with db.session(self.engine) as opened:
+            self.assertIsNone(opened.get(AuthSession, "old"))
+            self.assertEqual(opened.get(AuthSession, oidc.hash_token(other)).last_checked, NOW + 2 * 86_400)
+        self.assertEqual(self.row().last_checked, NOW + 2 * 86_400)
+
+    def test_a_session_ended_while_the_provider_is_asked_stays_ended_and_the_others_are_still_checked(self):
+        other = self.second_session()
+        ended = oidc.hash_token(self.token)
+        its_refresh_token = secretbox.unseal(self.row().refresh_token_sealed, "k")
+        ask = oidc.refresh_tokens
+        outcomes = []
+
+        def end_it_meanwhile(settings, document, refresh_token):
+            answer = ask(settings, document, refresh_token)
+            if refresh_token == its_refresh_token:
+                outcomes.append(write_elsewhere(self, self.engine, "DELETE FROM auth_sessions WHERE token_hash = :ended", ended=ended))
+            return answer
+
+        with mock.patch.object(oidc, "refresh_tokens", end_it_meanwhile):
+            summary = self.recheck()
+        self.assertEqual(outcomes, ["committed"])
+        self.assertEqual((summary.checked, summary.kept), (1, 1))
+        self.assertIsNone(self.row())
+        with db.session(self.engine) as opened:
+            self.assertEqual(opened.get(AuthSession, oidc.hash_token(other)).last_checked, NOW + 2 * 86_400)
 
     def test_recheck_problems_name_a_provider_without_offline_access(self):
         self.assertEqual(oidc.recheck_problems(self.settings, NOW), [])

@@ -26,6 +26,7 @@ Describe = Callable[[], dict[str, int | str | bool]]
 SCHEDULER_POLL_SECONDS = 2.0
 STILL_RUNNING_SECONDS = 600.0
 SLOW_JOB_SECONDS = 5.0
+BUSY_RETRY_SECONDS = 60.0
 
 
 @dataclass
@@ -80,6 +81,7 @@ class Scheduler:
                 monitoring.log("job failed", job=job.name, error=type(error).__name__)
                 return
             monitoring.log("job postponed: the database was busy", job=job.name)
+            job.next_due = min(job.next_due, now + BUSY_RETRY_SECONDS)
         except Exception as error:
             monitoring.log("job failed", job=job.name, error=type(error).__name__)
         finally:
@@ -103,9 +105,9 @@ class Scheduler:
                 self.still_running(job, now)
                 continue
             job.started, job.noted = now, None
+            job.next_due = now + job.interval if job.interval is not None else self.next_daily(job.hour or 0, now)
             job.worker = threading.Thread(target=self.guarded, args=(job, now), name=f"job-{job.name}", daemon=True)
             job.worker.start()
-            job.next_due = now + job.interval if job.interval is not None else self.next_daily(job.hour or 0, now)
             ran.append(job.name)
         return ran
 

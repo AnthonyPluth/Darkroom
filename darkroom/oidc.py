@@ -13,6 +13,7 @@ from urllib.parse import quote, urlencode, urlsplit
 import jwt
 from sqlalchemy import CursorResult, delete, func, select
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
 from darkroom import tls
 from darkroom.config import Settings, demo_allowed, local_host, oidc_configured
@@ -566,17 +567,24 @@ def recheck_session(opened: Session, settings: Settings, found: AuthSession, now
 def recheck_due(opened: Session, settings: Settings, now: float) -> RecheckSummary:
     summary = RecheckSummary()
     sweep_expired(opened, now)
+    opened.commit()
     if not configured(settings):
         return summary
-    due = select(AuthSession).where(AuthSession.refresh_token_sealed.is_not(None),
-                                    (AuthSession.last_checked.is_(None)) | (AuthSession.last_checked <= now - RECHECK_AFTER))
-    for found in opened.execute(due).scalars().all():
-        if opened.get(AuthSession, found.token_hash) is None:
+    due = select(AuthSession.token_hash).where(AuthSession.refresh_token_sealed.is_not(None),
+                                               (AuthSession.last_checked.is_(None)) | (AuthSession.last_checked <= now - RECHECK_AFTER))
+    for token_hash in opened.execute(due).scalars().all():
+        found = opened.get(AuthSession, token_hash)
+        opened.commit()
+        if found is None:
+            continue
+        outcome = recheck_session(opened, settings, found, now)
+        try:
+            opened.commit()
+        except StaleDataError:
+            opened.rollback()
             continue
         summary.checked += 1
-        outcome = recheck_session(opened, settings, found, now)
         setattr(summary, outcome, getattr(summary, outcome) + 1)
-        opened.flush()
     return summary
 
 

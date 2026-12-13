@@ -235,6 +235,54 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(calls, [0, 10])
         logged.assert_any_call("job postponed: the database was busy", job="locked")
 
+    def test_a_job_postponed_because_the_database_was_busy_is_tried_again_within_a_minute_not_an_interval_later(self):
+        scheduler = jobs.Scheduler("UTC")
+        calls = []
+        outcomes = iter(["busy", "ran", "busy"])
+
+        def tend(now):
+            calls.append(now)
+            if next(outcomes) == "busy":
+                raise OperationalError("SELECT", {}, type("LockNotAvailable", (Exception,), {"sqlstate": "55P03"})("lock timeout"))
+
+        scheduler.every("hourly", 3600, tend, own_thread=True)
+        scheduler.every("often", 30, tend)
+        scheduler.jobs["often"].next_due = float("inf")
+        self.assertEqual(scheduler.run_due(0), ["hourly"])
+        scheduler.wait(5)
+        self.assertEqual(scheduler.jobs["hourly"].next_due, jobs.BUSY_RETRY_SECONDS)
+        self.assertEqual(scheduler.run_due(jobs.BUSY_RETRY_SECONDS - 1), [])
+        self.assertEqual(scheduler.run_due(jobs.BUSY_RETRY_SECONDS), ["hourly"])
+        scheduler.wait(5)
+        self.assertEqual(scheduler.jobs["hourly"].next_due, jobs.BUSY_RETRY_SECONDS + 3600)
+        scheduler.jobs["often"].next_due = 100
+        self.assertEqual(scheduler.run_due(100), ["often"])
+        scheduler.wait(5)
+        self.assertEqual(scheduler.jobs["often"].next_due, 130)
+        self.assertEqual(calls, [0, jobs.BUSY_RETRY_SECONDS, 100])
+
+    def test_a_job_that_fails_otherwise_keeps_its_interval(self):
+        scheduler = jobs.Scheduler()
+
+        def broken(now):
+            raise OperationalError("SELECT", {}, Exception("no such table"))
+
+        scheduler.every("hourly", 3600, broken)
+        scheduler.run_due(0)
+        scheduler.wait(5)
+        self.assertEqual(scheduler.jobs["hourly"].next_due, 3600)
+
+    def test_a_daily_job_postponed_because_the_database_was_busy_is_tried_again_within_a_minute(self):
+        scheduler = jobs.Scheduler("UTC")
+
+        def locked_out(now):
+            raise OperationalError("SELECT", {}, type("LockNotAvailable", (Exception,), {"sqlstate": "55P03"})("lock timeout"))
+
+        scheduler.daily_at("nightly", 3, locked_out, now=at(1, 1))
+        self.assertEqual(scheduler.run_due(at(1, 3)), ["nightly"])
+        scheduler.wait(5)
+        self.assertEqual(scheduler.jobs["nightly"].next_due, at(1, 3) + jobs.BUSY_RETRY_SECONDS)
+
     def test_a_job_with_its_own_thread_that_fails_is_logged_and_runs_again(self):
         from unittest import mock
 
