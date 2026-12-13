@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from darkroom import monitoring
@@ -61,6 +62,19 @@ class LogsApiTests(ApiCase):
         (self.data / kept_log.FOLDER).write_text("a file where the folder goes")
         self.assertEqual(self.call("GET", "/api/logs"), (500, {"error": logs.UNREADABLE}))
         self.assertNotIn(str(self.data), self.replies[-1].decode())
+
+    def test_a_log_file_that_cannot_be_read_is_the_same_error_not_a_partial_page(self):
+        self.app.keep(1.0, "readable", {})
+        self.jobs.keep(2.0, "unreadable", {})
+        real = kept_log.read_tail
+
+        def refusing(folder, name):
+            if name == "jobs.jsonl":
+                raise PermissionError("denied")
+            return real(folder, name)
+
+        with mock.patch.object(kept_log, "read_tail", side_effect=refusing):
+            self.assertEqual(self.call("GET", "/api/logs"), (500, {"error": logs.UNREADABLE}))
 
     def test_bad_parameters_are_a_400(self):
         for query, message in (

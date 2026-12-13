@@ -133,6 +133,42 @@ class ReadingTests(unittest.TestCase):
         with mock.patch.object(kept_log.os, "open", side_effect=PermissionError("denied")), self.assertRaises(kept_log.Unreadable):
             kept_log.recent(self.data)
 
+    def test_a_log_file_that_cannot_be_read_is_an_error_not_a_partial_page(self):
+        self.app.keep(1.0, "kept", {})
+        self.jobs.keep(2.0, "kept", {})
+        real_open = os.open
+
+        def refusing(path, flags, *args, **kwargs):
+            if path == "jobs.jsonl" and not flags & os.O_DIRECTORY:
+                raise PermissionError("denied")
+            return real_open(path, flags, *args, **kwargs)
+
+        with mock.patch.object(kept_log.os, "open", side_effect=refusing), self.assertRaises(kept_log.Unreadable):
+            kept_log.recent(self.data)
+        with mock.patch.object(kept_log.os, "pread", side_effect=OSError("I/O error")), self.assertRaises(kept_log.Unreadable):
+            kept_log.recent(self.data)
+
+    def test_a_log_file_gone_between_listing_and_opening_is_skipped(self):
+        self.app.keep(1.0, "kept", {})
+        self.jobs.keep(2.0, "rotated away", {})
+        real_open = os.open
+
+        def gone(path, flags, *args, **kwargs):
+            if path == "jobs.jsonl" and not flags & os.O_DIRECTORY:
+                raise FileNotFoundError("rotated")
+            return real_open(path, flags, *args, **kwargs)
+
+        with mock.patch.object(kept_log.os, "open", side_effect=gone):
+            self.assertEqual([line.event for line in kept_log.recent(self.data).lines], ["kept"])
+
+    def test_a_linked_log_file_is_still_skipped_without_an_error(self):
+        self.app.keep(1.0, "kept", {})
+        elsewhere = made_folder(self) / "other.jsonl"
+        elsewhere.write_text(json.dumps({"time": 2.0, "process": "jobs", "event": "linked", "fields": {}}) + "\n")
+        (self.data / kept_log.FOLDER / "jobs.jsonl").symlink_to(elsewhere)
+        os.link(elsewhere, self.data / kept_log.FOLDER / "sync.jsonl")
+        self.assertEqual([line.event for line in kept_log.recent(self.data).lines], ["kept"])
+
     def test_lines_of_every_process_come_newest_first(self):
         self.app.keep(10.0, "darkroom started", {})
         self.jobs.keep(20.0, "pixel backlog swept", {"queued": 2})

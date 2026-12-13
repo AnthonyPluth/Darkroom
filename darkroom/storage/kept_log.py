@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import math
 import os
@@ -168,8 +169,12 @@ def parsed(raw: bytes, process: str) -> Line | None:
 def lines_in(folder: int, name: str, process: str) -> list[Line]:
     try:
         data = read_tail(folder, name)
-    except OSError:
+    except FileNotFoundError:
         return []
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            return []
+        raise Unreadable(type(error).__name__) from error
     return [line for raw in data.splitlines() if raw.strip() and (line := parsed(raw, process)) is not None]
 
 

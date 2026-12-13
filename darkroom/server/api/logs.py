@@ -12,7 +12,7 @@ from darkroom.storage import kept_log
 DEFAULT_LINES = 100
 MAX_LINES = 500
 LONGEST_FILTER = 200
-UNREADABLE = "Darkroom couldn't read its logs folder, so no lines can be shown. Check that the data folder's logs folder is a folder Darkroom can read."
+UNREADABLE = "Darkroom couldn't read its logs folder, so no lines can be shown. Check that the data folder's logs folder, and every file in it, is one Darkroom can read."
 INSTANT = re.compile(r"\d{1,12}(\.\d{1,9})?")
 
 
