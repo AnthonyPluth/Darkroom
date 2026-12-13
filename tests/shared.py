@@ -237,6 +237,20 @@ def write_elsewhere(test: unittest.TestCase, engine: Engine, statement: str, **v
 
 
 @contextmanager
+def writers_during(test: unittest.TestCase, engine: Engine, target: object, attribute: str,
+                   statement: str = "UPDATE users SET last_seen = last_seen WHERE sub = ''") -> Iterator[list[str]]:
+    original = getattr(target, attribute)
+    seen: list[str] = []
+
+    def watched(*args: object, **kwargs: object) -> object:
+        seen.append(write_elsewhere(test, engine, statement))
+        return original(*args, **kwargs)
+
+    with mock.patch.object(target, attribute, watched):
+        yield seen
+
+
+@contextmanager
 def another_writer_holds_the_lock(engine: Engine) -> Iterator[None]:
     if engine.dialect.name == "sqlite":
         holder = sqlite3.connect(engine.url.database, timeout=0, isolation_level=None)
