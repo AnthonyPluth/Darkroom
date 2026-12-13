@@ -490,6 +490,18 @@ class WokenRunTests(ReconcileCase):
         self.run_it(at=NOW + 1800)
         self.assertEqual(self.rows()[failed.id].status, "stored")
 
+    def test_a_woken_run_does_not_download_again_a_failed_photo_listed_again_in_its_overlap(self):
+        failed = self.photo(updated_at=reconcile.stamp(NOW - 100))
+        with mock.patch.object(reconcile.Run, "fetch", side_effect=OSError("made-up disk error")):
+            self.run_it(at=NOW)
+        self.assertEqual(self.rows()[failed.id].status, "failed")
+        with mock.patch.object(reconcile.Run, "fetch", wraps=None) as fetched:
+            report = reconcile.reconcile_person(self.world.opened, self.settings, self.jo, NOW + 120, fresh_only=True)
+        fetched.assert_not_called()
+        self.assertEqual((report.listed, report.stored, report.failed, self.rows()[failed.id].status), (1, 0, 0, "failed"))
+        report = self.run_it(at=NOW + 180)
+        self.assertEqual((report.stored, self.rows()[failed.id].status), (1, "stored"))
+
     def test_a_woken_run_still_retries_a_photo_waiting_for_its_video(self):
         still = self.photo(live_video_id="v1")
         self.run_it(at=NOW)

@@ -315,7 +315,7 @@ class Run:
         row = self.row(asset.id)
         if row is not None and row.status in self.done:
             self.report.already_seen += 1
-        elif asset.owner_id != self.person.immich_user_id:
+        elif (row is not None and self.fresh_only and row.status == "failed") or asset.owner_id != self.person.immich_user_id:
             return
         elif asset.library_id or asset.trashed or asset.offline or transfer_ledger.transferred(self.opened, self.person.id, asset.sha1):
             self.mark(asset, "photo", "ignored")
