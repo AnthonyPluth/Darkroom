@@ -256,7 +256,7 @@ class Runner:
             return [(BACKFILL, "done", "mapped")]
         if after.outcome == backfill.DECLINED and after.reason is None:
             return [(BACKFILL, "done", "declined")]
-        if after.reason in backfill.REVISIT:
+        if backfill.retried_of(opened, [after.id]):
             return [(BACKFILL, "unchanged", "retried")]
         return [(BACKFILL, "done" if after.reason != reason else "unchanged", "exception")]
 
