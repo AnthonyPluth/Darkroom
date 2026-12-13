@@ -6,6 +6,7 @@
   import { displayName } from "$lib/session.svelte";
   import ImmichCheck from "./pages/ImmichCheck.svelte";
   import Imports from "./pages/Imports.svelte";
+  import Logs from "./pages/Logs.svelte";
   import Manage from "./pages/Manage.svelte";
   import Browser from "./pages/Browser.svelte";
   import ExceptionDetail from "./pages/ExceptionDetail.svelte";
@@ -100,6 +101,8 @@
         <ImmichCheck />
       {:else if page?.path === "/settings"}
         <Settings />
+      {:else if page?.path === "/logs"}
+        <Logs />
       {:else if page?.path === MANAGE_PATH}
         <Manage />
       {:else if page}

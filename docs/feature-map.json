@@ -306,6 +306,7 @@
       ],
       "tests": [
         "tests/test_every_route.py",
+        "tests/test_logs_api.py",
         "tests/test_settings_page.py"
       ]
     },
@@ -318,7 +319,20 @@
       ],
       "tests": [
         "tests/test_every_route.py",
+        "tests/test_logs_api.py",
         "tests/test_settings_page.py"
+      ]
+    },
+    {
+      "route": "GET /api/logs",
+      "auth": "session",
+      "handler": "darkroom.server.api.logs.recent_logs",
+      "frontend": [
+        "frontend/src/pages/Logs.svelte"
+      ],
+      "tests": [
+        "tests/test_every_route.py",
+        "tests/test_logs_api.py"
       ]
     },
     {

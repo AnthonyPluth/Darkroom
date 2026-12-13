@@ -1,0 +1,17 @@
+{
+  "name": "logs",
+  "page": "logs",
+  "steps": [
+    { "expect_text": { "selector": "h1", "text": "Logs" } },
+    { "expect_text": { "selector": "section[aria-label='Log lines']", "text": "pixel folders tended" } },
+    { "fill": { "selector": "input[type=search]", "text": "syncthing" } },
+    { "expect_text": { "selector": "section[aria-label='Log lines']", "text": "syncthing reconciled" } },
+    { "screenshot": "filtered-syncthing" },
+    { "fill": { "selector": "input[type=search]", "text": "pixel" } },
+    { "expect_text": { "selector": "section[aria-label='Log lines']", "text": "pixel backlog swept" } },
+    { "screenshot": "filtered-pixel" },
+    { "click": "button:has-text('Refresh')" },
+    { "expect_text": { "selector": "section[aria-label='Log lines']", "text": "pixel folders tended" } },
+    { "screenshot": "refreshed" }
+  ]
+}

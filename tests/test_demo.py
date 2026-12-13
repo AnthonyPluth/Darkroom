@@ -20,7 +20,7 @@ from darkroom.dates import utc_now
 from darkroom.domain import accounts, alerts, browser_jobs, demo, downloads, events, exceptions, exports, renewal, retention_gate, review, transport, transport_status
 from darkroom.providers import exiftool
 from darkroom.server import auth
-from darkroom.storage import db
+from darkroom.storage import db, kept_log
 from darkroom.storage.models import Alert, AuthSession, DedupeDecision, Export, ExportPart, GoogleAccount, ImportRun, MediaItem, Person, Pixel, PixelPerson, ReviewItem
 from darkroom.storage.paths import Photos
 from tests.shared import fetch, settings_from, start_server
@@ -38,8 +38,9 @@ def seed_into(folder: Path, today: date = TODAY):
     engine = db.make_engine(f"sqlite:///{folder / 'demo.db'}")
     db.Base.metadata.create_all(engine)
     (folder / "photos").mkdir()
+    (folder / "data").mkdir()
     with db.session(engine) as opened, mock.patch.object(tls, "urlopen", side_effect=no_network):
-        summary = demo.seed(opened, Photos(folder / "photos"), settings_from(DARKROOM_DEMO="1"), today)
+        summary = demo.seed(opened, Photos(folder / "photos"), settings_from(DARKROOM_DEMO="1", DARKROOM_DATA_DIR=str(folder / "data")), today)
     return engine, summary
 
 
@@ -142,6 +143,14 @@ class SeededDemo(unittest.TestCase):
             self.assertIn(item.make, (None, demo.MAKE))
         self.assertEqual(demo.MEMBER.email, "avery@example.com")
         self.assertTrue(demo.MEMBER.sub.startswith("demo:"))
+
+    def test_the_logs_page_has_made_up_lines_of_the_pixel_and_syncthing_jobs_before_noon(self):
+        lines = kept_log.recent(self.root / "data").lines
+        self.assertEqual(len(lines), len(demo.LOG_LINES))
+        self.assertEqual(lines[0].event, "syncthing reconciled")
+        self.assertTrue(all(line.time < demo.noon(TODAY) for line in lines))
+        self.assertEqual({line.process for line in lines}, {"app", "jobs"})
+        self.assertEqual(len(kept_log.recent(self.root / "data", matching="pixel").lines), 4)
 
     def test_captures_are_relative_to_today(self):
         days = sorted(date.fromisoformat(item.captured_local[:10]) for item in self.rows(MediaItem) if item.source == "phone")

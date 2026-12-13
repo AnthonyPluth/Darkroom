@@ -1371,3 +1371,22 @@ Every knob added as an environment variable since the one container is now eithe
 | Item | As built |
 | --- | --- |
 | Held by | `tests/test_settings_page.py` (the registry and its bounds; the variables no longer read; carry-over once, an invalid value not moved, the notes in `serve` and `check-config`; the API's view, changes, refusals, events naming the person and session-only access; the jobs reading stored values each run), `tests/test_third_copies.py` (nothing stored removes nothing, an unreadable switch is off, a change applies at the next run), `tests/test_config.py`'s `EnvironmentAllowlistTests` and `ThirdCopySettingsTests`, `tests/test_every_route.py`, `tests/browser/test_runner.py` and `test_init.py`; the frontend's `Settings.svelte.test.ts`, `nav.test.ts` and `App.svelte.test.ts`; `make verify`'s `settings` page and flow |
+
+## Darkroom's own logs in the web app (#790, PR_NUMBER, 2026-12-13)
+
+**The owner's words:** "Can we expose the logs in the app?" (relayed by the coordinating session, not the owner's own text). Until now the only way to see why something isn't happening, such as why no photos reach the Pixels, was `docker logs` on the Unraid host.
+
+Every line written through `darkroom/monitoring.py` (`log`, and `report`'s scrubbed traceback, kept as the event `traceback` with its last 3000 characters in `text`) is also appended, already scrubbed, to `<data dir>/logs/<process>.jsonl`, one JSON object per line with `time`, `process`, `event` and `fields`. stderr is unchanged. A Setup page, Logs (`/logs`, next to Settings), reads them through `GET /api/logs` (session only, like `/api/settings`): newest first, at most 100 lines a page (`limit` 1 to 500), `q` filters on the process, event and fields ignoring case, and `before` (the reply's `older`) pages back; a page never splits lines with the same time.
+
+| Item | As built |
+| --- | --- |
+| Storage | Files, not a table: a log call never takes the write lock, never fails with the database and never runs inside someone's transaction. `darkroom/storage/kept_log.py` opens `logs/` (0700) and the file (0600) without following links, appends under a per-process lock, and when a file reaches 2 MiB renames it to `<process>.1.jsonl`, replacing the previous one, so a process keeps at most about 4 MiB. Fixed constants, no environment variable. Any failure (no data dir, a full disk, a link in the way) is swallowed: logging never raises into the caller |
+| Which processes | Every `run.py` command but `demo`: `serve` as `app` (the web server and every scheduled job, which run in it), the others under their command's name (`jobs`, `third-copies`, …). The browser worker (`darkroom_browser`, its own `monitoring`) and the init's own lines (`darkroom_init`, including the Syncthing wrapper) are not kept: they cannot import `darkroom` (import-linter's `service-and-worker-apart` and `init-apart`), and the worker is not given the data directory, which holds the secret key |
+| Privacy | Only what `monitoring` already scrubbed is written; the API scrubs every string again on the way out. Held by `tests/test_logs_api.py`'s `no_leaks` test (API key, session token, database password and OAuth code canaries, including a raw line written straight into the file) and `tests/test_kept_log.py` |
+| Demo | `demo.seed` writes ten made-up lines (the Pixel and Syncthing jobs and a traceback) so `make verify`'s `logs` page and flow have something to show |
+
+**For the owner to decide:**
+
+- (a) The design is new and awaits sign-off; the screenshots are in the pull request.
+- (b) Whether the browser worker's and the init's lines should be kept too. That needs a route of their own (the worker would post its lines to the app over its socket) rather than the data directory.
+- (c) The page fetches as you type (after a 300 ms pause) and refreshes only when Refresh is pressed; it does not poll.
