@@ -853,5 +853,120 @@ class ResumableCheckTests(unittest.TestCase):
             pixel_check.PlacedCopyCheck().run(self.opened, self.photos, NOW + 100)
 
 
+class RestartTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+
+        from darkroom import config
+        from darkroom.storage.models import GoogleAccount, MediaItem, PixelPerson
+        from tests.shared import add_person, bound_share, own_database
+
+        self.engine = own_database(self)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.settings = config.Settings(**{**config.load().__dict__, "photos_root": self.root, "pixel_folder_cap_gb": 1})
+        (self.root / "jo/originals").mkdir(parents=True)
+        (self.root / "_pixels").mkdir()
+        with Session(self.engine, expire_on_commit=False) as opened:
+            person = add_person(opened, "jo")
+            account = GoogleAccount(email="jo@x.test", default_person_id=person, created=1.0)
+            opened.add(account)
+            opened.flush()
+            self.pixel = Pixel(name="Pixel", google_account_id=account.id, created=1.0)
+            opened.add(self.pixel)
+            opened.flush()
+            opened.add(PixelPerson(pixel_id=self.pixel.id, person_id=person))
+            for number in range(3):
+                data = f"photo {number}".encode()
+                (self.root / f"jo/originals/{number}.jpg").write_bytes(data)
+                copy = self.root / f"_pixels/{self.pixel.id}/jo/{number}.jpg"
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                copy.write_bytes(data)
+                digest = hashlib.sha1(data, usedforsecurity=False).hexdigest()
+                item = MediaItem(person_id=person, source="phone", path=f"jo/originals/{number}.jpg", sha1=digest, bytes=len(data), indexed_at=1.0)
+                opened.add(item)
+                opened.flush()
+                opened.add(PixelCopy(pixel_id=self.pixel.id, item_id=item.id, person_id=person, state="placed", name=f"{number}.jpg", bytes=len(data),
+                                     sha1=digest, queued_at=1.0, placed_at=2.0))
+            opened.commit()
+        bound_share(self.engine, self.root)
+
+    def started(self, engine=None):
+        from darkroom.server import jobs
+
+        return jobs.build(self.settings, engine or self.engine)
+
+    def tend(self, scheduler, at: float) -> int:
+        with mock.patch.object(paths, "pixel_copy_proof", wraps=paths.pixel_copy_proof) as hashing:
+            scheduler.run_one("pixels.tend", at)
+        return hashing.call_count
+
+    def held(self, scheduler) -> bool:
+        with Session(self.engine) as opened:
+            return scheduler.placed_copies.held(opened, self.pixel.id)
+
+    def test_a_restart_with_an_unchanged_share_trusts_the_proofs_the_last_process_kept(self):
+        first = self.started()
+        self.assertEqual(self.tend(first, 1000.0), 3)
+        self.assertFalse(self.held(first))
+        after_restart = self.started()
+        self.assertTrue(self.held(after_restart))
+        self.assertEqual(self.tend(after_restart, 4600.0), 0)
+        self.assertFalse(self.held(after_restart))
+
+    def test_a_tend_stopped_by_a_busy_lock_and_then_a_restart_hashes_only_the_copies_not_yet_proven(self):
+        from tests.shared import another_writer_holds_the_lock
+
+        holder = contextlib.ExitStack()
+        self.addCleanup(holder.close)
+        real, calls = pixel_check.proof_of, []
+
+        def hashed(*args):
+            calls.append(args)
+            if len(calls) == 2:
+                holder.enter_context(another_writer_holds_the_lock(self.engine))
+            return real(*args)
+
+        busy = impatient_engine(self, self.engine, 0.1)
+        first = self.started(busy)
+        real_check = pixel_check.check
+
+        def checked_then_released(*args):
+            try:
+                return real_check(*args)
+            finally:
+                holder.close()
+
+        with mock.patch.object(pixel_check, "proof_of", hashed), mock.patch.object(pixel_check, "check", checked_then_released):
+            first.run_one("pixels.tend", 1000.0)
+        self.assertTrue(self.held(first))
+        with Session(self.engine) as opened:
+            self.assertEqual([copy.checked_at for copy in opened.query(PixelCopy).order_by(PixelCopy.id)], [1000.0, None, None])
+        after_restart = self.started()
+        self.assertEqual(self.tend(after_restart, 4600.0), 2)
+        self.assertFalse(self.held(after_restart))
+
+    def test_a_share_bound_again_or_failing_since_the_proofs_were_made_is_hashed_again_after_a_restart(self):
+        from darkroom.storage import share, stored_settings
+
+        first = self.started()
+        self.assertEqual(self.tend(first, 1000.0), 3)
+        with Session(self.engine) as opened:
+            stored_settings.record_share(opened, "b" * 32, 2000.0)
+            opened.commit()
+        (self.root / share.SHARE_SENTINEL_FILE).unlink()
+        share.write_sentinel(self.root, share.sentinel_content("b" * 32))
+        self.assertEqual(self.tend(self.started(), 4600.0), 3)
+        sentinel = share.read_sentinel(self.root)
+        (self.root / share.SHARE_SENTINEL_FILE).unlink()
+        failing = self.started()
+        failing.run_one("pixels.tend", 8200.0)
+        self.assertEqual(self.tend(failing, 8200.0), 0)
+        share.write_sentinel(self.root, sentinel)
+        self.assertEqual(self.tend(self.started(), 11800.0), 3)
+        self.assertEqual(self.tend(self.started(), 15400.0), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

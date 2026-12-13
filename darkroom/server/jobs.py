@@ -504,13 +504,14 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
             monitoring.log("backup alerts closed", closed=closed)
 
     def share_stopped(opened: Session, at: float) -> bool:
+        validated = share.passed is not None
         refused = share.refusal(opened, at)
         if refused is not None:
             scheduler.placed_copies = pixel_check.PlacedCopyCheck(not_before=at)
             pause_transport(scheduler, settings, opened, refused, at)
             monitoring.log("pixel folders not tended: the share check failed", reason=refused)
             return True
-        if share.rebound:
+        if share.rebound and validated:
             scheduler.placed_copies = pixel_check.PlacedCopyCheck(not_before=at)
         return False
 

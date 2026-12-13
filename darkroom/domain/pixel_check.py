@@ -5,13 +5,14 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from darkroom.domain import events, pixel_folder
+from darkroom.domain import events, pixel_folder, share_check
 from darkroom.storage import db, paths
-from darkroom.storage.models import Event, MediaItem, Person, Pixel, PixelCopy, PixelTransport
+from darkroom.storage.models import Event, MediaItem, Person, Pixel, PixelCopy, PixelTransport, StoredSetting
+from darkroom.storage.settings_keys import SHARE_SENTINEL
 from darkroom.storage.paths import Photos
 
 UNACCOUNTED = "pixel_files_unaccounted"
@@ -271,6 +272,13 @@ def held(opened: Session, pixel_id: int, checked_since_start: bool) -> bool:
     return opened.execute(select(PixelCopy.id).where(PixelCopy.pixel_id == pixel_id, pixel_folder.replacing()).limit(1)).first() is not None
 
 
+def share_changed_at(opened: Session) -> float:
+    bound = opened.execute(select(StoredSetting.updated).where(StoredSetting.name == SHARE_SENTINEL)).scalar_one_or_none()
+    last = opened.execute(select(func.max(Event.time)).where(Event.type.in_((share_check.FAILED, share_check.BOUND)),
+                                                             Event.subject == share_check.SUBJECT)).scalar_one_or_none()
+    return max(bound or 0.0, last or 0.0)
+
+
 def listing(photos: Photos, pixel_ids: Iterable[int]) -> dict[int, tuple[tuple[str, ...], ...]]:
     return {pixel_id: tuple(paths.pixel_folder_entries(photos, pixel_id)) for pixel_id in sorted(pixel_ids)}
 
@@ -319,6 +327,7 @@ class PlacedCopyCheck:
             trusted = self.trusted_since(now)
         else:
             pixel_ids, trusted = only, max(self.not_before, now - RECHECK_SECONDS)
+        trusted = max(trusted, share_changed_at(opened))
         opened.commit()
         checked = check(opened, photos, now, pixel_ids, trusted, Pass(self, only is None))
         if only is None:
