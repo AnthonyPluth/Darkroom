@@ -42,10 +42,14 @@ class PixelView:
     completion: float | None = None
     last_seen: float | None = None
     others: tuple[str, ...] = ()
+    checking_since: float | None = None
+    checked_copies: int | None = None
+    copies_to_check: int | None = None
 
     def as_dict(self, pixel_id: int, name: str) -> dict[str, object]:
         return {"pixel_id": pixel_id, "name": name, "state": self.state, "copies": self.copies, "files": self.files, "days": self.days, "completion": self.completion,
-                "last_seen": self.last_seen, "others": list(self.others)}
+                "last_seen": self.last_seen, "others": list(self.others), "checking_since": self.checking_since, "checked_copies": self.checked_copies,
+                "copies_to_check": self.copies_to_check}
 
 
 def latest(opened: Session, types: tuple[str, ...], subject: str) -> Event | None:
@@ -128,7 +132,7 @@ def pixel_view(pixel: Pixel, row: PixelTransport | None, running: bool, copies: 
     if row is not None and row.error == transport.HELD and (copies or files):
         return PixelView("held", copies=copies, files=files)
     if row is not None and row.error in (transport.HELD, transport.CHECKING):
-        return PixelView("checking")
+        return PixelView("checking", checking_since=row.checking_since, checked_copies=row.checked_copies, copies_to_check=row.copies_to_check)
     if row is None or (row.last_seen is None and not row.connected):
         return PixelView("waiting")
     if row.connected:
