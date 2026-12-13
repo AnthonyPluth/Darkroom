@@ -9,12 +9,15 @@
   import Confirm from "./Confirm.svelte";
   import LoadFailed from "./LoadFailed.svelte";
 
-  const loader = new Loader<Assistants>(() => apiCall<"GET /api/assistants">("/api/assistants", { failed: "Couldn't load the assistant connections" }));
+  const loader = new Loader<Assistants>((signal) => apiCall<"GET /api/assistants">("/api/assistants", { failed: "Couldn't load the assistant connections", signal }));
   let ending = $state<AssistantConnection | null>(null);
   let confirming = $state(false);
   let copied = $state(false);
 
-  onMount(() => void loader.load());
+  onMount(() => {
+    void loader.load();
+    return () => loader.stop();
+  });
 
   async function copy(url: string): Promise<void> {
     copied = await copyText(url);

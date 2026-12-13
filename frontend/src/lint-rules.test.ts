@@ -26,6 +26,17 @@ describe("no fetch() outside lib/api.ts", () => {
   });
 });
 
+describe("a Loader takes its abort signal", () => {
+  it("flags a callback without the signal, in a component too", async () => {
+    expect(await flagged('import { Loader } from "./loader.svelte";\nexport const l = new Loader(() => Promise.resolve(1));')).toEqual(["no-restricted-syntax"]);
+    expect(await flagged('<script lang="ts">\n  import { Loader } from "$lib/loader.svelte";\n  const l = new Loader<number>(async () => 1);\n  void l;\n</script>\n', "frontend/src/Example.svelte")).toEqual(["no-restricted-syntax"]);
+  });
+  it("leaves a callback that takes the signal alone, and the Loader's own tests", async () => {
+    expect(await flagged('import { Loader } from "./loader.svelte";\nexport const l = new Loader((signal) => Promise.resolve(signal.aborted));')).toEqual([]);
+    expect(await flagged('import { Loader } from "./loader.svelte";\nexport const l = new Loader(() => Promise.resolve(1));', "frontend/src/lib/loader.svelte.test.ts")).toEqual([]);
+  });
+});
+
 describe("no comments", () => {
   it("flags line and block comments, in a component too", async () => {
     expect(await flagged("// says what the next line does\nexport const n = 1;")).toEqual(["darkroom/no-comments"]);

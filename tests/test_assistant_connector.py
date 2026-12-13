@@ -340,7 +340,7 @@ class SettingsSectionTests(ConnectorCase):
 
     def test_mcp_refuses_a_body_that_is_not_one_json_object(self):
         _, issued = self.tokens()
-        for raw in (b"[]", b"not json", b'{"id": NaN}', b"[" * 50_000, b'{"x": "' + b"a" * 70_000 + b'"}'):
+        for raw in (b"[]", b"not json", b'{"id": NaN}', b"[" * 50_000, b"[" * assistant_http.MAX_RPC, b"[" * 30_000 + b"]" * 30_000, b'{"x": "' + b"a" * 70_000 + b'"}'):
             with self.subTest(raw=raw[:20]):
                 status, _, body = fetch(self.base, "POST", "/mcp", {"Content-Type": "application/json", "Authorization": f"Bearer {issued['access_token']}"}, raw)
                 self.assertEqual(status, 400)
