@@ -1371,3 +1371,14 @@ Every knob added as an environment variable since the one container is now eithe
 | Item | As built |
 | --- | --- |
 | Held by | `tests/test_settings_page.py` (the registry and its bounds; the variables no longer read; carry-over once, an invalid value not moved, the notes in `serve` and `check-config`; the API's view, changes, refusals, events naming the person and session-only access; the jobs reading stored values each run), `tests/test_third_copies.py` (nothing stored removes nothing, an unreadable switch is off, a change applies at the next run), `tests/test_config.py`'s `EnvironmentAllowlistTests` and `ThirdCopySettingsTests`, `tests/test_every_route.py`, `tests/browser/test_runner.py` and `test_init.py`; the frontend's `Settings.svelte.test.ts`, `nav.test.ts` and `App.svelte.test.ts`; `make verify`'s `settings` page and flow |
+
+## The session recheck never holds the write lock across a provider call, and a busy job is retried after a minute (#789, #792, 2026-12-13)
+
+On PostgreSQL the Pixel folders were not tended once in a day: the hourly session recheck swept expired sessions and then asked the sign-in provider about each due session inside one writing transaction, holding the advisory write lock for its whole run, and `pixels.tend`, started at the same instant every hour, timed out on it and waited a whole interval into the same collision.
+
+| Item | As built |
+| --- | --- |
+| Recheck | `oidc.recheck_due` commits after the sweep, after reading each due session and after applying its outcome, so every provider call happens with no write pending. Outcomes (kept, ended, capped, unreachable) and `end_sessions_of` are unchanged. A session ended elsewhere while its provider call is in flight stays ended: its stale update is rolled back and not counted, and the other sessions are still checked |
+| Busy jobs | A scheduled job postponed because the database was busy is due again after `jobs.BUSY_RETRY_SECONDS` (60 s), or at its normal next run if that is sooner; daily jobs included. Other failures and normal runs keep their schedule |
+| Not changed | `oidc.logout` still calls `provider_sign_out` (discovery, cached for an hour) inside the request's writing transaction; noted in #792 for a follow-up |
+| Held by | `tests/test_oidc.py`'s `RecheckTests` (another writer gets through during the provider call, on SQLite and PostgreSQL; a session ended meanwhile stays ended), `tests/test_jobs.py`'s `SchedulerTests` (the one-minute retry, a daily job's retry, other failures keep their interval), and `tests/shared.py`'s `writers_during` |
