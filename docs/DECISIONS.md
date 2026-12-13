@@ -1383,7 +1383,7 @@ On PostgreSQL the Pixel folders were not tended once in a day: the hourly sessio
 | Not changed | `oidc.logout` still calls `provider_sign_out` (discovery, cached for an hour) inside the request's writing transaction; noted in #792 for a follow-up |
 | Held by | `tests/test_oidc.py`'s `RecheckTests` (another writer gets through during the provider call, on SQLite and PostgreSQL; a session ended meanwhile stays ended), `tests/test_jobs.py`'s `SchedulerTests` (the one-minute retry, a daily job's retry, other failures keep their interval), and `tests/shared.py`'s `writers_during` |
 
-## A new phone photo reaches the Pixel within a minute or two (#793, PR #PRNUM, 2026-12-13)
+## A new phone photo reaches the Pixel within a minute or two (#793, #794, 2026-12-13)
 
 **Owner request, in the owner's words:** "Is there a way we could make this more event driven such that a new photo gets immediately synced to the pixel?" and, on the proposal, "Let's get rid of the 15 minute run and just use 1-hour as the fallback. And yes, please build".
 
