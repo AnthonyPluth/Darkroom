@@ -18,7 +18,7 @@ from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import Insert as SqliteInsert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import ArgumentError, OperationalError
+from sqlalchemy.exc import ArgumentError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from darkroom import monitoring
@@ -124,7 +124,12 @@ def note_write_lock_taken(connection: Connection, cursor: object, statement: str
 
 
 def report_long_hold(connection: Connection) -> None:
-    taken = connection.info.pop(WRITE_LOCK_TAKEN, None)
+    if connection.invalidated:
+        return
+    try:
+        taken = connection.info.pop(WRITE_LOCK_TAKEN, None)
+    except SQLAlchemyError:
+        return
     if taken is None:
         return
     began, by = taken

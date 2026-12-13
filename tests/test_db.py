@@ -11,7 +11,7 @@ from unittest import mock
 from urllib.parse import quote
 
 from sqlalchemy import URL, event, inspect, select, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, PendingRollbackError
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
@@ -193,7 +193,7 @@ class WriteLockHoldTests(unittest.TestCase):
         return [dict(line.fields) for line in kept_log.recent(self.data).lines if line.event == db.LONG_HOLD_EVENT]
 
     def hold(self, taken, ended, statement=db.WRITE_LOCK_SQL):
-        connection = mock.Mock(info={})
+        connection = mock.Mock(info={}, invalidated=False)
         with mock.patch.object(db, "clock", side_effect=[taken, ended]), contextlib.redirect_stderr(io.StringIO()):
             db.note_write_lock_taken(connection, None, statement, None, None, False)
             db.report_long_hold(connection)
@@ -214,13 +214,13 @@ class WriteLockHoldTests(unittest.TestCase):
     def test_the_explicit_lock_with_a_bound_key_starts_the_clock_and_other_statements_do_not(self):
         self.hold(0.0, 9.0, "SELECT pg_advisory_xact_lock(%(pg_advisory_xact_lock_1)s) AS pg_advisory_xact_lock_1")
         self.assertEqual(self.kept(), [{"seconds": 9.0, "holder": threading.current_thread().name}])
-        connection = mock.Mock(info={})
+        connection = mock.Mock(info={}, invalidated=False)
         with mock.patch.object(db, "clock", side_effect=AssertionError("no clock")):
             db.note_write_lock_taken(connection, None, "INSERT INTO people VALUES (1)", None, None, False)
             db.report_long_hold(connection)
 
     def test_only_the_first_lock_of_a_transaction_starts_the_clock_and_a_new_transaction_forgets_it(self):
-        connection = mock.Mock(info={})
+        connection = mock.Mock(info={}, invalidated=False)
         with mock.patch.object(db, "clock", side_effect=[1.0]):
             db.note_write_lock_taken(connection, None, db.WRITE_LOCK_SQL, None, None, False)
             db.note_write_lock_taken(connection, None, db.WRITE_LOCK_SQL, None, None, False)
@@ -236,6 +236,14 @@ class WriteLockHoldTests(unittest.TestCase):
         thread.start()
         thread.join()
         self.assertEqual(self.kept(), [{"seconds": 7.0, "holder": "worker-api"}])
+
+    def test_an_invalidated_or_unreadable_connection_is_skipped_without_raising(self):
+        with mock.patch.object(db, "clock", side_effect=AssertionError("no clock")):
+            db.report_long_hold(mock.Mock(invalidated=True, info={db.WRITE_LOCK_TAKEN: (0.0, "x")}))
+            unreadable = mock.Mock(invalidated=False)
+            type(unreadable).info = mock.PropertyMock(side_effect=db.SQLAlchemyError("gone"))
+            db.report_long_hold(unreadable)
+        self.assertEqual(self.kept(), [])
 
     def test_holding_names_the_holder_only_inside_and_restores_the_one_before(self):
         outside = db.holder()
@@ -412,6 +420,18 @@ if on_postgres():
                     now[0] = 104.0
             self.assertEqual(logged.call_args_list, [mock.call(db.LONG_HOLD_EVENT, seconds=6.0, holder="PATCH /api/people/{id}"),
                                                      mock.call(db.LONG_HOLD_EVENT, seconds=14.0, holder="job import.tick")])
+
+        def test_a_connection_dropped_while_holding_the_lock_raises_its_own_error_and_the_next_session_works(self):
+            engine = own_database(self)
+            with self.assertRaises(OperationalError) as dropped, db.session(engine) as opened:
+                add_person(opened, "jo")
+                with engine.connect() as other:
+                    other.execute(text("SELECT pg_terminate_backend(:pid)"), {"pid": opened.execute(text("SELECT pg_backend_pid()")).scalar()})
+                add_person(opened, "sam")
+            self.assertNotIsInstance(dropped.exception, PendingRollbackError)
+            with db.session(engine) as opened:
+                add_person(opened, "kim")
+                self.assertEqual(opened.execute(select(Person.slug)).scalars().all(), ["kim"])
 
         def test_upsert_updates_on_conflict_and_leaves_alone_without_changes(self):
             engine = own_database(self)
