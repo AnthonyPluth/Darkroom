@@ -181,68 +181,6 @@ class DialectTests(unittest.TestCase):
             self.assertEqual([e.created_at for e in exports.listing(opened)], [7.0, 5.0, None, None])
 
 
-class WriteSerialisationTests(unittest.TestCase):
-    def test_statements_that_write_or_lock_rows_are_told_from_reads(self):
-        for statement in ("INSERT INTO t VALUES (1)", "UPDATE t SET a = 1", "delete from t", "CREATE TABLE t (a int)", "ALTER TABLE t ADD b int", "SELECT a FROM t FOR UPDATE",
-                          "SELECT a FROM t FOR NO KEY UPDATE", "WITH x AS (DELETE FROM t RETURNING a) SELECT a FROM x", "TRUNCATE t"):
-            with self.subTest(statement=statement):
-                self.assertTrue(db.writes(statement))
-        for statement in ("SELECT a FROM t", " select count(*) from t where a = 1", "WITH x AS (SELECT 1) SELECT * FROM x", "SHOW lock_timeout", "SET lock_timeout = 1", "BEGIN",
-                          "SELECT pg_advisory_xact_lock(1)", "SELECT updated FROM t"):
-            with self.subTest(statement=statement):
-                self.assertFalse(db.writes(statement))
-
-    def test_the_lock_is_taken_once_at_a_transactions_first_write_and_again_in_the_next_transaction(self):
-        connection = mock.Mock(info={})
-
-        def run(statement):
-            db.take_write_lock_before_writing(connection, None, statement, None, None, False)
-
-        run("SELECT 1")
-        connection.exec_driver_sql.assert_not_called()
-        run("INSERT INTO t VALUES (1)")
-        run("UPDATE t SET a = 2")
-        run("SELECT 2")
-        connection.exec_driver_sql.assert_called_once_with(db.WRITE_LOCK_SQL)
-        db.forget_write_lock(connection)
-        run("DELETE FROM t")
-        self.assertEqual(connection.exec_driver_sql.call_count, 2)
-
-    def test_a_lock_that_cannot_be_taken_leaves_the_write_unsent_and_the_next_one_tries_again(self):
-        connection = mock.Mock(info={})
-        connection.exec_driver_sql.side_effect = [OperationalError("SELECT", {}, Exception("lock timeout")), None]
-        with self.assertRaises(OperationalError):
-            db.take_write_lock_before_writing(connection, None, "INSERT INTO t VALUES (1)", None, None, False)
-        db.take_write_lock_before_writing(connection, None, "INSERT INTO t VALUES (1)", None, None, False)
-        self.assertEqual(connection.exec_driver_sql.call_count, 2)
-
-    def test_only_a_postgresql_engine_gets_the_hooks(self):
-        sqlite_engine = own_sqlite_database(self)
-        self.assertFalse(db.event.contains(sqlite_engine, "before_cursor_execute", db.take_write_lock_before_writing))
-
-    def test_a_write_waits_for_another_writer_and_a_read_does_not(self):
-        engine = own_database(self)
-        with db.session(engine) as opened:
-            add_person(opened, "jo")
-        with another_writer_holds_the_lock(engine):
-            with db.session(impatient_engine(self, engine, 0.1)) as elsewhere:
-                self.assertEqual(elsewhere.execute(select(Person.slug)).scalars().all(), ["jo"])
-            for name, write in (("update", lambda opened: opened.execute(text("UPDATE people SET name = 'Jo'"))), ("insert", lambda opened: add_person(opened, "sam"))):
-                with self.subTest(write=name):
-                    with self.assertRaises(OperationalError) as busy, db.session(impatient_engine(self, engine, 0.1)) as elsewhere:
-                        write(elsewhere)
-                    self.assertTrue(db.is_busy(busy.exception))
-        with db.session(impatient_engine(self, engine, 0.1)) as elsewhere:
-            add_person(elsewhere, "sam")
-
-    def test_writes_through_a_connection_wait_too(self):
-        engine = own_database(self)
-        with another_writer_holds_the_lock(engine):
-            with self.assertRaises(OperationalError) as busy, db.connect(impatient_engine(self, engine, 0.1)) as connection:
-                connection.execute(text("UPDATE people SET name = 'Jo'"))
-            self.assertTrue(db.is_busy(busy.exception))
-
-
 class WriteLockHoldTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -314,6 +252,68 @@ class WriteLockHoldTests(unittest.TestCase):
             with self.subTest(event=name):
                 self.assertFalse(db.event.contains(sqlite_engine, name, hook))
                 self.assertTrue(db.event.contains(postgresql_engine, name, hook))
+
+
+class WriteSerialisationTests(unittest.TestCase):
+    def test_statements_that_write_or_lock_rows_are_told_from_reads(self):
+        for statement in ("INSERT INTO t VALUES (1)", "UPDATE t SET a = 1", "delete from t", "CREATE TABLE t (a int)", "ALTER TABLE t ADD b int", "SELECT a FROM t FOR UPDATE",
+                          "SELECT a FROM t FOR NO KEY UPDATE", "WITH x AS (DELETE FROM t RETURNING a) SELECT a FROM x", "TRUNCATE t"):
+            with self.subTest(statement=statement):
+                self.assertTrue(db.writes(statement))
+        for statement in ("SELECT a FROM t", " select count(*) from t where a = 1", "WITH x AS (SELECT 1) SELECT * FROM x", "SHOW lock_timeout", "SET lock_timeout = 1", "BEGIN",
+                          "SELECT pg_advisory_xact_lock(1)", "SELECT updated FROM t"):
+            with self.subTest(statement=statement):
+                self.assertFalse(db.writes(statement))
+
+    def test_the_lock_is_taken_once_at_a_transactions_first_write_and_again_in_the_next_transaction(self):
+        connection = mock.Mock(info={})
+
+        def run(statement):
+            db.take_write_lock_before_writing(connection, None, statement, None, None, False)
+
+        run("SELECT 1")
+        connection.exec_driver_sql.assert_not_called()
+        run("INSERT INTO t VALUES (1)")
+        run("UPDATE t SET a = 2")
+        run("SELECT 2")
+        connection.exec_driver_sql.assert_called_once_with(db.WRITE_LOCK_SQL)
+        db.forget_write_lock(connection)
+        run("DELETE FROM t")
+        self.assertEqual(connection.exec_driver_sql.call_count, 2)
+
+    def test_a_lock_that_cannot_be_taken_leaves_the_write_unsent_and_the_next_one_tries_again(self):
+        connection = mock.Mock(info={})
+        connection.exec_driver_sql.side_effect = [OperationalError("SELECT", {}, Exception("lock timeout")), None]
+        with self.assertRaises(OperationalError):
+            db.take_write_lock_before_writing(connection, None, "INSERT INTO t VALUES (1)", None, None, False)
+        db.take_write_lock_before_writing(connection, None, "INSERT INTO t VALUES (1)", None, None, False)
+        self.assertEqual(connection.exec_driver_sql.call_count, 2)
+
+    def test_only_a_postgresql_engine_gets_the_hooks(self):
+        sqlite_engine = own_sqlite_database(self)
+        self.assertFalse(db.event.contains(sqlite_engine, "before_cursor_execute", db.take_write_lock_before_writing))
+
+    def test_a_write_waits_for_another_writer_and_a_read_does_not(self):
+        engine = own_database(self)
+        with db.session(engine) as opened:
+            add_person(opened, "jo")
+        with another_writer_holds_the_lock(engine):
+            with db.session(impatient_engine(self, engine, 0.1)) as elsewhere:
+                self.assertEqual(elsewhere.execute(select(Person.slug)).scalars().all(), ["jo"])
+            for name, write in (("update", lambda opened: opened.execute(text("UPDATE people SET name = 'Jo'"))), ("insert", lambda opened: add_person(opened, "sam"))):
+                with self.subTest(write=name):
+                    with self.assertRaises(OperationalError) as busy, db.session(impatient_engine(self, engine, 0.1)) as elsewhere:
+                        write(elsewhere)
+                    self.assertTrue(db.is_busy(busy.exception))
+        with db.session(impatient_engine(self, engine, 0.1)) as elsewhere:
+            add_person(elsewhere, "sam")
+
+    def test_writes_through_a_connection_wait_too(self):
+        engine = own_database(self)
+        with another_writer_holds_the_lock(engine):
+            with self.assertRaises(OperationalError) as busy, db.connect(impatient_engine(self, engine, 0.1)) as connection:
+                connection.execute(text("UPDATE people SET name = 'Jo'"))
+            self.assertTrue(db.is_busy(busy.exception))
 
 
 if on_postgres():
