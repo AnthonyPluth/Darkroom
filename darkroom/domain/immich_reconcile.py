@@ -407,7 +407,8 @@ def reconcile_person(opened: Session, settings: config.Settings, person: Person,
         run.report.waiting = opened.query(ImmichAsset).filter(ImmichAsset.person_id == person.id, ImmichAsset.status == "waiting").count()
         person.immich_reconciled_until = max(until, person.immich_reconciled_until or 0.0)
         report = run.report
-        if not fresh_only or report.stored or report.cataloged or report.queued or report.ignored or report.failed:
+        if (not fresh_only or report.stored or report.cataloged or report.queued or report.ignored or report.failed or report.duplicates_removed
+                or report.duplicates_refused or report.duplicates_failed):
             events.record(opened, now, "immich_reconciled", person.slug, run.summary())
         opened.commit()
     monitoring.log("immich reconciled", person=person.slug, listed=report.listed, stored=report.stored, cataloged=report.cataloged, ignored=report.ignored,

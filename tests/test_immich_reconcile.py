@@ -502,6 +502,22 @@ class WokenRunTests(ReconcileCase):
         report = self.run_it(at=NOW + 180)
         self.assertEqual((report.stored, self.rows()[failed.id].status), (1, "stored"))
 
+    def test_a_quiet_woken_run_that_settles_a_takeout_copy_still_records_its_summary(self):
+        from darkroom.domain import takeout_copies
+
+        self.run_it(at=NOW)
+        for at, settled, counted in ((NOW + 600, takeout_copies.Resolved(removed=1), "1 duplicates removed"),
+                                     (NOW + 1200, takeout_copies.Resolved(refused=2), "2 refused"),
+                                     (NOW + 1800, takeout_copies.Resolved(failed=3), "3 failed to remove")):
+            with self.subTest(counted=counted):
+                events = len(self.reconciled_events())
+                with mock.patch.object(reconcile.takeout_copies, "resolve_person", return_value=settled):
+                    report = reconcile.reconcile_person(self.world.opened, self.settings, self.jo, at, fresh_only=True)
+                self.assertEqual((report.listed, report.stored), (0, 0))
+                recorded = self.reconciled_events()
+                self.assertEqual(len(recorded), events + 1)
+                self.assertIn(counted, recorded[-1].detail)
+
     def test_a_woken_run_still_retries_a_photo_waiting_for_its_video(self):
         still = self.photo(live_video_id="v1")
         self.run_it(at=NOW)
