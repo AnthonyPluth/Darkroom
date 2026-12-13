@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -18,11 +21,12 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError, OperationalError
 from sqlalchemy.orm import Session
 
+from darkroom import monitoring
 from darkroom.config import Settings
 from darkroom.storage.models import Base
 
 __all__ = [
-    "MIGRATIONS", "Base", "UnsupportedDatabase", "alembic_config", "connect", "create_fresh", "database_url", "dialect_of", "is_busy", "make_engine", "migrate", "normalise_url",
+    "MIGRATIONS", "Base", "UnsupportedDatabase", "alembic_config", "connect", "create_fresh", "database_url", "dialect_of", "is_busy", "lock_holder", "make_engine", "migrate", "normalise_url",
     "serialise_writes", "session", "upsert", "write_lock",
 ]
 
@@ -34,7 +38,13 @@ POSTGRESQL_PREFIXES = ("postgresql://", "postgres://")
 POSTGRESQL_DRIVER_URL = "postgresql+psycopg://"
 LOCK_NOT_AVAILABLE = "55P03"
 WRITE_LOCK_HELD = "darkroom_write_lock_held"
+WRITE_LOCK_TAKEN = "darkroom_write_lock_taken"
+ADVISORY_LOCK_CALL = "pg_advisory_xact_lock("
 WRITE_LOCK_SQL = f"SELECT pg_advisory_xact_lock({WRITE_LOCK_KEY})"
+LONG_HOLD_SECONDS = 5.0
+LONG_HOLD_EVENT = "write lock held long"
+HOLDER: ContextVar[str | None] = ContextVar("darkroom_write_lock_holder", default=None)
+clock = time.monotonic
 READ_ONLY_STATEMENT = re.compile(r"^\s*(?:SELECT|WITH|SHOW|SET|RESET|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|EXPLAIN)\b", re.IGNORECASE)
 LOCKING_OR_WRITING = re.compile(r"\bFOR\s+(?:NO\s+KEY\s+)?(?:UPDATE|SHARE)\b|\b(?:INSERT|UPDATE|DELETE|MERGE)\b", re.IGNORECASE)
 
@@ -92,6 +102,35 @@ def writes(statement: str) -> bool:
 
 def forget_write_lock(connection: Connection) -> None:
     connection.info.pop(WRITE_LOCK_HELD, None)
+    connection.info.pop(WRITE_LOCK_TAKEN, None)
+
+
+@contextmanager
+def lock_holder(name: str) -> Iterator[None]:
+    token = HOLDER.set(name)
+    try:
+        yield
+    finally:
+        HOLDER.reset(token)
+
+
+def holder() -> str:
+    return HOLDER.get() or threading.current_thread().name
+
+
+def note_write_lock_taken(connection: Connection, cursor: object, statement: str, parameters: object, context: object, executemany: bool) -> None:
+    if WRITE_LOCK_TAKEN not in connection.info and ADVISORY_LOCK_CALL in statement:
+        connection.info[WRITE_LOCK_TAKEN] = (clock(), holder())
+
+
+def report_long_hold(connection: Connection) -> None:
+    taken = connection.info.pop(WRITE_LOCK_TAKEN, None)
+    if taken is None:
+        return
+    began, by = taken
+    seconds = clock() - began
+    if seconds > LONG_HOLD_SECONDS:
+        monitoring.log(LONG_HOLD_EVENT, seconds=round(seconds, 1), holder=by)
 
 
 def take_write_lock_before_writing(connection: Connection, cursor: object, statement: str, parameters: object, context: object, executemany: bool) -> None:
@@ -106,6 +145,9 @@ def serialise_writes(engine: Engine) -> None:
         return
     event.listen(engine, "begin", forget_write_lock)
     event.listen(engine, "before_cursor_execute", take_write_lock_before_writing)
+    event.listen(engine, "after_cursor_execute", note_write_lock_taken)
+    event.listen(engine, "commit", report_long_hold)
+    event.listen(engine, "rollback", report_long_hold)
 
 
 def dialect_of(opened: Session | Connection) -> str:
