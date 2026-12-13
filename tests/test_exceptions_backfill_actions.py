@@ -39,7 +39,8 @@ class BackfillActionsApiTests(ExceptionsOfEveryKindWorld):
         self.assertTrue(all(row["actions"] == [] for row in self.rows("?state=on_it&source=backfill").values()))
         offered = {reason: exceptions.backfill_actions(reason, "needs_you") for reason in backfill.REASONS}
         self.assertEqual({reason for reason, actions in offered.items() if "check_again" in actions},
-                         {"missing", "changed", "unreadable", "live_ambiguous", "live_partial", "compound_conflict", "unusable", "not_in_immich"})
+                         {"missing", "changed", "unreadable", "live_ambiguous", "live_partial", "compound_conflict", "unusable", "not_in_immich", "unknown_offset", "no_instant",
+                          "unwritable", "not_enriched", "not_settled", "not_linked"})
         self.assertEqual({reason for reason, actions in offered.items() if "leave_out" in actions},
                          {"missing", "changed", "unreadable", "name_refused", "live_partial", "unusable"})
         self.assertEqual({reason: exceptions.backfill_actions(reason, "on_it") for reason in backfill.REASONS}, {key: [] for key in backfill.REASONS})

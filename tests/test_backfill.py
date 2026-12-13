@@ -660,7 +660,7 @@ class BackfillTests(unittest.TestCase):
         world.opened.commit()
         self.assertEqual(world.backfill().mapped, 0)
         self.assertEqual((world.report(), world.uploads(), world.count(ManagedCompound)),
-                         ({"live_photo": ["IMG_3001.HEIC", "IMG_3001.MOV"]}, [], 0))
+                         ({"live_partial": ["IMG_3001.HEIC", "IMG_3001.MOV"]}, [], 0))
 
     def test_two_videos_claiming_one_still_leave_all_halves_held(self):
         world = BackfillWorld(self)

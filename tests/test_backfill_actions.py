@@ -152,7 +152,7 @@ class CheckAgainTests(unittest.TestCase):
         request_id = check_again(world, mapped["id"])
         self.assertEqual((fields(row_of(world, item.id)), len(world.uploads())), (mapped, 1))
         self.assertEqual(request_of(world.opened, request_id), ("done", None, "nothing"))
-        for reason in ("name_refused", "no_source_account", "unknown_offset"):
+        for reason in ("name_refused", "no_source_account", "pixel_refused"):
             with self.subTest(reason=reason):
                 world.opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.id == mapped["id"])
                                      .values(outcome="exception", reason=reason, version_id=None))
