@@ -357,7 +357,75 @@ class SchedulerTests(unittest.TestCase):
         thread.join(2)
         self.assertFalse(thread.is_alive())
         self.assertEqual(ran, [5.0])
-        self.assertEqual(scheduler.jobs["a"].next_due, 3605.0)
+        self.assertEqual(scheduler.jobs["a"].next_due, 3600.0)
+
+    def test_a_woken_run_keeps_the_jobs_schedule_and_knows_it_was_woken(self):
+        scheduler = jobs.Scheduler()
+        seen = []
+        scheduler.every("a", 3600, lambda now: seen.append((now, scheduler.ran_woken("a"))), first_after=3600)
+        scheduler.wake("a")
+        self.assertEqual(scheduler.run_due(5), ["a"])
+        scheduler.wait(5)
+        self.assertEqual(scheduler.jobs["a"].next_due, 3600)
+        self.assertEqual(scheduler.run_due(60), [])
+        self.assertEqual(scheduler.run_due(3600), ["a"])
+        scheduler.wait(5)
+        self.assertEqual(seen, [(5, True), (3600, False)])
+        self.assertEqual(scheduler.jobs["a"].next_due, 7200)
+        scheduler.wake("a")
+        scheduler.jobs["a"].next_due = 7300
+        self.assertEqual(scheduler.run_due(7300), ["a"])
+        scheduler.wait(5)
+        self.assertEqual(seen[-1], (7300, False))
+        self.assertFalse(scheduler.ran_woken("missing"))
+
+    def test_a_job_woken_while_it_runs_runs_once_more_after_it_ends_and_never_twice_at_once(self):
+        scheduler = jobs.Scheduler()
+        release, started = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        ran, running, overlapped = [], [], []
+
+        def slow(now):
+            overlapped.append(bool(running))
+            running.append(now)
+            ran.append(now)
+            started.set()
+            release.wait(30)
+            running.remove(now)
+
+        scheduler.every("a", 100, slow)
+        self.assertEqual(scheduler.run_due(0), ["a"])
+        self.assertTrue(started.wait(5))
+        scheduler.wake("a")
+        self.assertEqual(scheduler.run_due(10), [])
+        scheduler.wake("a")
+        self.assertEqual(scheduler.run_due(20), [])
+        release.set()
+        scheduler.wait(5)
+        self.assertEqual(scheduler.run_due(30), ["a"])
+        scheduler.wait(5)
+        self.assertEqual(scheduler.run_due(40), [])
+        self.assertEqual((ran, overlapped), ([0, 30], [False, False]))
+        self.assertEqual(scheduler.jobs["a"].next_due, 100)
+
+    def test_a_job_asked_to_run_again_soon_runs_then_and_never_later_than_its_schedule(self):
+        scheduler = jobs.Scheduler()
+        ran = []
+        scheduler.every("a", 3600, lambda now: ran.append((now, scheduler.ran_woken("a"))))
+        self.assertEqual(scheduler.run_due(0), ["a"])
+        scheduler.wait(5)
+        scheduler.soon("a", 60)
+        self.assertEqual(scheduler.jobs["a"].next_due, 60)
+        scheduler.soon("a", 5000)
+        self.assertEqual(scheduler.jobs["a"].next_due, 60)
+        self.assertEqual(scheduler.run_due(59), [])
+        self.assertEqual(scheduler.run_due(60), ["a"])
+        scheduler.wait(5)
+        self.assertEqual(ran, [(0, False), (60, False)])
+        self.assertEqual(scheduler.jobs["a"].next_due, 3660)
+        scheduler.soon("missing", 1)
+        scheduler.wake("missing")
+        self.assertFalse(scheduler.running("missing"))
 
 
 class BuildTests(unittest.TestCase):
@@ -648,7 +716,7 @@ class BuildTests(unittest.TestCase):
             with db.session(engine) as opened:
                 self.assertTrue(scheduler.placed_copies.held(opened, pixel.id))
 
-    def test_the_reconcile_job_does_nothing_without_an_immich_address_and_runs_every_quarter_hour(self):
+    def test_the_reconcile_job_does_nothing_without_an_immich_address_and_runs_hourly(self):
         import tempfile
         from unittest import mock
         from tests.shared import settings_from
@@ -657,7 +725,7 @@ class BuildTests(unittest.TestCase):
             settings = settings_from(DARKROOM_PHOTOS_ROOT=folder, DARKROOM_DATA_DIR=folder)
             engine = own_database(self)
             scheduler = jobs.build(settings, engine)
-            self.assertEqual((scheduler.jobs["immich.reconcile"].interval, scheduler.jobs["immich.reconcile"].own_thread), (900.0, True))
+            self.assertEqual((scheduler.jobs["immich.reconcile"].interval, scheduler.jobs["immich.reconcile"].own_thread), (3600.0, True))
             scheduler.run_one("immich.reconcile", 5.0)
             with mock.patch.object(jobs.immich_reconcile, "reconcile_all", return_value={}) as called:
                 jobs.build(settings_from(DARKROOM_PHOTOS_ROOT=folder, DARKROOM_DATA_DIR=folder, IMMICH_URL="http://127.0.0.1:9"), engine).run_one("immich.reconcile", 5.0)
@@ -697,6 +765,103 @@ class BuildTests(unittest.TestCase):
                         mock.patch.object(jobs.backfill, "run_all", return_value=backfill.Summary()) as ran:
                     scheduler.run_one("immich.reconcile", 5.0)
                 self.assertEqual(ran.call_count, runs)
+
+    def immich_jobs(self, folder, **environment):
+        from tests.shared import settings_from
+
+        scheduler = jobs.build(settings_from(DARKROOM_PHOTOS_ROOT=folder, DARKROOM_DATA_DIR=folder, **({"IMMICH_URL": "http://127.0.0.1:9"} | environment)), own_database(self))
+        for job in scheduler.jobs.values():
+            job.next_due = float("inf")
+        return scheduler
+
+    def reconciled(self, scheduler, reports=None, backfilled=None, at=5.0, woken=False):
+        from darkroom.domain import backfill, immich_reconcile
+
+        with mock.patch.object(jobs.immich_reconcile, "reconcile_all", return_value=reports or {"jo": immich_reconcile.Report()}) as reconciled, \
+                mock.patch.object(scheduler.share, "problem", return_value=None), \
+                mock.patch.object(jobs.backfill, "run_all", return_value=backfilled or backfill.Summary()) as ran:
+            if woken:
+                scheduler.wake(jobs.RECONCILE_JOB)
+                self.assertEqual(scheduler.run_due(at), [jobs.RECONCILE_JOB])
+                scheduler.wait(5)
+            else:
+                scheduler.run_one(jobs.RECONCILE_JOB, at)
+        return reconciled.call_count, ran.call_count
+
+    def test_the_immich_check_runs_every_minute_and_wakes_the_reconcile_only_when_immich_changed(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            for changed in (False, True):
+                with self.subTest(changed=changed):
+                    scheduler = self.immich_jobs(folder)
+                    self.assertEqual(scheduler.jobs["immich.check"].interval, jobs.IMMICH_CHECK_SECONDS)
+                    self.assertEqual(jobs.IMMICH_CHECK_SECONDS, 60.0)
+                    with mock.patch.object(jobs.immich_watch.Watch, "look", return_value=changed) as looked:
+                        scheduler.run_one("immich.check", 65.0)
+                    self.assertEqual(looked.call_args.args[3], 65.0)
+                    self.assertEqual(scheduler.jobs[jobs.RECONCILE_JOB].wake_pending, changed)
+
+    def test_the_immich_check_asks_nothing_while_the_reconcile_runs_or_without_an_immich_address(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            unaddressed = self.immich_jobs(folder, IMMICH_URL="")
+            busy = self.immich_jobs(folder)
+            release = threading.Event()
+            self.addCleanup(release.set)
+            busy.jobs[jobs.RECONCILE_JOB].worker = threading.Thread(target=release.wait, args=(30,), daemon=True)
+            busy.jobs[jobs.RECONCILE_JOB].worker.start()
+            with mock.patch.object(jobs.immich_watch.Watch, "look", return_value=True) as looked:
+                unaddressed.run_one("immich.check", 65.0)
+                busy.run_one("immich.check", 65.0)
+            looked.assert_not_called()
+            self.assertFalse(busy.jobs[jobs.RECONCILE_JOB].wake_pending)
+
+    def test_a_reconcile_that_queues_a_pixel_copy_wakes_the_tend_and_one_that_queues_none_does_not(self):
+        import tempfile
+        from darkroom.domain import backfill, immich_reconcile
+
+        cases = (({"jo": immich_reconcile.Report(), "sam": immich_reconcile.Report()}, backfill.Summary(), False),
+                 ({"jo": immich_reconcile.Report(), "sam": immich_reconcile.Report(queued=2)}, backfill.Summary(), True),
+                 ({"jo": immich_reconcile.Report()}, backfill.Summary(queued=1), True))
+        with tempfile.TemporaryDirectory() as folder:
+            for reports, backfilled, woken in cases:
+                with self.subTest(reports=reports, backfilled=backfilled):
+                    scheduler = self.immich_jobs(folder)
+                    self.reconciled(scheduler, reports, backfilled)
+                    self.assertEqual(scheduler.jobs["pixels.tend"].wake_pending, woken)
+
+    def test_a_reconcile_woken_by_the_check_leaves_the_backfill_to_the_scheduled_runs(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            scheduler = self.immich_jobs(folder)
+            self.assertEqual(self.reconciled(scheduler, at=5.0, woken=True), (1, 0))
+            self.assertEqual(scheduler.jobs[jobs.RECONCILE_JOB].next_due, float("inf"))
+            scheduler.jobs[jobs.RECONCILE_JOB].next_due = 10.0
+            with mock.patch.object(jobs.immich_reconcile, "reconcile_all", return_value={}), mock.patch.object(scheduler.share, "problem", return_value=None), \
+                    mock.patch.object(jobs.backfill, "run_all", return_value=jobs.backfill.Summary()) as ran:
+                self.assertEqual(scheduler.run_due(10.0), [jobs.RECONCILE_JOB])
+                scheduler.wait(5)
+            self.assertEqual(ran.call_count, 1)
+            self.assertEqual(scheduler.jobs[jobs.RECONCILE_JOB].next_due, 10.0 + jobs.IMMICH_RECONCILE_SECONDS)
+
+    def test_a_backfill_or_sweep_cut_short_with_progress_runs_the_reconcile_again_soon_and_otherwise_an_hour_later(self):
+        import tempfile
+        from darkroom.domain import backfill, immich_reconcile
+
+        cases = (("nothing left", {}, backfill.Summary(mapped=3), 3600.0),
+                 ("the backfill was cut short", {}, backfill.Summary(mapped=3, unfinished=True), 5.0 + jobs.RECONCILE_AGAIN_SECONDS),
+                 ("a sweep was cut short", {"jo": immich_reconcile.Report(queued=1, sweep_unfinished=True)}, backfill.Summary(), 5.0 + jobs.RECONCILE_AGAIN_SECONDS))
+        with tempfile.TemporaryDirectory() as folder:
+            for name, reports, backfilled, expected in cases:
+                with self.subTest(name):
+                    scheduler = self.immich_jobs(folder)
+                    scheduler.jobs[jobs.RECONCILE_JOB].next_due = 3600.0
+                    self.reconciled(scheduler, reports, backfilled)
+                    self.assertEqual(scheduler.jobs[jobs.RECONCILE_JOB].next_due, expected)
+        self.assertEqual(jobs.RECONCILE_AGAIN_SECONDS, 60.0)
 
     def test_the_cleanup_job_runs_daily_and_removes_old_staging(self):
         from darkroom.storage.models import Export

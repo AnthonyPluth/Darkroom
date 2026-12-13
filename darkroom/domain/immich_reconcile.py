@@ -79,6 +79,7 @@ class Report:
     duplicates_failed: int = 0
     cataloged: int = 0
     paused: bool = False
+    sweep_unfinished: bool = False
 
 
 def stamp(at: float) -> str:

@@ -245,6 +245,16 @@ class BoundTests(BacklogCase):
             self.assertEqual((first.queued, line["waiting"], len(self.copies())), (2, 1, 2))
             second, line = self.swept(at=NOW + 7200)
         self.assertEqual((second.queued, line["waiting"], line["already"], len(self.copies())), (1, 0, 2, 3))
+        self.assertEqual((first.sweep_unfinished, second.sweep_unfinished), (True, False))
+
+    def test_a_sweep_stopped_at_its_cap_without_queueing_anything_does_not_ask_to_run_again(self):
+        assets = [self.asset() for _ in range(3)]
+        self.stored_before_managed_imports(*assets)
+        for asset in assets:
+            asset.trashed = True
+        with mock.patch.object(immich_catalogue, "SWEEP_CAP", 2):
+            report, line = self.swept()
+        self.assertEqual((report.queued, line["waiting"], report.sweep_unfinished), (0, 1, False))
 
     def test_the_sweep_stops_when_its_time_is_spent_and_resumes_on_the_next_tick(self):
         assets = [self.asset() for _ in range(3)]
@@ -252,7 +262,7 @@ class BoundTests(BacklogCase):
         ticks = iter([0.0, 0.0, immich_catalogue.SWEEP_SECONDS + 1])
         with mock.patch.object(immich_catalogue, "clock", side_effect=lambda: next(ticks, immich_catalogue.SWEEP_SECONDS + 1)):
             first, line = self.swept()
-        self.assertEqual((first.queued, line["waiting"]), (1, 2))
+        self.assertEqual((first.queued, line["waiting"], first.sweep_unfinished), (1, 2, True))
         self.assertEqual(self.swept(at=NOW + 7200)[0].queued, 2)
 
     def test_a_row_refused_earlier_goes_behind_rows_never_tried(self):

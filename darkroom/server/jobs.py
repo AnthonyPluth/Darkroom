@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring, oidc
 from darkroom.config import Settings
-from darkroom.domain import alert_push, alerts, backfill, browser_jobs, downloads, events, exports, immich_reconcile, index, managed_switch, managed_switch_command, pixel_check, pixel_folder, renewal, retention_gate, run_requests, share_check, syncthing_version, third_copies, transfer_camera_move, transfer_engine, transfer_library, transport, transport_status
+from darkroom.domain import alert_push, alerts, backfill, browser_jobs, downloads, events, exports, immich_reconcile, immich_watch, index, managed_switch, managed_switch_command, pixel_check, pixel_folder, renewal, retention_gate, run_requests, share_check, syncthing_version, third_copies, transfer_camera_move, transfer_engine, transfer_library, transport, transport_status
 from darkroom.domain.ingest import cleanup, finish_export, heartbeat, part_free, part_ingest, run, run_now, tick_steps
 from darkroom.providers import immich, resend, syncthing
 from darkroom.providers.push_note import Pusher
@@ -43,6 +43,8 @@ class Registered:
     describe: Describe | None = None
     reported: bool = False
     finished: float | None = None
+    wake_pending: bool = False
+    woken_run: bool = False
 
 
 class Scheduler:
@@ -51,6 +53,7 @@ class Scheduler:
         self.jobs: dict[str, Registered] = {}
         self.stopping = threading.Event()
         self.waking = threading.Event()
+        self.timing = threading.Lock()
         self.placed_copies = pixel_check.PlacedCopyCheck()
         self.share: share_check.ShareCheck | None = None
         self.syncthing: syncthing_version.Gate | None = None
@@ -81,7 +84,8 @@ class Scheduler:
                 monitoring.log("job failed", job=job.name, error=type(error).__name__)
                 return
             monitoring.log("job postponed: the database was busy", job=job.name)
-            job.next_due = min(job.next_due, now + BUSY_RETRY_SECONDS)
+            with self.timing:
+                job.next_due = min(job.next_due, now + BUSY_RETRY_SECONDS)
         except Exception as error:
             monitoring.log("job failed", job=job.name, error=type(error).__name__)
         finally:
@@ -99,13 +103,17 @@ class Scheduler:
     def run_due(self, now: float) -> list[str]:
         ran = []
         for job in self.jobs.values():
-            if now < job.next_due:
-                continue
-            if job.worker is not None and job.worker.is_alive():
-                self.still_running(job, now)
-                continue
-            job.started, job.noted = now, None
-            job.next_due = now + job.interval if job.interval is not None else self.next_daily(job.hour or 0, now)
+            with self.timing:
+                scheduled = now >= job.next_due
+                if not scheduled and not job.wake_pending:
+                    continue
+                if job.worker is not None and job.worker.is_alive():
+                    self.still_running(job, now)
+                    continue
+                job.started, job.noted = now, None
+                job.woken_run, job.wake_pending = not scheduled, False
+                if scheduled:
+                    job.next_due = now + job.interval if job.interval is not None else self.next_daily(job.hour or 0, now)
             job.worker = threading.Thread(target=self.guarded, args=(job, now), name=f"job-{job.name}", daemon=True)
             job.worker.start()
             ran.append(job.name)
@@ -137,8 +145,23 @@ class Scheduler:
     def wake(self, name: str = "exceptions.run_now") -> None:
         job = self.jobs.get(name)
         if job is not None:
-            job.next_due = float("-inf")
+            with self.timing:
+                job.wake_pending = True
         self.waking.set()
+
+    def soon(self, name: str, at: float) -> None:
+        job = self.jobs.get(name)
+        if job is not None:
+            with self.timing:
+                job.next_due = min(job.next_due, at)
+
+    def running(self, name: str) -> bool:
+        job = self.jobs.get(name)
+        return job is not None and job.worker is not None and job.worker.is_alive()
+
+    def ran_woken(self, name: str) -> bool:
+        job = self.jobs.get(name)
+        return job is not None and job.woken_run
 
     def loop(self, clock: Callable[[], float], poll: float = SCHEDULER_POLL_SECONDS) -> None:
         while not self.stopping.is_set():
@@ -171,8 +194,12 @@ EXPORT_CHECK_TICK_SECONDS = 600.0
 EXPIRY_WATCH_SECONDS = 3600.0
 CLEANUP_HOUR = 4
 THIRD_COPY_HOUR = CLEANUP_HOUR + 1
+PIXEL_TEND_JOB = "pixels.tend"
 PIXEL_TEND_SECONDS = 3600.0
-IMMICH_RECONCILE_SECONDS = 900.0
+RECONCILE_JOB = "immich.reconcile"
+IMMICH_RECONCILE_SECONDS = 3600.0
+IMMICH_CHECK_SECONDS = 60.0
+RECONCILE_AGAIN_SECONDS = 60.0
 TRANSFER_TICK_SECONDS = 5.0
 CAMERA_MOVE_TICK_SECONDS = 2.0
 SCHEDULE_WATCH_HOUR = 5
@@ -195,7 +222,7 @@ def pixel_readers(settings: Settings) -> pixel_folder.Readers:
 
 
 def tend_checks_placed_copies(scheduler: Scheduler) -> bool:
-    return "pixels.tend" in scheduler.jobs and isinstance(scheduler.placed_copies, pixel_check.PlacedCopyCheck)
+    return PIXEL_TEND_JOB in scheduler.jobs and isinstance(scheduler.placed_copies, pixel_check.PlacedCopyCheck)
 
 
 def recheck_sessions(settings: Settings, engine: Engine, at: float) -> oidc.RecheckSummary:
@@ -257,6 +284,14 @@ def reconcile_transport(scheduler: Scheduler, settings: Settings, opened: Sessio
         scheduler.placed_copies = pixel_check.PlacedCopyCheck()
     return scheduler.transport.tick(opened, client, photos, lambda pixel_id: scheduler.placed_copies.held(opened, pixel_id), problem, at, force,
                                     checked=scheduler.placed_copies.ran)
+
+
+def scan_changed(scheduler: Scheduler, settings: Settings, changed: set[int]) -> None:
+    if not changed:
+        return
+    client = transport_client(scheduler, settings)
+    if client is not None:
+        scheduler.transport.scan(client, changed)
 
 
 def pause_transport(scheduler: Scheduler, settings: Settings, opened: Session, reason: str, at: float) -> None:
@@ -495,6 +530,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
             tended = pixel_folder.tend(opened, photos, current.pixel_folder_cap_gb * pixel_folder.GIGABYTE, at, readers)
             pixel_folder.alert_held(opened, current, at)
             held = len(scheduler.placed_copies.held_pixels(opened))
+        scan_changed(scheduler, settings, tended.changed)
         monitoring.log("pixel folders tended", placed=tended.placed, pruned=tended.pruned, skipped=tended.skipped, deferred=tended.deferred,
                        failed=tended.failed, refused=tended.refused, held=held)
         if tended.blocked:
@@ -514,17 +550,41 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
             client = immich.Client.at(current)
         except immich.NotConfigured:
             return
+        woken = scheduler.ran_woken(RECONCILE_JOB)
         with db.session(engine) as opened:
             reconciling.step("reconcile")
             done = immich_reconcile.reconcile_all(opened, current, at, client, immich_reconcile.PixelFolderQueue())
+            if any(report.queued for report in done.values()):
+                scheduler.wake(PIXEL_TEND_JOB)
             refused = share.problem(opened)
-            reconciling.step("backfill")
-            backfilled = backfill.Summary() if refused is not None else backfill.run_all(opened, current, share_photos, at, client,
-                                                                                              drain=backfill.Drain(scheduler.stopping.is_set, lambda: share.problem(opened) is None),
-                                                                                              doing=reconciling.step)
+            backfilled = backfill.Summary()
+            if refused is None and not woken:
+                reconciling.step("backfill")
+                backfilled = backfill.run_all(opened, current, share_photos, at, client,
+                                              drain=backfill.Drain(scheduler.stopping.is_set, lambda: share.problem(opened) is None), doing=reconciling.step)
+        if backfilled.queued:
+            scheduler.wake(PIXEL_TEND_JOB)
+        if backfilled.unfinished or any(report.sweep_unfinished for report in done.values()):
+            scheduler.soon(RECONCILE_JOB, at + RECONCILE_AGAIN_SECONDS)
         if refused is not None:
             monitoring.log("Immich backfill not run: the share check failed", reason=refused)
-        monitoring.log("immich reconcile finished", people=len(done), stored=sum(report.stored for report in done.values()), backfilled=backfilled.mapped)
+        monitoring.log("immich reconcile finished", people=len(done), stored=sum(report.stored for report in done.values()), backfilled=backfilled.mapped,
+                       woken=woken)
+
+    watch = immich_watch.Watch()
+
+    def check_immich(at: float) -> None:
+        if scheduler.running(RECONCILE_JOB):
+            return
+        current = live()
+        try:
+            client = immich.Client.at(current)
+        except immich.NotConfigured:
+            return
+        with db.session(engine) as opened:
+            changed = watch.look(opened, current, client, at)
+        if changed:
+            scheduler.wake(RECONCILE_JOB)
 
     def remove_third_copies(at: float) -> None:
         current = live()
@@ -574,9 +634,10 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
     scheduler.daily_at("schedules.watch", SCHEDULE_WATCH_HOUR, watch_schedules, now=now)
     scheduler.daily_at("cleanup", CLEANUP_HOUR, clean_inbox, now=now)
     scheduler.daily_at("third_copies", THIRD_COPY_HOUR, remove_third_copies, now=now)
-    scheduler.every("immich.reconcile", IMMICH_RECONCILE_SECONDS, reconcile_immich, now=now, own_thread=True, describe=reconciling.fields)
+    scheduler.every(RECONCILE_JOB, IMMICH_RECONCILE_SECONDS, reconcile_immich, now=now, own_thread=True, describe=reconciling.fields)
+    scheduler.every("immich.check", IMMICH_CHECK_SECONDS, check_immich, first_after=IMMICH_CHECK_SECONDS, now=now)
     scheduler.every("transfers.tick", TRANSFER_TICK_SECONDS, tick_transfers, now=now, own_thread=True)
     scheduler.every("transfers.camera_moves", CAMERA_MOVE_TICK_SECONDS, tick_camera_moves, now=now, own_thread=True)
     if not settings.demo:
-        scheduler.every("pixels.tend", PIXEL_TEND_SECONDS, tend_pixels, now=now, own_thread=True)
+        scheduler.every(PIXEL_TEND_JOB, PIXEL_TEND_SECONDS, tend_pixels, now=now, own_thread=True)
     return scheduler

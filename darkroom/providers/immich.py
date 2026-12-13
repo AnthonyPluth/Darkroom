@@ -672,6 +672,13 @@ class Client:
             if not cursor:
                 return
 
+    def changed_since(self, key: str, since: str, until: str) -> bool:
+        found = self.call("POST", "/api/search/metadata", key=key, body={"filter": {"updatedAt": {"gte": since, "lte": until}}, "size": 1})
+        page = found.get("assets") if isinstance(found, dict) else None
+        if not isinstance(page, dict) or not isinstance(page.get("items"), list):
+            raise ImmichFailed("Immich's search answer had no assets")
+        return bool(page["items"])
+
     def get_asset(self, key: str, asset_id: str) -> Asset:
         return asset_of(self.call("GET", asset_path(asset_id), key=key))
 

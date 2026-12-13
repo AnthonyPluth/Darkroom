@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from sqlalchemy import ColumnElement, and_, case, func, literal, or_, select
@@ -44,10 +44,12 @@ class Tended:
     failed: int = 0
     refused: int = 0
     blocked: int = 0
+    changed: set[int] = field(default_factory=set)
 
     def add(self, other: Tended) -> None:
         for name in ("placed", "pruned", "skipped", "deferred", "failed", "refused", "blocked"):
             setattr(self, name, getattr(self, name) + getattr(other, name))
+        self.changed |= other.changed
 
 
 NEVER_AFTER_PLACING = 0.0
@@ -457,8 +459,12 @@ def prune(opened: Session, photos: Photos, pixel: Pixel, now: float) -> Tended:
 def tend(opened: Session, photos: Photos, cap_bytes: int, now: float, readers: Readers) -> Tended:
     tended = Tended()
     for pixel in opened.execute(select(Pixel).order_by(Pixel.id)).scalars().all():
-        tended.add(prune(opened, photos, pixel, now))
-        tended.add(fill(opened, photos, pixel, cap_bytes, now, readers))
+        pixel_id = pixel.id
+        done = prune(opened, photos, pixel, now)
+        done.add(fill(opened, photos, pixel, cap_bytes, now, readers))
+        if done.placed or done.pruned:
+            done.changed.add(pixel_id)
+        tended.add(done)
     return tended
 
 

@@ -528,6 +528,20 @@ class Transport:
             self.resumed = frozenset(outcome.resumed)
             return outcome
 
+    def scan(self, client: syncthing.Client, pixel_ids: set[int]) -> int:
+        with self.lock:
+            wanted = {folder_of(pixel_id) for pixel_id in pixel_ids & self.resumed}
+            if not wanted:
+                return 0
+            try:
+                found = client.folders()
+            except syncthing.SyncthingFailed:
+                return 0
+            ready = sorted(entry.id for entry in found if entry.id in wanted and not entry.paused and entry.type == syncthing.SEND_ONLY)
+            scanned = sum(attempted(partial(client.scan, identity)) for identity in ready)
+        monitoring.log("syncthing asked to scan pixel folders", scanned=scanned, failed=len(ready) - scanned)
+        return scanned
+
     def pause(self, opened: Session, client: syncthing.Client, reason: str, now: float) -> None:
         with self.lock:
             self.approved, self.seen, self.resumed = None, None, frozenset()

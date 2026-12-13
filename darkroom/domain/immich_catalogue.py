@@ -286,6 +286,7 @@ class CatalogueRun(immich_reconcile.Run):
         for position, row_id in enumerate(waiting):
             if position >= SWEEP_CAP or clock() - started >= SWEEP_SECONDS:
                 self.sweep.waiting = len(waiting) - position
+                self.report.sweep_unfinished = self.sweep.queued > 0
                 break
             row = self.opened.get(ImmichAsset, row_id, populate_existing=True)
             if row is None:

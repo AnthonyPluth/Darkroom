@@ -113,6 +113,24 @@ class DrainTests(unittest.TestCase):
                 calls, _ = self.drive(scripts, self.drain(**kept))
                 self.assertEqual(calls, expected)
 
+    def test_a_drain_cut_short_by_its_budget_after_progress_says_it_has_more_to_do(self):
+        cases = (
+            ("the batch cap", {1: [full()] * 10}, {"batches": 4}, True),
+            ("the seconds cap", {1: [full()] * 50}, {"seconds": 10.0, "clock": Clock(step=3.0)}, True),
+            ("a partial batch", {1: [full(), partial()]}, {}, False),
+            ("no progress", {1: [full(), full(mapped=0)]}, {}, False),
+            ("a single item that never moves", {1: [backfill.Summary(handled=1)]}, {"batches": 1}, False),
+            ("the first batch alone", {1: [full()]}, {"batches": 1}, True),
+            ("a failed share check", {1: [full()] * 5}, {"proceed": lambda: False}, False),
+            ("a stopping scheduler", {1: [full()] * 5}, {"stop": lambda: True}, False),
+        )
+        for name, scripts, kept, expected in cases:
+            with self.subTest(name):
+                _, total = self.drive(scripts, self.drain(**kept))
+                self.assertIs(total.unfinished, expected)
+        _, total = self.drive({1: [full()] * 5})
+        self.assertFalse(total.unfinished)
+
     def test_an_item_that_left_the_waiting_set_counts_as_progress(self):
         calls, _ = self.drive({1: [backfill.Summary(handled=FULL, cleared=2), partial(mapped=0)]}, self.drain())
         self.assertEqual(calls, [1, 1])

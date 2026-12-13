@@ -109,6 +109,23 @@ class PixelFolderTests(unittest.TestCase):
         self.assertEqual(kept_tree(self.root), before)
         self.assertTrue((self.root / item.path).is_file())
 
+    def test_a_tend_names_the_pixels_whose_folder_it_placed_or_pruned_a_file_in_and_no_other(self):
+        item = self.item(self.jo)
+        self.assertEqual(self.tend().changed, set())
+        pixel_folder.queue(self.opened, item, NOW)
+        self.assertEqual(self.tend().changed, {self.jo_pixel})
+        self.assertEqual(self.tend(at=NOW + 10).changed, set())
+        self.match(item, self.jo_account, at=NOW + 20)
+        tended = self.tend(at=NOW + 30)
+        self.assertEqual((tended.pruned, tended.changed), (1, {self.jo_pixel}))
+        skipped = self.item(self.sam)
+        self.match(skipped, self.sam_account, at=NOW + 40)
+        pixel_folder.queue(self.opened, skipped, NOW + 50)
+        self.assertEqual(self.tend(at=NOW + 60).changed, set())
+        both = pixel_folder.Tended(changed={1})
+        both.add(pixel_folder.Tended(changed={2}))
+        self.assertEqual(both.changed, {1, 2})
+
     def test_a_match_in_another_persons_takeout_does_not_prune(self):
         item = self.item(self.jo)
         pixel_folder.queue(self.opened, item, NOW)
