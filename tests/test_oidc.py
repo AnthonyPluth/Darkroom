@@ -1,3 +1,4 @@
+import contextlib
 import dataclasses
 import hashlib
 import hmac
@@ -15,7 +16,7 @@ from darkroom import oidc, tls
 from darkroom.storage import db, secretbox
 from darkroom.storage.models import AuthPending, AuthSession, User
 from tests.fakes.oidc_provider import CLIENT_ID, CLIENT_SECRET, REFRESH_PREFIX, FakeProvider
-from tests.shared import own_database, settings_from, write_elsewhere, writers_during
+from tests.shared import another_writer_holds_the_lock, impatient_engine, own_database, settings_from, write_elsewhere, writers_during
 
 NOW = 1_700_000_000.0
 
@@ -711,6 +712,62 @@ class RecheckTests(ProviderCase):
         self.assertIsNone(self.row())
         with db.session(self.engine) as opened:
             self.assertEqual(opened.get(AuthSession, oidc.hash_token(other)).last_checked, NOW + 2 * 86_400)
+
+    def lock_held_from_the_first_write(self, attempts_held):
+        held = contextlib.ExitStack()
+        self.addCleanup(held.close)
+        apply = oidc.apply_answer
+        calls = []
+
+        def applying(opened, settings, found, asked, now):
+            calls.append(found.token_hash)
+            if len(calls) == 1:
+                held.enter_context(another_writer_holds_the_lock(self.engine))
+            if len(calls) == attempts_held + 1:
+                held.close()
+            return apply(opened, settings, found, asked, now)
+
+        return mock.patch.object(oidc, "apply_answer", applying), held, calls
+
+    def test_a_busy_write_after_a_rotating_provider_answered_is_tried_again_with_the_answer_kept(self):
+        self.provider.rotate_refresh_tokens = True
+        other = self.second_session()
+        patch, _, calls = self.lock_held_from_the_first_write(1)
+        impatient = impatient_engine(self, self.engine, 0.2)
+        with patch, db.session(impatient) as opened:
+            summary = oidc.recheck_due(opened, self.settings, NOW + 2 * 86_400)
+        self.assertEqual((summary.checked, summary.kept, summary.postponed), (2, 2, 0))
+        self.assertEqual(len(self.refresh_requests()), 2)
+        self.assertGreaterEqual(len(calls), 3)
+        for token in (self.token, other):
+            with db.session(self.engine) as opened:
+                row = opened.get(AuthSession, oidc.hash_token(token))
+                self.assertEqual(row.last_checked, NOW + 2 * 86_400)
+                self.assertIn(secretbox.unseal(row.refresh_token_sealed, "k"), self.provider.refresh_grants)
+        self.assertEqual(self.recheck(NOW + 4 * 86_400).kept, 2)
+
+    def test_a_write_still_busy_after_every_try_keeps_the_answer_for_the_next_run_and_signs_nobody_out(self):
+        self.provider.rotate_refresh_tokens = True
+        other = self.second_session()
+        patch, held, _ = self.lock_held_from_the_first_write(10 ** 6)
+        impatient = impatient_engine(self, self.engine, 0.1)
+        before = self.row()
+        with patch, db.session(impatient) as opened:
+            summary = oidc.recheck_due(opened, self.settings, NOW + 2 * 86_400)
+        held.close()
+        self.assertEqual((summary.checked, summary.kept, summary.ended, summary.postponed), (0, 0, 0, 2))
+        self.assertTrue(summary.notable())
+        self.assertIn("postponed=2", summary.detail())
+        self.assertEqual(len(self.refresh_requests()), 2)
+        after = self.row()
+        self.assertEqual((after.last_checked, after.refresh_token_sealed), (before.last_checked, before.refresh_token_sealed))
+        summary = self.recheck(NOW + 2 * 86_400 + 3600)
+        self.assertEqual((summary.checked, summary.kept, summary.postponed), (2, 2, 0))
+        self.assertEqual(len(self.refresh_requests()), 2)
+        for token in (self.token, other):
+            with db.session(self.engine) as opened:
+                self.assertIn(secretbox.unseal(opened.get(AuthSession, oidc.hash_token(token)).refresh_token_sealed, "k"), self.provider.refresh_grants)
+        self.assertEqual(self.recheck(NOW + 4 * 86_400).kept, 2)
 
     def test_recheck_problems_name_a_provider_without_offline_access(self):
         self.assertEqual(oidc.recheck_problems(self.settings, NOW), [])

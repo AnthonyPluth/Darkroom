@@ -12,12 +12,13 @@ from urllib.parse import quote, urlencode, urlsplit
 
 import jwt
 from sqlalchemy import CursorResult, delete, func, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
 from darkroom import tls
 from darkroom.config import Settings, demo_allowed, local_host, oidc_configured
-from darkroom.storage import secretbox
+from darkroom.storage import db, secretbox
 from darkroom.storage.models import AuthPending, AuthSession, User
 
 LOGIN_TTL = 600.0
@@ -36,11 +37,14 @@ ASYMMETRIC = {"RS256": "RSA", "RS384": "RSA", "RS512": "RSA", "PS256": "RSA", "P
 SYMMETRIC = {"HS256", "HS384", "HS512"}
 USER_AGENT = "Darkroom/0.1"
 REFUSED_STATUSES = (400, 401, 403)
+APPLY_ATTEMPTS = 3
+GONE = "gone"
 
 configured = oidc_configured
 
 _discovery: dict[str, tuple[float, dict[str, Any]]] = {}
 _jwks: dict[str, list[dict[str, Any]]] = {}
+_unapplied: dict[str, Asked] = {}
 
 
 class SignInFailed(Exception):
@@ -86,17 +90,20 @@ class RecheckSummary:
     ended: int = 0
     capped: int = 0
     unreachable: int = 0
+    postponed: int = 0
 
     def notable(self) -> bool:
-        return bool(self.ended or self.capped or self.unreachable)
+        return bool(self.ended or self.capped or self.unreachable or self.postponed)
 
     def detail(self) -> str:
-        return f"checked={self.checked} kept={self.kept} ended={self.ended} capped={self.capped} unreachable={self.unreachable}"
+        postponed = f" postponed={self.postponed}" if self.postponed else ""
+        return f"checked={self.checked} kept={self.kept} ended={self.ended} capped={self.capped} unreachable={self.unreachable}{postponed}"
 
 
 def forget_caches() -> None:
     _discovery.clear()
     _jwks.clear()
+    _unapplied.clear()
 
 
 def redirect_uri(settings: Settings) -> str:
@@ -529,31 +536,57 @@ def revoke_sessions(opened: Session, *, email: str | None = None, sub: str | Non
     return end_sessions_of(opened, sub) if sub else 0
 
 
-def recheck_session(opened: Session, settings: Settings, found: AuthSession, now: float) -> str:
+@dataclass(frozen=True)
+class Asked:
+    kind: str
+    tokens: Mapping[str, Any] | None = None
+    info: Mapping[str, Any] | None = None
+
+
+def ask_provider(settings: Settings, found: AuthSession, now: float) -> Asked:
     try:
         refresh_token = secretbox.unseal(found.refresh_token_sealed or "", settings.secret_key)
     except secretbox.Unreadable:
-        found.refresh_token_sealed, found.expires, found.last_checked = None, no_recheck_cap(now), now
-        return "capped"
+        return Asked("unreadable")
     try:
         document = discovery(settings, now)
         tokens = refresh_tokens(settings, document, refresh_token)
         info = claims_from(settings, document, tokens, None, found.sub)
-        if not info:
-            found.expires, found.last_checked = found.expires or no_recheck_cap(now), now
-            return "capped"
-        info = {**info, "sub": found.sub}
-        name = info.get("name") or info.get("preferred_username")
+    except ProviderUnreachable:
+        return Asked("unreachable")
+    except NotAllowed:
+        return Asked("not_allowed")
+    except ProviderRefused:
+        return Asked("refused")
+    except SignInFailed:
+        return Asked("failed")
+    return Asked("answered", tokens, info)
+
+
+def apply_answer(opened: Session, settings: Settings, found: AuthSession, asked: Asked, now: float) -> str:
+    if asked.kind == "unreadable":
+        found.refresh_token_sealed, found.expires, found.last_checked = None, no_recheck_cap(now), now
+        return "capped"
+    if asked.kind == "unreachable":
+        return "unreachable"
+    if asked.kind == "not_allowed":
+        end_sessions_of(opened, found.sub)
+        return "ended"
+    if asked.kind == "refused":
+        opened.delete(found)
+        return "ended"
+    tokens, info = asked.tokens or {}, asked.info or {}
+    if asked.kind != "answered" or not info:
+        found.expires, found.last_checked = found.expires or no_recheck_cap(now), now
+        return "capped"
+    info = {**info, "sub": found.sub}
+    name = info.get("name") or info.get("preferred_username")
+    try:
         remember_user(opened, Identity(found.sub, email_of(info), name.strip() if isinstance(name, str) and name.strip() else None,
                                        groups_of(info), info.get("email_verified") is True), now)
         who = authorize(settings, info)
-    except ProviderUnreachable:
-        return "unreachable"
     except NotAllowed:
         end_sessions_of(opened, found.sub)
-        return "ended"
-    except ProviderRefused:
-        opened.delete(found)
         return "ended"
     except SignInFailed:
         found.expires, found.last_checked = found.expires or no_recheck_cap(now), now
@@ -564,8 +597,28 @@ def recheck_session(opened: Session, settings: Settings, found: AuthSession, now
     return "kept"
 
 
-def recheck_due(opened: Session, settings: Settings, now: float) -> RecheckSummary:
-    summary = RecheckSummary()
+def apply_and_commit(opened: Session, settings: Settings, token_hash: str, asked: Asked, now: float) -> str | None:
+    for _ in range(APPLY_ATTEMPTS):
+        found = opened.get(AuthSession, token_hash)
+        if found is None:
+            opened.rollback()
+            return GONE
+        try:
+            outcome = apply_answer(opened, settings, found, asked, now)
+            opened.commit()
+            return outcome
+        except StaleDataError:
+            opened.rollback()
+            return GONE
+        except OperationalError as error:
+            opened.rollback()
+            if not db.is_busy(error):
+                raise
+    return None
+
+
+def recheck_due(opened: Session, settings: Settings, now: float, summary: RecheckSummary | None = None) -> RecheckSummary:
+    summary = RecheckSummary() if summary is None else summary
     sweep_expired(opened, now)
     opened.commit()
     if not configured(settings):
@@ -576,12 +629,15 @@ def recheck_due(opened: Session, settings: Settings, now: float) -> RecheckSumma
         found = opened.get(AuthSession, token_hash)
         opened.commit()
         if found is None:
+            _unapplied.pop(token_hash, None)
             continue
-        outcome = recheck_session(opened, settings, found, now)
-        try:
-            opened.commit()
-        except StaleDataError:
-            opened.rollback()
+        asked = _unapplied.pop(token_hash, None) or ask_provider(settings, found, now)
+        outcome = apply_and_commit(opened, settings, token_hash, asked, now)
+        if outcome is None:
+            _unapplied[token_hash] = asked
+            summary.postponed += 1
+            continue
+        if outcome == GONE:
             continue
         summary.checked += 1
         setattr(summary, outcome, getattr(summary, outcome) + 1)
