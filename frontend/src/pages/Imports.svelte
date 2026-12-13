@@ -21,10 +21,10 @@
   let missing = $state<MediaView[]>([]);
   let missingTotal = $state(0);
 
-  const loader = new Loader(async () => {
+  const loader = new Loader(async (signal) => {
     const [imports, people] = await Promise.all([
-      apiCall<"GET /api/imports">("/api/imports", { failed: "Couldn't load the imports" }),
-      apiCall<"GET /api/people">("/api/people", { failed: "Couldn't load the people" }),
+      apiCall<"GET /api/imports">("/api/imports", { failed: "Couldn't load the imports", signal }),
+      apiCall<"GET /api/people">("/api/people", { failed: "Couldn't load the people", signal }),
     ]);
     return { runs: imports.imports, people: people.people, now: nowSeconds() };
   });
@@ -59,8 +59,7 @@
   onMount(() => {
     void loader.load();
     void loadMissing();
-    const timer = setInterval(() => void loader.poll(), REFRESH_MS);
-    return () => clearInterval(timer);
+    return loader.every(REFRESH_MS);
   });
 
   function choose(next: number | null): void {

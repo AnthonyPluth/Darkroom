@@ -34,19 +34,24 @@
   let blocked = $state<string | null>(null);
 
   const confirmed: { id: string; hide: boolean; row: TransferCamera | undefined }[] = [];
-  const loader = new Loader(async () => {
+  const loader = new Loader(async (signal) => {
     const since = confirmed.length;
-    const data = await apiCall<"GET /api/transfer/cameras">("/api/transfer/cameras", { failed: "Couldn't load the cameras" });
+    const data = await apiCall<"GET /api/transfer/cameras">("/api/transfer/cameras", { failed: "Couldn't load the cameras", signal });
     return confirmed.slice(since).reduce(reapplied, data);
   }, () => rows.clear());
-  const recent = new Loader<TransferList>(() => apiCall<"GET /api/transfer/transfers">("/api/transfer/transfers", { failed: "Couldn't load the recent moves" }));
+  const recent = new Loader<TransferList>((signal) => apiCall<"GET /api/transfer/transfers">("/api/transfer/transfers", { failed: "Couldn't load the recent moves", signal }));
 
-  const unfinished = new Loader<TransferCameraMoves>(() => apiCall<"GET /api/transfer/moves">("/api/transfer/moves", { failed: "Couldn't load the moves still being prepared" }));
+  const unfinished = new Loader<TransferCameraMoves>((signal) => apiCall<"GET /api/transfer/moves">("/api/transfer/moves", { failed: "Couldn't load the moves still being prepared", signal }));
 
   onMount(() => {
     void unfinished.load();
     void loader.load();
     void recent.load();
+    return () => {
+      unfinished.stop();
+      loader.stop();
+      recent.stop();
+    };
   });
 
   async function startMove(): Promise<void> {
