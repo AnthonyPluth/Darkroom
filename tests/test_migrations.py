@@ -321,7 +321,7 @@ class MigrationTests(unittest.TestCase):
         with self.engine.begin() as connection:
             seed_pixel_source_parents(connection)
             connection.exec_driver_sql("UPDATE pixels SET syncthing_device_id = 'MADE-UP-DEVICE', last_sync = 4.5")
-            before = {table: connection.exec_driver_sql(f"SELECT * FROM {table} ORDER BY id").all() for table in ("pixels", "pixel_copies")}
+            before = snapshot(connection, ("pixels", "pixel_copies"), " ORDER BY id")
             pixel_id = connection.exec_driver_sql("SELECT min(id) FROM pixels").scalar()
         db.migrate(self.engine)
         with self.engine.begin() as connection:
@@ -334,14 +334,12 @@ class MigrationTests(unittest.TestCase):
                 connection.execute(text("INSERT INTO pixel_transport (pixel_id, updated) VALUES (:pixel, 3.0)"), {"pixel": pixel_id})
             with self.assertRaises(IntegrityError), connection.begin_nested():
                 connection.exec_driver_sql("INSERT INTO pixel_transport (pixel_id, updated) VALUES (987654, 3.0)")
-            for table, rows in before.items():
-                self.assertEqual(connection.exec_driver_sql(f"SELECT * FROM {table} ORDER BY id").all(), rows)
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
             config.attributes["connection"] = connection
             command.downgrade(config, "0030")
         self.assertNotIn("pixel_transport", inspect(self.engine).get_table_names())
         with self.engine.connect() as connection:
-            for table, rows in before.items():
-                self.assertEqual(connection.exec_driver_sql(f"SELECT * FROM {table} ORDER BY id").all(), rows)
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
         db.migrate(self.engine)
         self.assertIn("pixel_transport", inspect(self.engine).get_table_names())
 
@@ -817,7 +815,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0062")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0088")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0089")
             for table, _, point, _ in columns:
                 self.assertIsNone(connection.exec_driver_sql(f"SELECT {point} FROM {table}").scalar_one())
             config.attributes["connection"] = connection
@@ -864,7 +862,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0063")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0088")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0089")
             config.attributes["connection"] = connection
             command.downgrade(config, "0063")
             self.assertEqual(connection.exec_driver_sql("SELECT status, hold_path FROM review_items").one(), ("pending", "_inbox/jo/review/export-1/a.jpg"))
@@ -1698,8 +1696,37 @@ class MigrationTests(unittest.TestCase):
         with self.engine.begin() as connection:
             self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
 
-    def test_0088_assistant_connections_get_their_own_tables_and_leave_everything_else_alone(self):
+    def test_0088_pixel_copies_and_transport_gain_the_check_columns_and_keep_their_rows_both_ways(self):
         self.start_at("0087")
+        config = db.alembic_config(self.engine)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
+            connection.exec_driver_sql("INSERT INTO google_accounts (id, email, default_person_id, created) VALUES (1, 'a@x.test', 1, 1.0)")
+            connection.exec_driver_sql("INSERT INTO pixels (id, name, google_account_id, created) VALUES (1, 'Pixel', 1, 1.0)")
+            connection.exec_driver_sql("INSERT INTO media_items (id, person_id, source, path, sha1, bytes, indexed_at) "
+                                       f"VALUES (1, 1, 'phone', 'jo/originals/a.jpg', '{'a' * 40}', 5, 1.0)")
+            connection.exec_driver_sql("INSERT INTO pixel_copies (id, pixel_id, item_id, person_id, state, name, bytes, sha1, queued_at, placed_at) "
+                                       f"VALUES (1, 1, 1, 1, 'placed', 'a.jpg', 5, '{'a' * 40}', 2.0, 3.0)")
+            connection.exec_driver_sql("INSERT INTO pixel_transport (pixel_id, paired, connected, synced, error, updated) VALUES (1, true, false, false, 'checking', 4.0)")
+            before = snapshot(connection, ("pixel_copies", "pixel_transport"), " ORDER BY 1")
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(connection.exec_driver_sql("SELECT state, placed_at, checked_at, checked_identity FROM pixel_copies").one(), ("placed", 3.0, None, None))
+            self.assertEqual(connection.exec_driver_sql("SELECT error, checking_since, checked_copies, copies_to_check FROM pixel_transport").one(),
+                             ("checking", None, None, None))
+            connection.exec_driver_sql("UPDATE pixel_copies SET checked_at = 5.0, checked_identity = '1:2:5:6:7:sha'")
+            connection.exec_driver_sql("UPDATE pixel_transport SET checking_since = 5.0, checked_copies = 1, copies_to_check = 2")
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0087")
+            self.assertEqual(snapshot(connection, before, " ORDER BY 1"), before)
+        self.assertEqual({"checked_at", "checked_identity"} & {column["name"] for column in inspect(self.engine).get_columns("pixel_copies")}, set())
+        self.assertEqual({"checking_since", "checked_copies", "copies_to_check"} & {column["name"] for column in inspect(self.engine).get_columns("pixel_transport")},
+                         set())
+        db.migrate(self.engine)
+
+    def test_0089_assistant_connections_get_their_own_tables_and_leave_everything_else_alone(self):
+        self.start_at("0088")
         config = db.alembic_config(self.engine)
         tables = ("oauth_clients", "oauth_grants", "oauth_codes", "oauth_tokens", "oauth_consents")
         with self.engine.begin() as connection:
@@ -1720,7 +1747,7 @@ class MigrationTests(unittest.TestCase):
             connection.exec_driver_sql("INSERT INTO oauth_clients (id, redirect_uris, auth_method, created) VALUES ('drk_b', '[]', 'private_key_jwt', 1.0)")
         with self.engine.begin() as connection:
             config.attributes["connection"] = connection
-            command.downgrade(config, "0087")
+            command.downgrade(config, "0088")
             self.assertFalse(set(tables) & set(inspect(connection).get_table_names()))
             self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
         db.migrate(self.engine)

@@ -725,7 +725,7 @@ class BuildTests(unittest.TestCase):
                     mock.patch.object(monitoring, "log") as log:
                 scheduler.run_one("pixels.tend", 5.0)
                 self.assertEqual(order, ["check", "tend"])
-                log.assert_any_call("placed copies checked", checked=1, intact=0, requeued=1, adopted=0, unaccounted=0, held=1)
+                log.assert_any_call("placed copies checked", checked=1, of=1, hashed=1, intact=0, requeued=1, adopted=0, unaccounted=0, held=1, checking=0, stopped=False)
                 scheduler.run_one("pixels.tend", 6.0)
                 self.assertEqual(order, ["check", "tend", "check", "tend"])
                 (root / "jo/originals/b.jpg").rename(root / "jo/originals/a.jpg")
@@ -736,6 +736,32 @@ class BuildTests(unittest.TestCase):
             with db.session(engine) as opened:
                 self.assertEqual([(row.state, row.placed_at) for row in opened.query(PixelCopy)], [("placed", 2.0)])
                 self.assertFalse(scheduler.placed_copies.held(opened, pixel.id))
+
+    def test_a_placed_copy_check_stopped_by_a_busy_lock_lets_the_tend_go_on_and_resumes_a_minute_later(self):
+        import tempfile
+        from pathlib import Path
+
+        from darkroom import monitoring
+        from darkroom.domain import pixel_check
+
+        engine = own_database(self)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            settings = config.Settings(**{**config.load().__dict__, "photos_root": root, "pixel_folder_cap_gb": 1})
+            bound_share(engine, root)
+            scheduler = jobs.build(settings, engine)
+            stopped = pixel_check.Checked(checked=2, stopped=True, total=5, hashed=3)
+            scheduler.jobs["pixels.tend"].next_due = 5.0 + jobs.PIXEL_TEND_SECONDS
+            clock = iter(range(0, 100000, 500))
+            with mock.patch.object(pixel_check.PlacedCopyCheck, "run", return_value=stopped), \
+                    mock.patch.object(jobs.pixel_folder, "tend", wraps=jobs.pixel_folder.tend) as tended, \
+                    mock.patch.object(monitoring, "log", wraps=monitoring.log) as log, \
+                    mock.patch.object(jobs.time, "monotonic", side_effect=lambda: float(next(clock))):
+                scheduler.run_one("pixels.tend", 5.0)
+            self.assertEqual(tended.call_count, 1)
+            log.assert_any_call("placed copies checked", checked=2, of=5, hashed=3, intact=0, requeued=0, adopted=0, unaccounted=0, held=0, checking=0, stopped=True)
+            self.assertIn("pixel folders tended", [call.args[0] for call in log.call_args_list])
+            self.assertEqual(scheduler.jobs["pixels.tend"].next_due, 5.0 + 500.0 + jobs.BUSY_RETRY_SECONDS)
 
     def test_the_placed_copy_check_logs_only_counts_for_files_it_cannot_account_for(self):
         import tempfile
@@ -770,7 +796,7 @@ class BuildTests(unittest.TestCase):
                 scheduler.run_one("pixels.tend", 6.0)
                 self.assertEqual([call.args[0] for call in log.call_args_list].count("placed copies checked"), 1)
                 scheduler.run_one("pixels.tend", 5.0 + pixel_check.RECHECK_SECONDS)
-            log.assert_any_call("placed copies checked", checked=0, intact=0, requeued=0, adopted=0, unaccounted=1, held=1)
+            log.assert_any_call("placed copies checked", checked=0, of=0, hashed=0, intact=0, requeued=0, adopted=0, unaccounted=1, held=1, checking=0, stopped=False)
             self.assertEqual([call.args[0] for call in log.call_args_list].count("placed copies checked"), 2)
             self.assertEqual((root / f"_pixels/{pixel.id}/jo/{canary}").read_bytes(), b"made up")
             with db.session(engine) as opened:

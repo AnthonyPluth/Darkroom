@@ -395,7 +395,11 @@ def record_outcome(opened: Session, kind: str, detail: str | None, now: float) -
         events.record(opened, now, kind, SUBJECT, detail)
 
 
-def code_of(want: Wanted | None, plan: Plan, outcome: Outcome, checked: bool = True) -> str | None:
+def every_pixel(pixel_id: int) -> bool:
+    return True
+
+
+def code_of(want: Wanted | None, plan: Plan, outcome: Outcome, proven: Callable[[int], bool] = every_pixel) -> str | None:
     if want is None:
         return None
     if outcome.failure is not None:
@@ -412,7 +416,7 @@ def code_of(want: Wanted | None, plan: Plan, outcome: Outcome, checked: bool = T
         return SHARE
     if not want.held:
         return None
-    return HELD if checked else CHECKING
+    return HELD if proven(want.pixel_id) else CHECKING
 
 
 def write_report(row: PixelTransport, pixel: Pixel, report: Report, now: float) -> None:
@@ -430,7 +434,7 @@ def unknown(row: PixelTransport, since: float) -> None:
     row.connected, row.synced, row.completion = False, False, None
 
 
-def record(opened: Session, plan: Plan, outcome: Outcome, now: float, checked: bool = True) -> None:
+def record(opened: Session, plan: Plan, outcome: Outcome, now: float, proven: Callable[[int], bool] = every_pixel) -> None:
     db.write_lock(opened)
     for kind, subject, detail in outcome.corrections:
         events.record(opened, now, kind, subject, detail)
@@ -447,7 +451,7 @@ def record(opened: Session, plan: Plan, outcome: Outcome, now: float, checked: b
             opened.add(row)
         want, since = plan.wanted.get(pixel.id), row.updated
         row.paired = pixel.id in outcome.approved and outcome.failure is None
-        row.error, row.updated = code_of(want, plan, outcome, checked), now
+        row.error, row.updated = code_of(want, plan, outcome, proven), now
         report = outcome.reports.get(pixel.id)
         if report is not None:
             write_report(row, pixel, report, now)
@@ -476,11 +480,11 @@ def refresh(opened: Session, client: syncthing.Client, plan: Plan, resumed: froz
 
 
 def reconcile(opened: Session, client: syncthing.Client, photos: Photos, held: Callable[[int], bool], share_problem: str | None, now: float,
-              found: Plan | None = None, checked: bool = True) -> Outcome:
+              found: Plan | None = None, proven: Callable[[int], bool] = every_pixel) -> Outcome:
     wanted = found if found is not None else plan(opened, photos, held, share_problem)
     opened.commit()
     outcome = apply(opened, client, wanted, now)
-    record(opened, wanted, outcome, now, checked)
+    record(opened, wanted, outcome, now, proven)
     monitoring.log("syncthing reconciled", corrected=len(outcome.corrections), approved=len(outcome.approved), resumed=len(outcome.resumed),
                    paused=outcome.paused, failed=outcome.failure is not None)
     return outcome
@@ -515,14 +519,14 @@ class Transport:
         return self.seen is not None and observed(client) == self.seen
 
     def tick(self, opened: Session, client: syncthing.Client, photos: Photos, held: Callable[[int], bool], share_problem: str | None, now: float,
-             force: bool = False, checked: bool = True) -> Outcome | None:
+             force: bool = False, proven: Callable[[int], bool] = every_pixel) -> Outcome | None:
         with self.lock:
             found = plan(opened, photos, held, share_problem)
             opened.commit()
             if not force and found.fingerprint() == self.approved and self.unchanged(client):
                 refresh(opened, client, found, self.resumed, now)
                 return None
-            outcome = reconcile(opened, client, photos, held, share_problem, now, found, checked)
+            outcome = reconcile(opened, client, photos, held, share_problem, now, found, proven)
             self.approved = found.fingerprint() if outcome.failure is None else None
             self.seen = observed(client) if outcome.failure is None else None
             self.resumed = frozenset(outcome.resumed)

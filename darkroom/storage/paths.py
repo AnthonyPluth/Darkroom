@@ -1187,24 +1187,43 @@ def drop_claim(leaf: str, folder: int, claimed: os.stat_result) -> None:
 
 
 def pixel_copy_intact(photos: Photos, pixel_id: int, person: str, name: str, sha1: str, size: int, single_name: bool = False) -> bool:
+    return pixel_copy_proof(photos, pixel_id, person, name, sha1, size, single_name) is not None
+
+
+def pixel_copy_proof(photos: Photos, pixel_id: int, person: str, name: str, sha1: str, size: int, single_name: bool = False) -> os.stat_result | None:
     photos.pixel_copy(pixel_id, person, name)
     *folders, leaf = name.split("/")
     try:
         pinned = PinnedFolders(photos, [PIXELS, str(pixel_id), photos.person_part(person), *folders], create=False)
     except (FileNotFoundError, NotAPixelCopy):
-        return False
+        return None
     with pinned:
         try:
             copy = open_no_follow(leaf, pinned.fd, os.O_RDONLY | os.O_NONBLOCK)
         except (FileNotFoundError, NotAPixelCopy):
-            return False
+            return None
         try:
             found = os.fstat(copy)
             if not stat.S_ISREG(found.st_mode) or found.st_size != size or (single_name and found.st_nlink != 1):
-                return False
-            return fd_sha1(copy) == sha1 and still_at(leaf, pinned.fd, found)
+                return None
+            return found if fd_sha1(copy) == sha1 and still_at(leaf, pinned.fd, found) else None
         finally:
             os.close(copy)
+
+
+def pixel_copy_identity(photos: Photos, pixel_id: int, person: str, name: str) -> os.stat_result | None:
+    photos.pixel_copy(pixel_id, person, name)
+    *folders, leaf = name.split("/")
+    try:
+        pinned = PinnedFolders(photos, [PIXELS, str(pixel_id), photos.person_part(person), *folders], create=False)
+    except (FileNotFoundError, NotAPixelCopy):
+        return None
+    with pinned:
+        try:
+            found = os.stat(leaf, dir_fd=pinned.fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        return found if stat.S_ISREG(found.st_mode) else None
 
 
 PIXEL_CONTROL_ENTRIES = frozenset({".stignore", ".stfolder"})
