@@ -288,9 +288,10 @@ def reconcile_transport(scheduler: Scheduler, settings: Settings, opened: Sessio
         return None
     problem = share_problem(scheduler, opened)
     if problem is not None:
-        scheduler.placed_copies = pixel_check.PlacedCopyCheck()
-    return scheduler.transport.tick(opened, client, photos, lambda pixel_id: scheduler.placed_copies.held(opened, pixel_id), problem, at, force,
-                                    checked=scheduler.placed_copies.ran)
+        scheduler.placed_copies = pixel_check.PlacedCopyCheck(not_before=at)
+    placed_copies = scheduler.placed_copies
+    return scheduler.transport.tick(opened, client, photos, lambda pixel_id: placed_copies.held(opened, pixel_id), problem, at, force,
+                                    proven=lambda pixel_id: not placed_copies.checking(pixel_id))
 
 
 def scan_changed(scheduler: Scheduler, settings: Settings, changed: set[int]) -> None:
@@ -299,6 +300,13 @@ def scan_changed(scheduler: Scheduler, settings: Settings, changed: set[int]) ->
     client = transport_client(scheduler, settings)
     if client is not None:
         scheduler.transport.scan(client, changed)
+
+
+def wake_for_unchecked_pixels(scheduler: Scheduler, opened: Session) -> None:
+    placed_copies = scheduler.placed_copies
+    if placed_copies.ran and not scheduler.running(PIXEL_TEND_JOB) and placed_copies.unproven(opened):
+        scheduler.wake(PIXEL_TEND_JOB)
+    opened.commit()
 
 
 def pause_transport(scheduler: Scheduler, settings: Settings, opened: Session, reason: str, at: float) -> None:
@@ -322,6 +330,7 @@ def gate_syncthing(scheduler: Scheduler, settings: Settings, engine: Engine, now
     def reconcile(at: float, force: bool) -> None:
         with db.session(engine) as opened:
             reconcile_transport(scheduler, settings, opened, photos, at, force)
+            wake_for_unchecked_pixels(scheduler, opened)
 
     def recheck_syncthing(at: float) -> None:
         if scheduler.syncthing is not None and not scheduler.syncthing.on:
@@ -504,14 +513,15 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
             monitoring.log("backup alerts closed", closed=closed)
 
     def share_stopped(opened: Session, at: float) -> bool:
+        validated = share.passed is not None
         refused = share.refusal(opened, at)
         if refused is not None:
-            scheduler.placed_copies = pixel_check.PlacedCopyCheck()
+            scheduler.placed_copies = pixel_check.PlacedCopyCheck(not_before=at)
             pause_transport(scheduler, settings, opened, refused, at)
             monitoring.log("pixel folders not tended: the share check failed", reason=refused)
             return True
-        if share.rebound:
-            scheduler.placed_copies = pixel_check.PlacedCopyCheck()
+        if share.rebound and validated:
+            scheduler.placed_copies = pixel_check.PlacedCopyCheck(not_before=at)
         return False
 
     def tend_pixels(at: float) -> None:
@@ -519,22 +529,28 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
         review_transport(settings, engine, at)
 
     def tend(at: float) -> None:
+        began = time.monotonic()
         current = live()
         photos, readers = share_photos, pixel_readers(current)
         with db.session(engine) as opened:
             if share_stopped(opened, at):
                 return
             if scheduler.placed_copies.due(opened, photos, at):
-                checked = scheduler.placed_copies.run(opened, photos, at)
-                monitoring.log("placed copies checked", checked=checked.checked, intact=checked.intact, requeued=checked.requeued, adopted=checked.adopted,
-                               unaccounted=sum(checked.unaccounted.values()), held=len(scheduler.placed_copies.held_pixels(opened)))
+                placed_copies = scheduler.placed_copies
+                checked = placed_copies.run(opened, photos, at)
+                monitoring.log("placed copies checked", checked=checked.checked, of=checked.total, hashed=checked.hashed, intact=checked.intact,
+                               requeued=checked.requeued, adopted=checked.adopted, unaccounted=sum(checked.unaccounted.values()),
+                               held=len(placed_copies.held_pixels(opened)), checking=len(placed_copies.unproven(opened)), stopped=checked.stopped)
+                if checked.stopped:
+                    scheduler.soon(PIXEL_TEND_JOB, at + time.monotonic() - began + BUSY_RETRY_SECONDS)
             if share_stopped(opened, at):
                 return
             if share.rebound:
                 monitoring.log("pixel folders not tended: the share was bound again during the check; tending at the next cycle")
                 return
             reconcile_transport(scheduler, settings, opened, photos, at, force=True)
-            tended = pixel_folder.tend(opened, photos, current.pixel_folder_cap_gb * pixel_folder.GIGABYTE, at, readers)
+            unchecked = frozenset(scheduler.placed_copies.unproven(opened))
+            tended = pixel_folder.tend(opened, photos, current.pixel_folder_cap_gb * pixel_folder.GIGABYTE, at, readers, unchecked)
             pixel_folder.alert_held(opened, current, at)
             held = len(scheduler.placed_copies.held_pixels(opened))
         scan_changed(scheduler, settings, tended.changed)

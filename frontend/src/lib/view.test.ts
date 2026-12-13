@@ -297,7 +297,7 @@ describe("renewNow", () => {
 
 describe("pixelSyncthing", () => {
   const now = 100_000;
-  const base = { pixel_id: 1, name: "Pixel 8", copies: 0, files: 0, days: 0, completion: null, last_seen: null, others: [] };
+  const base = { pixel_id: 1, name: "Pixel 8", copies: 0, files: 0, days: 0, completion: null, last_seen: null, others: [], checking_since: null, checked_copies: null, copies_to_check: null };
 
   it("gives each per-Pixel state its chip and line", () => {
     expect(pixelSyncthing({ ...base, state: "not_syncing" }, now)).toEqual({ tone: "neutral", label: "Not syncing", lines: ["Nothing syncs until Syncthing is running again."] });
