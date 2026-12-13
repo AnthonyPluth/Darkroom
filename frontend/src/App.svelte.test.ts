@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { router } from "$lib/nav.svelte";
-import { pending } from "$lib/pending.svelte";
+import { FRESH_MS, pending } from "$lib/pending.svelte";
 import { session } from "$lib/session.svelte";
 import { devVersion, emptyStatus, joAccount, me, reply, seededStatus, serve, signInAlert } from "./test/server";
 import App from "./App.svelte";
@@ -25,6 +25,7 @@ function start(routes: Parameters<typeof serve>[0]) {
 beforeEach(() => {
   session.current = { kind: "loading" };
   pending.count = 0;
+  pending.askedAt = Number.NEGATIVE_INFINITY;
   history.replaceState(null, "", "/");
   router.sync();
 });
@@ -92,6 +93,7 @@ describe("signed in", () => {
       expect(within(nav).getByRole("link", { name: "Status" })).toHaveTextContent(/^Status$/);
     }
     waiting = 0;
+    pending.askedAt -= FRESH_MS;
     await userEvent.click(within(rail).getByRole("link", { name: "Exports" }));
     await waitFor(() => expect(screen.queryByLabelText(/waiting/)).not.toBeInTheDocument());
     expect(within(rail).getByRole("link", { name: "Exceptions" })).toHaveTextContent(/^Exceptions$/);
@@ -103,8 +105,27 @@ describe("signed in", () => {
     const rail = await screen.findByRole("navigation", { name: "Main" });
     expect(await within(rail).findByLabelText("4 waiting")).toBeInTheDocument();
     answer = reply(500, { error: "down" });
+    pending.askedAt -= FRESH_MS;
     await userEvent.click(within(rail).getByRole("link", { name: "Exports" }));
     await waitFor(() => expect(screen.queryByLabelText(/waiting/)).not.toBeInTheDocument());
+  });
+
+  it("counts again on a page change only once the last count is ten seconds old", async () => {
+    history.replaceState(null, "", "/people");
+    router.sync();
+    const server = start(quiet);
+    const rail = await screen.findByRole("navigation", { name: "Main" });
+    await screen.findByText("No one has been added yet.");
+    const counts = () => server.mock.mock.calls.filter(([path]) => `GET ${String(path)}` === COUNT).length;
+    await waitFor(() => expect(counts()).toBe(1));
+    await userEvent.click(within(rail).getByRole("link", { name: "Exports" }));
+    await screen.findByRole("heading", { level: 1, name: "Exports" });
+    await userEvent.click(within(rail).getByRole("link", { name: "Setup" }));
+    await screen.findByRole("heading", { level: 1, name: "Setup" });
+    expect(counts()).toBe(1);
+    pending.askedAt -= FRESH_MS;
+    await userEvent.click(within(rail).getByRole("link", { name: "Exports" }));
+    await waitFor(() => expect(counts()).toBe(2));
   });
 
   it("shows no count and no error when the count cannot be fetched", async () => {

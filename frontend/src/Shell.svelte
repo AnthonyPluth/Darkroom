@@ -2,7 +2,7 @@
   import { Popover } from "bits-ui";
   import type { Me } from "$lib/api-types";
   import { exceptionDetailOf, followLink, MANAGE_PATH, navCurrent, pageFor, PAGES, router, underSetup } from "$lib/nav.svelte";
-  import { pending, refreshPending } from "$lib/pending.svelte";
+  import { notePending, pending } from "$lib/pending.svelte";
   import { displayName } from "$lib/session.svelte";
   import ImmichCheck from "./pages/ImmichCheck.svelte";
   import Imports from "./pages/Imports.svelte";
@@ -26,7 +26,7 @@
 
   $effect(() => {
     void router.path;
-    void refreshPending();
+    void notePending();
   });
 </script>
 

@@ -53,19 +53,20 @@
   onDestroy(() => {
     gone = true;
     watch.stop();
+    loader.stop();
   });
 
-  const loader = new Loader(async () => {
+  const loader = new Loader(async (signal) => {
     loads += 1;
     const wanted = filtersOf(router.search);
     const unfiltered = wanted.type === null && wanted.person === null && wanted.source === null && wanted.exportId == null;
     const generation = unfiltered ? reservePending() : null;
     try {
       const [list, people, tabs, read] = await Promise.all([
-        apiCall<"GET /api/exceptions">(listAddress(wanted), { failed: "Couldn't load the exceptions" }),
-        apiCall<"GET /api/people">("/api/people", { failed: "Couldn't load the people" }),
-        wanted.type === null ? null : apiCall<"GET /api/exceptions">(countAddress({ ...wanted, type: null }), { failed: "Couldn't load the exceptions" }),
-        wanted.state === "on_it" ? apiCall<"GET /api/imports/tick">("/api/imports/tick", { failed: "Couldn't read the import tick" }) : null,
+        apiCall<"GET /api/exceptions">(listAddress(wanted), { failed: "Couldn't load the exceptions", signal }),
+        apiCall<"GET /api/people">("/api/people", { failed: "Couldn't load the people", signal }),
+        wanted.type === null ? null : apiCall<"GET /api/exceptions">(countAddress({ ...wanted, type: null }), { failed: "Couldn't load the exceptions", signal }),
+        wanted.state === "on_it" ? apiCall<"GET /api/imports/tick">("/api/imports/tick", { failed: "Couldn't read the import tick", signal }) : null,
       ]);
       if (generation !== null) showPending(generation, list.counts.state.needs_you ?? 0);
       ticks += 1;

@@ -179,6 +179,35 @@ class ExceptionsListTests(ExceptionsWorld):
         many = (counted(""), counted("?grouped=0"))
         self.assertEqual(many, few)
 
+    def test_a_count_only_call_past_the_last_page_runs_the_count_query_once_and_no_page_query(self):
+        self.held(10, 40)
+
+        def statements(page):
+            seen = []
+
+            def listener(connection, cursor, statement, *rest):
+                seen.append(statement)
+
+            with Session(self.engine) as opened:
+                event.listen(self.engine, "before_cursor_execute", listener)
+                try:
+                    body = exceptions.listing(opened, exceptions.Wanted("needs_you"), False, page, 100.0)
+                finally:
+                    event.remove(self.engine, "before_cursor_execute", listener)
+            return body, seen
+
+        counted, seen = statements(99_999)
+        self.assertEqual((counted["rows"], counted["total"], counted["page"]), ([], 47, 99_999))
+        self.assertEqual(len(seen), 1)
+        self.assertIn("GROUP BY", seen[0])
+        self.assertNotIn("ORDER BY", seen[0])
+        with mock.patch.object(exceptions, "PAGE_SIZE", 47):
+            self.assertEqual(len(statements(1)[1]), 1)
+            self.assertEqual(len(statements(0)[0]["rows"]), 47)
+        listed, seen = statements(0)
+        self.assertEqual((len(listed["rows"]), listed["total"], listed["counts"]), (47, 47, counted["counts"]))
+        self.assertGreater(len(seen), 1)
+
     def test_the_list_never_carries_a_coordinate_a_description_or_an_asset(self):
         self.replies.clear()
         with no_leaks(self, COORDINATE, DESCRIPTION, ASSET, replies=self.replies):
