@@ -1,0 +1,10 @@
+{
+  "name": "assistant-consent",
+  "page": "settings",
+  "steps": [
+    { "goto": "/oauth/authorize?response_type=code&client_id=drk_demo-claude&redirect_uri=https%3A%2F%2Fclaude.ai%2Fapi%2Fmcp%2Fauth_callback&code_challenge=EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE&code_challenge_method=S256&state=demo-state" },
+    { "expect_text": { "selector": "h1", "text": "Connect Claude?" } },
+    { "expect_text": { "selector": "main", "text": "avery@example.com" } },
+    { "screenshot": "consent" }
+  ]
+}

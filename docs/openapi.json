@@ -263,6 +263,85 @@
         ],
         "type": "object"
       },
+      "AssistantConnection": {
+        "additionalProperties": false,
+        "properties": {
+          "client": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created": {
+            "type": "number"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "last_used": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "who": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "client",
+          "created",
+          "id",
+          "last_used",
+          "who"
+        ],
+        "type": "object"
+      },
+      "Assistants": {
+        "additionalProperties": false,
+        "properties": {
+          "connections": {
+            "items": {
+              "$ref": "#/components/schemas/AssistantConnection"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "connections",
+          "reason",
+          "url"
+        ],
+        "type": "object"
+      },
       "BrowserJobReply": {
         "additionalProperties": false,
         "properties": {
@@ -6810,6 +6889,48 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/.well-known/oauth-authorization-server": {
+      "get": {
+        "operationId": "authorization_server",
+        "responses": {
+          "2XX": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "public"
+      }
+    },
+    "/.well-known/oauth-protected-resource": {
+      "get": {
+        "operationId": "protected_resource",
+        "responses": {
+          "2XX": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "public"
+      }
+    },
+    "/.well-known/oauth-protected-resource/mcp": {
+      "get": {
+        "operationId": "protected_resource_of_mcp",
+        "responses": {
+          "2XX": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "public"
+      }
+    },
     "/api/accounts": {
       "get": {
         "operationId": "list_accounts",
@@ -6992,6 +7113,48 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BrowserJobReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/assistants": {
+      "get": {
+        "operationId": "list_assistants",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Assistants"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/assistants/{id}": {
+      "delete": {
+        "operationId": "disconnect",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
                 }
               }
             },
@@ -9543,6 +9706,100 @@
           }
         },
         "x-auth": "worker"
+      }
+    },
+    "/mcp": {
+      "get": {
+        "operationId": "rpc_stream",
+        "responses": {
+          "2XX": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "assistant"
+      },
+      "post": {
+        "operationId": "rpc",
+        "responses": {
+          "2XX": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "assistant"
+      }
+    },
+    "/oauth/authorize": {
+      "get": {
+        "operationId": "authorize_page",
+        "responses": {
+          "2XX": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session-page"
+      },
+      "post": {
+        "operationId": "authorize_answer",
+        "responses": {
+          "2XX": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session-page"
+      }
+    },
+    "/oauth/register": {
+      "post": {
+        "operationId": "register",
+        "responses": {
+          "2XX": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "public"
+      }
+    },
+    "/oauth/revoke": {
+      "post": {
+        "operationId": "revoke",
+        "responses": {
+          "2XX": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "public"
+      }
+    },
+    "/oauth/token": {
+      "post": {
+        "operationId": "token",
+        "responses": {
+          "2XX": {
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "public"
       }
     },
     "/viewer/{path*}": {

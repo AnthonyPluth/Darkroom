@@ -153,7 +153,18 @@ class DemoSessionTests(DemoSessionCase):
                 origin = {"Origin": base, "Content-Type": "application/json"}
                 self.assertEqual(fetch(base, route.method, route.path, origin, b"{}")[0], 401)
                 self.assertEqual(fetch(base, route.method, route.path, {**self.cookie, **origin}, b"{}")[0], 401)
-        for route in [r for r in routes.ROUTES if r.auth not in ("session", "public", *routes.SETUP_KINDS)]:
+        for route in [r for r in routes.ROUTES if r.auth == "session-page"]:
+            with self.subTest(route=f"{route.method} {route.path}"):
+                body = None if route.method == "GET" else b""
+                origin = {} if route.method == "GET" else {"Origin": base}
+                self.assertEqual(fetch(base, route.method, route.path, origin, body)[0], 303 if route.method == "GET" else 401)
+                status, _, reply = fetch(base, route.method, route.path, {**self.cookie, **origin}, body)
+                self.assertEqual((status, json.loads(reply)), (200, {"handled": True}))
+        for route in [r for r in routes.ROUTES if r.auth == "assistant"]:
+            with self.subTest(route=f"{route.method} {route.path}"):
+                for headers in (self.cookie, {"Authorization": f"Bearer {self.token}"}):
+                    self.assertEqual(fetch(base, route.method, route.path, headers, b"{}")[0], 401)
+        for route in [r for r in routes.ROUTES if r.auth not in ("session", "session-page", "assistant", "public", *routes.SETUP_KINDS)]:
             with self.subTest(route=f"{route.method} {route.path}"):
                 for headers in (self.cookie, {"Authorization": f"Bearer {self.token}"}):
                     self.assertEqual(fetch(base, route.method, route.path, headers, b"{}")[0], 404)

@@ -15,6 +15,14 @@
     { "screenshot": "alert-off" },
     { "click": "button[aria-label='Turn on: Pixel folder held']" },
     { "wait_for": "button[aria-label='Turn off: Pixel folder held']" },
-    { "screenshot": "alert-on-again" }
+    { "screenshot": "alert-on-again" },
+    { "scroll_to": "section[aria-label='Assistants']" },
+    { "expect_text": { "selector": "section[aria-label='Assistants']", "text": "Approved by avery@example.com" } },
+    { "click": "button[aria-label='Disconnect: Claude']" },
+    { "expect_text": { "selector": "[role=dialog]", "text": "will no longer be able to read" } },
+    { "screenshot": "assistant-disconnect-confirm" },
+    { "click": "[role=dialog] button:has-text('Cancel')" },
+    { "expect_text": { "selector": "section[aria-label='Assistants']", "text": "Approved by avery@example.com" } },
+    { "screenshot": "assistants" }
   ]
 }

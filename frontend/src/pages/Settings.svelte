@@ -5,6 +5,7 @@
   import { apiCall } from "$lib/contract";
   import { Loader } from "$lib/loader.svelte";
   import { alertsOffAfter, bounds, DRY_RUN, NUMBER_LABELS, numberProblem, REMOVAL_DRY_RUN, REMOVAL_KEPT, REMOVAL_OFF, removalSentence, SETTINGS_INTRO, type NumberName } from "$lib/settings";
+  import AssistantsSection from "../components/AssistantsSection.svelte";
   import Chip from "../components/Chip.svelte";
   import Confirm from "../components/Confirm.svelte";
   import Field from "../components/Field.svelte";
@@ -162,5 +163,7 @@
         saved = "removal";
       }}
     />
+
+    <AssistantsSection />
   {/if}
 </div>

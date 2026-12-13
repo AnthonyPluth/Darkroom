@@ -52,6 +52,20 @@ export interface AlertView {
   opened: number;
 }
 
+export interface AssistantConnection {
+  id: number;
+  client: string | null;
+  who: string;
+  created: number;
+  last_used: number | null;
+}
+
+export interface Assistants {
+  url: string | null;
+  reason: string | null;
+  connections: AssistantConnection[];
+}
+
 export interface BrowserJobReply {
   job: BrowserJobView;
 }
@@ -1343,6 +1357,8 @@ export interface Endpoints {
   "GET /api/settings": { body: never; reply: SettingsView };
   "POST /api/settings": { body: SettingsBody; reply: SettingsView };
   "GET /api/logs": { body: never; reply: Logs };
+  "GET /api/assistants": { body: never; reply: Assistants };
+  "DELETE /api/assistants/{id}": { body: never; reply: Ok };
   "GET /api/accounts": { body: never; reply: Accounts };
   "POST /api/accounts": { body: AccountCreateBody; reply: AccountReply };
   "PATCH /api/accounts/{id}": { body: AccountPatchBody; reply: AccountReply };

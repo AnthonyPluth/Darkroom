@@ -15,7 +15,7 @@ from sqlalchemy.exc import OperationalError
 
 from darkroom import config, monitoring, tls
 from darkroom.config import Settings, no_auth_allowed
-from darkroom.server import auth, routes, static, wizard
+from darkroom.server import assistant_http, auth, routes, static, wizard
 from darkroom.server.common import CSP, Principal, Request, Response, asks_for_websocket, error_response, header, viewer_url
 from darkroom.storage import db, stored_settings
 
@@ -24,8 +24,9 @@ Authenticator = Callable[[Request], Principal | None]
 MAX_BODY = 8 * 1024 * 1024
 
 AUTHENTICATORS: dict[str, Authenticator] = {"session": auth.session_principal, "worker": auth.worker_principal,
-                                             "setup": wizard.principal, "setup-claim": wizard.claim_principal}
-BROWSER_KINDS = ("session", *routes.SETUP_KINDS)
+                                             "setup": wizard.principal, "setup-claim": wizard.claim_principal,
+                                             "session-page": auth.session_principal, "assistant": assistant_http.principal}
+BROWSER_KINDS = ("session", "session-page", *routes.SETUP_KINDS)
 WITHOUT_STORED = ("/healthz",)
 
 
@@ -72,12 +73,20 @@ def dispatch(request: Request) -> Response:
         return route.handler(request)
     principal = authenticate(route, request)
     if principal is None:
-        return error_response("sign in required", 401)
+        return refused(route, request)
     response = route.handler(replace(request, user=principal))
     if principal.renewed and not sets_session_cookie(response):
         token = auth.cookies_of(request).get(auth.SESSION_COOKIE, "")
         response = replace(response, cookies=(*response.cookies, auth.session_cookie(request.settings, token, principal.renewed)))
     return response
+
+
+def refused(route: routes.Route, request: Request) -> Response:
+    if route.auth == "assistant":
+        return assistant_http.challenge(request)
+    if route.auth == "session-page":
+        return auth.sign_in_first(request)
+    return error_response("sign in required", 401)
 
 
 BUSY_MESSAGE = "Darkroom is busy with another change; try again in a moment"
@@ -127,6 +136,7 @@ class Handler(BaseHTTPRequestHandler):
     worker_socket = False
     wake: Callable[[], None] | None = None
     tick: Callable[[], Mapping[str, object]] | None = None
+    jobs: Callable[[], list[dict[str, object]]] | None = None
 
     def peer(self) -> str:
         return str(self.client_address[0])
@@ -142,7 +152,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         request = Request(self.command, parts.path, parse_qs(parts.query), dict(self.headers.items()),
                           self.rfile.read(length) if length else b"", self.settings, self.engine, client=self.peer(), target=self.path,
-                          worker_socket=self.worker_socket, wake=type(self).wake, tick=type(self).tick)
+                          worker_socket=self.worker_socket, wake=type(self).wake, tick=type(self).tick, jobs=type(self).jobs)
         try:
             self.answer(safe_dispatch(request))
         except DISCONNECTED as error:
@@ -206,10 +216,12 @@ class Server(ThreadingHTTPServer):
 
 
 def make_server(settings: Settings, host: str | None = None, port: int | None = None, engine: Engine | None = None,
-                wake: Callable[[], None] | None = None, tick: Callable[[], Mapping[str, object]] | None = None) -> ThreadingHTTPServer:
+                wake: Callable[[], None] | None = None, tick: Callable[[], Mapping[str, object]] | None = None,
+                jobs: Callable[[], list[dict[str, object]]] | None = None) -> ThreadingHTTPServer:
     woken = {} if wake is None else {"wake": staticmethod(wake)}
     ticked = {} if tick is None else {"tick": staticmethod(tick)}
-    bound = type("BoundHandler", (Handler,), {"settings": settings, "engine": engine or db.make_engine(db.database_url(settings)), **woken, **ticked})
+    listed = {} if jobs is None else {"jobs": staticmethod(jobs)}
+    bound = type("BoundHandler", (Handler,), {"settings": settings, "engine": engine or db.make_engine(db.database_url(settings)), **woken, **ticked, **listed})
     return Server((host or settings.host, settings.port if port is None else port), bound)
 
 

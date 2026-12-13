@@ -399,12 +399,19 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 ### Flows on Settings
 
+#### `assistant-consent`
+
+- **Starts at:** `settings`; goes to: `/oauth/authorize?response_type=code&client_id=drk_demo-claude&redirect_uri=https%3A%2F%2Fclaude.ai%2Fapi%2Fmcp%2Fauth_callback&code_challenge=EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE&code_challenge_method=S256&state=demo-state`.
+- **Widths:** phone, desktop.
+- **Expects to see:** `Connect Claude?`, `avery@example.com`.
+- **Drive it:** `tools/control flow assistant-consent`; or `poetry run python tools/verify.py run --flow assistant-consent`.
+
 #### `settings`
 
 - **Starts at:** `settings`.
 - **Widths:** phone, desktop.
-- **Touches:** `button:has-text('Turn removal on…')`, `[role=dialog] button:has-text('Cancel')`, `button[aria-label='Turn off: Pixel folder held']`, `button[aria-label='Turn on: Pixel folder held']`.
-- **Expects to see:** `Settings`, `Removal off`, `python run.py third-copies dry-run`, `Saved.`.
+- **Touches:** `button:has-text('Turn removal on…')`, `[role=dialog] button:has-text('Cancel')`, `button[aria-label='Turn off: Pixel folder held']`, `button[aria-label='Turn on: Pixel folder held']`, `button[aria-label='Disconnect: Claude']`.
+- **Expects to see:** `Settings`, `Removal off`, `python run.py third-copies dry-run`, `Saved.`, `Approved by avery@example.com`, `will no longer be able to read`.
 - **Drive it:** `tools/control flow settings`; or `poetry run python tools/verify.py run --flow settings`.
 
 ## Logs (`logs`)

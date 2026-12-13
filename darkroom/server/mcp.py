@@ -1,0 +1,304 @@
+from __future__ import annotations
+
+import json
+import math
+import re
+from collections.abc import Callable
+from typing import Any
+
+from darkroom import monitoring, oidc
+from darkroom.config import demo_allowed, no_auth_allowed
+from darkroom.domain import app_settings, diagnostics
+from darkroom.server.api import logs as logs_api
+from darkroom.server.common import Request, engine_of, now
+from darkroom.storage import db, kept_log
+
+PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
+MAX_TEXT = 200_000
+DEFAULT_LINES = 50
+MAX_LINES = 200
+LONGEST_SEARCH = logs_api.LONGEST_FILTER
+PATH_REMOVED = "[path removed]"
+NAME_REMOVED = "[file name removed]"
+MEDIA_NAME = re.compile(r"[^\s/\\\"'=:,;()\[\]{}<>]+\.(?:jpe?g|jfif|heic|heif|hif|png|gif|webp|avif|tiff?|bmp|dng|cr2|cr3|nef|arw|orf|rw2|raf|raw|mov|mp4|m4v|3gp|avi|mkv|mts|m2ts|webm|aae|xmp|json)\b", re.IGNORECASE)
+NO_SCHEDULER = "The scheduler isn't running in this process (Darkroom's jobs run only in `run.py serve`)."
+UNREADABLE_LOGS = logs_api.UNREADABLE
+RESULT_EVENTS = {
+    "pixels.tend": "pixel folders tended",
+    "immich.reconcile": "immich reconcile finished",
+    "immich.check": "immich changed since the last reconcile; reconciling now",
+    "cleanup": "inbox cleaned",
+    "third_copies": "third copies removed",
+    "sessions.recheck": "sessions rechecked",
+}
+INSTRUCTIONS = (
+    "Diagnostics for a Darkroom photo service, read as the member who connected you: its kept logs, its scheduled jobs, each Pixel's queue and "
+    "Syncthing connection, each person's Immich reconcile and backfill, the Exceptions counts and the settings. Everything is read-only: nothing "
+    "here starts, changes or deletes anything, so when something needs doing, tell the person what to do in Darkroom. Counts and states only: "
+    "never photos, file names, captions, faces, places, keys or tokens. Times are UTC (ISO 8601). To debug, start with jobs (what ran, when, "
+    "whether it finished and its last log line), then search the logs for that job or event, then the area's own tool.")
+
+Tool = Callable[[Request, dict[str, Any]], Any]
+
+
+class ToolError(Exception):
+    pass
+
+
+def schema(props: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    return {"type": "object", "properties": props or {}, "additionalProperties": False}
+
+
+def without_paths(text: str, roots: tuple[str, ...]) -> str:
+    for root in roots:
+        text = re.sub(re.escape(root) + r"(?![^/\s\"'])(?:/[^\s\"']*)?", PATH_REMOVED, text)
+    return MEDIA_NAME.sub(NAME_REMOVED, text)
+
+
+def roots_of(request: Request) -> tuple[str, ...]:
+    given = (request.settings.photos_root, request.settings.browser_root)
+    return tuple(sorted({str(root).rstrip("/") for root in given if root is not None} - {""}, key=len, reverse=True))
+
+
+def cleaned(value: Any, roots: tuple[str, ...]) -> Any:
+    if isinstance(value, str):
+        return without_paths(monitoring.scrub(value), roots)
+    if isinstance(value, dict):
+        return {str(key): cleaned(item, roots) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [cleaned(item, roots) for item in value]
+    return value
+
+
+def whole(args: dict[str, Any], name: str, default: int, least: int, most: int) -> int:
+    raw = args.get(name)
+    if raw is None or raw == "":
+        return default
+    if isinstance(raw, bool) or not isinstance(raw, int | float) or (isinstance(raw, float) and not raw.is_integer()) or not least <= raw <= most:
+        raise ToolError(f"{name} must be a whole number from {least} to {most}.")
+    return int(raw)
+
+
+def log_view(line: kept_log.Line) -> dict[str, object]:
+    return dict(logs_api.line_view(line)) | {"at": diagnostics.when(line.time)}
+
+
+def read_logs(request: Request, args: dict[str, Any]) -> Any:
+    search = args.get("search") or ""
+    if not isinstance(search, str) or len(search) > LONGEST_SEARCH:
+        raise ToolError(f"search is text of at most {LONGEST_SEARCH} characters.")
+    limit = whole(args, "limit", DEFAULT_LINES, 1, MAX_LINES)
+    before = args.get("before")
+    if before is not None and (isinstance(before, bool) or not isinstance(before, int | float) or not math.isfinite(before)):
+        raise ToolError("before must be a time in seconds, as the last page's older gave it.")
+    try:
+        found = kept_log.recent(request.settings.data_dir, matching=search, before=None if before is None else float(before), limit=limit)
+    except kept_log.Unreadable as error:
+        monitoring.log("logs folder not readable", error=str(error))
+        raise ToolError(UNREADABLE_LOGS) from None
+    return {"lines": [log_view(line) for line in found.lines], "older": found.older,
+            "note": "Newest first. Pass older as before for the next page." if found.older is not None else "Newest first; no older lines."}
+
+
+def all_lines(request: Request) -> list[kept_log.Line] | None:
+    try:
+        found = kept_log.all_lines(request.settings.data_dir)
+    except kept_log.Unreadable:
+        return None
+    return sorted(found, key=lambda line: line.time, reverse=True)
+
+
+def newest(lines: list[kept_log.Line] | None, wanted: Callable[[kept_log.Line], bool]) -> dict[str, object] | None:
+    if lines is None:
+        return None
+    return next((log_view(line) for line in lines if wanted(line)), None)
+
+
+def schedule_of(job: dict[str, object]) -> str:
+    interval, hour = job.get("interval"), job.get("hour")
+    if isinstance(interval, int | float):
+        return f"every {int(interval)} s"
+    return f"daily at {int(hour) if isinstance(hour, int) else 0:02d}:00 {job.get('zone') or 'UTC'}"
+
+
+def last_run_of(job: dict[str, object]) -> str:
+    started, finished = job.get("started"), job.get("finished")
+    if job.get("running"):
+        return "running"
+    if not isinstance(started, int | float):
+        return "not run since Darkroom started"
+    if isinstance(finished, int | float) and finished >= started:
+        return "finished"
+    return "did not finish: it failed or was postponed because the database was busy (see last_log)"
+
+
+def job_view(job: dict[str, object], lines: list[kept_log.Line] | None) -> dict[str, object]:
+    name = str(job.get("name"))
+    started, finished = job.get("started"), job.get("finished")
+    due = job.get("next_due")
+    took = round(finished - started, 1) if isinstance(started, int | float) and isinstance(finished, int | float) and finished >= started else None
+    view: dict[str, object] = {"name": name, "schedule": schedule_of(job), "running": bool(job.get("running")), "last_run": last_run_of(job),
+                               "last_started": diagnostics.when(started if isinstance(started, int | float) else None),
+                               "last_finished": diagnostics.when(finished if isinstance(finished, int | float) else None), "last_seconds": took,
+                               "next_due": diagnostics.when(due if isinstance(due, int | float) else None),
+                               "woken": bool(job.get("wake_pending")),
+                               "last_log": newest(lines, lambda line: line.fields.get("job") == name)}
+    if name in RESULT_EVENTS:
+        view["last_result"] = newest(lines, lambda line: line.event == RESULT_EVENTS[name])
+    return view
+
+
+def snapshot_of(request: Request) -> list[dict[str, object]] | None:
+    return None if request.jobs is None else request.jobs()
+
+
+def read_jobs(request: Request, args: dict[str, Any]) -> Any:
+    found = snapshot_of(request)
+    if found is None:
+        return {"jobs": [], "note": NO_SCHEDULER}
+    lines = all_lines(request)
+    out: dict[str, object] = {"now": diagnostics.when(now()), "jobs": [job_view(job, lines) for job in sorted(found, key=lambda job: str(job.get("name")))]}
+    if lines is None:
+        out["note"] = UNREADABLE_LOGS
+    return out
+
+
+def job_named(request: Request, name: str, lines: list[kept_log.Line] | None) -> dict[str, object] | None:
+    found = snapshot_of(request)
+    return next((job_view(job, lines) for job in found or () if job.get("name") == name), None)
+
+
+def read_pixels(request: Request, args: dict[str, Any]) -> Any:
+    with db.session(engine_of(request)) as opened:
+        listed = diagnostics.pixel_summaries(opened, now())
+    lines = all_lines(request)
+    return {"pixels": listed, "tend": job_named(request, "pixels.tend", lines), "last_tend": newest(lines, lambda line: line.event == RESULT_EVENTS["pixels.tend"])}
+
+
+def read_syncthing(request: Request, args: dict[str, Any]) -> Any:
+    with db.session(engine_of(request)) as opened:
+        return diagnostics.syncthing_state(opened, now())
+
+
+def read_immich(request: Request, args: dict[str, Any]) -> Any:
+    with db.session(engine_of(request)) as opened:
+        people = diagnostics.immich_people(opened)
+    lines = all_lines(request)
+    return {"immich_configured": bool(request.settings.immich_url), "people": people, "reconcile": job_named(request, "immich.reconcile", lines),
+            "minute_check": job_named(request, "immich.check", lines),
+            "last_change_seen": newest(lines, lambda line: line.event == RESULT_EVENTS["immich.check"])}
+
+
+def read_exceptions(request: Request, args: dict[str, Any]) -> Any:
+    with db.session(engine_of(request)) as opened:
+        return diagnostics.exception_counts(opened)
+
+
+def given(value: object) -> str:
+    return "set" if value else "not set"
+
+
+def sign_in_of(request: Request) -> str:
+    settings = request.settings
+    if no_auth_allowed(settings):
+        return "none (DARKROOM_ALLOW_NO_AUTH)"
+    if demo_allowed(settings):
+        return "demo"
+    return "oidc" if oidc.configured(settings) else "not set up"
+
+
+def read_settings(request: Request, args: dict[str, Any]) -> Any:
+    settings = request.settings
+    with db.session(engine_of(request)) as opened:
+        page = {name: list(shown.value) if isinstance(shown.value, tuple) else shown.value for name, shown in app_settings.read(opened).items()}
+    database = settings.database_url.split(":", 1)[0].split("+", 1)[0] if settings.database_url else "sqlite"
+    return {"version": settings.build.shown, "settings_page": page, "configuration": {
+        "public_url": settings.public_url or None, "sign_in": sign_in_of(request), "oidc_issuer": settings.oidc_issuer or None,
+        "oidc_client_id": given(settings.oidc_client_id), "oidc_client_secret": given(settings.oidc_client_secret),
+        "oidc_allowed_groups": list(settings.oidc_allowed_groups), "oidc_allowed_emails": f"{len(settings.oidc_allowed_emails)} listed",
+        "immich_url": settings.immich_url or None, "immich_admin_key": given(settings.immich_admin_key),
+        "resend_api_key": given(settings.resend_api_key), "alert_email_from": given(settings.alert_email_from), "alert_email_to": given(settings.alert_email_to),
+        "allowed_hosts": list(settings.allowed_hosts), "secret_key": settings.key_origin if settings.secret_key else "not set", "database": database,
+        "timezone": settings.timezone, "one_container": settings.one_container, "setup_wizard": settings.wizard, "demo": settings.demo,
+        "syncthing_key": given(settings.syncthing_key), "browser_token": given(settings.browser_token), "viewer_secret": given(settings.viewer_secret),
+        "from_environment": sorted(settings.from_environment)}}
+
+
+TOOLS: list[dict[str, Any]] = [
+    {"name": "jobs", "description": "Each scheduled job: its schedule, whether it is running, when it last started and finished and how long it took, whether "
+     "the last run finished (a run that failed or was postponed because the database was busy did not), when it is next due, its newest log line and, "
+     "for the tend, reconcile, minute check, cleanup, third copies and session recheck, its newest result line.",
+     "inputSchema": schema(), "run": read_jobs},
+    {"name": "logs", "description": "Darkroom's kept log lines, newest first, as its Logs page shows them: each with its time, process, event and fields. "
+     "search filters on the process, event and fields, ignoring case (a job's name, an event such as \"job failed\", a field such as error=). "
+     "Pass the reply's older as before for the next page.",
+     "inputSchema": schema({"search": {"type": "string", "maxLength": LONGEST_SEARCH, "description": "Only lines containing this text."},
+                            "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LINES, "description": f"Lines per page (default {DEFAULT_LINES})."},
+                            "before": {"type": "number", "description": "Only lines older than this (the previous page's older)."}}),
+     "run": read_logs},
+    {"name": "pixels", "description": "Each Pixel: the people it serves (ids), whether it is paired, its last sync, its copy queue (queued, placed, held, "
+     "and photos that can't be queued by reason), its Syncthing state, and the tend job with its newest result line.",
+     "inputSchema": schema(), "run": read_pixels},
+    {"name": "syncthing", "description": "Syncthing as Darkroom knows it: the transport's state (paused when the share check failed, down, running...) and, "
+     "per Pixel, whether its device is approved and connected, synced, its completion, when it was last seen, its error code and the copies and files "
+     "waiting.",
+     "inputSchema": schema(), "run": read_syncthing},
+    {"name": "immich", "description": "Per person: whether an Immich key is saved, the import state, how far the reconcile has read, the last reconcile "
+     "(time and counts) and last failure, and backfill progress (mapped, left, exceptions by reason, last run); plus the reconcile job, the minute check "
+     "and when it last saw a change.",
+     "inputSchema": schema(), "run": read_immich},
+    {"name": "exceptions", "description": "How many photos are on the Exceptions page, by kind, type, state (needs_you or on_it) and source. Counts only.",
+     "inputSchema": schema(), "run": read_exceptions},
+    {"name": "settings", "description": "The Settings page's values and Darkroom's configuration. Keys, secrets and email addresses show only whether "
+     "they are set.",
+     "inputSchema": schema(), "run": read_settings},
+]
+BY_NAME = {tool["name"]: tool for tool in TOOLS}
+
+
+def call_tool(name: str, args: dict[str, Any], request: Request) -> str:
+    tool = BY_NAME.get(name)
+    if tool is None:
+        raise ToolError(f"Unknown tool {name}.")
+    found = cleaned(tool["run"](request, args), roots_of(request))
+    text = json.dumps(found, ensure_ascii=False, separators=(",", ":"))
+    if len(text) > MAX_TEXT:
+        text = text[:MAX_TEXT] + f"… (cut at {MAX_TEXT:,} characters: narrow it with search or limit)"
+    return text
+
+
+def listed_tools() -> list[dict[str, Any]]:
+    return [{"name": tool["name"], "description": tool["description"], "inputSchema": tool["inputSchema"],
+             "annotations": {"readOnlyHint": True, "openWorldHint": False}} for tool in TOOLS]
+
+
+def handle(message: dict[str, Any], request: Request) -> dict[str, Any] | None:
+    if "method" not in message or "id" not in message:
+        return None
+    mid, method, params = message.get("id"), message["method"], message.get("params") or {}
+
+    def ok(result: dict[str, Any]) -> dict[str, Any]:
+        return {"jsonrpc": "2.0", "id": mid, "result": result}
+
+    def fail(code: int, text: str) -> dict[str, Any]:
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": code, "message": text}}
+
+    if not isinstance(params, dict):
+        return fail(-32602, "params must be an object")
+    if method == "initialize":
+        asked = params.get("protocolVersion")
+        return ok({"protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0], "capabilities": {"tools": {"listChanged": False}},
+                   "serverInfo": {"name": "darkroom", "version": request.settings.build.version}, "instructions": INSTRUCTIONS})
+    if method == "ping":
+        return ok({})
+    if method == "tools/list":
+        return ok({"tools": listed_tools()})
+    if method == "tools/call":
+        name, args = params.get("name"), params.get("arguments") or {}
+        if not isinstance(name, str) or not isinstance(args, dict):
+            return fail(-32602, "tools/call needs a name and an arguments object")
+        try:
+            return ok({"content": [{"type": "text", "text": call_tool(name, args, request)}]})
+        except ToolError as error:
+            return ok({"content": [{"type": "text", "text": str(error)}], "isError": True})
+    return fail(-32601, f"Method not found: {method}")

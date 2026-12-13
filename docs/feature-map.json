@@ -26,6 +26,7 @@
       "handler": "darkroom.server.auth.login",
       "frontend": [],
       "tests": [
+        "tests/test_assistant_connector.py",
         "tests/test_auth_routes.py",
         "tests/test_demo_session.py",
         "tests/test_every_route.py",
@@ -333,6 +334,28 @@
       "tests": [
         "tests/test_every_route.py",
         "tests/test_logs_api.py"
+      ]
+    },
+    {
+      "route": "GET /api/assistants",
+      "auth": "session",
+      "handler": "darkroom.server.api.assistants.list_assistants",
+      "frontend": [
+        "frontend/src/components/AssistantsSection.svelte"
+      ],
+      "tests": [
+        "tests/test_assistant_connector.py"
+      ]
+    },
+    {
+      "route": "DELETE /api/assistants/{id}",
+      "auth": "session",
+      "handler": "darkroom.server.api.assistants.disconnect",
+      "frontend": [
+        "frontend/src/components/AssistantsSection.svelte"
+      ],
+      "tests": [
+        "tests/test_assistant_connector.py"
       ]
     },
     {
@@ -1260,6 +1283,110 @@
       "tests": [
         "tests/test_every_route.py",
         "tests/test_review_api.py"
+      ]
+    },
+    {
+      "route": "GET /.well-known/oauth-protected-resource",
+      "auth": "public",
+      "handler": "darkroom.server.assistant_http.protected_resource",
+      "frontend": [],
+      "tests": [
+        "tests/test_assistant_connector.py",
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "GET /.well-known/oauth-protected-resource/mcp",
+      "auth": "public",
+      "handler": "darkroom.server.assistant_http.protected_resource_of_mcp",
+      "frontend": [],
+      "tests": [
+        "tests/test_assistant_connector.py",
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "GET /.well-known/oauth-authorization-server",
+      "auth": "public",
+      "handler": "darkroom.server.assistant_http.authorization_server",
+      "frontend": [],
+      "tests": [
+        "tests/test_assistant_connector.py",
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /oauth/register",
+      "auth": "public",
+      "handler": "darkroom.server.assistant_http.register",
+      "frontend": [],
+      "tests": [
+        "tests/test_assistant_connector.py",
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /oauth/token",
+      "auth": "public",
+      "handler": "darkroom.server.assistant_http.token",
+      "frontend": [],
+      "tests": [
+        "tests/test_assistant_connector.py",
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /oauth/revoke",
+      "auth": "public",
+      "handler": "darkroom.server.assistant_http.revoke",
+      "frontend": [],
+      "tests": [
+        "tests/test_assistant_connector.py",
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "GET /oauth/authorize",
+      "auth": "session-page",
+      "handler": "darkroom.server.assistant_http.authorize_page",
+      "frontend": [],
+      "tests": [
+        "tests/test_assistant_connector.py",
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /oauth/authorize",
+      "auth": "session-page",
+      "handler": "darkroom.server.assistant_http.authorize_answer",
+      "frontend": [],
+      "tests": [
+        "tests/test_assistant_connector.py",
+        "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /mcp",
+      "auth": "assistant",
+      "handler": "darkroom.server.assistant_http.rpc",
+      "frontend": [],
+      "tests": [
+        "tests/test_assistant_connector.py",
+        "tests/test_every_route.py",
+        "tests/test_mcp_tools.py",
+        "tests/test_migrations.py"
+      ]
+    },
+    {
+      "route": "GET /mcp",
+      "auth": "assistant",
+      "handler": "darkroom.server.assistant_http.rpc_stream",
+      "frontend": [],
+      "tests": [
+        "tests/test_assistant_connector.py",
+        "tests/test_every_route.py",
+        "tests/test_mcp_tools.py",
+        "tests/test_migrations.py"
       ]
     },
     {

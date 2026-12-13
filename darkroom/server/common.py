@@ -41,6 +41,8 @@ class Principal:
     name: str | None = None
     groups: tuple[str, ...] = ()
     renewed: int | None = None
+    grant: int | None = None
+    scopes: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -59,6 +61,7 @@ class Request:
     worker_socket: bool = False
     wake: Callable[[], None] | None = None
     tick: Callable[[], Mapping[str, object]] | None = None
+    jobs: Callable[[], list[dict[str, object]]] | None = None
 
 
 @dataclass(frozen=True)

@@ -140,6 +140,12 @@ class Scheduler:
             return {"running": False, "finished_at": None}
         return {"running": job.worker is not None and job.worker.is_alive(), "finished_at": job.finished}
 
+    def snapshot(self) -> list[dict[str, object]]:
+        with self.timing:
+            return [{"name": job.name, "interval": job.interval, "hour": job.hour, "next_due": job.next_due, "started": job.started, "finished": job.finished,
+                     "running": job.worker is not None and job.worker.is_alive(), "wake_pending": job.wake_pending, "zone": self.zone.key}
+                    for job in self.jobs.values()]
+
     def run_one(self, name: str, now: float) -> None:
         self.jobs[name].run(now)
 
