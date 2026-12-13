@@ -175,6 +175,18 @@ PAGE = """<!doctype html>
 """
 
 
+class Html(str):
+    __slots__ = ()
+
+
+def markup(template: str, **values: object) -> Html:
+    return Html(template.format_map({name: value if isinstance(value, Html) else html.escape(str(value), quote=True) for name, value in values.items()}))
+
+
+def joined(parts: list[Html]) -> Html:
+    return Html("".join(parts))
+
+
 def page(status: int, title: str, message: str, link: tuple[str, str] | None = None, cookies: tuple[str, ...] = (), hint: str = "") -> Response:
     button = f'<a class="button" href="{html.escape(link[0], quote=True)}">{html.escape(link[1])}</a>' if link else ""
     if status >= 400:

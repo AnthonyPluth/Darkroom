@@ -120,8 +120,26 @@ class LogsToolTests(ToolCase):
             self.keeper.keep(12.0, "request failed", {"error": f"Authorization: Bearer {CAPTION_TOKEN_CANARY}"})
             found = self.found("logs")
         fields = [line["fields"] for line in found["lines"]]
-        self.assertEqual(fields[2]["error"], f"[Errno 2] No such file: '{mcp.PATH_REMOVED}'")
+        self.assertEqual(fields[2]["error"], f"[Errno 2] No such file: '{mcp.PATH_REMOVED}")
         self.assertEqual(fields[1]["name"], mcp.NAME_REMOVED)
+
+    def test_no_part_of_a_library_path_survives_however_it_is_written(self):
+        folder, file, place = "Summer canary holiday", "IMG canary 1234.JPG", "Paris (canary) été"
+        canaries = ("Summer canary", "canary holiday", "IMG canary", "canary 1234", "Paris (canary", "canary) été")
+        written = []
+        for root in (self.photos, self.browser):
+            path = f"{root}/jo/{folder}/{place}/{file}"
+            written += [f"[Errno 2] No such file or directory: '{path}'", f'cannot open "{path}", skipped', f"cannot open {path}, skipped",
+                        f"OSError({path!r})", json.dumps({"path": path}), f"{path}.", f"({path})", f"failed at {path}\nTraceback (most recent call last):",
+                        f"[Errno 2] No such file or directory: \"{root}/jo/it's {folder}/{file}\""]
+        with no_leaks(self, *canaries, str(self.photos), str(self.browser), replies=self.replies):
+            for index, text in enumerate(written):
+                self.keeper.keep(float(index + 1), "copy failed", {"error": text})
+            self.keeper.keep(100.0, f"copy failed for {self.photos}/jo/{folder}", {"name": file, "other": f"{place}/{file}"})
+            found = self.found("logs", {"limit": 200})
+        self.assertEqual(len(found["lines"]), len(written) + 1)
+        for line in found["lines"]:
+            self.assertNotIn("canary", json.dumps(line, ensure_ascii=False))
 
 
 class AreaToolTests(ToolCase):

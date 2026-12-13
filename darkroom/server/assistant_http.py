@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import html
 import json
 import secrets
 import urllib.parse
@@ -10,10 +9,11 @@ from darkroom import monitoring, validate
 from darkroom.server import assistant_oauth as oauth
 from darkroom.server import mcp
 from darkroom.server.auth import bearer_of, cleared, cookie, cookies_of, now
-from darkroom.server.common import CSP, PAGE_STYLE, Principal, Request, Response, engine_of, header, json_response, page, redirect
+from darkroom.server.common import CSP, PAGE_STYLE, Html, Principal, Request, Response, engine_of, header, joined, json_response, markup, page, redirect
 from darkroom.storage import db
 
 CONSENT_COOKIE = "darkroom_consent"
+MAX_RPC = 64 * 1024
 CONSENT_PATH = "/oauth"
 AGAIN = "Start connecting again from the assistant."
 NOT_AVAILABLE = "Assistants can't connect yet"
@@ -177,21 +177,31 @@ def who_of(user: Principal) -> str:
     return user.email or user.name or user.sub
 
 
-def consent_body(name: str, target: urllib.parse.SplitResult, token: str, who: str) -> str:
-    asker = (f"{name} asks to read Darkroom's diagnostics as you, <b>{html.escape(who)}</b>, so it can work out what's wrong without you passing it logs."
-             if who else f"{name} asks to read Darkroom's diagnostics. This Darkroom runs without sign-in, so anyone who can open it can approve assistants.")
-    can = "".join(f"<li>{html.escape(line)}</li>" for line in CAN_READ)
-    cannot = "".join(f"<li>{html.escape(line)}</li>" for line in CANNOT)
-    where = html.escape(target.netloc) + (" (this computer)" if target.scheme == "http" else "")
-    return f"""<p class="lead">{asker}</p>
+ASKS_AS = "{name} asks to read Darkroom's diagnostics as you, <b>{who}</b>, so it can work out what's wrong without you passing it logs."
+ASKS_WITHOUT_SIGN_IN = "{name} asks to read Darkroom's diagnostics. This Darkroom runs without sign-in, so anyone who can open it can approve assistants."
+CONSENT_BODY = """<p class="lead">{asker}</p>
 <div class="box"><b>It can read</b><ul>{can}</ul></div>
 <div class="box"><b>It can't</b><ul>{cannot}</ul></div>
-<p class="muted">It stops working when you can no longer sign in to Darkroom, or when it's disconnected under Settings, Assistants. Approving sends you back to <b>{where}</b>.</p>
+<p class="muted">It stops working when you can no longer sign in to Darkroom, after 30 days in which you haven't been signed in, or when it's disconnected under Settings, Assistants. Approving sends you back to <b>{where}</b>{local}.</p>
 <form method="post" action="/oauth/authorize">
-<input type="hidden" name="consent" value="{html.escape(token, quote=True)}">
+<input type="hidden" name="consent" value="{token}">
 <div class="actions"><button class="primary" type="submit" name="decision" value="allow">Allow</button>
 <button class="quiet" type="submit" name="decision" value="deny">Deny</button></div>
 </form>"""
+
+
+def items(lines: tuple[str, ...]) -> Html:
+    return joined([markup("<li>{line}</li>", line=line) for line in lines])
+
+
+def consent_body(name: str, target: urllib.parse.SplitResult, token: str, who: str) -> Html:
+    asker = markup(ASKS_AS, name=name, who=who) if who else markup(ASKS_WITHOUT_SIGN_IN, name=name)
+    return markup(CONSENT_BODY, asker=asker, can=items(CAN_READ), cannot=items(CANNOT), where=target.netloc,
+                  local=" (this computer)" if target.scheme == "http" else "", token=token)
+
+
+def consent_page(name: str, target: urllib.parse.SplitResult, token: str, who: str) -> bytes:
+    return markup(CONSENT_PAGE, style=Html(CONSENT_STYLE), name=name, body=consent_body(name, target, token, who)).encode()
 
 
 def back_to(target: urllib.parse.SplitResult) -> str:
@@ -218,12 +228,11 @@ def authorize_page(request: Request) -> Response:
         except oauth.PageError as error:
             return page(400, CANT_CONNECT, str(error))
         except oauth.RedirectError as error:
-            return redirect(oauth.with_params(error.redirect_uri, {"error": error.error, "error_description": error.description, "state": error.state, "iss": iss}))
+            return page(400, CANT_CONNECT, f"{error.description} Try connecting again from the assistant.")
         consent = oauth.start_consent(opened, {**asked.params(), "sub": user.sub}, moment)
     target = urllib.parse.urlsplit(asked.redirect_uri)
-    name = html.escape(asked.client_name or "this assistant")
-    body = CONSENT_PAGE.format(style=CONSENT_STYLE, name=name, body=consent_body(name, target, consent, who_of(user))).encode()
-    headers = {"Content-Security-Policy": consent_csp(target), "X-Content-Type-Options": "nosniff"}
+    body = consent_page(asked.client_name or "this assistant", target, consent, who_of(user))
+    headers = {"Content-Security-Policy": consent_csp(target), "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer"}
     return Response(200, body, "text/html; charset=utf-8", headers, (cookie(request.settings, CONSENT_COOKIE, consent, int(oauth.CONSENT_TTL), CONSENT_PATH),))
 
 
@@ -312,11 +321,9 @@ def rpc(request: Request) -> Response:
     if not origin_ok(request):
         return json_response({"error": "Origin not allowed."}, 403)
     try:
-        message = json.loads(request.body.decode())
-    except (UnicodeDecodeError, ValueError):
-        return json_response({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}, 400)
-    if not isinstance(message, dict):
-        return json_response({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Send one JSON-RPC message per request"}}, 400)
+        message = validate.json_object(request.body, limit=MAX_RPC)
+    except validate.Invalid as error:
+        return json_response({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {error}; send one JSON-RPC message per request"}}, 400)
     reply = mcp.handle(message, request)
     if reply is None:
         return Response(202, b"", "text/plain")

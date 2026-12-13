@@ -11,7 +11,7 @@ from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
 
 import jwt
-from sqlalchemy import CursorResult, delete, func, select
+from sqlalchemy import CursorResult, delete, func, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
@@ -19,7 +19,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from darkroom import tls
 from darkroom.config import Settings, demo_allowed, local_host, oidc_configured
 from darkroom.storage import db, secretbox
-from darkroom.storage.models import AuthPending, AuthSession, User
+from darkroom.storage.models import AuthPending, AuthSession, OAuthCode, OAuthGrant, OAuthToken, User
 
 LOGIN_TTL = 600.0
 DEMO_SUB = "demo:"
@@ -523,6 +523,15 @@ def end_sessions_of(opened: Session, sub: str) -> int:
     return result.rowcount
 
 
+def end_grants_of(opened: Session, sub: str, reason: str, now: float) -> int:
+    ids = list(opened.scalars(select(OAuthGrant.id).where(OAuthGrant.sub == sub, OAuthGrant.revoked.is_(None))))
+    if ids:
+        opened.execute(update(OAuthGrant).where(OAuthGrant.id.in_(ids)).values(revoked=now, revoked_reason=reason))
+        opened.execute(delete(OAuthCode).where(OAuthCode.grant_id.in_(ids)))
+        opened.execute(delete(OAuthToken).where(OAuthToken.grant_id.in_(ids)))
+    return len(ids)
+
+
 def revoke_sessions(opened: Session, *, email: str | None = None, sub: str | None = None, everyone: bool = False) -> int:
     if everyone:
         result = opened.execute(delete(AuthSession))
@@ -571,9 +580,11 @@ def apply_answer(opened: Session, settings: Settings, found: AuthSession, asked:
         return "unreachable"
     if asked.kind == "not_allowed":
         end_sessions_of(opened, found.sub)
+        end_grants_of(opened, found.sub, "user_removed", now)
         return "ended"
     if asked.kind == "refused":
         opened.delete(found)
+        end_grants_of(opened, found.sub, "provider_refused", now)
         return "ended"
     tokens, info = asked.tokens or {}, asked.info or {}
     if asked.kind != "answered" or not info:
@@ -587,6 +598,7 @@ def apply_answer(opened: Session, settings: Settings, found: AuthSession, asked:
         who = authorize(settings, info)
     except NotAllowed:
         end_sessions_of(opened, found.sub)
+        end_grants_of(opened, found.sub, "user_removed", now)
         return "ended"
     except SignInFailed:
         found.expires, found.last_checked = found.expires or no_recheck_cap(now), now

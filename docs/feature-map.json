@@ -80,6 +80,7 @@
         "frontend/src/lib/session.svelte.ts"
       ],
       "tests": [
+        "tests/test_assistant_connector.py",
         "tests/test_auth_routes.py",
         "tests/test_demo.py",
         "tests/test_demo_session.py",
@@ -306,6 +307,7 @@
         "frontend/src/pages/Settings.svelte"
       ],
       "tests": [
+        "tests/test_assistant_connector.py",
         "tests/test_every_route.py",
         "tests/test_logs_api.py",
         "tests/test_settings_page.py"
@@ -319,6 +321,7 @@
         "frontend/src/pages/Settings.svelte"
       ],
       "tests": [
+        "tests/test_assistant_connector.py",
         "tests/test_every_route.py",
         "tests/test_logs_api.py",
         "tests/test_settings_page.py"
@@ -332,6 +335,7 @@
         "frontend/src/pages/Logs.svelte"
       ],
       "tests": [
+        "tests/test_assistant_connector.py",
         "tests/test_every_route.py",
         "tests/test_logs_api.py"
       ]

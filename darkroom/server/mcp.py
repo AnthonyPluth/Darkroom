@@ -20,7 +20,7 @@ MAX_LINES = 200
 LONGEST_SEARCH = logs_api.LONGEST_FILTER
 PATH_REMOVED = "[path removed]"
 NAME_REMOVED = "[file name removed]"
-MEDIA_NAME = re.compile(r"[^\s/\\\"'=:,;()\[\]{}<>]+\.(?:jpe?g|jfif|heic|heif|hif|png|gif|webp|avif|tiff?|bmp|dng|cr2|cr3|nef|arw|orf|rw2|raf|raw|mov|mp4|m4v|3gp|avi|mkv|mts|m2ts|webm|aae|xmp|json)\b", re.IGNORECASE)
+MEDIA_NAME = re.compile(r"[^\n'\"=]*\.(?:jpe?g|jfif|heic|heif|hif|png|gif|webp|avif|tiff?|bmp|dng|cr2|cr3|nef|arw|orf|rw2|raf|raw|mov|mp4|m4v|3gp|avi|mkv|mts|m2ts|webm|aae|xmp|json)\b", re.IGNORECASE)
 NO_SCHEDULER = "The scheduler isn't running in this process (Darkroom's jobs run only in `run.py serve`)."
 UNREADABLE_LOGS = logs_api.UNREADABLE
 RESULT_EVENTS = {
@@ -51,7 +51,7 @@ def schema(props: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
 
 def without_paths(text: str, roots: tuple[str, ...]) -> str:
     for root in roots:
-        text = re.sub(re.escape(root) + r"(?![^/\s\"'])(?:/[^\s\"']*)?", PATH_REMOVED, text)
+        text = re.sub(re.escape(root) + r"(?![^/\s\"'])[\s\S]*", PATH_REMOVED, text)
     return MEDIA_NAME.sub(NAME_REMOVED, text)
 
 

@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from darkroom import oidc
 from darkroom.config import Settings, demo_allowed, local_host, no_auth_allowed
-from darkroom.storage.models import OAUTH_AUTH_METHODS, OAuthClient, OAuthCode, OAuthConsent, OAuthGrant, OAuthToken
+from darkroom.storage.models import OAUTH_AUTH_METHODS, OAuthClient, OAuthCode, OAuthConsent, OAuthGrant, OAuthToken, User
 
 READ = "read"
 SCOPES = (READ,)
@@ -40,6 +40,7 @@ MAX_URI = 2000
 GRANT_TYPES = ("authorization_code", "refresh_token")
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
 TOUCH_EVERY = 60.0
+APPROVER_SEEN_DAYS = oidc.NO_RECHECK_DAYS
 
 HOSTNAME = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*")
 HOST_HEADER = re.compile(r"(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?|\[[0-9a-f:.]+\])(?::\d{1,5})?")
@@ -98,6 +99,8 @@ def issuer(settings: Settings, host: str | None) -> str | None:
             return None
         if parts.scheme == "https" or (parts.scheme == "http" and local_host(name)):
             return f"{parts.scheme}://{parts.netloc.lower()}"
+        return None
+    if not demo_allowed(settings):
         return None
     given = (host or "").strip().lower()
     if not HOST_HEADER.fullmatch(given):
@@ -397,7 +400,13 @@ def approver_gone(opened: Session, settings: Settings, sub: str | None, email: s
         return None if demo_allowed(settings) else "sign_in_changed"
     if no_auth_allowed(settings) or not oidc.configured(settings):
         return "sign_in_changed"
-    return oidc.access_lapsed(opened, settings, sub, email, now)
+    lapsed = oidc.access_lapsed(opened, settings, sub, email, now)
+    if lapsed:
+        return lapsed
+    user = opened.get(User, sub)
+    if user is None or user.last_seen is None or now - user.last_seen > APPROVER_SEEN_DAYS * 86_400:
+        return "approver_not_seen"
+    return None
 
 
 def revoke_grant(opened: Session, grant_id: int, reason: str, now: float) -> bool:
@@ -556,7 +565,7 @@ def connections(opened: Session) -> list[Connection]:
 def housekeeping(opened: Session, now: float) -> None:
     opened.execute(delete(OAuthCode).where(OAuthCode.created < now - CODE_TTL))
     opened.execute(delete(OAuthConsent).where(OAuthConsent.created < now - CONSENT_TTL))
-    opened.execute(delete(OAuthToken).where(or_(OAuthToken.expires < now - KEEP, OAuthToken.consumed < now - KEEP)))
+    opened.execute(delete(OAuthToken).where(OAuthToken.expires < now - KEEP))
     has_tokens = exists().where(OAuthToken.grant_id == OAuthGrant.id)
     has_codes = exists().where(OAuthCode.grant_id == OAuthGrant.id)
     opened.execute(delete(OAuthGrant).where(OAuthGrant.revoked.is_(None), OAuthGrant.created < now - CODE_TTL, ~has_tokens, ~has_codes))
