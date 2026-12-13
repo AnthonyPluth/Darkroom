@@ -7,10 +7,11 @@
   import Chip from "./Chip.svelte";
   import LoadFailed from "./LoadFailed.svelte";
 
-  const loader = new Loader(() => apiCall<"GET /api/retention">("/api/retention", { failed: LOAD_FAILED }));
+  const loader = new Loader((signal) => apiCall<"GET /api/retention">("/api/retention", { failed: LOAD_FAILED, signal }));
 
   onMount(() => {
     void loader.load();
+    return () => loader.stop();
   });
 </script>
 

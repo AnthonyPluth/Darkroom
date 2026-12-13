@@ -13,22 +13,21 @@
 
   let { people }: { people: PersonView[] } = $props();
 
-  const backfillCounts = (state: ExceptionState) =>
-    actGet(() => apiCall<"GET /api/exceptions">(countAddress({ state, type: null, person: null, source: "backfill" })), { onError: ignoreFailure });
+  const backfillCounts = (state: ExceptionState, signal: AbortSignal) =>
+    actGet(() => apiCall<"GET /api/exceptions">(countAddress({ state, type: null, person: null, source: "backfill" }), { signal }), { onError: ignoreFailure });
 
-  const loader = new Loader(async () => {
+  const loader = new Loader(async (signal) => {
     const [found, needsYou, onIt] = await Promise.all([
-      apiCall<"GET /api/immich/people">("/api/immich/people", { failed: "Couldn't load the Immich settings" }),
-      backfillCounts("needs_you"),
-      backfillCounts("on_it"),
+      apiCall<"GET /api/immich/people">("/api/immich/people", { failed: "Couldn't load the Immich settings", signal }),
+      backfillCounts("needs_you", signal),
+      backfillCounts("on_it", signal),
     ]);
     return { people: found.people, needsYou, onIt, now: nowSeconds() };
   });
 
   onMount(() => {
     void loader.load();
-    const timer = setInterval(() => void loader.poll(), REFRESH_MS);
-    return () => clearInterval(timer);
+    return loader.every(REFRESH_MS);
   });
 </script>
 

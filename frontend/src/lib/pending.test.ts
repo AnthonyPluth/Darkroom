@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { apiCall } from "./contract";
-import { pending, refreshPending, releasePending, reservePending, showPending } from "./pending.svelte";
+import { FRESH_MS, notePending, pending, refreshPending, releasePending, reservePending, showPending } from "./pending.svelte";
 
 vi.mock("./contract", () => ({ apiCall: vi.fn() }));
 
@@ -100,5 +100,47 @@ describe("refreshPending", () => {
     calls[0].reject(new Error("offline"));
     await done;
     expect(pending.count).toBe(0);
+  });
+});
+
+describe("notePending", () => {
+  beforeEach(() => {
+    vi.mocked(apiCall).mockReset();
+    vi.useFakeTimers();
+    pending.askedAt = Number.NEGATIVE_INFINITY;
+    showPending(reservePending(), 0);
+    pending.askedAt = Number.NEGATIVE_INFINITY;
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("counts once, not again while that count is in flight or under ten seconds old", async () => {
+    const calls = deferredCalls();
+    void notePending();
+    void notePending();
+    expect(calls).toHaveLength(1);
+    calls[0].resolve(3);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pending.count).toBe(3);
+    vi.advanceTimersByTime(FRESH_MS - 1);
+    await notePending();
+    expect(calls).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    void notePending();
+    expect(calls).toHaveLength(2);
+  });
+
+  it("takes a count another page has just shown as fresh", async () => {
+    const calls = deferredCalls();
+    showPending(reservePending(), 5);
+    await notePending();
+    expect(calls).toHaveLength(0);
+    expect(pending.count).toBe(5);
+  });
+
+  it("does not hold back a count asked for after a change", () => {
+    const calls = deferredCalls();
+    void notePending();
+    void refreshPending();
+    expect(calls).toHaveLength(2);
   });
 });

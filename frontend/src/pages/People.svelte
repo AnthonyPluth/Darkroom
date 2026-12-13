@@ -10,10 +10,13 @@
   import PersonTable from "../people/PersonTable.svelte";
   import PixelTable from "../people/PixelTable.svelte";
 
-  const loader = new Loader(() => loadFamily({ transport: true }));
+  const loader = new Loader((signal) => loadFamily({ transport: true, signal }));
   let editor: FamilyEditor | undefined = $state();
 
-  onMount(() => void loader.load());
+  onMount(() => {
+    void loader.load();
+    return () => loader.stop();
+  });
 </script>
 
 <div class="flex flex-col gap-7">

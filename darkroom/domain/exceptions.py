@@ -533,11 +533,15 @@ def grouped_rows(opened: Session, chosen: Subquery, now: float) -> list[dict[str
     return rows
 
 
+def past_the_end(page: int, total: int) -> bool:
+    return page * PAGE_SIZE >= total
+
+
 def listing(opened: Session, wanted: Wanted, grouped: bool, page: int, now: float) -> dict[str, object]:
     items = everything(wanted.export)
     counts, total = counted(opened, items, wanted)
     chosen = select(items).where(*filters(items, wanted)).subquery("chosen")
-    rows = grouped_rows(opened, chosen, now) if grouped else page_of(opened, chosen, page, now)
+    rows = grouped_rows(opened, chosen, now) if grouped else [] if past_the_end(page, total) else page_of(opened, chosen, page, now)
     return {"state": wanted.state, "rows": rows, "counts": counts, "total": total, "grouped": grouped, "page": page, "page_size": PAGE_SIZE}
 
 
