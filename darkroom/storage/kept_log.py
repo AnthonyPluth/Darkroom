@@ -29,6 +29,10 @@ READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 Value = int | float | str | bool
 
 
+class Unreadable(Exception):
+    pass
+
+
 @dataclass(frozen=True)
 class Line:
     time: float
@@ -172,10 +176,15 @@ def lines_in(folder: int, name: str, process: str) -> list[Line]:
 def all_lines(data_dir: Path) -> list[Line]:
     try:
         folder = open_logs(data_dir, create=False)
-    except OSError:
+    except FileNotFoundError:
         return []
+    except OSError as error:
+        raise Unreadable(type(error).__name__) from error
     try:
-        names = sorted(os.listdir(folder))
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError as error:
+            raise Unreadable(type(error).__name__) from error
         out: list[Line] = []
         for name in names:
             found = FILE_NAME.fullmatch(name)

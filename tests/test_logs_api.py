@@ -5,6 +5,7 @@ from pathlib import Path
 
 from darkroom import monitoring
 from darkroom.server import routes
+from darkroom.server.api import logs
 from darkroom.storage import kept_log
 from tests.api_world import ApiCase
 from tests.privacy import no_leaks
@@ -55,6 +56,11 @@ class LogsApiTests(ApiCase):
         status, reply = self.call("GET", f"/api/logs?q=syncthing&limit=2&before={reply['older']}")
         self.assertEqual(([line["time"] for line in reply["lines"]], reply["older"]), ([1.5], None))
         self.assertEqual(len(self.call("GET", "/api/logs?q=")[1]["lines"]), 10)
+
+    def test_a_logs_folder_that_cannot_be_read_is_an_error_that_says_so(self):
+        (self.data / kept_log.FOLDER).write_text("a file where the folder goes")
+        self.assertEqual(self.call("GET", "/api/logs"), (500, {"error": logs.UNREADABLE}))
+        self.assertNotIn(str(self.data), self.replies[-1].decode())
 
     def test_bad_parameters_are_a_400(self):
         for query, message in (

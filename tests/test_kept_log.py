@@ -117,6 +117,22 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(kept_log.recent(self.data), kept_log.Page([], None))
         self.assertEqual(kept_log.recent(self.data / "missing"), kept_log.Page([], None))
 
+    def test_a_logs_folder_that_cannot_be_read_is_an_error_not_an_empty_page(self):
+        folder = self.data / kept_log.FOLDER
+        folder.write_text("a file where the folder goes")
+        with self.assertRaises(kept_log.Unreadable):
+            kept_log.recent(self.data)
+        folder.unlink()
+        folder.symlink_to(made_folder(self))
+        with self.assertRaises(kept_log.Unreadable):
+            kept_log.recent(self.data)
+        folder.unlink()
+        folder.mkdir()
+        with mock.patch.object(kept_log.os, "listdir", side_effect=PermissionError("denied")), self.assertRaises(kept_log.Unreadable):
+            kept_log.recent(self.data)
+        with mock.patch.object(kept_log.os, "open", side_effect=PermissionError("denied")), self.assertRaises(kept_log.Unreadable):
+            kept_log.recent(self.data)
+
     def test_lines_of_every_process_come_newest_first(self):
         self.app.keep(10.0, "darkroom started", {})
         self.jobs.keep(20.0, "pixel backlog swept", {"queued": 2})

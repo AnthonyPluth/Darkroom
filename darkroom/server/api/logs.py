@@ -12,6 +12,7 @@ from darkroom.storage import kept_log
 DEFAULT_LINES = 100
 MAX_LINES = 500
 LONGEST_FILTER = 200
+UNREADABLE = "Darkroom couldn't read its logs folder, so no lines can be shown. Check that the data folder's logs folder is a folder Darkroom can read."
 INSTANT = re.compile(r"\d{1,12}(\.\d{1,9})?")
 
 
@@ -53,6 +54,10 @@ def recent_logs(request: Request) -> Annotated[Response, contract.Logs]:
         limit, before, matching = limit_of(request), before_of(request), filter_of(request)
     except validate.Invalid as error:
         return error_response(str(error), 400)
-    page = kept_log.recent(request.settings.data_dir, matching=matching, before=before, limit=limit)
+    try:
+        page = kept_log.recent(request.settings.data_dir, matching=matching, before=before, limit=limit)
+    except kept_log.Unreadable as error:
+        monitoring.log("logs folder not readable", error=str(error))
+        return error_response(UNREADABLE, 500)
     reply: contract.Logs = {"lines": [line_view(line) for line in page.lines], "older": page.older}
     return json_response(reply)

@@ -98,4 +98,10 @@ describe("the Logs page", () => {
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Nothing has been logged yet.")).toBeInTheDocument();
   });
+  it("says the logs folder couldn't be read instead of saying nothing was logged", async () => {
+    show(reply(500, { error: "Darkroom couldn't read its logs folder, so no lines can be shown. Check that the data folder's logs folder is a folder Darkroom can read." }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Darkroom couldn't read its logs folder");
+    expect(screen.queryByText("Nothing has been logged yet.")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
 });
