@@ -80,6 +80,9 @@ class PixelTransport(Base):
     completion: Mapped[float | None] = mapped_column(Float)
     error: Mapped[str | None] = mapped_column(String)
     updated: Mapped[float] = mapped_column(Float, nullable=False)
+    checking_since: Mapped[float | None] = mapped_column(Float)
+    checked_copies: Mapped[int | None] = mapped_column(Integer)
+    copies_to_check: Mapped[int | None] = mapped_column(Integer)
 
 
 class Export(Base):
@@ -859,6 +862,8 @@ class PixelCopy(Base):
     requeued: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     always_send: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     seen_again_at: Mapped[float | None] = mapped_column(Float)
+    checked_at: Mapped[float | None] = mapped_column(Float)
+    checked_identity: Mapped[str | None] = mapped_column(String)
 
 
 class ManagedPixelSource(Base):

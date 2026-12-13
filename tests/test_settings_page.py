@@ -343,7 +343,7 @@ class JobsReadTheStoredValueTests(unittest.TestCase):
         bound_share(self.engine, self.root)
         caps = []
 
-        def tend(opened, photos, cap, at, readers):
+        def tend(opened, photos, cap, at, readers, unchecked):
             caps.append(cap)
             return pixel_folder.Tended()
 

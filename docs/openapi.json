@@ -5203,6 +5203,26 @@
       "PixelSyncthing": {
         "additionalProperties": false,
         "properties": {
+          "checked_copies": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "checking_since": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "completion": {
             "anyOf": [
               {
@@ -5215,6 +5235,16 @@
           },
           "copies": {
             "type": "integer"
+          },
+          "copies_to_check": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "days": {
             "type": "integer"
@@ -5263,8 +5293,11 @@
           }
         },
         "required": [
+          "checked_copies",
+          "checking_since",
           "completion",
           "copies",
+          "copies_to_check",
           "days",
           "files",
           "last_seen",

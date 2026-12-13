@@ -10,13 +10,16 @@ from unittest import mock
 
 from sqlalchemy import select
 from sqlalchemy import update as sql_update
+from sqlalchemy.orm import Session
 
-from darkroom.domain import pixel_check, pixel_folder, transport
+from darkroom.domain import pixel_check, pixel_folder, transport, transport_status
 from darkroom.providers import syncthing
-from darkroom.storage.models import Event, Pixel, PixelCopy
+from darkroom.storage import paths
+from darkroom.storage.models import Event, Pixel, PixelCopy, PixelTransport
 from tests.fakes.syncthing import FakeSyncthing
 from tests import test_pixel_folder
 from tests.privacy import no_leaks
+from tests.shared import another_writer_holds_the_lock, impatient_engine, writers_during
 
 NOW = test_pixel_folder.NOW
 
@@ -500,7 +503,7 @@ class PlacedCopyCheckTests(unittest.TestCase):
         (folder / ".stfolder").mkdir()
         (folder / ".stfolder" / "syncthing-folder-1a2b.txt").write_text("marker")
         self.assertEqual(self.check(), pixel_check.Checked(checked=1, intact=1))
-        self.assertFalse(pixel_check.PlacedCopyCheck(ran=True).held(self.opened, self.jo_pixel))
+        self.assertFalse(pixel_check.PlacedCopyCheck(ran=True, proven={self.jo_pixel}).held(self.opened, self.jo_pixel))
 
     def test_a_changed_file_at_a_queued_copys_name_is_not_adopted_and_holds_the_pixel(self):
         def changed(path: Path) -> None:
@@ -633,6 +636,428 @@ class PlacedCopyCheckTests(unittest.TestCase):
         self.assertEqual(pixel_check.replacing_pixels(self.opened), [self.jo_pixel])
         self.assertTrue(placed_copies.held(self.opened, self.jo_pixel))
         self.assertFalse(placed_copies.held(self.opened, self.sam_pixel))
+
+
+class ResumableCheckTests(unittest.TestCase):
+    setUp = test_pixel_folder.PixelFolderTests.setUp
+    account = test_pixel_folder.PixelFolderTests.account
+    item = test_pixel_folder.PixelFolderTests.item
+    copies = test_pixel_folder.PixelFolderTests.copies
+    copy_path = test_pixel_folder.PixelFolderTests.copy_path
+    tend = test_pixel_folder.PixelFolderTests.tend
+    placed = PlacedCopyCheckTests.placed
+
+    @contextlib.contextmanager
+    def busy_at(self, hash_number: int):
+        self.opened.commit()
+        engine = self.opened.get_bind()
+        busy = Session(impatient_engine(self, engine, 0.1), expire_on_commit=False)
+        self.addCleanup(busy.close)
+        holder = contextlib.ExitStack()
+        self.addCleanup(holder.close)
+        real, calls = pixel_check.proof_of, []
+
+        def hashed(*args):
+            calls.append(args)
+            if len(calls) == hash_number:
+                holder.enter_context(another_writer_holds_the_lock(engine))
+            return real(*args)
+
+        with mock.patch.object(pixel_check, "proof_of", hashed):
+            yield busy
+        holder.close()
+        busy.close()
+
+    def proofs(self, pixel_id: int) -> list[float | None]:
+        self.opened.commit()
+        return [copy.checked_at for copy in self.copies(pixel_id)]
+
+    def hashes(self):
+        return mock.patch.object(paths, "pixel_copy_proof", wraps=paths.pixel_copy_proof)
+
+    def progress(self, pixel_id: int) -> tuple[float | None, int | None, int | None] | None:
+        self.opened.commit()
+        row = self.opened.get(PixelTransport, pixel_id, populate_existing=True)
+        return None if row is None else (row.checking_since, row.checked_copies, row.copies_to_check)
+
+    def test_a_busy_write_lock_stops_the_check_cleanly_keeps_what_it_proved_and_the_next_run_resumes(self):
+        self.placed(3)
+        placed_copies = pixel_check.PlacedCopyCheck()
+        with self.busy_at(2) as busy:
+            stopped = placed_copies.run(busy, self.photos, NOW + 100)
+        self.assertTrue(stopped.stopped)
+        self.assertEqual((stopped.checked, stopped.intact, stopped.requeued, stopped.hashed, stopped.total), (1, 1, 0, 2, 3))
+        self.assertEqual(self.proofs(self.jo_pixel), [NOW + 100, None, None])
+        self.assertEqual([copy.state for copy in self.copies(self.jo_pixel)], ["placed"] * 3)
+        self.assertFalse(placed_copies.ran)
+        self.assertTrue(placed_copies.held(self.opened, self.jo_pixel))
+        self.assertTrue(placed_copies.due(self.opened, self.photos, NOW + 160))
+        with self.hashes() as hashing:
+            resumed = placed_copies.run(self.opened, self.photos, NOW + 160)
+        self.assertFalse(resumed.stopped)
+        self.assertEqual((resumed.checked, resumed.intact, resumed.hashed, hashing.call_count), (3, 3, 2, 2))
+        self.assertEqual(self.proofs(self.jo_pixel), [NOW + 100, NOW + 160, NOW + 160])
+        self.assertTrue(placed_copies.ran)
+        self.assertEqual(placed_copies.ran_at, NOW + 100)
+        self.assertFalse(placed_copies.held(self.opened, self.jo_pixel))
+        self.assertFalse(placed_copies.due(self.opened, self.photos, NOW + 200))
+
+    def test_a_restart_part_way_through_resumes_and_hashes_only_what_was_not_yet_proven(self):
+        self.placed(3)
+        with self.busy_at(3) as busy:
+            self.assertTrue(pixel_check.PlacedCopyCheck().run(busy, self.photos, NOW + 100).stopped)
+        self.assertEqual(self.proofs(self.jo_pixel), [NOW + 100, NOW + 100, None])
+        after_restart = pixel_check.PlacedCopyCheck()
+        self.assertTrue(after_restart.held(self.opened, self.jo_pixel))
+        with self.hashes() as hashing:
+            checked = after_restart.run(self.opened, self.photos, NOW + 3600)
+        self.assertEqual(checked, pixel_check.Checked(checked=3, intact=3))
+        self.assertEqual((checked.hashed, hashing.call_count, checked.stopped), (1, 1, False))
+        self.assertEqual(self.proofs(self.jo_pixel), [NOW + 100, NOW + 100, NOW + 3600])
+        self.assertFalse(after_restart.held(self.opened, self.jo_pixel))
+        self.assertEqual(after_restart.ran_at, NOW + 100)
+        self.assertTrue(after_restart.due(self.opened, self.photos, NOW + 100 + pixel_check.RECHECK_SECONDS))
+
+    def test_a_changed_file_is_hashed_again_even_with_a_recent_proof_and_a_damaged_one_is_requeued(self):
+        first, second = self.placed(2)
+        pixel_check.PlacedCopyCheck().run(self.opened, self.photos, NOW + 100)
+        with self.hashes() as hashing:
+            self.assertEqual(pixel_check.PlacedCopyCheck().run(self.opened, self.photos, NOW + 200), pixel_check.Checked(checked=2, intact=2))
+        self.assertEqual(hashing.call_count, 0)
+        same = self.copy_path(self.jo_pixel, first)
+        same.write_bytes(same.read_bytes())
+        with self.hashes() as hashing:
+            self.assertEqual(pixel_check.PlacedCopyCheck().run(self.opened, self.photos, NOW + 300), pixel_check.Checked(checked=2, intact=2))
+        self.assertEqual(hashing.call_count, 1)
+        self.assertEqual(self.proofs(self.jo_pixel), [NOW + 300, NOW + 100])
+        damaged = self.copy_path(self.jo_pixel, second)
+        before = damaged.stat()
+        damaged.write_bytes(b"x" * before.st_size)
+        os.utime(damaged, ns=(before.st_atime_ns, before.st_mtime_ns))
+        placed_copies = pixel_check.PlacedCopyCheck()
+        with self.hashes() as hashing:
+            self.assertEqual(placed_copies.run(self.opened, self.photos, NOW + 400), pixel_check.Checked(checked=2, intact=1, requeued=1))
+        self.assertEqual(hashing.call_count, 1)
+        self.assertEqual([(copy.state, copy.checked_at, copy.checked_identity) for copy in self.copies(self.jo_pixel)][1], ("queued", None, None))
+        self.assertTrue(placed_copies.held(self.opened, self.jo_pixel))
+
+    def test_a_swapped_or_linked_file_and_a_proof_too_old_from_the_future_or_from_before_a_share_problem_are_hashed_again(self):
+        first, second = self.placed(2)
+        pixel_check.PlacedCopyCheck().run(self.opened, self.photos, NOW + 100)
+        swapped = self.copy_path(self.jo_pixel, first)
+        copied = swapped.with_name("copy")
+        shutil.copy2(swapped, copied)
+        copied.replace(swapped)
+        for case, placed_copies, at, hashed in (("swapped", pixel_check.PlacedCopyCheck(), NOW + 200, 1),
+                                                ("too old", pixel_check.PlacedCopyCheck(), NOW + 201 + pixel_check.RECHECK_SECONDS, 2),
+                                                ("future", pixel_check.PlacedCopyCheck(), NOW + 99, 2),
+                                                ("share problem", pixel_check.PlacedCopyCheck(not_before=NOW + 250), NOW + 300, 2)):
+            with self.subTest(case=case), self.hashes() as hashing:
+                if case in ("too old", "future"):
+                    self.opened.execute(sql_update(PixelCopy).values(checked_at=NOW + 200))
+                    self.opened.commit()
+                checked = placed_copies.run(self.opened, self.photos, at)
+                self.assertEqual((checked.checked, checked.intact, hashing.call_count), (2, 2, hashed))
+        linked = self.copy_path(self.jo_pixel, second)
+        target = linked.with_name("target")
+        linked.replace(target)
+        linked.symlink_to(target.name)
+        placed_copies = pixel_check.PlacedCopyCheck()
+        self.assertEqual(placed_copies.run(self.opened, self.photos, NOW + 310), pixel_check.Checked(checked=2, intact=1, requeued=1, unaccounted={self.jo_pixel: 1}))
+
+    def test_the_daily_recheck_hashes_every_copy_again_and_keeps_the_folder_shared_while_it_runs(self):
+        self.placed(2)
+        placed_copies = pixel_check.PlacedCopyCheck()
+        placed_copies.run(self.opened, self.photos, NOW + 100)
+        day = NOW + 100 + pixel_check.RECHECK_SECONDS
+        self.assertTrue(placed_copies.due(self.opened, self.photos, day))
+        with self.busy_at(2) as busy:
+            self.assertTrue(placed_copies.run(busy, self.photos, day).stopped)
+        self.assertFalse(placed_copies.held(self.opened, self.jo_pixel))
+        self.assertIsNone(self.progress(self.jo_pixel)[0])
+        with self.hashes() as hashing:
+            placed_copies.run(self.opened, self.photos, day + 60)
+        self.assertEqual(hashing.call_count, 1)
+        self.assertEqual(self.proofs(self.jo_pixel), [day, day + 60])
+        self.assertEqual(placed_copies.ran_at, day)
+
+    def test_another_writer_gets_through_while_a_copy_is_hashed_or_its_identity_read(self):
+        self.placed(2)
+        self.opened.commit()
+        engine = self.opened.get_bind()
+        with writers_during(self, engine, paths, "pixel_copy_proof") as seen:
+            pixel_check.PlacedCopyCheck().run(self.opened, self.photos, NOW + 100)
+        self.assertEqual(seen, ["committed", "committed"])
+        with writers_during(self, engine, paths, "pixel_copy_identity") as seen:
+            pixel_check.PlacedCopyCheck().run(self.opened, self.photos, NOW + 200)
+        self.assertEqual(seen, ["committed", "committed"])
+
+    def test_a_pixel_whose_copies_are_proven_is_shared_while_another_is_still_being_checked(self):
+        own, jo_device, sam_device = (syncthing.device_id_of_certificate(f"made-up certificate of {name} in the per-pixel check test".encode())
+                                      for name in ("darkroom", "jo's pixel", "sam's pixel"))
+        fake = FakeSyncthing(self, "per-pixel-check-key", own)
+        client = syncthing.Client(fake.url, "per-pixel-check-key", timeout=5.0)
+        self.opened.get(Pixel, self.jo_pixel).syncthing_device_id = jo_device
+        self.opened.get(Pixel, self.sam_pixel).syncthing_device_id = sam_device
+        self.opened.commit()
+        self.placed()
+        pixel_folder.queue(self.opened, self.item(self.sam), NOW)
+        self.tend(at=NOW + 20)
+        placed_copies = pixel_check.PlacedCopyCheck()
+
+        def reconcile(at: float) -> transport.Outcome:
+            return transport.reconcile(self.opened, client, self.photos, lambda pixel_id: placed_copies.held(self.opened, pixel_id), None, at,
+                                       proven=lambda pixel_id: not placed_copies.checking(pixel_id))
+
+        self.assertEqual(reconcile(NOW + 50).resumed, set())
+        with self.busy_at(2) as busy:
+            self.assertTrue(placed_copies.run(busy, self.photos, NOW + 100).stopped)
+        self.assertFalse(placed_copies.held(self.opened, self.jo_pixel))
+        self.assertTrue(placed_copies.held(self.opened, self.sam_pixel))
+        self.assertEqual(reconcile(NOW + 101).resumed, {self.jo_pixel})
+        self.assertFalse(fake.folders[transport.folder_of(self.jo_pixel)]["paused"])
+        self.assertNotIn(self.sam_pixel, reconcile(NOW + 102).resumed)
+        self.assertEqual((self.opened.get(PixelTransport, self.jo_pixel).error, self.opened.get(PixelTransport, self.sam_pixel).error), (None, transport.CHECKING))
+        shown = transport_status.overview(self.opened, NOW + 103).pixels
+        self.assertEqual((shown[self.sam_pixel].state, shown[self.sam_pixel].checking_since, shown[self.sam_pixel].checked_copies,
+                          shown[self.sam_pixel].copies_to_check), ("checking", NOW + 100, 0, 1))
+        self.assertEqual(shown[self.sam_pixel].as_dict(self.sam_pixel, "Pixel")["copies_to_check"], 1)
+        placed_copies.run(self.opened, self.photos, NOW + 160)
+        self.assertEqual(reconcile(NOW + 161).resumed, {self.jo_pixel, self.sam_pixel})
+        self.assertIsNone(self.opened.get(PixelTransport, self.sam_pixel).error)
+        self.assertEqual(self.progress(self.sam_pixel), (None, None, None))
+
+    def test_the_progress_of_a_pixel_being_checked_is_kept_across_a_restart_and_cleared_once_it_is_proven(self):
+        self.placed(3)
+        with mock.patch.object(pixel_check, "PROGRESS_EVERY", 1):
+            with self.busy_at(3) as busy:
+                pixel_check.PlacedCopyCheck().run(busy, self.photos, NOW + 100)
+            self.assertEqual(self.progress(self.jo_pixel), (NOW + 100, 2, 3))
+            self.assertEqual(self.progress(self.sam_pixel), None)
+            seen = []
+            real = pixel_check.note_progress
+            with mock.patch.object(pixel_check, "note_progress", side_effect=lambda *a: seen.append(a[1:]) or real(*a)):
+                pixel_check.PlacedCopyCheck().run(self.opened, self.photos, NOW + 3600)
+        self.assertEqual(seen, [(self.jo_pixel, 0, 3, NOW + 3600), (self.jo_pixel, 1, 3, NOW + 3600), (self.jo_pixel, 2, 3, NOW + 3600),
+                                (self.sam_pixel, 0, 0, NOW + 3600)])
+        self.assertEqual(self.progress(self.jo_pixel), (None, None, None))
+        self.assertEqual(self.progress(self.sam_pixel), (None, None, None))
+
+    def test_a_pixel_added_after_a_completed_pass_is_held_as_checking_until_the_next_narrowed_run_proves_it(self):
+        own, jo_device, *new_devices = (syncthing.device_id_of_certificate(f"made-up certificate of {name} in the added pixel test".encode())
+                                        for name in ("darkroom", "jo's pixel", "the new pixel", "the pixel with strays"))
+        fake = FakeSyncthing(self, "added-pixel-key", own)
+        client = syncthing.Client(fake.url, "added-pixel-key", timeout=5.0)
+        self.opened.get(Pixel, self.jo_pixel).syncthing_device_id = jo_device
+        self.opened.commit()
+        self.placed()
+        placed_copies = pixel_check.PlacedCopyCheck()
+        placed_copies.run(self.opened, self.photos, NOW + 100)
+        self.assertTrue(placed_copies.ran)
+
+        def reconcile(at: float) -> transport.Outcome:
+            return transport.reconcile(self.opened, client, self.photos, lambda pixel_id: placed_copies.held(self.opened, pixel_id), None, at,
+                                       proven=lambda pixel_id: not placed_copies.checking(pixel_id))
+
+        for strays in (False, True):
+            with self.subTest(strays=strays):
+                _, added = self.account(f"new-{strays}@x.test", self.jo, (self.jo,))
+                self.opened.get(Pixel, added).syncthing_device_id = new_devices[strays]
+                self.opened.commit()
+                if strays:
+                    (self.root / "_pixels" / str(added) / "jo").mkdir(parents=True)
+                    (self.root / "_pixels" / str(added) / "jo" / "stray.jpg").write_bytes(b"made up")
+                self.assertTrue(placed_copies.held(self.opened, added))
+                self.assertEqual(placed_copies.scope(self.opened, self.photos, NOW + 200), frozenset({added}))
+                self.assertTrue(placed_copies.due(self.opened, self.photos, NOW + 200))
+                self.assertNotIn(added, reconcile(NOW + 201).resumed)
+                self.assertEqual(self.opened.get(PixelTransport, added).error, transport.CHECKING)
+                with self.hashes() as hashing:
+                    checked = placed_copies.run(self.opened, self.photos, NOW + 300)
+                self.assertEqual((checked.checked, hashing.call_count), (0, 0))
+                self.assertFalse(placed_copies.checking(added))
+                if strays:
+                    self.assertTrue(placed_copies.held(self.opened, added))
+                    self.assertNotIn(added, reconcile(NOW + 301).resumed)
+                    self.assertEqual(self.opened.get(PixelTransport, added).error, transport.HELD)
+                else:
+                    self.assertFalse(placed_copies.held(self.opened, added))
+                    self.assertIn(added, reconcile(NOW + 301).resumed)
+                    self.assertIsNone(self.opened.get(PixelTransport, added).error)
+                self.assertIn(self.jo_pixel, reconcile(NOW + 302).resumed)
+
+    def test_a_check_that_fails_for_another_reason_than_a_busy_lock_still_fails(self):
+        from sqlalchemy.exc import OperationalError
+        import sqlite3
+
+        self.placed()
+        failure = OperationalError("UPDATE", {}, sqlite3.OperationalError("disk I/O error"))
+        with mock.patch.object(pixel_folder, "lock_copy", side_effect=failure), self.assertRaises(OperationalError):
+            pixel_check.PlacedCopyCheck().run(self.opened, self.photos, NOW + 100)
+
+
+class RestartTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+
+        from darkroom import config
+        from darkroom.storage.models import GoogleAccount, MediaItem, PixelPerson
+        from tests.shared import add_person, bound_share, own_database
+
+        self.engine = own_database(self)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.settings = config.Settings(**{**config.load().__dict__, "photos_root": self.root, "pixel_folder_cap_gb": 1})
+        (self.root / "jo/originals").mkdir(parents=True)
+        (self.root / "_pixels").mkdir()
+        with Session(self.engine, expire_on_commit=False) as opened:
+            person = self.person = add_person(opened, "jo")
+            account = GoogleAccount(email="jo@x.test", default_person_id=person, created=1.0)
+            opened.add(account)
+            opened.flush()
+            self.pixel = Pixel(name="Pixel", google_account_id=account.id, created=1.0)
+            opened.add(self.pixel)
+            opened.flush()
+            opened.add(PixelPerson(pixel_id=self.pixel.id, person_id=person))
+            for number in range(3):
+                data = f"photo {number}".encode()
+                (self.root / f"jo/originals/{number}.jpg").write_bytes(data)
+                copy = self.root / f"_pixels/{self.pixel.id}/jo/{number}.jpg"
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                copy.write_bytes(data)
+                digest = hashlib.sha1(data, usedforsecurity=False).hexdigest()
+                item = MediaItem(person_id=person, source="phone", path=f"jo/originals/{number}.jpg", sha1=digest, bytes=len(data), indexed_at=1.0)
+                opened.add(item)
+                opened.flush()
+                opened.add(PixelCopy(pixel_id=self.pixel.id, item_id=item.id, person_id=person, state="placed", name=f"{number}.jpg", bytes=len(data),
+                                     sha1=digest, queued_at=1.0, placed_at=2.0))
+            opened.commit()
+        bound_share(self.engine, self.root)
+
+    def started(self, engine=None):
+        from darkroom.server import jobs
+
+        return jobs.build(self.settings, engine or self.engine)
+
+    def tend(self, scheduler, at: float) -> int:
+        with mock.patch.object(paths, "pixel_copy_proof", wraps=paths.pixel_copy_proof) as hashing:
+            scheduler.run_one("pixels.tend", at)
+        return hashing.call_count
+
+    def held(self, scheduler, pixel_id: int | None = None) -> bool:
+        with Session(self.engine) as opened:
+            return scheduler.placed_copies.held(opened, self.pixel.id if pixel_id is None else pixel_id)
+
+    def test_a_restart_with_an_unchanged_share_trusts_the_proofs_the_last_process_kept(self):
+        first = self.started()
+        self.assertEqual(self.tend(first, 1000.0), 3)
+        self.assertFalse(self.held(first))
+        after_restart = self.started()
+        self.assertTrue(self.held(after_restart))
+        self.assertEqual(self.tend(after_restart, 4600.0), 0)
+        self.assertFalse(self.held(after_restart))
+
+    def test_a_tend_stopped_by_a_busy_lock_and_then_a_restart_hashes_only_the_copies_not_yet_proven(self):
+        from tests.shared import another_writer_holds_the_lock
+
+        holder = contextlib.ExitStack()
+        self.addCleanup(holder.close)
+        real, calls = pixel_check.proof_of, []
+
+        def hashed(*args):
+            calls.append(args)
+            if len(calls) == 2:
+                holder.enter_context(another_writer_holds_the_lock(self.engine))
+            return real(*args)
+
+        busy = impatient_engine(self, self.engine, 0.1)
+        first = self.started(busy)
+        real_check = pixel_check.check
+
+        def checked_then_released(*args):
+            try:
+                return real_check(*args)
+            finally:
+                holder.close()
+
+        with mock.patch.object(pixel_check, "proof_of", hashed), mock.patch.object(pixel_check, "check", checked_then_released):
+            first.run_one("pixels.tend", 1000.0)
+        self.assertTrue(self.held(first))
+        with Session(self.engine) as opened:
+            self.assertEqual([copy.checked_at for copy in opened.query(PixelCopy).order_by(PixelCopy.id)], [1000.0, None, None])
+        after_restart = self.started()
+        self.assertEqual(self.tend(after_restart, 4600.0), 2)
+        self.assertFalse(self.held(after_restart))
+
+    def test_a_share_bound_again_or_failing_since_the_proofs_were_made_is_hashed_again_after_a_restart(self):
+        from darkroom.storage import share, stored_settings
+
+        first = self.started()
+        self.assertEqual(self.tend(first, 1000.0), 3)
+        with Session(self.engine) as opened:
+            stored_settings.record_share(opened, "b" * 32, 2000.0)
+            opened.commit()
+        (self.root / share.SHARE_SENTINEL_FILE).unlink()
+        share.write_sentinel(self.root, share.sentinel_content("b" * 32))
+        self.assertEqual(self.tend(self.started(), 4600.0), 3)
+        sentinel = share.read_sentinel(self.root)
+        (self.root / share.SHARE_SENTINEL_FILE).unlink()
+        failing = self.started()
+        failing.run_one("pixels.tend", 8200.0)
+        self.assertEqual(self.tend(failing, 8200.0), 0)
+        share.write_sentinel(self.root, sentinel)
+        self.assertEqual(self.tend(self.started(), 11800.0), 3)
+        self.assertEqual(self.tend(self.started(), 15400.0), 0)
+
+    def test_a_share_failure_or_a_rebind_while_running_makes_the_next_tend_hash_unchanged_copies_again(self):
+        from darkroom.storage import share, stored_settings
+
+        running = self.started()
+        self.assertEqual(self.tend(running, 1000.0), 3)
+        sentinel = share.read_sentinel(self.root)
+        (self.root / share.SHARE_SENTINEL_FILE).unlink()
+        self.assertEqual(self.tend(running, 4600.0), 0)
+        self.assertTrue(self.held(running))
+        share.write_sentinel(self.root, sentinel)
+        self.assertEqual(self.tend(running, 8200.0), 3)
+        self.assertFalse(self.held(running))
+        with Session(self.engine) as opened:
+            stored_settings.record_share(opened, "b" * 32, 9000.0)
+            opened.commit()
+        (self.root / share.SHARE_SENTINEL_FILE).unlink()
+        share.write_sentinel(self.root, share.sentinel_content("b" * 32))
+        self.assertEqual(self.tend(running, 11800.0), 3)
+        self.assertEqual(self.tend(running, 15400.0), 0)
+
+    def test_a_pixel_added_while_running_is_proven_by_a_tend_the_syncthing_reconcile_wakes_and_its_folder_is_left_alone_until_then(self):
+        from darkroom.domain import pixel_folder
+        from darkroom.server import jobs
+        from darkroom.storage.models import PixelPerson
+
+        running = self.started()
+        self.tend(running, 1000.0)
+        with Session(self.engine, expire_on_commit=False) as opened:
+            added = Pixel(name="New", google_account_id=self.pixel.google_account_id, created=2000.0)
+            opened.add(added)
+            opened.flush()
+            opened.add(PixelPerson(pixel_id=added.id, person_id=self.person))
+            opened.commit()
+        self.assertTrue(self.held(running, added.id))
+        self.assertFalse(self.held(running))
+        with Session(self.engine) as opened:
+            jobs.wake_for_unchecked_pixels(running, opened)
+        self.assertTrue(running.jobs["pixels.tend"].wake_pending)
+        with mock.patch.object(pixel_folder, "fill", wraps=pixel_folder.fill) as filled, mock.patch.object(pixel_check.PlacedCopyCheck, "due", return_value=False):
+            running.run_one("pixels.tend", 2100.0)
+        self.assertNotIn(added.id, [call.args[2].id for call in filled.call_args_list])
+        self.assertIn(self.pixel.id, [call.args[2].id for call in filled.call_args_list])
+        running.run_one("pixels.tend", 2200.0)
+        self.assertFalse(self.held(running, added.id))
+        running.jobs["pixels.tend"].wake_pending = False
+        with Session(self.engine) as opened:
+            jobs.wake_for_unchecked_pixels(running, opened)
+        self.assertFalse(running.jobs["pixels.tend"].wake_pending)
 
 
 if __name__ == "__main__":

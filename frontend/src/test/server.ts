@@ -134,7 +134,7 @@ export const keptPartsExport: ExportView = {
 };
 
 export const transport = (pixel_id: number, name: string, state: PixelSyncthing["state"], extra: Partial<PixelSyncthing> = {}): PixelSyncthing => ({
-  pixel_id, name, state, copies: 0, files: 0, days: 0, completion: null, last_seen: null, others: [], ...extra,
+  pixel_id, name, state, copies: 0, files: 0, days: 0, completion: null, last_seen: null, others: [], checking_since: null, checked_copies: null, copies_to_check: null, ...extra,
 });
 
 export const runningCard: SyncthingCard = {
