@@ -79,6 +79,7 @@ class Report:
     duplicates_failed: int = 0
     cataloged: int = 0
     paused: bool = False
+    sweep_unfinished: bool = False
 
 
 def stamp(at: float) -> str:
@@ -127,6 +128,7 @@ class Run:
     done: tuple[str, ...] = ("stored",)
     retried: tuple[str, ...] = RETRIED
     backoff = 0.0
+    fresh_only = False
 
     def __init__(self, opened: Session, settings: config.Settings, person: Person, client: immich.Client, key: str, queue: PixelQueue, now: float,
                  read: index.Reader) -> None:
@@ -313,7 +315,7 @@ class Run:
         row = self.row(asset.id)
         if row is not None and row.status in self.done:
             self.report.already_seen += 1
-        elif asset.owner_id != self.person.immich_user_id:
+        elif (row is not None and self.fresh_only and row.status == "failed") or asset.owner_id != self.person.immich_user_id:
             return
         elif asset.library_id or asset.trashed or asset.offline or transfer_ledger.transferred(self.opened, self.person.id, asset.sha1):
             self.mark(asset, "photo", "ignored")
@@ -330,7 +332,8 @@ class Run:
 
     def retry(self) -> None:
         waiting = self.opened.execute(
-            select(ImmichAsset.asset_id).where(ImmichAsset.person_id == self.person.id, ImmichAsset.kind == "photo", ImmichAsset.status.in_(self.retried),
+            select(ImmichAsset.asset_id).where(ImmichAsset.person_id == self.person.id, ImmichAsset.kind == "photo",
+                                    ImmichAsset.status.in_(("waiting",) if self.fresh_only else self.retried),
                                     or_(ImmichAsset.status != "failed", ImmichAsset.seen_at <= self.now - self.backoff)).order_by(ImmichAsset.id)
         ).scalars().all()
         for asset_id in waiting:
@@ -372,7 +375,7 @@ def paused_run(opened: Session, settings: config.Settings, person: Person, now: 
 
 
 def reconcile_person(opened: Session, settings: config.Settings, person: Person, now: float, client: immich.Client | None = None,
-                     queue: PixelQueue | None = None, read: index.Reader = exiftool.read) -> Report:
+                     queue: PixelQueue | None = None, read: index.Reader = exiftool.read, fresh_only: bool = False) -> Report:
     key = person_key(settings, person)
     require_earlier_imports(opened, person)
     until = now - MARGIN_SECONDS
@@ -387,6 +390,7 @@ def reconcile_person(opened: Session, settings: config.Settings, person: Person,
         opened.commit()
         kind = immich_catalogue.CatalogueRun if mode == "catalogue" else Run
         run = kind(opened, settings, person, client or immich.Client.at(settings), key, queue or NoQueue(), now, read)
+        run.fresh_only = fresh_only
         if run.client.user_id(key) != person.immich_user_id:
             raise immich.ImmichFailed("the Immich key belongs to a different user than the person's")
         listing = run.client.search_stable(key, None if since is None else stamp(since), stamp(until))
@@ -403,7 +407,9 @@ def reconcile_person(opened: Session, settings: config.Settings, person: Person,
         run.report.waiting = opened.query(ImmichAsset).filter(ImmichAsset.person_id == person.id, ImmichAsset.status == "waiting").count()
         person.immich_reconciled_until = max(until, person.immich_reconciled_until or 0.0)
         report = run.report
-        events.record(opened, now, "immich_reconciled", person.slug, run.summary())
+        if (not fresh_only or report.stored or report.cataloged or report.queued or report.ignored or report.failed or report.duplicates_removed
+                or report.duplicates_refused or report.duplicates_failed):
+            events.record(opened, now, "immich_reconciled", person.slug, run.summary())
         opened.commit()
     monitoring.log("immich reconciled", person=person.slug, listed=report.listed, stored=report.stored, cataloged=report.cataloged, ignored=report.ignored,
                    waiting=report.waiting, failed=report.failed, duplicates_removed=report.duplicates_removed, duplicates_refused=report.duplicates_refused,
@@ -412,11 +418,14 @@ def reconcile_person(opened: Session, settings: config.Settings, person: Person,
 
 
 def reconcile_all(opened: Session, settings: config.Settings, now: float, client: immich.Client | None = None, queue: PixelQueue | None = None,
-                  read: index.Reader = exiftool.read) -> dict[str, Report]:
+                  read: index.Reader = exiftool.read, people: set[int] | None = None, fresh_only: bool = False) -> dict[str, Report]:
     done: dict[str, Report] = {}
-    for person in opened.execute(select(Person).where(Person.immich_api_key_sealed.is_not(None)).order_by(Person.id)).scalars().all():
+    keyed = select(Person).where(Person.immich_api_key_sealed.is_not(None)).order_by(Person.id)
+    if people is not None:
+        keyed = keyed.where(Person.id.in_(people))
+    for person in opened.execute(keyed).scalars().all():
         try:
-            done[person.slug] = reconcile_person(opened, settings, person, now, client, queue, read)
+            done[person.slug] = reconcile_person(opened, settings, person, now, client, queue, read, fresh_only)
         except (NotReady, Busy):
             opened.rollback()
         except immich.ImmichFailed as error:

@@ -140,6 +140,7 @@ class Summary:
     exceptions: Counter[str] = field(default_factory=Counter)
     left_before: int = 0
     left_after: int = 0
+    unfinished: bool = False
 
     def add(self, other: Summary) -> None:
         self.mapped, self.queued, self.covered = self.mapped + other.mapped, self.queued + other.queued, self.covered + other.covered
@@ -1690,8 +1691,14 @@ def run_all(opened: Session, settings: config.Settings, photos: Photos, now: flo
     while active:
         again: list[Person] = []
         for person in active:
-            if drain is not None and (drain.stop() or (not first and (batches >= drain.batches or drain.clock() - started >= drain.seconds or not drain.proceed()))):
+            if drain is not None and drain.stop():
                 return total
+            if drain is not None and not first:
+                if batches >= drain.batches or drain.clock() - started >= drain.seconds:
+                    total.unfinished = True
+                    return total
+                if not drain.proceed():
+                    return total
             if not first:
                 opened.rollback()
                 reloaded = opened.get(Person, person.id, populate_existing=True)
