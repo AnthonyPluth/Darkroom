@@ -424,6 +424,12 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual((ran, overlapped), ([0, 30], [False, False]))
         self.assertEqual(scheduler.jobs["a"].next_due, 100)
 
+    def test_a_daily_job_is_never_brought_forward_by_soon(self):
+        scheduler = jobs.Scheduler("UTC")
+        scheduler.daily_at("daily", 4, lambda now: None, now=at(1, 3))
+        scheduler.soon("daily", at(1, 3, 5))
+        self.assertEqual(scheduler.jobs["daily"].next_due, at(1, 4))
+
     def test_a_job_asked_to_run_again_soon_runs_then_and_never_later_than_its_schedule(self):
         scheduler = jobs.Scheduler()
         ran = []
@@ -846,7 +852,7 @@ class BuildTests(unittest.TestCase):
         import tempfile
 
         with tempfile.TemporaryDirectory() as folder:
-            for changed in (False, True):
+            for changed in (set(), {1}):
                 with self.subTest(changed=changed):
                     scheduler = self.immich_jobs(folder)
                     self.assertEqual(scheduler.jobs["immich.check"].interval, jobs.IMMICH_CHECK_SECONDS)
@@ -854,7 +860,7 @@ class BuildTests(unittest.TestCase):
                     with mock.patch.object(jobs.immich_watch.Watch, "look", return_value=changed) as looked:
                         scheduler.run_one("immich.check", 65.0)
                     self.assertEqual(looked.call_args.args[3], 65.0)
-                    self.assertEqual(scheduler.jobs[jobs.RECONCILE_JOB].wake_pending, changed)
+                    self.assertEqual(scheduler.jobs[jobs.RECONCILE_JOB].wake_pending, bool(changed))
 
     def test_the_immich_check_asks_nothing_while_the_reconcile_runs_or_without_an_immich_address(self):
         import tempfile
@@ -866,7 +872,7 @@ class BuildTests(unittest.TestCase):
             self.addCleanup(release.set)
             busy.jobs[jobs.RECONCILE_JOB].worker = threading.Thread(target=release.wait, args=(30,), daemon=True)
             busy.jobs[jobs.RECONCILE_JOB].worker.start()
-            with mock.patch.object(jobs.immich_watch.Watch, "look", return_value=True) as looked:
+            with mock.patch.object(jobs.immich_watch.Watch, "look", return_value={1}) as looked:
                 unaddressed.run_one("immich.check", 65.0)
                 busy.run_one("immich.check", 65.0)
             looked.assert_not_called()
@@ -900,6 +906,35 @@ class BuildTests(unittest.TestCase):
                 scheduler.wait(5)
             self.assertEqual(ran.call_count, 1)
             self.assertEqual(scheduler.jobs[jobs.RECONCILE_JOB].next_due, 10.0 + jobs.IMMICH_RECONCILE_SECONDS)
+
+    def test_a_woken_reconcile_handles_only_the_people_the_check_found_and_only_what_is_new_and_does_not_chain(self):
+        import tempfile
+        from darkroom.domain import immich_reconcile
+
+        with tempfile.TemporaryDirectory() as folder:
+            scheduler = self.immich_jobs(folder)
+            scheduler.jobs[jobs.RECONCILE_JOB].next_due = 3600.0
+            for found in ({3}, {5}):
+                with mock.patch.object(jobs.immich_watch.Watch, "look", return_value=found):
+                    scheduler.run_one("immich.check", 65.0)
+            with mock.patch.object(jobs.immich_reconcile, "reconcile_all", return_value={"jo": immich_reconcile.Report(listed=1)}) as reconciled, \
+                    mock.patch.object(scheduler.share, "problem", return_value=None), \
+                    mock.patch.object(jobs.backfill, "run_all", return_value=jobs.backfill.Summary()) as ran:
+                self.assertEqual(scheduler.run_due(70.0), [jobs.RECONCILE_JOB])
+                scheduler.wait(5)
+                self.assertEqual((reconciled.call_args.kwargs["people"], reconciled.call_args.kwargs["fresh_only"]), ({3, 5}, True))
+                self.assertEqual((ran.call_count, scheduler.jobs[jobs.RECONCILE_JOB].next_due), (0, 3600.0))
+                self.assertFalse(scheduler.jobs["pixels.tend"].wake_pending)
+                with mock.patch.object(jobs.immich_watch.Watch, "look", return_value={4}):
+                    scheduler.run_one("immich.check", 125.0)
+                scheduler.jobs[jobs.RECONCILE_JOB].next_due = 130.0
+                self.assertEqual(scheduler.run_due(130.0), [jobs.RECONCILE_JOB])
+                scheduler.wait(5)
+                self.assertEqual((reconciled.call_args.kwargs["people"], reconciled.call_args.kwargs["fresh_only"]), (None, False))
+                scheduler.wake(jobs.RECONCILE_JOB)
+                self.assertEqual(scheduler.run_due(140.0), [jobs.RECONCILE_JOB])
+                scheduler.wait(5)
+                self.assertEqual(reconciled.call_args.kwargs["people"], set())
 
     def test_a_backfill_or_sweep_cut_short_with_progress_runs_the_reconcile_again_soon_and_otherwise_an_hour_later(self):
         import tempfile

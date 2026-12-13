@@ -4,7 +4,7 @@ from unittest import mock
 
 from darkroom.domain import immich_reconcile, immich_watch
 from darkroom.providers import immich
-from darkroom.storage.models import Person
+from darkroom.storage.models import ImmichAsset, ManagedImportIntent, ManagedImportReceipt, Person
 from tests.import_world import NOW
 from tests.privacy import no_leaks
 from tests.test_immich_reconcile import SECRET, ReconcileCase
@@ -73,6 +73,34 @@ class WatchTests(ReconcileCase):
         self.assertFalse(self.look(NOW + 120))
         self.assertEqual(self.searches(), before)
 
+    def test_an_update_of_an_asset_darkroom_already_holds_or_uploaded_itself_asks_for_none(self):
+        stored = self.photo()
+        self.run_it(at=NOW)
+        stored.updated_at = stamp(NOW + 10)
+        self.assertFalse(self.look(NOW + 120))
+        own = self.photo(updated_at=stamp(NOW + 20), metadata=())
+        intent = ManagedImportIntent(person_id=self.jo.id, owner_id="u-jo", kind="backfill", resource_manifest="[]", created_at=NOW)
+        self.world.opened.add(intent)
+        self.world.opened.flush()
+        self.world.opened.add(ManagedImportReceipt(intent_id=intent.id, resource_key="r1", compound_key="r1", source_sha1="0" * 40, expected_bytes=1,
+                                                   expected_metadata="{}", updated_at=NOW, state="returned", asset_id=own.id, upload_outcome="created"))
+        self.world.opened.commit()
+        self.assertFalse(self.look(NOW + 120))
+        waiting = self.photo(updated_at=stamp(NOW + 30))
+        self.world.opened.add(ImmichAsset(person_id=self.jo.id, asset_id=waiting.id, kind="photo", status="waiting", sha1="0" * 40, seen_at=NOW))
+        self.world.opened.commit()
+        self.assertEqual(self.look(NOW + 120), {self.jo.id})
+
+    def test_more_updated_assets_than_one_page_asks_for_a_reconcile_without_reading_further(self):
+        held = [self.photo() for _ in range(3)]
+        self.run_it(at=NOW)
+        for asset in held:
+            asset.updated_at = stamp(NOW + 10)
+        before = self.searches()
+        with mock.patch.object(immich_watch, "PAGE", 2):
+            self.assertEqual(self.look(NOW + 120), {self.jo.id})
+        self.assertEqual(self.searches() - before, 1)
+
     def test_a_failing_immich_or_an_unreadable_key_asks_for_nothing_and_logs_nothing(self):
         self.run_it(at=NOW)
         self.photo(updated_at=stamp(NOW + 10), name="CANARY_WATCH_NAME.JPG")
@@ -91,31 +119,32 @@ class WatchTests(ReconcileCase):
         self.run_it(at=NOW)
         self.photo(updated_at=stamp(NOW + 10))
         seen = []
-        real = immich.Client.changed_since
+        real = immich.Client.updated_ids
 
-        def watched(client, key, since, until):
+        def watched(client, key, since, until, size):
             seen.append(self.world.opened.in_transaction())
-            return real(client, key, since, until)
+            return real(client, key, since, until, size)
 
-        with mock.patch.object(immich.Client, "changed_since", watched):
+        with mock.patch.object(immich.Client, "updated_ids", watched):
             self.assertTrue(self.look(NOW + 120))
         self.assertEqual(seen, [False])
 
 
 class ProviderTests(unittest.TestCase):
-    def test_the_look_is_one_search_for_a_single_asset_updated_in_the_window(self):
+    def test_the_look_is_one_search_for_a_page_of_assets_updated_in_the_window(self):
         client = immich.Client("http://127.0.0.1:1", "admin")
-        for reply, expected in (({"assets": {"items": [{"id": "a"}], "nextCursor": None}}, True), ({"assets": {"items": [], "nextCursor": None}}, False)):
+        for reply, expected in (({"assets": {"items": [{"id": "a"}, {"id": "b"}], "nextCursor": "2"}}, (["a", "b"], True)),
+                                ({"assets": {"items": [], "nextCursor": None}}, ([], False))):
             with self.subTest(expected=expected), mock.patch.object(immich.Client, "call", return_value=reply) as called:
-                self.assertIs(client.changed_since("k", "2026-01-01T00:00:00.000Z", "2026-01-01T00:01:00.000Z"), expected)
+                self.assertEqual(client.updated_ids("k", "2026-01-01T00:00:00.000Z", "2026-01-01T00:01:00.000Z", 50), expected)
             called.assert_called_once_with("POST", "/api/search/metadata", key="k",
-                                           body={"filter": {"updatedAt": {"gte": "2026-01-01T00:00:00.000Z", "lte": "2026-01-01T00:01:00.000Z"}}, "size": 1})
+                                           body={"filter": {"updatedAt": {"gte": "2026-01-01T00:00:00.000Z", "lte": "2026-01-01T00:01:00.000Z"}}, "size": 50})
 
-    def test_an_answer_without_its_assets_is_refused(self):
+    def test_an_answer_without_its_assets_or_ids_is_refused(self):
         client = immich.Client("http://127.0.0.1:1", "admin")
-        for reply in ({}, {"assets": {"items": "no"}}, [], None):
+        for reply in ({}, {"assets": {"items": "no"}}, [], None, {"assets": {"items": [{"id": ""}]}}, {"assets": {"items": [{}]}}):
             with self.subTest(reply=reply), mock.patch.object(immich.Client, "call", return_value=reply), self.assertRaises(immich.ImmichFailed):
-                client.changed_since("k", "2026-01-01T00:00:00.000Z", "2026-01-01T00:01:00.000Z")
+                client.updated_ids("k", "2026-01-01T00:00:00.000Z", "2026-01-01T00:01:00.000Z", 50)
 
 
 if __name__ == "__main__":

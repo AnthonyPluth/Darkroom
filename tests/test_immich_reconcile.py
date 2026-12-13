@@ -469,6 +469,41 @@ class SettleTests(ReconcileCase):
         self.assertEqual([copy.item_id for copy in self.copies()], [self.rows()[first.id].original_item_id])
 
 
+class WokenRunTests(ReconcileCase):
+    def reconciled_events(self):
+        return self.world.opened.execute(select(Event).where(Event.type == "immich_reconciled")).scalars().all()
+
+    def test_a_woken_run_handles_new_assets_and_leaves_failed_retries_and_a_quiet_event_to_the_scheduled_run(self):
+        failed = self.photo()
+        with mock.patch.object(reconcile.Run, "fetch", side_effect=OSError("made-up disk error")):
+            self.run_it(at=NOW)
+        self.assertEqual(self.rows()[failed.id].status, "failed")
+        events = len(self.reconciled_events())
+        report = reconcile.reconcile_person(self.world.opened, self.settings, self.jo, NOW + 600, fresh_only=True)
+        self.assertEqual((report.listed, report.stored, self.rows()[failed.id].status), (0, 0, "failed"))
+        self.assertEqual(len(self.reconciled_events()), events)
+        self.assertEqual(self.jo.immich_reconciled_until, NOW + 600 - reconcile.MARGIN_SECONDS)
+        fresh = self.photo(updated_at=reconcile.stamp(NOW + 610))
+        report = reconcile.reconcile_person(self.world.opened, self.settings, self.jo, NOW + 1200, fresh_only=True)
+        self.assertEqual((report.stored, self.rows()[fresh.id].status, self.rows()[failed.id].status), (1, "stored", "failed"))
+        self.assertEqual(len(self.reconciled_events()), events + 1)
+        self.run_it(at=NOW + 1800)
+        self.assertEqual(self.rows()[failed.id].status, "stored")
+
+    def test_a_woken_run_still_retries_a_photo_waiting_for_its_video(self):
+        still = self.photo(live_video_id="v1")
+        self.run_it(at=NOW)
+        self.assertEqual(self.rows()[still.id].status, "waiting")
+        self.world.fake.add_asset(FakeAsset(id="v1", owner_id="u-jo", data=b"\x00\x00\x00\x14ftypqt  later", name="IMG_0001.MOV", kind="VIDEO", visibility="hidden", metadata=()))
+        reconcile.reconcile_person(self.world.opened, self.settings, self.jo, NOW + 600, fresh_only=True)
+        self.assertEqual(self.rows()[still.id].status, "stored")
+
+    def test_reconcile_all_can_be_limited_to_some_people(self):
+        self.photo()
+        self.assertEqual(reconcile.reconcile_all(self.world.opened, self.settings, NOW, people=set()), {})
+        self.assertEqual(list(reconcile.reconcile_all(self.world.opened, self.settings, NOW, people={self.jo.id})), ["jo"])
+
+
 class ProviderTests(unittest.TestCase):
     def test_checksums_and_assets_are_checked(self):
         digest = bytes(range(20))

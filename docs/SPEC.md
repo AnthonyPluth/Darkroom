@@ -162,7 +162,7 @@ Every photo, from either source, ends up in one per-person index with a hash, a 
 
 **Immich assets (continuous)**
 
-- A reconcile job polls Immich for each person's new or changed assets: hourly as the fallback, and at once when a check run every minute (one small search per person for an asset updated since that person's last reconciled window) finds one (#793). Assumed (to confirm in the spike, [#202](https://github.com/AnthonyPluth/Darkroom/issues/202)): the API lists a user's assets with a stored SHA-1 checksum and tells uploads from the Immich app (device assets) apart from assets of an external library.
+- A reconcile job polls Immich for each person's new or changed assets: hourly as the fallback, and at once when a check run every minute (one small search per person for assets updated since that person's last reconciled window) finds one Darkroom does not already hold or did not upload itself. That woken run handles only those people's new assets; the retries and the backfill stay with the hourly run (#793). Assumed (to confirm in the spike, [#202](https://github.com/AnthonyPluth/Darkroom/issues/202)): the API lists a user's assets with a stored SHA-1 checksum and tells uploads from the Immich app (device assets) apart from assets of an external library.
 - For each new asset it reads the original from Immich, checks the bytes against the stored SHA-1 (assumed to be the original's SHA-1, #202), writes the original once to the person's `originals/` and indexes it: fingerprint, EXIF time and GPS. It also writes a transient copy for each Pixel that serves the person.
 - Never modifies or moves an original once it is saved. Immich moving or deleting its own file, or the iPhone clearing the photo, does not touch the copy.
 

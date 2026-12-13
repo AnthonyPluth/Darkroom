@@ -152,7 +152,7 @@ class Scheduler:
 
     def soon(self, name: str, at: float) -> None:
         job = self.jobs.get(name)
-        if job is not None:
+        if job is not None and job.interval is not None:
             with self.timing:
                 job.next_due = min(job.next_due, at)
 
@@ -557,9 +557,12 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
         except immich.NotConfigured:
             return
         woken = scheduler.ran_woken(RECONCILE_JOB)
+        with changes.lock:
+            people, changes.people = set(changes.people), set()
         with db.session(engine) as opened:
             reconciling.step("reconcile")
-            done = immich_reconcile.reconcile_all(opened, current, at, client, immich_reconcile.PixelFolderQueue())
+            done = immich_reconcile.reconcile_all(opened, current, at, client, immich_reconcile.PixelFolderQueue(), people=people if woken else None,
+                                                  fresh_only=woken)
             if any(report.queued for report in done.values()):
                 scheduler.wake(PIXEL_TEND_JOB)
             refused = share.problem(opened)
@@ -578,6 +581,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
                        woken=woken)
 
     watch = immich_watch.Watch()
+    changes = immich_watch.Changes()
 
     def check_immich(at: float) -> None:
         if scheduler.running(RECONCILE_JOB):
@@ -590,6 +594,8 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
         with db.session(engine) as opened:
             changed = watch.look(opened, current, client, at)
         if changed:
+            with changes.lock:
+                changes.people |= changed
             scheduler.wake(RECONCILE_JOB)
 
     def remove_third_copies(at: float) -> None:

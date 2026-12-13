@@ -672,12 +672,16 @@ class Client:
             if not cursor:
                 return
 
-    def changed_since(self, key: str, since: str, until: str) -> bool:
-        found = self.call("POST", "/api/search/metadata", key=key, body={"filter": {"updatedAt": {"gte": since, "lte": until}}, "size": 1})
+    def updated_ids(self, key: str, since: str, until: str, size: int) -> tuple[list[str], bool]:
+        found = self.call("POST", "/api/search/metadata", key=key, body={"filter": {"updatedAt": {"gte": since, "lte": until}}, "size": size})
         page = found.get("assets") if isinstance(found, dict) else None
-        if not isinstance(page, dict) or not isinstance(page.get("items"), list):
+        items = page.get("items") if isinstance(page, dict) else None
+        if not isinstance(page, dict) or not isinstance(items, list):
             raise ImmichFailed("Immich's search answer had no assets")
-        return bool(page["items"])
+        ids = [entry.get("id") if isinstance(entry, dict) else None for entry in items]
+        if not all(isinstance(each, str) and each for each in ids):
+            raise ImmichFailed("Immich's search answer had an asset without an id")
+        return [str(each) for each in ids], bool(page.get("nextCursor"))
 
     def get_asset(self, key: str, asset_id: str) -> Asset:
         return asset_of(self.call("GET", asset_path(asset_id), key=key))
