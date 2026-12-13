@@ -14,11 +14,11 @@ export type Editing =
   | { kind: "pairing"; item: PixelView }
   | { kind: "paired"; item: PixelView };
 
-export async function loadFamily(options: { transport?: boolean } = {}): Promise<Family> {
+export async function loadFamily(options: { transport?: boolean; signal?: AbortSignal } = {}): Promise<Family> {
   const [people, accounts, pixels] = await Promise.all([
-    apiCall<"GET /api/people">("/api/people", { failed: "Couldn't load the people" }),
-    apiCall<"GET /api/accounts">("/api/accounts", { failed: "Couldn't load the Google accounts" }),
-    apiCall<"GET /api/pixels">("/api/pixels", { failed: "Couldn't load the Pixels" }),
+    apiCall<"GET /api/people">("/api/people", { failed: "Couldn't load the people", signal: options.signal }),
+    apiCall<"GET /api/accounts">("/api/accounts", { failed: "Couldn't load the Google accounts", signal: options.signal }),
+    apiCall<"GET /api/pixels">("/api/pixels", { failed: "Couldn't load the Pixels", signal: options.signal }),
     options.transport ? readPairing() : null,
   ]);
   const transport = options.transport ? { syncthing: pixels.syncthing } : null;

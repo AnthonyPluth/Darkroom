@@ -13,14 +13,17 @@
 
   type Part = "removal" | "alerts" | "imports" | "pixels";
 
-  const loader = new Loader<SettingsView>(() => apiCall<"GET /api/settings">("/api/settings", { failed: "Couldn't load the settings" }), (data) => fill(data));
+  const loader = new Loader<SettingsView>((signal) => apiCall<"GET /api/settings">("/api/settings", { failed: "Couldn't load the settings", signal }), (data) => fill(data));
   let numbers = $state<Record<NumberName, number | null>>({ third_copy_min_age_days: null, third_copy_per_run: null, import_stall_minutes: null, pixel_folder_cap_gb: null });
   let errors = $state<Record<Part, string>>({ removal: "", alerts: "", imports: "", pixels: "" });
   let saved = $state<Part | null>(null);
   let busy = $state(false);
   let confirming = $state(false);
 
-  onMount(() => void loader.load());
+  onMount(() => {
+    void loader.load();
+    return () => loader.stop();
+  });
 
   function fill(data: SettingsView): void {
     numbers = {

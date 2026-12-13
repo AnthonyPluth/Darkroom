@@ -1419,6 +1419,20 @@ Every line written through `darkroom/monitoring.py` (`log`, and `report`'s scrub
 - (b) Whether the browser worker's and the init's lines should be kept too. That needs a route of their own (the worker would post its lines to the app over its socket) rather than the data directory.
 - (c) The page fetches as you type (after a 300 ms pause) and refreshes only when Refresh is pressed; it does not poll.
 
+## Slow pages: one count query for a count, and polling that never piles up (#796, 2026-12-13)
+
+The owner reported slow pages (relayed by the coordinating session, not the owner's own text). `exceptions.listing` ran its five-way union twice per call, once for the counts and once for the page, and the web app's count-only calls ask for page 99999, so every count also sorted the whole union to return no rows. Those counts run for the navigation's Exceptions badge on every page change, every 10 seconds on Status and twice every 10 seconds on People's Immich section, and a poll started every 10 seconds whether or not the last one had answered. This is read-path performance only: no row, count, screen or wording changes.
+
+| Item | As built |
+| --- | --- |
+| Counts only | `exceptions.listing` with `grouped=0` skips the page query when `page * PAGE_SIZE` is at or past the total the count query just gave (`past_the_end`); such a page would have no rows anyway. So a count-only call runs one statement. No new route or parameter: the existing count callers (`countAddress`, page 99999: the badge, Status, Exceptions' tabs and People's Immich section) already ask that way |
+| The badge | `pending.notePending`, which the navigation calls on every page change, asks for the count only when no count was asked for in the last `FRESH_MS` (10 s), whether it is still in flight or has answered. A change that alters the count (a decision on a photo, a pair) still calls `refreshPending`, which always asks. Status reserves the badge's turn when its load starts and shows its own needs-you total on the badge (as Exceptions already did), so on Status the badge asks nothing of its own |
+| Polling | `Loader.every(ms, wanted?)` replaces each page's `setInterval`: a poll is skipped while the last poll is still running, and while the tab is hidden; when the tab is shown again it polls at once. The returned stop ends the timer and the listener and aborts what is in flight |
+| Leaving a page | Every page's `Loader` passes an `AbortSignal` to its requests and is stopped when the page unmounts, so its requests are cancelled; an answer that arrives after that is never shown |
+| Timeout | `api()` gives up on a GET after `TIMEOUT_MS` (20 s), including a body still arriving, and fails with the existing message for an unreachable server ("Darkroom is restarting or unreachable. Try again in a moment.", `UNREACHABLE`), so a page shows its existing load error with Try again. No new wording. Actions (POST, PATCH, PUT, DELETE) have no timeout: one that takes longer may still finish on the server, and saying it failed would be wrong |
+| Not changed | No index or migration; no environment variable; every screen and its copy |
+| Held by | `tests/test_exceptions_list.py`'s `test_a_count_only_call_past_the_last_page_runs_the_count_query_once_and_no_page_query` (statements counted; it fails without `past_the_end`); `frontend/src/lib/loader.svelte.test.ts` (the in-flight guard, the hidden tab, the stop on leaving), `api.test.ts` (the timeout, its body case, no timeout for an action, the abort), `pending.test.ts` (`notePending`), `App.svelte.test.ts` (a page change within 10 s asks nothing) and `pages/Status.svelte.test.ts` (Status feeds the badge, and drops its requests when left) |
+
 ## The placed-copy check resumes, and each Pixel is shared once its own copies are proven (2026-12-13)
 
 **Owner report, relayed by the coordinating session:** photos were not syncing to the Pixels. In production no `pixel folders tended` line was logged in 24 hours.

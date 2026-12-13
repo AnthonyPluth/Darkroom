@@ -2,14 +2,18 @@ import { apiCall } from "./contract";
 import { ignoreFailure } from "./act";
 import { countAddress } from "./exceptions";
 
+export const FRESH_MS = 10_000;
+
 class Pending {
   count = $state(0);
   generation = 0;
+  askedAt = Number.NEGATIVE_INFINITY;
 }
 
 export const pending = new Pending();
 
 export function reservePending(): number {
+  pending.askedAt = Date.now();
   return ++pending.generation;
 }
 
@@ -32,4 +36,8 @@ export async function refreshPending(): Promise<void> {
     ignoreFailure();
   }
   showPending(generation, count);
+}
+
+export function notePending(): Promise<void> {
+  return Date.now() - pending.askedAt < FRESH_MS ? Promise.resolve() : refreshPending();
 }
