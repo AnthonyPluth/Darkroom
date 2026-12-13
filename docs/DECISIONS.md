@@ -1419,7 +1419,7 @@ Every line written through `darkroom/monitoring.py` (`log`, and `report`'s scrub
 - (b) Whether the browser worker's and the init's lines should be kept too. That needs a route of their own (the worker would post its lines to the app over its socket) rather than the data directory.
 - (c) The page fetches as you type (after a 300 ms pause) and refreshes only when Refresh is pressed; it does not poll.
 
-## Seeing what blocks the web app while jobs run, and a pool of its own for the scheduler (2026-12-13)
+## Seeing what blocks the web app while jobs run, and a pool of its own for the scheduler (#797, 2026-12-13)
 
 `serve` ran the web server and every scheduled job as threads sharing one SQLAlchemy engine, so long job sessions could take the connections a page needed, and nothing said who held the PostgreSQL write lock or which request was slow.
 
