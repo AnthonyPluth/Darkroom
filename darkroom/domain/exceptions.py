@@ -15,7 +15,7 @@ from darkroom.domain import (backfill, backfill_decisions, exports, hold_automat
 from darkroom.domain.ingest import hold_apply, offset_release, same_shot_apply, tick_steps
 from darkroom.storage import db
 from darkroom.storage.models import (DedupeDecision, Event, Export, GoogleAccount, ImmichAsset, ManagedBackfillDecision, ManagedBackfillItem, ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportIntent,
-                                     ManagedImportReceipt, ManagedSameShotHold, MediaItem, PixelCopy, PixelPerson, ReviewItem, TakeoutEntry,
+                                     ManagedImportReceipt, MediaItem, PixelCopy, PixelPerson, ReviewItem, TakeoutEntry,
                                      TickAttempt)
 from darkroom.storage.paths import Photos
 
@@ -191,8 +191,6 @@ REVIEW_CAUSE: Final = "It looks like a photo already in the library, so both fil
 DECISIONS_NEXT: Final = "Darkroom carries out the saved decisions in the import tick's hold steps."
 BACKFILL: Final = "backfill_"
 PIXEL: Final = "pixel_"
-UNFINISHED_EXPORT: Final = "export_unfinished"
-SAME_SHOT: Final = "same_shot"
 BACKFILL_NEXT: Final = "Darkroom tries it again on the next backfill run."
 CHECK_AGAIN: Final = "check_again"
 LEAVE_OUT: Final = backfill_decisions.LEAVE_OUT
@@ -272,10 +270,7 @@ def review_items() -> Item:
 
 
 def backfill_retried() -> ColumnElement[bool]:
-    row = ManagedBackfillItem
-    still_ended = and_(row.reason == UNFINISHED_EXPORT, MediaItem.source == "takeout", Export.status.in_(backfill.ENDED))
-    released = exists().where(ManagedSameShotHold.receipt_id == row.receipt_id, ManagedSameShotHold.status.in_(backfill.DECIDED))
-    return or_(and_(row.reason.in_(backfill.REVISIT), ~still_ended), and_(row.reason == SAME_SHOT, or_(row.receipt_id.is_(None), released)))
+    return backfill.retried()
 
 
 def backfill_state() -> ColumnElement[str]:

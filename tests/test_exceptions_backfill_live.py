@@ -24,6 +24,16 @@ class BackfillLiveChoicesApiTests(ExceptionsOfEveryKindWorld):
             return ([(decision.action, decision.companion_id) for decision in opened.scalars(select(ManagedBackfillDecision))],
                     len(opened.scalars(select(RunRequest)).all()))
 
+    def held_with_its_receipt(self):
+        with Session(self.engine) as opened:
+            row = opened.get(ManagedBackfillItem, actions.MISSING)
+            if opened.get(ManagedImportReceipt, actions.RECEIPT) is None:
+                opened.add(ManagedImportReceipt(id=actions.RECEIPT, intent_id=2, resource_key=f"{backfill.KEY}{row.item_id}", compound_key=f"{backfill.KEY}{row.item_id}",
+                                                source_sha1=SHA1, expected_bytes=5, expected_metadata="{}", updated_at=1.0))
+                opened.flush()
+            row.receipt_id = actions.RECEIPT
+            opened.commit()
+
     def test_the_live_photo_routes_need_a_signed_in_session(self):
         for path in LIVE_PATHS:
             with self.subTest(path=path):
@@ -35,6 +45,8 @@ class BackfillLiveChoicesApiTests(ExceptionsOfEveryKindWorld):
         for reason, offered in (("live_partial", ["half_alone"]), ("live_ambiguous", ["split"]), ("compound_conflict", ["accept_parts"])):
             with self.subTest(reason=reason):
                 self.needing(reason)
+                if reason == "compound_conflict":
+                    self.held_with_its_receipt()
                 self.assertEqual(self.rows("?state=needs_you&source=backfill")[("backfill", actions.MISSING)]["actions"],
                                  [*offered, *exceptions.backfill_actions(reason, "needs_you")])
                 detail = self.call("GET", f"/api/exceptions/backfill/{actions.MISSING}")[1]
@@ -109,6 +121,8 @@ class BackfillLiveChoicesApiTests(ExceptionsOfEveryKindWorld):
                                          ("compound_conflict", ["accept_parts", "check_again"], None)):
             with self.subTest(reason=reason):
                 self.needing(reason)
+                if reason == "compound_conflict":
+                    self.held_with_its_receipt()
                 self.assertEqual(self.rows("?state=needs_you&source=backfill")[("backfill", actions.MISSING)]["actions"], offered)
                 self.assertEqual(self.call("GET", f"/api/exceptions/backfill/{actions.MISSING}")[1]["actions"], offered)
                 if refused is not None:

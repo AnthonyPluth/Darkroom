@@ -38,7 +38,10 @@ RETRIED: Final = ("pending", "mismatch", "export_unfinished")
 UNUSABLE_RECHECK: Final = "unusable_recheck"
 EARLIER_SKIPS: Final = ("no_gps", "embedded_motion", UNUSABLE_RECHECK)
 DECLINED: Final = managed_upload.DECLINED
-REVISIT: Final = (*RETRIED, "live_photo", *EARLIER_SKIPS)
+UNFINISHED: Final = "export_unfinished"
+LIVE_IN_FLIGHT: Final = "live_photo"
+LIVE_DEAD_END: Final = "live_partial"
+REVISIT: Final = (*RETRIED, LIVE_IN_FLIGHT, *EARLIER_SKIPS)
 UNVERIFIED: Final = ("returned", "bytes_verified")
 UNSETTLED: Final = ("mismatch", "not_linked")
 DECIDED: Final = ("upload", "represented")
@@ -48,7 +51,8 @@ NOT_EXTRACTED: Final = managed_compound.NOT_EXTRACTED
 MOTIONS: Final = managed_compound.MOTIONS
 SETTLED: Final = ("mapped", COVERED)
 OWNER_DECLINED: Final = "owner_declined"
-CHECK_AGAIN: Final = ("missing", "changed", "unreadable", "live_ambiguous", "live_partial", "compound_conflict", "unusable", "not_in_immich")
+HOLD_NAMES: Final = ("unknown_offset", "no_instant", "unwritable", "not_enriched", managed_ingest.NOT_SETTLED, "not_linked")
+CHECK_AGAIN: Final = ("missing", "changed", "unreadable", "live_ambiguous", "live_partial", "compound_conflict", "unusable", "not_in_immich", *HOLD_NAMES)
 LEAVE_OUT: Final = ("missing", "changed", "unreadable", "name_refused", "live_partial", "unusable")
 OWNER_TIME: Final = "capture_time"
 OWNER_NAME: Final = "safe_name"
@@ -614,7 +618,7 @@ class Backfill:
     def phone_problem(self, item: MediaItem, assets: Sequence[ImmichAsset]) -> str | None:
         stored = [asset for asset in assets if asset.status == "stored"]
         if any(asset.kind == "live_video" or asset.linked_asset_id is not None for asset in assets):
-            return "live_photo"
+            return LIVE_DEAD_END
         if len(stored) != 1 or item.bytes <= 0:
             return "not_in_immich"
         try:
@@ -1256,8 +1260,10 @@ class Backfill:
                     self.exception(item, "live_partial")
                 elif not self.half_left_out((still, video)):
                     self.takeout_pair(pair, (still, video), item.id in frozen.pairs)
-            elif item.id in halves or item.id in frozen.holds:
-                self.exception(item, recorded.holds.get(item.id, "live_photo"))
+            elif item.id in frozen.holds:
+                self.exception(item, LIVE_IN_FLIGHT)
+            elif item.id in halves:
+                self.exception(item, recorded.holds.get(item.id, LIVE_DEAD_END))
             else:
                 self.takeout(item)
         self.settle()
@@ -1279,18 +1285,35 @@ def owner_chose(action: str) -> ColumnElement[bool]:
                                                            made_for(item.sha1, item.bytes)))
 
 
+def retried() -> ColumnElement[bool]:
+    row = ManagedBackfillItem
+    ended = exists(select(Export.id).where(Export.id == MediaItem.export_id, Export.status.in_(ENDED)).correlate(MediaItem))
+    still_ended = and_(row.reason == UNFINISHED, MediaItem.source == "takeout", ended)
+    released = exists(select(ManagedSameShotHold.id).where(ManagedSameShotHold.receipt_id == row.receipt_id, ManagedSameShotHold.status.in_(DECIDED)))
+    return or_(and_(or_(row.reason.in_(REVISIT), recheck_conflict()), ~still_ended), and_(row.reason == same_shot.HOLD, or_(row.receipt_id.is_(None), released)))
+
+
+def retried_of(opened: Session, row_ids: Collection[int]) -> set[int]:
+    if not row_ids:
+        return set()
+    return set(opened.scalars(select(ManagedBackfillItem.id).join(MediaItem, MediaItem.id == ManagedBackfillItem.item_id)
+                              .where(ManagedBackfillItem.id.in_(sorted(set(row_ids))), ManagedBackfillItem.reason.is_not(None), retried())))
+
+
+def needing_you(opened: Session, person: Person, since: float) -> Counter[str]:
+    row = ManagedBackfillItem
+    found = opened.execute(select(row.reason, func.count()).join(MediaItem, MediaItem.id == row.item_id)
+                           .where(row.person_id == person.id, row.reason.is_not(None), row.checked_at >= since, ~retried()).group_by(row.reason)).all()
+    return Counter({str(reason): int(number) for reason, number in found})
+
+
 def left_to_do(person: Person, again: int | None = None) -> tuple[ColumnElement[bool], ...]:
     row = ManagedBackfillItem
     mine = and_(row.item_id == MediaItem.id, row.person_id == person.id)
     asked = or_(row.reason.in_(CHECK_AGAIN), and_(row.reason == "name_refused", owner_chose(OWNER_NAME)),
-                and_(row.reason == "export_unfinished", owner_chose(OWNER_SEND_ALONE)))
+                and_(row.reason == UNFINISHED, owner_chose(OWNER_SEND_ALONE)))
     checked_again = and_(MediaItem.id == again, row.outcome == "exception", asked) if again is not None else false()
-    released = exists(select(ManagedSameShotHold.id).where(ManagedSameShotHold.receipt_id == row.receipt_id, ManagedSameShotHold.status.in_(DECIDED)))
-    undecided = and_(row.receipt_id.is_not(None), ~released)
-    ended = exists(select(Export.id).where(Export.id == MediaItem.export_id, Export.status.in_(ENDED)).correlate(MediaItem))
-    still_ended = and_(row.reason == "export_unfinished", MediaItem.source == "takeout", ended)
-    unsettled = ~exists(select(row.id).where(mine, or_(row.reason.is_(None), and_(row.reason.not_in(REVISIT), ~recheck_conflict()), still_ended),
-                                             or_(row.reason.is_(None), row.reason != "same_shot", undecided), ~checked_again))
+    unsettled = ~exists(select(row.id).where(mine, or_(row.reason.is_(None), ~retried()), ~checked_again))
     finished = ~exists(select(Export.id).where(Export.id == MediaItem.export_id, Export.status.not_in((IMPORTED, *ENDED))))
     return MediaItem.person_id == person.id, known_contents(), or_(immich_originals(person), google_only(person)), unsettled, finished, transfer_ledger.not_transferred(person.id, MediaItem.sha1)
 
@@ -1614,8 +1637,9 @@ def live_halves(opened: Session, person: Person, items: Sequence[MediaItem], can
 
 
 def alert_stuck(opened: Session, settings: config.Settings, person: Person, now: float, notifier: alerts.Notifier | None) -> None:
-    stuck = opened.execute(select(ManagedBackfillItem.since).where(ManagedBackfillItem.person_id == person.id, ManagedBackfillItem.reason.in_(RETRIED),
-                                                                   ManagedBackfillItem.since <= now - STUCK_SECONDS)).scalars().all()
+    stuck = opened.execute(select(ManagedBackfillItem.since).join(MediaItem, MediaItem.id == ManagedBackfillItem.item_id)
+                           .where(ManagedBackfillItem.person_id == person.id, ManagedBackfillItem.reason.is_not(None), retried(),
+                                  ManagedBackfillItem.since <= now - STUCK_SECONDS)).scalars().all()
     if not stuck:
         return
     db.write_lock(opened)
@@ -1625,13 +1649,14 @@ def alert_stuck(opened: Session, settings: config.Settings, person: Person, now:
     opened.commit()
 
 
-def alert(opened: Session, settings: config.Settings, person: Person, report: Summary, now: float, notifier: alerts.Notifier | None) -> None:
+def alert(opened: Session, settings: config.Settings, person: Person, now: float, notifier: alerts.Notifier | None) -> None:
     alert_stuck(opened, settings, person, now, notifier)
-    lasting = sorted(reason for reason in report.exceptions if reason not in RETRIED)
+    found = needing_you(opened, person, now)
+    lasting = sorted(found)
     if not lasting:
         return
-    total = sum(count for reason, count in report.exceptions.items() if reason not in RETRIED)
-    listed = "; ".join(f"{report.exceptions[reason]}: {REASONS.get(reason, reason)}" for reason in lasting)
+    total = sum(found.values())
+    listed = "; ".join(f"{found[reason]}: {REASONS.get(reason, reason)}" for reason in lasting)
     db.write_lock(opened)
     managed_ingest.once(opened, settings, f"managed:backfill:{person.id}:{'+'.join(lasting)}", person.slug,
                         f"{alerts.counted(total, 'photo')} of {person.slug} need a look before Immich holds them ({listed}). "
@@ -1656,7 +1681,7 @@ def run_held(opened: Session, settings: config.Settings, photos: Photos, person:
     report = Backfill(opened, settings, photos, person, reader, now, tools or Tools()).run(limit, only)
     events.record(opened, now, "managed_backfill_run", person.slug, f"mapped {report.mapped}, covered {report.covered}, exceptions {sum(report.exceptions.values())}")
     opened.commit()
-    alert(opened, settings, person, report, now, notifier)
+    alert(opened, settings, person, now, notifier)
     monitoring.log("Immich backfill ran", person=person.id, mapped=report.mapped, covered=report.covered, queued=report.queued, exceptions=sum(report.exceptions.values()))
     monitoring.log("backfill batch", person=person.id, items=report.handled, mapped=report.mapped, sent=report.sent, failed=report.failed, unverified=report.unverified,
                    declined=report.declined,
