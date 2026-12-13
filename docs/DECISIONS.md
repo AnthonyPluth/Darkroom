@@ -1372,7 +1372,7 @@ Every knob added as an environment variable since the one container is now eithe
 | --- | --- |
 | Held by | `tests/test_settings_page.py` (the registry and its bounds; the variables no longer read; carry-over once, an invalid value not moved, the notes in `serve` and `check-config`; the API's view, changes, refusals, events naming the person and session-only access; the jobs reading stored values each run), `tests/test_third_copies.py` (nothing stored removes nothing, an unreadable switch is off, a change applies at the next run), `tests/test_config.py`'s `EnvironmentAllowlistTests` and `ThirdCopySettingsTests`, `tests/test_every_route.py`, `tests/browser/test_runner.py` and `test_init.py`; the frontend's `Settings.svelte.test.ts`, `nav.test.ts` and `App.svelte.test.ts`; `make verify`'s `settings` page and flow |
 
-## Darkroom's own logs in the web app (#790, PR_NUMBER, 2026-12-13)
+## Darkroom's own logs in the web app (#790, #791, 2026-12-13)
 
 **The owner's words:** "Can we expose the logs in the app?" (relayed by the coordinating session, not the owner's own text). Until now the only way to see why something isn't happening, such as why no photos reach the Pixels, was `docker logs` on the Unraid host.
 
