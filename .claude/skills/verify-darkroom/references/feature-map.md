@@ -407,6 +407,21 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Expects to see:** `Settings`, `Removal off`, `python run.py third-copies dry-run`, `Saved.`.
 - **Drive it:** `tools/control flow settings`; or `poetry run python tools/verify.py run --flow settings`.
 
+## Logs (`logs`)
+
+- **Reach it:** the navigation's Setup (`/manage`), then Logs, at `/logs`; control `tools/control goto logs`.
+- **Drive it:** `tools/control goto logs`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="logs"`.
+
+### Flows on Logs
+
+#### `logs`
+
+- **Starts at:** `logs`.
+- **Widths:** phone, desktop.
+- **Touches:** `input[type=search]`, `button:has-text('Refresh')`.
+- **Expects to see:** `Logs`, `pixel folders tended`, `syncthing reconciled`, `pixel backlog swept`.
+- **Drive it:** `tools/control flow logs`; or `poetry run python tools/verify.py run --flow logs`.
+
 ## Setup (`manage`)
 
 - **Reach it:** the navigation's Setup, at `/manage`; control `tools/control goto manage`.

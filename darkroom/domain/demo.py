@@ -20,7 +20,7 @@ from darkroom.config import Settings, viewer_link
 from darkroom.domain import (alerts, browser_jobs, events, index, managed_backfill_command, managed_parity, managed_parity_command, media, pixel_check,
                              renewal, share_check, thumbs, transfer_cameras, transport, transport_status)
 from darkroom.providers import immich, syncthing
-from darkroom.storage import db
+from darkroom.storage import db, kept_log
 from darkroom.storage.models import (Alert, BrowserJob, DedupeDecision, Event, Export, ExportPart, GoogleAccount, ImportRun, ManagedAssetVersion, ManagedBackfillDecision,
                                      ManagedBackfillItem, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, MediaItem, Person, Pixel, PixelPerson, PixelTransport,
                                      ReviewItem, RunRequest, TakeoutEntry, Transfer, TransferCameraMove, TransferHiddenCamera, TransferItem)
@@ -766,6 +766,26 @@ def syncthing_state(opened: Session, settings: Settings, state: str, now: float)
     opened.commit()
 
 
+LOG_LINES: tuple[tuple[int, str, str, dict[str, int | str | bool]], ...] = (
+    (-180, "app", "darkroom started", {"version": "demo", "commit": "demo"}),
+    (-175, "app", "serving", {"port": 8000}),
+    (-120, "app", "syncthing reconciled", {"corrected": 1, "approved": 0, "resumed": 1, "paused": False, "failed": False}),
+    (-118, "app", "pixel backlog swept", {"person": 1, "queued": 12, "held_back": 0, "already": 340, "waiting": 0, "not_queueable": 3}),
+    (-117, "app", "pixel folders tended", {"placed": 12, "pruned": 4, "skipped": 0, "deferred": 0, "failed": 0, "refused": 0, "held": 1}),
+    (-60, "app", "syncthing reconciled", {"corrected": 0, "approved": 0, "resumed": 0, "paused": False, "failed": False}),
+    (-58, "app", "pixel backlog swept", {"person": 2, "queued": 0, "held_back": 2, "already": 128, "waiting": 5, "not_queueable": 0}),
+    (-57, "app", "pixel folders tended", {"placed": 0, "pruned": 0, "skipped": 0, "deferred": 2, "failed": 0, "refused": 0, "held": 1}),
+    (-30, "jobs", "traceback", {"text": "Traceback (most recent call last):\n  File \"darkroom/domain/transport.py\", line 1, in reconcile\nbuiltins.TimeoutError: [removed]"}),
+    (-5, "app", "syncthing reconciled", {"corrected": 0, "approved": 0, "resumed": 0, "paused": False, "failed": False}),
+)
+
+
+def seed_logs(data_dir: Path, now: float) -> None:
+    keepers = {process: kept_log.Keeper(data_dir, process) for process in {line[1] for line in LOG_LINES}}
+    for minutes, process, event, fields in LOG_LINES:
+        keepers[process].keep(now + minutes * 60, event, fields)
+
+
 def seed(opened: Session, photos: Photos, settings: Settings, today: date) -> Summary:
     now = noon(today)
     people: dict[str, Person] = {}
@@ -797,6 +817,7 @@ def seed(opened: Session, photos: Photos, settings: Settings, today: date) -> Su
     events.record(opened, now - 3 * HOUR, transport.RECOVERED, transport.SUBJECT)
     seed_transport(opened, now)
     transport_status.review_unlocked(opened, settings, now - 2 * HOUR, alerts.recorded)
+    seed_logs(settings.data_dir, now)
     opened.flush()
     held = len(opened.execute(select(Alert.id).where(Alert.kind == "pixel_held", Alert.closed.is_(None))).all())
     return Summary(len(PEOPLE), len(ACCOUNTS), sum(spec.pixel is not None for spec in ACCOUNTS) + len(PIXELS) + len(UNPAIRED), originals, indexed, failed,

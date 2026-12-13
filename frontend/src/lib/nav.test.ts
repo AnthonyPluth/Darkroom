@@ -12,9 +12,9 @@ describe("pages", () => {
     expect(PAGES.map((p) => p.path)).toEqual(["/", "/exceptions", "/exports", MANAGE_PATH]);
     expect(MANAGE_PATH).toBe("/manage");
   });
-  it("put People and devices, Imports, Move photos, Browser, Immich check and Settings under Setup, each with its page's intro", () => {
+  it("put People and devices, Imports, Move photos, Browser, Immich check, Settings and Logs under Setup, each with its page's intro", () => {
     expect(SETUP_PAGES.map((p) => [p.path, p.label])).toEqual([
-      ["/people", "People and devices"], ["/imports", "Imports"], ["/transfer", "Move photos"], ["/browser", "Browser"], ["/immich-check", "Immich check"], ["/settings", "Settings"],
+      ["/people", "People and devices"], ["/imports", "Imports"], ["/transfer", "Move photos"], ["/browser", "Browser"], ["/immich-check", "Immich check"], ["/settings", "Settings"], ["/logs", "Logs"],
     ]);
     expect(SETUP_PAGES.map((p) => p.intro)).toEqual([
       "Who the family is, and which Google accounts and Pixels serve them.",
@@ -23,11 +23,12 @@ describe("pages", () => {
       "A browser running inside Darkroom, used to sign in to Google.",
       "Compares the photos Darkroom recorded as sent to Immich with what Immich holds right now.",
       "Turn third-copy removal on or off, choose which alerts Darkroom sends, and set its limits.",
+      "What Darkroom's own processes wrote down, newest first, to see why something is or isn't happening.",
     ]);
     expect(PAGES.some((p) => SETUP_PAGES.some((s) => s.path === p.path))).toBe(false);
   });
   it("open every old address at its own page", () => {
-    for (const [path, label] of [["/people", "People and devices"], ["/imports", "Imports"], ["/transfer", "Move photos"], ["/browser", "Browser"], ["/immich-check", "Immich check"], ["/settings", "Settings"], ["/review", "Exceptions"]]) {
+    for (const [path, label] of [["/people", "People and devices"], ["/imports", "Imports"], ["/transfer", "Move photos"], ["/browser", "Browser"], ["/immich-check", "Immich check"], ["/settings", "Settings"], ["/logs", "Logs"], ["/review", "Exceptions"]]) {
       expect(pageFor(path)?.label, path).toBe(label);
       expect(pageFor(`${path}/`)?.label, `${path}/`).toBe(label);
     }

@@ -739,6 +739,18 @@ export interface LibrarySide {
   source: string;
 }
 
+export interface LogLine {
+  time: number;
+  process: string;
+  event: string;
+  fields: Record<string, number | string | boolean>;
+}
+
+export interface Logs {
+  lines: LogLine[];
+  older: number | null;
+}
+
 export interface ManagedBackfillBody {
   on: boolean;
 }
@@ -1330,6 +1342,7 @@ export interface Endpoints {
   "POST /api/people/{id}/managed-backfill": { body: ManagedBackfillBody; reply: ImmichChanged };
   "GET /api/settings": { body: never; reply: SettingsView };
   "POST /api/settings": { body: SettingsBody; reply: SettingsView };
+  "GET /api/logs": { body: never; reply: Logs };
   "GET /api/accounts": { body: never; reply: Accounts };
   "POST /api/accounts": { body: AccountCreateBody; reply: AccountReply };
   "PATCH /api/accounts/{id}": { body: AccountPatchBody; reply: AccountReply };

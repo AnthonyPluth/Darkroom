@@ -8,7 +8,7 @@ MODULE = {"remove", "replace", "move"}
 KNOWN = {
     ("darkroom/domain/ingest/place.py", "copy_exactly", "unlink"), ("darkroom/domain/ingest/place.py", "copy_into", "unlink"),
     ("darkroom/domain/transfer_engine.py", "clear_spool", "rmtree"), ("darkroom/domain/transfer_engine.py", "spooled", "unlink"),
-    ("darkroom/server/handler.py", "clear_stale_socket", "unlink"), ("darkroom/storage/browser_copy.py", "copy_browser_state", "rename"),
+    ("darkroom/server/handler.py", "clear_stale_socket", "unlink"), ("darkroom/storage/kept_log.py", "append", "replace"), ("darkroom/storage/browser_copy.py", "copy_browser_state", "rename"),
     ("darkroom/storage/paths.py", "clear_catalogue_scratch", "rmdir"), ("darkroom/storage/paths.py", "clear_catalogue_scratch", "unlink"),
     ("darkroom/storage/paths.py", "clear_placing", "unlink"), ("darkroom/storage/paths.py", "copy_entry", "unlink"),
     ("darkroom/storage/paths.py", "copy_exclusive", "unlink"), ("darkroom/storage/paths.py", "drop_claim", "unlink"),

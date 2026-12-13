@@ -196,8 +196,12 @@ def secret_key_of(data_dir: Path) -> tuple[str, KeyOrigin]:
     return stored, "file" if stored else "none"
 
 
+def data_dir_of_environment() -> Path:
+    return Path(env("DARKROOM_DATA_DIR", "/data"))
+
+
 def load() -> Settings:
-    data_dir = Path(env("DARKROOM_DATA_DIR", "/data"))
+    data_dir = data_dir_of_environment()
     secret_key, key_origin = secret_key_of(data_dir)
     return Settings(
         host=env("DARKROOM_HOST", "127.0.0.1"),

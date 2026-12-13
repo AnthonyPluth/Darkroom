@@ -360,6 +360,18 @@ class Events(TypedDict):
     events: list[EventView]
 
 
+class LogLine(TypedDict):
+    time: float
+    process: str
+    event: str
+    fields: dict[str, int | float | str | bool]
+
+
+class Logs(TypedDict):
+    lines: list[LogLine]
+    older: float | None
+
+
 class BrowserJobView(TypedDict):
     id: int
     account_id: int

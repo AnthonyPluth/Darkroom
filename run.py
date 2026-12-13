@@ -801,10 +801,31 @@ def serve() -> int:
     return 0
 
 
+COMMANDS = ("serve", "check-config", "migrate", "jobs", "index", "import-takeout", "import-legacy", "reconcile-immich", "reread-video-times", "legacy-report", "revoke-sessions", "demo", "seal-secret", "bind-share", "reopen-setup", "retention", "copy-browser-state", "managed-backfill", "managed-parity", "reupload-candidates", "third-copies")
+NOT_KEPT = frozenset({"demo"})
+
+
+def process_of(command: str) -> str:
+    return "app" if command == "serve" else command
+
+
+def keep_logs(argv: list[str]) -> None:
+    command = argv[0] if argv else ""
+    if command in COMMANDS and command not in NOT_KEPT:
+        monitoring.keep_in(config.data_dir_of_environment(), process_of(command))
+
+
 def main(argv: list[str]) -> int:
+    keep_logs(argv)
+    try:
+        return run_command(argv)
+    finally:
+        monitoring.stop_keeping()
+
+
+def run_command(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="run.py")
-    parser.add_argument("command", choices=["serve", "check-config", "migrate", "jobs", "index", "import-takeout", "import-legacy", "reconcile-immich", "reread-video-times", "legacy-report", "revoke-sessions", "demo", "seal-secret", "bind-share", "reopen-setup", "retention", 
-                                            "copy-browser-state", "managed-backfill", "managed-parity", "reupload-candidates", "third-copies"])
+    parser.add_argument("command", choices=COMMANDS)
     parser.add_argument("name", nargs="?")
     parser.add_argument("--person")
     parser.add_argument("--dir")

@@ -456,7 +456,7 @@ class DemoServerTests(unittest.TestCase):
         self.addCleanup(self.engine.dispose)
         db.Base.metadata.create_all(self.engine)
         (root / "photos").mkdir()
-        settings = settings_from(DARKROOM_DEMO="1", DARKROOM_PHOTOS_ROOT=str(root / "photos"))
+        settings = settings_from(DARKROOM_DEMO="1", DARKROOM_PHOTOS_ROOT=str(root / "photos"), DARKROOM_DATA_DIR=str(root / "data"))
         with db.session(self.engine) as opened, mock.patch.object(tls, "urlopen", side_effect=AssertionError):
             demo.seed(opened, Photos(root / "photos"), settings, date(2026, 6, 15))
             token = demo.sign_in(opened, settings, utc_now().timestamp())
