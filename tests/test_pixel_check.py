@@ -843,6 +843,49 @@ class ResumableCheckTests(unittest.TestCase):
         self.assertEqual(self.progress(self.jo_pixel), (None, None, None))
         self.assertEqual(self.progress(self.sam_pixel), (None, None, None))
 
+    def test_a_pixel_added_after_a_completed_pass_is_held_as_checking_until_the_next_narrowed_run_proves_it(self):
+        own, jo_device, *new_devices = (syncthing.device_id_of_certificate(f"made-up certificate of {name} in the added pixel test".encode())
+                                        for name in ("darkroom", "jo's pixel", "the new pixel", "the pixel with strays"))
+        fake = FakeSyncthing(self, "added-pixel-key", own)
+        client = syncthing.Client(fake.url, "added-pixel-key", timeout=5.0)
+        self.opened.get(Pixel, self.jo_pixel).syncthing_device_id = jo_device
+        self.opened.commit()
+        self.placed()
+        placed_copies = pixel_check.PlacedCopyCheck()
+        placed_copies.run(self.opened, self.photos, NOW + 100)
+        self.assertTrue(placed_copies.ran)
+
+        def reconcile(at: float) -> transport.Outcome:
+            return transport.reconcile(self.opened, client, self.photos, lambda pixel_id: placed_copies.held(self.opened, pixel_id), None, at,
+                                       proven=lambda pixel_id: not placed_copies.checking(pixel_id))
+
+        for strays in (False, True):
+            with self.subTest(strays=strays):
+                _, added = self.account(f"new-{strays}@x.test", self.jo, (self.jo,))
+                self.opened.get(Pixel, added).syncthing_device_id = new_devices[strays]
+                self.opened.commit()
+                if strays:
+                    (self.root / "_pixels" / str(added) / "jo").mkdir(parents=True)
+                    (self.root / "_pixels" / str(added) / "jo" / "stray.jpg").write_bytes(b"made up")
+                self.assertTrue(placed_copies.held(self.opened, added))
+                self.assertEqual(placed_copies.scope(self.opened, self.photos, NOW + 200), frozenset({added}))
+                self.assertTrue(placed_copies.due(self.opened, self.photos, NOW + 200))
+                self.assertNotIn(added, reconcile(NOW + 201).resumed)
+                self.assertEqual(self.opened.get(PixelTransport, added).error, transport.CHECKING)
+                with self.hashes() as hashing:
+                    checked = placed_copies.run(self.opened, self.photos, NOW + 300)
+                self.assertEqual((checked.checked, hashing.call_count), (0, 0))
+                self.assertFalse(placed_copies.checking(added))
+                if strays:
+                    self.assertTrue(placed_copies.held(self.opened, added))
+                    self.assertNotIn(added, reconcile(NOW + 301).resumed)
+                    self.assertEqual(self.opened.get(PixelTransport, added).error, transport.HELD)
+                else:
+                    self.assertFalse(placed_copies.held(self.opened, added))
+                    self.assertIn(added, reconcile(NOW + 301).resumed)
+                    self.assertIsNone(self.opened.get(PixelTransport, added).error)
+                self.assertIn(self.jo_pixel, reconcile(NOW + 302).resumed)
+
     def test_a_check_that_fails_for_another_reason_than_a_busy_lock_still_fails(self):
         from sqlalchemy.exc import OperationalError
         import sqlite3
@@ -869,7 +912,7 @@ class RestartTests(unittest.TestCase):
         (self.root / "jo/originals").mkdir(parents=True)
         (self.root / "_pixels").mkdir()
         with Session(self.engine, expire_on_commit=False) as opened:
-            person = add_person(opened, "jo")
+            person = self.person = add_person(opened, "jo")
             account = GoogleAccount(email="jo@x.test", default_person_id=person, created=1.0)
             opened.add(account)
             opened.flush()
@@ -902,9 +945,9 @@ class RestartTests(unittest.TestCase):
             scheduler.run_one("pixels.tend", at)
         return hashing.call_count
 
-    def held(self, scheduler) -> bool:
+    def held(self, scheduler, pixel_id: int | None = None) -> bool:
         with Session(self.engine) as opened:
-            return scheduler.placed_copies.held(opened, self.pixel.id)
+            return scheduler.placed_copies.held(opened, self.pixel.id if pixel_id is None else pixel_id)
 
     def test_a_restart_with_an_unchanged_share_trusts_the_proofs_the_last_process_kept(self):
         first = self.started()
@@ -966,6 +1009,55 @@ class RestartTests(unittest.TestCase):
         share.write_sentinel(self.root, sentinel)
         self.assertEqual(self.tend(self.started(), 11800.0), 3)
         self.assertEqual(self.tend(self.started(), 15400.0), 0)
+
+    def test_a_share_failure_or_a_rebind_while_running_makes_the_next_tend_hash_unchanged_copies_again(self):
+        from darkroom.storage import share, stored_settings
+
+        running = self.started()
+        self.assertEqual(self.tend(running, 1000.0), 3)
+        sentinel = share.read_sentinel(self.root)
+        (self.root / share.SHARE_SENTINEL_FILE).unlink()
+        self.assertEqual(self.tend(running, 4600.0), 0)
+        self.assertTrue(self.held(running))
+        share.write_sentinel(self.root, sentinel)
+        self.assertEqual(self.tend(running, 8200.0), 3)
+        self.assertFalse(self.held(running))
+        with Session(self.engine) as opened:
+            stored_settings.record_share(opened, "b" * 32, 9000.0)
+            opened.commit()
+        (self.root / share.SHARE_SENTINEL_FILE).unlink()
+        share.write_sentinel(self.root, share.sentinel_content("b" * 32))
+        self.assertEqual(self.tend(running, 11800.0), 3)
+        self.assertEqual(self.tend(running, 15400.0), 0)
+
+    def test_a_pixel_added_while_running_is_proven_by_a_tend_the_syncthing_reconcile_wakes_and_its_folder_is_left_alone_until_then(self):
+        from darkroom.domain import pixel_folder
+        from darkroom.server import jobs
+        from darkroom.storage.models import PixelPerson
+
+        running = self.started()
+        self.tend(running, 1000.0)
+        with Session(self.engine, expire_on_commit=False) as opened:
+            added = Pixel(name="New", google_account_id=self.pixel.google_account_id, created=2000.0)
+            opened.add(added)
+            opened.flush()
+            opened.add(PixelPerson(pixel_id=added.id, person_id=self.person))
+            opened.commit()
+        self.assertTrue(self.held(running, added.id))
+        self.assertFalse(self.held(running))
+        with Session(self.engine) as opened:
+            jobs.wake_for_unchecked_pixels(running, opened)
+        self.assertTrue(running.jobs["pixels.tend"].wake_pending)
+        with mock.patch.object(pixel_folder, "fill", wraps=pixel_folder.fill) as filled, mock.patch.object(pixel_check.PlacedCopyCheck, "due", return_value=False):
+            running.run_one("pixels.tend", 2100.0)
+        self.assertNotIn(added.id, [call.args[2].id for call in filled.call_args_list])
+        self.assertIn(self.pixel.id, [call.args[2].id for call in filled.call_args_list])
+        running.run_one("pixels.tend", 2200.0)
+        self.assertFalse(self.held(running, added.id))
+        running.jobs["pixels.tend"].wake_pending = False
+        with Session(self.engine) as opened:
+            jobs.wake_for_unchecked_pixels(running, opened)
+        self.assertFalse(running.jobs["pixels.tend"].wake_pending)
 
 
 if __name__ == "__main__":

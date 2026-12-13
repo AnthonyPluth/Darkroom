@@ -752,14 +752,16 @@ class BuildTests(unittest.TestCase):
             scheduler = jobs.build(settings, engine)
             stopped = pixel_check.Checked(checked=2, stopped=True, total=5, hashed=3)
             scheduler.jobs["pixels.tend"].next_due = 5.0 + jobs.PIXEL_TEND_SECONDS
+            clock = iter(range(0, 100000, 500))
             with mock.patch.object(pixel_check.PlacedCopyCheck, "run", return_value=stopped), \
                     mock.patch.object(jobs.pixel_folder, "tend", wraps=jobs.pixel_folder.tend) as tended, \
-                    mock.patch.object(monitoring, "log", wraps=monitoring.log) as log:
+                    mock.patch.object(monitoring, "log", wraps=monitoring.log) as log, \
+                    mock.patch.object(jobs.time, "monotonic", side_effect=lambda: float(next(clock))):
                 scheduler.run_one("pixels.tend", 5.0)
             self.assertEqual(tended.call_count, 1)
             log.assert_any_call("placed copies checked", checked=2, of=5, hashed=3, intact=0, requeued=0, adopted=0, unaccounted=0, held=0, checking=0, stopped=True)
             self.assertIn("pixel folders tended", [call.args[0] for call in log.call_args_list])
-            self.assertEqual(scheduler.jobs["pixels.tend"].next_due, 5.0 + jobs.BUSY_RETRY_SECONDS)
+            self.assertEqual(scheduler.jobs["pixels.tend"].next_due, 5.0 + 500.0 + jobs.BUSY_RETRY_SECONDS)
 
     def test_the_placed_copy_check_logs_only_counts_for_files_it_cannot_account_for(self):
         import tempfile
