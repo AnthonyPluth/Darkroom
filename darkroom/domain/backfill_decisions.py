@@ -139,7 +139,7 @@ def leave_out(opened: Session, row_id: int, person_id: int | None, now: float) -
     db.write_lock(opened)
     row = item_of(opened, row_id)
     reason = row.reason
-    if row.outcome != "exception" or reason is None or reason not in backfill.LEAVE_OUT:
+    if row.outcome != "exception" or reason is None or reason not in backfill.LEAVE_OUT or backfill.retried_of(opened, [row.id]):
         raise Conflict(NOT_OFFERED)
     if run_requests.open_one(opened, run_requests.BACKFILL, row_id) is not None:
         raise Conflict(RUNNING)
