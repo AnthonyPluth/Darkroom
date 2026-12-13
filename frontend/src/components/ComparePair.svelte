@@ -25,36 +25,36 @@
   let skipped: number[] = [];
   let after: number | null = untrack(() => (start > 1 ? start - 1 : null));
 
-  function pendingPage(from: number | null) {
+  function pendingPage(from: number | null, signal: AbortSignal) {
     const within = exportId === null ? "" : `&export=${exportId}`;
-    return apiCall<"GET /api/review">(`/api/review?status=pending${within}${from === null ? "" : `&after=${from}`}`, { failed: "Couldn't load the review queue" });
+    return apiCall<"GET /api/review">(`/api/review?status=pending${within}${from === null ? "" : `&after=${from}`}`, { failed: "Couldn't load the review queue", signal });
   }
 
-  const loader = new Loader(async () => {
+  const loader = new Loader(async (signal) => {
     let from = after;
     let skips = skipped;
     const [firstPage, resolved, people] = await Promise.all([
-      pendingPage(from),
-      apiCall<"GET /api/review">(`/api/review?status=kept_both${exportId === null ? "" : `&export=${exportId}`}`, { failed: "Couldn't load the past decisions" }),
-      apiCall<"GET /api/people">("/api/people", { failed: "Couldn't load the people" }),
+      pendingPage(from, signal),
+      apiCall<"GET /api/review">(`/api/review?status=kept_both${exportId === null ? "" : `&export=${exportId}`}`, { failed: "Couldn't load the past decisions", signal }),
+      apiCall<"GET /api/people">("/api/people", { failed: "Couldn't load the people", signal }),
     ]);
     let pending = firstPage;
     let first = pending.reviews.find((review) => !skips.includes(review.id));
     while (!first && pending.reviews.length > 0 && pending.before + pending.reviews.length < pending.pending) {
       from = pending.reviews[pending.reviews.length - 1].id;
-      pending = await pendingPage(from);
+      pending = await pendingPage(from, signal);
       first = pending.reviews.find((review) => !skips.includes(review.id));
     }
     if (!first) {
       skips = [];
       if (from !== null) {
         from = null;
-        pending = await pendingPage(null);
+        pending = await pendingPage(null, signal);
       }
       first = pending.reviews[0];
     }
     const position = first ? pending.before + pending.reviews.indexOf(first) + 1 : 0;
-    const detail = first ? await apiCall<"GET /api/review/{id}">(`/api/review/${first.id}`, { failed: "Couldn't load the pair" }) : null;
+    const detail = first ? await apiCall<"GET /api/review/{id}">(`/api/review/${first.id}`, { failed: "Couldn't load the pair", signal }) : null;
     const past = [...resolved.reviews].sort((a, b) => (b.resolved_at ?? 0) - (a.resolved_at ?? 0));
     return {
       pending: pending.reviews, pendingCount: pending.pending, position, detail, past, people: people.people, now: nowSeconds(),
@@ -68,7 +68,10 @@
     void refreshPending();
   });
 
-  onMount(() => void loader.load());
+  onMount(() => {
+    void loader.load();
+    return () => loader.stop();
+  });
 
   async function refresh(): Promise<void> {
     await loader.load(true);

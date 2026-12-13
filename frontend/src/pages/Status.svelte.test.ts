@@ -3,6 +3,7 @@ import { render, screen, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { router } from "$lib/nav.svelte";
+import { notePending, pending } from "$lib/pending.svelte";
 import type { Exceptions } from "$lib/api-types";
 import { devVersion, emptyStatus, reply, runningCard, seededStatus, serve, someEvents, syncthingStatus, transport } from "../test/server";
 import Status from "./Status.svelte";
@@ -171,6 +172,29 @@ describe("the Status page's tiles", () => {
     const server = show(routes);
     await screen.findByRole("region", { name: "At a glance" });
     expect(server.calls.filter((call) => call.key.startsWith("GET /api/exceptions")).map((call) => call.key)).toEqual(["GET /api/exceptions?state=needs_you&grouped=0&page=99999"]);
+  });
+
+  it("drops its requests in flight when the page is left", () => {
+    const signals: AbortSignal[] = [];
+    vi.stubGlobal("fetch", vi.fn((_path: string, init: RequestInit) => {
+      if (init.signal) signals.push(init.signal);
+      return new Promise(() => {});
+    }));
+    const page = render(Status);
+    expect(signals.length).toBeGreaterThanOrEqual(4);
+    expect(signals.some((signal) => signal.aborted)).toBe(false);
+    page.unmount();
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+  });
+
+  it("puts its own count on the Exceptions badge, so the navigation does not ask again", async () => {
+    pending.count = 0;
+    pending.askedAt = Number.NEGATIVE_INFINITY;
+    const server = show(routes);
+    await screen.findByRole("region", { name: "At a glance" });
+    expect(pending.count).toBe(9);
+    await notePending();
+    expect(server.calls.filter((call) => call.key.startsWith("GET /api/exceptions"))).toHaveLength(1);
   });
 
   it("says why when the counts could not be loaded, and shows no stale numbers", async () => {

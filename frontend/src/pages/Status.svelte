@@ -8,29 +8,38 @@
   import { workCard } from "$lib/inProgress";
   import { Loader } from "$lib/loader.svelte";
   import { followLink } from "$lib/nav.svelte";
+  import { releasePending, reservePending, showPending } from "$lib/pending.svelte";
   import { alertChip, syncthingCard } from "$lib/view";
   import Chip from "../components/Chip.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
   import ProgressBar from "../components/ProgressBar.svelte";
   import RetentionWaiting from "../components/RetentionWaiting.svelte";
 
-  const loader = new Loader(async () => {
+  const loader = new Loader(async (signal) => {
+    const generation = reservePending();
     const [status, events, exceptions] = await Promise.all([
-      apiCall<"GET /api/status">("/api/status", { failed: "Couldn't load the status" }),
-      apiCall<"GET /api/events">("/api/events?limit=10", { failed: "Couldn't load the events" }),
-      apiCall<"GET /api/exceptions">(countAddress({ state: "needs_you", type: null, person: null, source: null }), { failed: "Couldn't load the exceptions" }),
-    ]);
+      apiCall<"GET /api/status">("/api/status", { failed: "Couldn't load the status", signal }),
+      apiCall<"GET /api/events">("/api/events?limit=10", { failed: "Couldn't load the events", signal }),
+      apiCall<"GET /api/exceptions">(countAddress({ state: "needs_you", type: null, person: null, source: null }), { failed: "Couldn't load the exceptions", signal }),
+    ]).catch((failure: unknown) => {
+      releasePending(generation);
+      throw failure;
+    });
+    showPending(generation, exceptions.total);
     return { status, events: events.events, counts: exceptions.counts, waiting: exceptions.total, now: nowSeconds() };
   });
-  const version = new Loader(() => apiCall<"GET /api/version">("/api/version", { failed: "Couldn't load the version" }));
+  const version = new Loader((signal) => apiCall<"GET /api/version">("/api/version", { failed: "Couldn't load the version", signal }));
 
   const REFRESH_MS = 10_000;
 
   onMount(() => {
     void loader.load();
     void version.load();
-    const timer = setInterval(() => void loader.poll(), REFRESH_MS);
-    return () => clearInterval(timer);
+    const polling = loader.every(REFRESH_MS);
+    return () => {
+      polling();
+      version.stop();
+    };
   });
 </script>
 

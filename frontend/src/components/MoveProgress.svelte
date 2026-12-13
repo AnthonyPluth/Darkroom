@@ -11,15 +11,11 @@
 
   let { id, back }: { id: number; back: () => void } = $props();
 
-  const loader = new Loader<TransferDetail>(() => apiCall<"GET /api/transfer/transfers/{transfer}">(`/api/transfer/transfers/${id}`, { failed: "Couldn't load the move" }));
+  const loader = new Loader<TransferDetail>((signal) => apiCall<"GET /api/transfer/transfers/{transfer}">(`/api/transfer/transfers/${id}`, { failed: "Couldn't load the move", signal }));
 
   onMount(() => {
     void loader.load();
-    const timer = setInterval(() => {
-      if (loader.current.kind === "ready" && loader.current.data.transfer.state === "finished") return;
-      void loader.poll();
-    }, REFRESH_MS);
-    return () => clearInterval(timer);
+    return loader.every(REFRESH_MS, () => loader.current.kind !== "ready" || loader.current.data.transfer.state !== "finished");
   });
 </script>
 

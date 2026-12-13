@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Loader } from "./loader.svelte";
 
@@ -174,5 +175,132 @@ describe("a poll that races an explicit load", () => {
     await vi.advanceTimersByTimeAsync(INTERVAL);
     expect(loader.current).toEqual({ kind: "ready", data: 2 });
     clearInterval(timer);
+  });
+});
+
+describe("a poll while the last poll is still running", () => {
+  it("is skipped, so slow answers never pile up", async () => {
+    let calls = 0;
+    const loader = new Loader(slow(() => ++calls));
+    const stop = loader.every(INTERVAL);
+    await vi.advanceTimersByTimeAsync(INTERVAL * 2);
+    expect(calls).toBe(0);
+    await vi.advanceTimersByTimeAsync(SLOW - INTERVAL);
+    expect(calls).toBe(1);
+    expect(loader.current).toEqual({ kind: "ready", data: 1 });
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+    expect(calls).toBe(1);
+    stop();
+  });
+
+  it("starts again once the last poll has answered", async () => {
+    const releases: Array<(value: number) => void> = [];
+    const loader = new Loader(() => new Promise<number>((resolve) => releases.push(resolve)));
+    const first = loader.poll();
+    void loader.poll();
+    expect(releases).toHaveLength(1);
+    releases[0](1);
+    await first;
+    void loader.poll();
+    expect(releases).toHaveLength(2);
+  });
+});
+
+describe("a hidden tab", () => {
+  let state: DocumentVisibilityState = "visible";
+  const show = (next: DocumentVisibilityState) => {
+    state = next;
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+  beforeEach(() => {
+    state = "visible";
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(() => state);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("pauses the polling while hidden and refreshes as soon as the tab is shown again", async () => {
+    let calls = 0;
+    const loader = new Loader(() => Promise.resolve(++calls));
+    await loader.load();
+    const stop = loader.every(INTERVAL);
+    show("hidden");
+    await vi.advanceTimersByTimeAsync(INTERVAL * 5);
+    expect(calls).toBe(1);
+    show("visible");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toBe(2);
+    expect(loader.current).toEqual({ kind: "ready", data: 2 });
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+    expect(calls).toBe(3);
+    stop();
+  });
+
+  it("polls only when the page still wants it, on return as on the timer", async () => {
+    let calls = 0;
+    let wanted = false;
+    const loader = new Loader(() => Promise.resolve(++calls));
+    const stop = loader.every(INTERVAL, () => wanted);
+    show("hidden");
+    show("visible");
+    await vi.advanceTimersByTimeAsync(INTERVAL * 2);
+    expect(calls).toBe(0);
+    wanted = true;
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+    expect(calls).toBe(1);
+    stop();
+  });
+
+  it("stops listening for the tab once the page is gone", async () => {
+    let calls = 0;
+    const loader = new Loader(() => Promise.resolve(++calls));
+    loader.every(INTERVAL)();
+    show("hidden");
+    show("visible");
+    await vi.advanceTimersByTimeAsync(INTERVAL * 2);
+    expect(calls).toBe(0);
+  });
+});
+
+describe("leaving the page", () => {
+  it("aborts the requests in flight and leaves the screen as it was", async () => {
+    const signals: AbortSignal[] = [];
+    const loader = new Loader((signal) => {
+      signals.push(signal);
+      return new Promise<number>((resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+        setTimeout(() => resolve(1), SLOW);
+      });
+    });
+    const loading = loader.load();
+    const stop = loader.every(INTERVAL);
+    stop();
+    await loading;
+    expect(signals).toHaveLength(1);
+    expect(signals[0].aborted).toBe(true);
+    expect(loader.current).toEqual({ kind: "loading" });
+    await vi.advanceTimersByTimeAsync(INTERVAL * 2);
+    expect(signals).toHaveLength(1);
+  });
+
+  it("does not show an answer that arrives after the page stopped it", async () => {
+    const releases: Array<(value: number) => void> = [];
+    const loader = new Loader(() => new Promise<number>((resolve) => releases.push(resolve)));
+    const first = loader.load();
+    releases[0](1);
+    await first;
+    const again = loader.load(true);
+    loader.stop();
+    releases[1](2);
+    await again;
+    expect(loader.current).toEqual({ kind: "ready", data: 1 });
+  });
+
+  it("shows a timeout like any other failure, with the page's Try again still loading afresh", async () => {
+    let attempt = 0;
+    const loader = new Loader(() => (++attempt === 1 ? Promise.reject(new Error("Darkroom is restarting or unreachable. Try again in a moment.")) : Promise.resolve(attempt)));
+    await loader.load();
+    expect(loader.current).toEqual({ kind: "error", message: "Darkroom is restarting or unreachable. Try again in a moment." });
+    await loader.load();
+    expect(loader.current).toEqual({ kind: "ready", data: 2 });
   });
 });

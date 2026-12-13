@@ -11,15 +11,11 @@
 
   let { id, back }: { id: number; back: () => void } = $props();
 
-  const loader = new Loader<TransferCameraMoveView>(() => apiCall<"GET /api/transfer/moves/{move}">(`/api/transfer/moves/${id}`, { failed: "Couldn't load the move" }));
+  const loader = new Loader<TransferCameraMoveView>((signal) => apiCall<"GET /api/transfer/moves/{move}">(`/api/transfer/moves/${id}`, { failed: "Couldn't load the move", signal }));
 
   onMount(() => {
     void loader.load();
-    const timer = setInterval(() => {
-      if (loader.current.kind === "ready" && loader.current.data.state !== "resolving") return;
-      void loader.poll();
-    }, REFRESH_MS);
-    return () => clearInterval(timer);
+    return loader.every(REFRESH_MS, () => loader.current.kind !== "ready" || loader.current.data.state === "resolving");
   });
 </script>
 

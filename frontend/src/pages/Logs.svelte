@@ -21,9 +21,9 @@
   let olderError = $state("");
   let pause: ReturnType<typeof setTimeout> | undefined;
 
-  const loader = new Loader<Logs>(() => {
+  const loader = new Loader<Logs>((signal) => {
     asked = filter;
-    return apiCall<"GET /api/logs">(logsAddress(asked), { failed: FAILED });
+    return apiCall<"GET /api/logs">(logsAddress(asked), { failed: FAILED, signal });
   }, (data) => {
     lines = data.lines;
     older = data.older;
@@ -31,7 +31,10 @@
     olderError = "";
   });
 
-  onMount(() => void loader.load());
+  onMount(() => {
+    void loader.load();
+    return () => loader.stop();
+  });
   onDestroy(() => clearTimeout(pause));
 
   function typed(): void {
