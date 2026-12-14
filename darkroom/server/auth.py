@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import secrets
 from typing import Annotated
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from sqlalchemy import Engine
 
@@ -208,6 +208,12 @@ def logout(request: Request) -> Response:
 
 def signed_out(request: Request) -> Response:
     return page(200, "Signed out", "You have signed out of Darkroom.", ("/auth/login", "Sign in again"))
+
+
+def sign_in_first(request: Request) -> Response:
+    if request.method == "GET":
+        return redirect("/auth/login?next=" + quote(oidc.safe_next(request.target or request.path), safe=""))
+    return page(401, "Sign in first", "Your Darkroom session ended before you answered. Start connecting again from the assistant.")
 
 
 def me(request: Request) -> Annotated[Response, contract.Me]:

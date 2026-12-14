@@ -815,7 +815,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0062")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0088")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0089")
             for table, _, point, _ in columns:
                 self.assertIsNone(connection.exec_driver_sql(f"SELECT {point} FROM {table}").scalar_one())
             config.attributes["connection"] = connection
@@ -862,7 +862,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0063")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0088")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0089")
             config.attributes["connection"] = connection
             command.downgrade(config, "0063")
             self.assertEqual(connection.exec_driver_sql("SELECT status, hold_path FROM review_items").one(), ("pending", "_inbox/jo/review/export-1/a.jpg"))
@@ -1724,6 +1724,35 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual({"checking_since", "checked_copies", "copies_to_check"} & {column["name"] for column in inspect(self.engine).get_columns("pixel_transport")},
                          set())
         db.migrate(self.engine)
+
+    def test_0089_assistant_connections_get_their_own_tables_and_leave_everything_else_alone(self):
+        self.start_at("0088")
+        config = db.alembic_config(self.engine)
+        tables = ("oauth_clients", "oauth_grants", "oauth_codes", "oauth_tokens", "oauth_consents")
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
+            before = snapshot(connection, ("people",), " ORDER BY id")
+        self.assertFalse(set(tables) & set(inspect(self.engine).get_table_names()))
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+            connection.exec_driver_sql("INSERT INTO oauth_clients (id, name, redirect_uris, auth_method, created) VALUES ('drk_a', 'Claude', '[]', 'none', 1.0)")
+            connection.exec_driver_sql("INSERT INTO oauth_grants (client_id, sub, scope, resource, created) VALUES ('drk_a', 'local', 'read', 'https://d.example/mcp', 1.0)")
+            grant = connection.exec_driver_sql("SELECT id FROM oauth_grants").scalar_one()
+            connection.exec_driver_sql(f"INSERT INTO oauth_tokens (token_hash, kind, grant_id, created, expires) VALUES ('h', 'access', {grant}, 1.0, 2.0)")
+        with self.assertRaises(IntegrityError), self.engine.begin() as connection:
+            connection.exec_driver_sql(f"INSERT INTO oauth_tokens (token_hash, kind, grant_id, created, expires) VALUES ('h2', 'session', {grant}, 1.0, 2.0)")
+        with self.assertRaises(IntegrityError), self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO oauth_clients (id, redirect_uris, auth_method, created) VALUES ('drk_b', '[]', 'private_key_jwt', 1.0)")
+        with self.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0088")
+            self.assertFalse(set(tables) & set(inspect(connection).get_table_names()))
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
 
     def test_0054_retention_attestations_hold_one_active_record_of_each_kind_in_its_shape_and_keep_them_on_undo(self):
         self.start_at("0051")

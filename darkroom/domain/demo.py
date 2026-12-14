@@ -22,7 +22,7 @@ from darkroom.domain import (alerts, browser_jobs, events, index, managed_backfi
 from darkroom.providers import immich, syncthing
 from darkroom.storage import db, kept_log
 from darkroom.storage.models import (Alert, BrowserJob, DedupeDecision, Event, Export, ExportPart, GoogleAccount, ImportRun, ManagedAssetVersion, ManagedBackfillDecision,
-                                     ManagedBackfillItem, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, MediaItem, Person, Pixel, PixelPerson, PixelTransport,
+                                     ManagedBackfillItem, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, MediaItem, OAuthClient, OAuthGrant, OAuthToken, Person, Pixel, PixelPerson, PixelTransport,
                                      ReviewItem, RunRequest, TakeoutEntry, Transfer, TransferCameraMove, TransferHiddenCamera, TransferItem)
 from darkroom.storage.paths import Photos, write_once
 
@@ -786,6 +786,19 @@ def seed_logs(data_dir: Path, now: float) -> None:
         keepers[process].keep(now + minutes * 60, event, fields)
 
 
+DEMO_ASSISTANT = "drk_demo-claude"
+DEMO_ASSISTANT_RETURN = "https://claude.ai/api/mcp/auth_callback"
+
+
+def seed_assistant(opened: Session, now: float) -> None:
+    opened.add(OAuthClient(id=DEMO_ASSISTANT, name="Claude", redirect_uris=json.dumps([DEMO_ASSISTANT_RETURN]), auth_method="none", created=now - 2 * DAY))
+    grant = OAuthGrant(client_id=DEMO_ASSISTANT, sub=MEMBER.sub, email=MEMBER.email, scope="read", resource="http://127.0.0.1/mcp", created=now - 2 * DAY,
+                       last_used=now - 3 * HOUR)
+    opened.add(grant)
+    opened.flush()
+    opened.add(OAuthToken(token_hash="demo-refresh-" + "0" * 51, kind="refresh", grant_id=grant.id, created=now - 3 * HOUR, expires=now + 80 * DAY))
+
+
 def seed(opened: Session, photos: Photos, settings: Settings, today: date) -> Summary:
     now = noon(today)
     people: dict[str, Person] = {}
@@ -818,6 +831,7 @@ def seed(opened: Session, photos: Photos, settings: Settings, today: date) -> Su
     seed_transport(opened, now)
     transport_status.review_unlocked(opened, settings, now - 2 * HOUR, alerts.recorded)
     seed_logs(settings.data_dir, now)
+    seed_assistant(opened, now)
     opened.flush()
     held = len(opened.execute(select(Alert.id).where(Alert.kind == "pixel_held", Alert.closed.is_(None))).all())
     return Summary(len(PEOPLE), len(ACCOUNTS), sum(spec.pixel is not None for spec in ACCOUNTS) + len(PIXELS) + len(UNPAIRED), originals, indexed, failed,

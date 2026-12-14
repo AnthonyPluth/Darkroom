@@ -41,6 +41,8 @@ class Principal:
     name: str | None = None
     groups: tuple[str, ...] = ()
     renewed: int | None = None
+    grant: int | None = None
+    scopes: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -60,6 +62,7 @@ class Request:
     wake: Callable[[], None] | None = None
     tick: Callable[[], Mapping[str, object]] | None = None
     backfill: Callable[[Collection[int]], None] | None = None
+    jobs: Callable[[], list[dict[str, object]]] | None = None
 
 
 @dataclass(frozen=True)
@@ -171,6 +174,18 @@ PAGE = """<!doctype html>
 </body>
 </html>
 """
+
+
+class Html(str):
+    __slots__ = ()
+
+
+def markup(template: str, **values: object) -> Html:
+    return Html(template.format_map({name: value if isinstance(value, Html) else html.escape(str(value), quote=True) for name, value in values.items()}))
+
+
+def joined(parts: list[Html]) -> Html:
+    return Html("".join(parts))
 
 
 def page(status: int, title: str, message: str, link: tuple[str, str] | None = None, cookies: tuple[str, ...] = (), hint: str = "") -> Response:

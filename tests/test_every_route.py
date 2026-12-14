@@ -6,7 +6,9 @@ from unittest import mock
 from darkroom.server import auth, routes
 from tests.shared import fetch, own_database, settings_from, start_server, worker_fetch
 
-PUBLIC = {"GET /healthz", "GET /auth/login", "GET /auth/callback", "GET /auth/signed-out"}
+PUBLIC = {"GET /healthz", "GET /auth/login", "GET /auth/callback", "GET /auth/signed-out",
+          "GET /.well-known/oauth-protected-resource", "GET /.well-known/oauth-protected-resource/mcp", "GET /.well-known/oauth-authorization-server",
+          "POST /oauth/register", "POST /oauth/token", "POST /oauth/revoke"}
 BEARER_KINDS = {"worker"}
 WORKER_TOKEN = "every-route-worker-token-canary-0123456789abcdef"
 DEVICE_TOKEN = "every-route-device-token-canary-0123456789abcdef"
@@ -34,6 +36,9 @@ SETUP_ROUTES = {
     "POST /api/setup/alerts": "setup", "POST /api/setup/sign-in": "setup", "POST /api/setup/sign-in/test": "setup", "POST /api/setup/finish": "setup",
 }
 BROWSER_KINDS = {"session", "setup", "setup-claim"}
+PAGE_KINDS = {"session-page"}
+ASSISTANT_ROUTES = {"POST /mcp", "GET /mcp"}
+PAGE_ROUTES = {"GET /oauth/authorize", "POST /oauth/authorize"}
 CROSS_SITE_HEADERS = ({"Origin": "https://evil.example"}, {"Sec-Fetch-Site": "cross-site"}, {"Origin": "null"}, {"Sec-Fetch-Site": "same-site"})
 
 
@@ -93,7 +98,7 @@ class EveryRouteTests(unittest.TestCase):
                 self.assertEqual(found.get(key), "session")
 
     def test_a_websocket_upgrade_on_a_session_route_needs_the_apps_own_origin(self):
-        found = [route for route in routes.ROUTES if route.auth in BROWSER_KINDS and route.method == "GET"]
+        found = [route for route in routes.ROUTES if route.auth in BROWSER_KINDS | PAGE_KINDS and route.method == "GET"]
         self.assertTrue(found)
         for route in found:
             for headers in (*CROSS_SITE_HEADERS, {}):
@@ -124,7 +129,7 @@ class EveryRouteTests(unittest.TestCase):
                 self.assertEqual(status, 401)
 
     def test_state_changing_session_routes_refuse_cross_site_requests(self):
-        found = [route for route in routes.ROUTES if route.auth in BROWSER_KINDS and route.method != "GET"]
+        found = [route for route in routes.ROUTES if route.auth in BROWSER_KINDS | PAGE_KINDS and route.method != "GET"]
         self.assertTrue(found)
         for route in found:
             for headers in CROSS_SITE_HEADERS:
@@ -181,7 +186,35 @@ class EveryRouteTests(unittest.TestCase):
     def test_every_kind_but_public_has_its_own_authenticator(self):
         from darkroom.server import handler
 
-        self.assertEqual(set(handler.AUTHENTICATORS), {"session", "worker", "setup", "setup-claim"})
+        self.assertEqual(set(handler.AUTHENTICATORS), {"session", "session-page", "assistant", "worker", "setup", "setup-claim"})
+        self.assertIs(handler.AUTHENTICATORS["session-page"], handler.AUTHENTICATORS["session"])
+
+    def test_the_assistant_and_approval_routes_are_exactly_these(self):
+        found = {f"{route.method} {route.path}": route.auth for route in routes.ROUTES}
+        self.assertEqual({key for key, kind in found.items() if kind == "assistant"}, ASSISTANT_ROUTES)
+        self.assertEqual({key for key, kind in found.items() if kind == "session-page"}, PAGE_ROUTES)
+
+    def test_assistant_routes_answer_the_oauth_challenge_to_anything_but_an_assistant_token(self):
+        found = [route for route in routes.ROUTES if route.auth == "assistant"]
+        self.assertTrue(found)
+        for route in found:
+            for headers in ({}, {"Cookie": "darkroom_session=some-session-token"}, {"Authorization": f"Bearer {WORKER_TOKEN}"},
+                            {"Authorization": "Bearer dra_not-a-real-token"}, {"Authorization": "Bearer drr_a-refresh-token-is-not-access"}):
+                with self.subTest(route=f"{route.method} {route.path}", headers=headers):
+                    status, got, _ = fetch(self.base, route.method, route.path, headers, None if route.method == "GET" else b"{}")
+                    self.assertEqual(status, 401)
+                    self.assertIn("resource_metadata=", got["WWW-Authenticate"])
+
+    def test_the_approval_page_sends_a_signed_out_browser_to_sign_in(self):
+        for route in (route for route in routes.ROUTES if route.auth in PAGE_KINDS):
+            for headers in ({}, {"Cookie": "darkroom_session=not-a-real-token"}, {"Authorization": f"Bearer {WORKER_TOKEN}"}):
+                with self.subTest(route=f"{route.method} {route.path}", headers=headers):
+                    sent = {**headers, "Origin": "https://darkroom.example"} if route.method != "GET" else headers
+                    status, got, _ = fetch(self.base, route.method, route.path, sent, None if route.method == "GET" else b"")
+                    if route.method == "GET":
+                        self.assertEqual((status, got["Location"]), (303, "/auth/login?next=%2Foauth%2Fauthorize"))
+                    else:
+                        self.assertEqual(status, 401)
 
     def test_the_retired_device_kind_opens_nothing(self):
         self.assertNotIn("device", routes.AUTH_KINDS)
@@ -220,7 +253,7 @@ class NoAuthModeTests(unittest.TestCase):
         self.base, _ = start_server(self, settings_from(DARKROOM_ALLOW_NO_AUTH="1", browser_token=WORKER_TOKEN))
 
     def test_every_session_route_refuses_a_host_name_it_does_not_answer_on(self):
-        found = [route for route in routes.ROUTES if route.auth in BROWSER_KINDS]
+        found = [route for route in routes.ROUTES if route.auth in BROWSER_KINDS | PAGE_KINDS]
         self.assertTrue(found)
         for route in found:
             for headers in ({"Host": "rebound.example"}, {"Host": "rebound.example:8000", "Origin": "http://rebound.example:8000"}):
@@ -229,7 +262,7 @@ class NoAuthModeTests(unittest.TestCase):
                     self.assertEqual((status, json.loads(body)), (403, {"error": auth.HOST_REFUSED}))
 
     def test_every_state_changing_session_route_refuses_an_origin_it_does_not_answer_on(self):
-        found = [route for route in routes.ROUTES if route.auth in BROWSER_KINDS and route.method != "GET"]
+        found = [route for route in routes.ROUTES if route.auth in BROWSER_KINDS | PAGE_KINDS and route.method != "GET"]
         self.assertTrue(found)
         for route in found:
             with self.subTest(route=f"{route.method} {route.path}"):
@@ -246,6 +279,12 @@ class NoAuthModeTests(unittest.TestCase):
         for route in (route for route in routes.ROUTES if route.auth == "worker"):
             with self.subTest(route=f"{route.method} {route.path}"):
                 status, _, _ = worker_fetch(self.base, route.method, route.path, {"Cookie": "darkroom_session=anything"}, b"{}")
+                self.assertEqual(status, 401)
+
+    def test_the_local_owner_shortcut_never_opens_assistant_routes(self):
+        for route in (route for route in routes.ROUTES if route.auth == "assistant"):
+            with self.subTest(route=f"{route.method} {route.path}"):
+                status, _, _ = fetch(self.base, route.method, route.path, {"Cookie": "darkroom_session=anything"}, None if route.method == "GET" else b"{}")
                 self.assertEqual(status, 401)
 
 

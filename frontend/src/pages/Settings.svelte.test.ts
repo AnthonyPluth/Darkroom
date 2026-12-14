@@ -37,7 +37,7 @@ function applied(body: SettingsBody): SettingsView {
 }
 
 function show(routes: Record<string, unknown> = {}) {
-  const server = serve({ "GET /api/settings": view, "POST /api/settings": (body: unknown) => applied(body as SettingsBody), ...routes });
+  const server = serve({ "GET /api/settings": view, "GET /api/assistants": { url: null, reason: "Set Darkroom's public address.", connections: [] }, "POST /api/settings": (body: unknown) => applied(body as SettingsBody), ...routes });
   vi.stubGlobal("fetch", server.mock);
   render(Settings);
   return server;
