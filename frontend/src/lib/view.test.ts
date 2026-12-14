@@ -306,7 +306,7 @@ describe("pixelSyncthing", () => {
     expect(pixelSyncthing({ ...base, state: "waiting" }, now)).toEqual({ tone: "neutral", label: "Waiting for the Pixel", lines: ["Paired; the Pixel has not connected yet."] });
     expect(pixelSyncthing({ ...base, state: "not_seen", days: 3 }, now).label).toBe("Not seen for 3 days");
     expect(pixelSyncthing({ ...base, state: "sending", completion: 99.9 }, now)).toEqual({ tone: "ok", label: "Sending", lines: ["99% sent"] });
-    expect(pixelSyncthing({ ...base, state: "sending", completion: null }, now)).toEqual({ tone: "ok", label: "Sending", lines: ["Progress not reported yet"] });
+    expect(pixelSyncthing({ ...base, state: "sending", completion: null }, now)).toEqual({ tone: "ok", label: "Sending", lines: [] });
     expect(pixelSyncthing({ ...base, state: "connected", completion: 100 }, now)).toEqual({ tone: "ok", label: "Connected", lines: ["Up to date"] });
     expect(pixelSyncthing({ ...base, state: "not_connected", last_seen: now - 7200 }, now)).toEqual({ tone: "neutral", label: "Not connected", lines: ["Last seen 2 hours ago."] });
   });
