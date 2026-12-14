@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from typing import Final, Literal
 
@@ -31,6 +31,8 @@ HOLD_REASONS: dict[str, str] = {
 }
 HELD_ALERT_SECONDS = 24 * 3600.0
 RESTAMP_SECONDS: Final = 300.0
+RESTAMP_TURN_SECONDS: Final = 3600.0
+IMMICH_TIME_ABSENT: Final = 0.0
 
 
 class NotInOriginals(ValueError):
@@ -317,13 +319,16 @@ def capture_time(captured_utc: float | None, immich_taken_utc: float | None, now
     return paths.copy_time(captured_utc, now) or paths.copy_time(immich_taken_utc, now)
 
 
+def asks_immich(captured_utc: float | None, immich_taken_utc: float | None, now: float) -> bool:
+    return immich_taken_utc is None and paths.copy_time(captured_utc, now) is None
+
+
 def asked_immich(opened: Session, reader: immich.ManagedReader, item_id: int, asset_id: str, now: float) -> float | None:
     taken = reader.get_asset(asset_id).taken
-    if taken is not None:
-        db.write_lock(opened)
-        item = opened.get(MediaItem, item_id, populate_existing=True)
-        if item is not None and item.immich_taken_utc is None:
-            item.immich_taken_utc = taken
+    db.write_lock(opened)
+    item = opened.get(MediaItem, item_id, populate_existing=True)
+    if item is not None and item.immich_taken_utc is None:
+        item.immich_taken_utc = IMMICH_TIME_ABSENT if taken is None else taken
     opened.commit()
     return paths.copy_time(taken, now)
 
@@ -336,12 +341,13 @@ def place_managed(opened: Session, photos: Photos, readers: Readers, row: PixelC
         return "held"
     copy_id, pixel_id, slug, expected, item_id = row.id, pixel.id, person.slug, placing(row), item.id
     taken = capture_time(item.captured_utc, item.immich_taken_utc, now)
+    asking = asks_immich(item.captured_utc, item.immich_taken_utc, now)
     name = row.name or pixel_source.copy_name(photos, slug, item.path, source.asset_id)
     asset_id, sha1, size = source.asset_id, source.sha1, source.bytes
     opened.commit()
     try:
         reader = readers(person)
-        if taken is None:
+        if asking:
             taken = asked_immich(opened, reader, item_id, asset_id, now)
         chunks = reader.original_chunks(asset_id, sha1)
         with paths.staged_pixel_copy(photos, chunks, sha1, size, now) as staged:
@@ -487,6 +493,13 @@ def clock() -> float:
     return time.monotonic()
 
 
+def in_turn[T](rows: Sequence[T], asks: Callable[[T], bool], now: float) -> list[T]:
+    known = [row for row in rows if not asks(row)]
+    asking = [row for row in rows if asks(row)]
+    turn = int(now // RESTAMP_TURN_SECONDS) % len(asking) if asking else 0
+    return known + asking[turn:] + asking[:turn]
+
+
 def restamp(opened: Session, photos: Photos, pixel_ids: Collection[int], now: float, readers: Readers) -> Tended:
     tended = Tended()
     deadline = clock() + RESTAMP_SECONDS
@@ -498,13 +511,19 @@ def restamp(opened: Session, photos: Photos, pixel_ids: Collection[int], now: fl
         .order_by(PixelCopy.pixel_id, PixelCopy.id)
     ).all()
     opened.commit()
-    for index, (copy_id, pixel_id, item_id, name, sha1, size, person, captured_utc, immich_taken_utc) in enumerate(rows):
+    unreachable: set[int] = set()
+    ordered = in_turn(rows, lambda row: asks_immich(row[7], row[8], now), now)
+    for index, (copy_id, pixel_id, item_id, name, sha1, size, person, captured_utc, immich_taken_utc) in enumerate(ordered):
         if clock() >= deadline:
-            tended.restamp_left += len(rows) - index
+            tended.restamp_left += len(ordered) - index
             break
+        asking = asks_immich(captured_utc, immich_taken_utc, now)
+        if asking and person.id in unreachable:
+            tended.restamp_left += 1
+            continue
         stamp = capture_time(captured_utc, immich_taken_utc, now)
         try:
-            if stamp is None:
+            if asking:
                 source = pixel_source.latest(opened, copy_id)
                 asset_id = None if source is None else source.asset_id
                 opened.commit()
@@ -512,7 +531,14 @@ def restamp(opened: Session, photos: Photos, pixel_ids: Collection[int], now: fl
             if stamp is not None and name is not None and paths.restamp_pixel_copy(photos, pixel_id, person.slug, name, sha1, size, stamp):
                 tended.restamped += 1
                 tended.changed.add(pixel_id)
-        except (paths.OutsideRoot, paths.NotAPixelCopy, OSError, immich.ImmichFailed):
+        except (immich.NotVisible, immich.NotCustody):
+            opened.rollback()
+            tended.unstamped += 1
+        except immich.ImmichFailed:
+            opened.rollback()
+            unreachable.add(person.id)
+            tended.unstamped += 1
+        except (paths.OutsideRoot, paths.NotAPixelCopy, OSError):
             opened.rollback()
             tended.unstamped += 1
     return tended

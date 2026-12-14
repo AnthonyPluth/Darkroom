@@ -194,6 +194,73 @@ class PixelImmichSourceTests(unittest.TestCase):
         self.assertEqual(item.immich_taken_utc, FILE_CREATED)
         self.assertEqual(self.tend(at=NOW + 20).restamped, 0)
 
+    def test_a_recorded_but_unusable_immich_time_is_never_asked_again_and_leaves_the_copys_time(self):
+        item, version_id, _ = self.catalogued_without_a_clock()
+        item.immich_taken_utc = NOW + 3600
+        self.opened.commit()
+        self.queue(item, version_id)
+        with mock.patch.object(pixel_folder, "asked_immich", side_effect=AssertionError("asked Immich for its time")):
+            self.assertEqual(self.tend().placed, 1)
+        copy = self.placed_path(item)
+        os.utime(copy, (NOW - 5, NOW - 5))
+        with mock.patch.object(immich.ManagedReader, "get_asset", side_effect=AssertionError("asked Immich")):
+            tended = self.tend(at=NOW + 10)
+        self.assertEqual((tended.restamped, tended.unstamped, tended.restamp_left), (0, 0, 0))
+        self.assertEqual(copy.stat().st_mtime, NOW - 5)
+        self.opened.refresh(item)
+        self.assertEqual(item.immich_taken_utc, NOW + 3600)
+
+    def test_a_photo_immich_gives_no_time_is_asked_about_once(self):
+        item, version_id, asset_id = self.catalogued_without_a_clock()
+        self.assets[asset_id].file_created_at = ""
+        self.queue(item, version_id)
+        self.assertEqual(self.tend().placed, 1)
+        self.opened.refresh(item)
+        self.assertEqual(item.immich_taken_utc, pixel_folder.IMMICH_TIME_ABSENT)
+        copy = self.placed_path(item)
+        os.utime(copy, (NOW - 5, NOW - 5))
+        with mock.patch.object(immich.ManagedReader, "get_asset", side_effect=AssertionError("asked Immich again")):
+            tended = self.tend(at=NOW + 10)
+        self.assertEqual((tended.restamped, tended.unstamped), (0, 0))
+        self.assertEqual(copy.stat().st_mtime, NOW - 5)
+
+    def test_an_unreachable_immich_ask_does_not_starve_the_copies_after_it(self):
+        asking = [self.catalogued_without_a_clock() for _ in range(3)]
+        dated, dated_version, _ = self.managed()
+        dated.captured_utc = NOW - 400 * 86400.0
+        self.opened.commit()
+        for item, version_id, _ in [*asking, (dated, dated_version, "")]:
+            self.queue(item, version_id)
+        self.assertEqual(self.tend().placed, 4)
+        self.opened.execute(update(MediaItem).where(MediaItem.id.in_([item.id for item, _, _ in asking])).values(immich_taken_utc=None))
+        self.opened.commit()
+        copies = [self.placed_path(item) for item, _, _ in asking]
+        for path in [*copies, self.placed_path(dated)]:
+            os.utime(path, (NOW, NOW))
+        stuck = asking[0][2]
+        real = immich.ManagedReader.get_asset
+        asked: list[str] = []
+        elapsed = [0.0]
+
+        def timing_out(reader: immich.ManagedReader, asset_id: str) -> immich.Asset:
+            asked.append(asset_id)
+            if asset_id == stuck:
+                elapsed[0] += pixel_folder.RESTAMP_SECONDS
+                raise immich.Unavailable("Immich could not be reached (TimeoutError)")
+            return real(reader, asset_id)
+
+        first = NOW + 3600 * ((-int(NOW // 3600)) % 3)
+        with mock.patch.object(immich.ManagedReader, "get_asset", autospec=True, side_effect=timing_out), \
+                mock.patch.object(pixel_folder, "clock", side_effect=lambda: elapsed[0]):
+            tended = self.tend(at=first)
+            self.assertEqual((tended.restamped, tended.unstamped, tended.restamp_left), (1, 1, 2))
+            self.assertEqual(asked, [stuck])
+            self.assertEqual(self.placed_path(dated).stat().st_mtime, NOW - 400 * 86400.0)
+            elapsed[0] = 0.0
+            later = self.tend(at=first + 3600)
+        self.assertEqual((later.restamped, later.unstamped, later.restamp_left), (2, 1, 0))
+        self.assertEqual([path.stat().st_mtime for path in copies], [NOW, FILE_CREATED, FILE_CREATED])
+
     def test_a_copy_whose_immich_original_is_gone_is_neither_placed_nor_reset(self):
         item, version_id, asset_id = self.catalogued_without_a_clock()
         self.queue(item, version_id)
