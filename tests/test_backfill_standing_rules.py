@@ -78,6 +78,17 @@ def backlog_statements(world, method, at=NOW + 300):
     return counts
 
 
+def one_at_a_time(world, at):
+    real = backfill.Backfill.standing_backlog
+    with mock.patch.object(backfill.Backfill, "standing_backlog", lambda self, only, limit: real(self, only, 1)):
+        world.backfill(at=at)
+
+
+def two_photos(builder):
+    builder.photo("IMG_5000.JPG", gps=(45.4, 12.3), part=0)
+    builder.photo(PHOTO, gps=(46.1, 11.2), part=0)
+
+
 SAFE = [("safe_name", None, "name_refused", PHOTO, None, None)]
 
 
@@ -135,6 +146,30 @@ class RefusedNameTests(unittest.TestCase):
             renamed(world, PHOTO, REFUSED_NAME)
             world.backfill()
         self.assertEqual((world.report(), decisions(world, item.id), world.uploads()), ({"name_refused": [REFUSED_NAME]}, [], []))
+
+    def test_a_batch_sends_no_more_photos_under_a_safe_name_than_its_limit(self):
+        world = BackfillWorld(self)
+        world.run_managed(two_photos, parts=1)
+        first, _moved = renamed(world, "IMG_5000.JPG", "IMG\\5000.JPG")
+        second, _moved = renamed(world, PHOTO, REFUSED_NAME)
+        with asking():
+            world.backfill()
+        one_at_a_time(world, NOW + 200)
+        self.assertEqual(([action for action, *_ in decisions(world, first)], decisions(world, second)), (["safe_name"], []))
+        one_at_a_time(world, NOW + 300)
+        self.assertEqual(decisions(world, second), SAFE)
+
+    def test_photos_that_cannot_take_a_safe_name_never_keep_a_later_one_waiting(self):
+        world = BackfillWorld(self)
+        world.run_managed(two_photos, parts=1)
+        stuck, _moved = renamed(world, "IMG_5000.JPG", "IMG\\5000")
+        item_id, _moved = renamed(world, PHOTO, REFUSED_NAME)
+        with asking():
+            world.backfill()
+        self.assertLess(stuck, item_id)
+        for at in (NOW + 200, NOW + 300):
+            one_at_a_time(world, at)
+        self.assertEqual((decisions(world, item_id), decisions(world, stuck), state(world, stuck)), (SAFE, [], ("exception", "name_refused")))
 
     def test_the_backlog_is_read_in_the_same_number_of_queries_however_long_it_is(self):
         few, many = waiting_names(self, 1), waiting_names(self, 4)
@@ -240,6 +275,28 @@ class OneAccountTests(unittest.TestCase):
         world.opened.commit()
         world.backfill(at=NOW + 200)
         self.assertEqual([action for action, *_ in decisions(world, item.id)], ["off_pixels"])
+
+    def test_a_batch_takes_the_one_account_for_no_more_photos_than_its_limit(self):
+        world, item = unknown_account(self, rules=False)
+        other = world.google_only_item(PHOTO).id
+        world.opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.item_id == other).values(outcome="mapped", reason="no_source_account"))
+        world.opened.commit()
+        one_at_a_time(world, NOW + 200)
+        self.assertEqual((decisions(world, other), decisions(world, item.id)), (self.chosen(world), []))
+        one_at_a_time(world, NOW + 300)
+        self.assertEqual(decisions(world, item.id), self.chosen(world))
+
+    def test_photos_whose_copies_are_being_removed_never_keep_a_later_one_waiting(self):
+        world, item = unknown_account(self, rules=False)
+        stuck = world.google_only_item(PHOTO).id
+        world.opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.item_id == stuck).values(outcome="mapped", reason="no_source_account"))
+        world.opened.commit()
+        self.assertLess(stuck, item.id)
+        removing = backfill.copy_removals.removing
+        with mock.patch.object(backfill.copy_removals, "removing", side_effect=lambda opened, ids: removing(opened, ids) | ({stuck} & set(ids))):
+            for at in (NOW + 200, NOW + 300):
+                one_at_a_time(world, at)
+        self.assertEqual((decisions(world, item.id), decisions(world, stuck)), (self.chosen(world), []))
 
     def test_the_backlog_is_read_in_the_same_number_of_queries_however_long_it_is(self):
         counts = []
@@ -349,6 +406,39 @@ class UnwritableDescriptionTests(unittest.TestCase):
         expire(world, export)
         world.backfill()
         self.assertEqual((world.report(), resolutions(world), world.uploads()), ({"export_unfinished": [PHOTO]}, [], []))
+
+    def test_a_batch_drops_no_more_descriptions_than_its_limit(self):
+        world = BackfillWorld(self)
+        world.run_managed(two_photos, parts=1)
+        for item in world.opened.scalars(select(MediaItem).where(MediaItem.path.startswith("jo/google-only/"))).all():
+            item.sidecar_json = json.dumps(json.loads(item.sidecar_json) | {"description": HELD_TEXT})
+        world.opened.commit()
+        with asking():
+            world.backfill()
+        first, second = [held.id for held in world.opened.scalars(select(ManagedImportReceipt).order_by(ManagedImportReceipt.id)).all()]
+        one_at_a_time(world, NOW + 200)
+        world.opened.expire_all()
+        self.assertEqual(world.opened.scalars(select(ManagedHoldResolution.receipt_id)).all(), [first])
+        one_at_a_time(world, NOW + 300)
+        world.opened.expire_all()
+        self.assertEqual(sorted(world.opened.scalars(select(ManagedHoldResolution.receipt_id)).all()), [first, second])
+
+    def test_holds_that_cannot_go_without_their_description_never_keep_a_later_one_waiting(self):
+        world = BackfillWorld(self)
+        world.run_managed(two_photos, parts=1)
+        for item in world.opened.scalars(select(MediaItem).where(MediaItem.path.startswith("jo/google-only/"))).all():
+            item.sidecar_json = json.dumps(json.loads(item.sidecar_json) | {"description": HELD_TEXT})
+        world.opened.commit()
+        with asking():
+            world.backfill()
+        first, second = world.opened.scalars(select(ManagedImportReceipt).order_by(ManagedImportReceipt.id)).all()
+        first.expected_bytes += 1
+        world.opened.commit()
+        for at in (NOW + 200, NOW + 300):
+            one_at_a_time(world, at)
+        world.opened.expire_all()
+        found = world.opened.execute(select(ManagedHoldResolution.receipt_id, ManagedHoldResolution.action)).all()
+        self.assertEqual(found, [(second.id, "drop_description")])
 
     def test_the_backlog_is_read_in_the_same_number_of_queries_however_long_it_is(self):
         counts = []

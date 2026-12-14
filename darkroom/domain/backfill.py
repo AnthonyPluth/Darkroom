@@ -1041,14 +1041,17 @@ class Backfill:
                  .where(row.person_id == self.person.id, row.outcome == "exception", row.reason == NAME_REFUSED, row.motion.is_(None), ~owner_chose(OWNER_NAME),
                         MediaItem.person_id == self.person.id, known_contents(), google_only(self.person),
                         transfer_ledger.not_transferred(self.person.id, MediaItem.sha1), *(() if only is None else (MediaItem.id == only,)))
-                 .order_by(MediaItem.id).limit(limit))
+                 .order_by(MediaItem.id))
         found = [item for item in self.opened.scalars(query).all() if safe_name(PurePosixPath(item.path).name) is not None]
         if not found:
             return
-        ids = [item.id for item in found]
-        refused = live_of(self.opened, [(self.person, item) for item in found]) | copied_of(self.opened, ids)
+        refused = live_of(self.opened, [(self.person, item) for item in found]) | copied_of(self.opened, [item.id for item in found])
+        named = 0
         for item in found:
+            if named >= limit:
+                return
             if item.id not in refused and self.named_safely(item) is not None:
+                named += 1
                 self.opened.commit()
                 db.write_lock(self.opened)
                 record(self.opened, self.person, item.id, "pending", self.now, None, None)
@@ -1084,14 +1087,19 @@ class Backfill:
 
     def account_backlog(self, only: int | None, limit: int) -> None:
         row = ManagedBackfillItem
-        found = list(self.opened.scalars(select(row.item_id).where(row.person_id == self.person.id, row.outcome == "mapped", row.reason == NO_SOURCE,
-                                                                  ~owner_chose(OWNER_ACCOUNT), ~owner_chose(OWNER_OFF_PIXELS),
-                                                                  *(() if only is None else (row.item_id == only,)))
-                                        .order_by(row.item_id).limit(limit)))
-        if not found or self.only_account() is None:
+        if self.only_account() is None:
             return
+        found = list(self.opened.scalars(select(row.item_id).join(MediaItem, MediaItem.id == row.item_id)
+                                        .where(row.person_id == self.person.id, row.outcome == "mapped", row.reason == NO_SOURCE, MediaItem.person_id == self.person.id,
+                                               ~owner_chose(OWNER_ACCOUNT), ~owner_chose(OWNER_OFF_PIXELS), *(() if only is None else (row.item_id == only,)))
+                                        .order_by(row.item_id)))
+        removing = copy_removals.removing(self.opened, found)
+        chosen = 0
         for item_id in found:
-            self.account_chosen(item_id)
+            if chosen >= limit:
+                return
+            if item_id not in removing and self.account_chosen(item_id):
+                chosen += 1
 
     def drops_description(self, receipt: ManagedImportReceipt) -> bool:
         intent = self.opened.get(ManagedImportIntent, receipt.intent_id, populate_existing=True)
@@ -1132,13 +1140,24 @@ class Backfill:
         row = ManagedBackfillItem
         waiting = exists(select(row.id).where(row.person_id == self.person.id, row.outcome == "exception", row.reason == UNWRITABLE,
                                               receipt.resource_key == KEY + row.item_id.cast(String)))
-        query = (select(receipt.id).join(intent, intent.id == receipt.intent_id)
+        query = (select(receipt).join(intent, intent.id == receipt.intent_id)
                  .where(intent.kind == KIND, intent.person_id == self.person.id, intent.owner_id == self.owner_id, receipt.metadata_hold == UNWRITABLE,
                         receipt.state == "prepared", receipt.send_attempts == 0, receipt.send_lease_until.is_(None), receipt.resource_key == receipt.compound_key,
                         receipt.resource_key.startswith(KEY, autoescape=True), ~tried, waiting, *(() if only is None else (receipt.resource_key == f"{KEY}{only}",)))
-                 .order_by(receipt.id).limit(limit))
-        for receipt_id in list(self.opened.scalars(query)):
-            self.without_description(receipt_id)
+                 .order_by(receipt.id))
+        found = {int(held.resource_key.removeprefix(KEY)): held for held in self.opened.scalars(query).all() if held.resource_key.removeprefix(KEY).isdigit()}
+        if not found:
+            return
+        items = {item.id: item for item in self.opened.scalars(select(MediaItem).where(MediaItem.id.in_(found), MediaItem.person_id == self.person.id))}
+        ready = [held.id for item_id, held in sorted(found.items(), key=lambda pair: pair[1].id)
+                 if item_id in items and (items[item_id].sha1, items[item_id].bytes) == (held.source_sha1, held.expected_bytes)
+                 and getattr(managed_metadata.intended_of(held.expected_metadata), "role", None) == "single"]
+        dropped = 0
+        for receipt_id in ready:
+            if dropped >= limit:
+                return
+            if self.without_description(receipt_id):
+                dropped += 1
 
     def held_pairs(self, only: int | None) -> None:
         compound, member, intent = ManagedCompound, ManagedCompoundMember, ManagedImportIntent
