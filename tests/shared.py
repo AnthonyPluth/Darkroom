@@ -21,7 +21,7 @@ from email.message import Message
 from pathlib import Path
 from unittest import mock
 
-from sqlalchemy import Engine, create_engine, event, text
+from sqlalchemy import Engine, create_engine, event, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
@@ -283,6 +283,12 @@ VIEWER_SECRET = "shared-viewer-secret-canary-0123456789abcdef"
 
 def no_managed_reads(person: object) -> object:
     raise AssertionError("this test places no Pixel copy from Immich")
+
+
+def every_pixel(opened: Session) -> frozenset[int]:
+    from darkroom.storage.models import Pixel
+
+    return frozenset(opened.scalars(select(Pixel.id)))
 
 
 def settings_from(browser_token: str = "", viewer_secret: str = "", **values: str) -> config.Settings:

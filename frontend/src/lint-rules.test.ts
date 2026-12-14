@@ -27,12 +27,28 @@ describe("no fetch() outside lib/api.ts", () => {
 });
 
 describe("a Loader takes its abort signal", () => {
+  const rule = "darkroom/loader-signal";
   it("flags a callback without the signal, in a component too", async () => {
-    expect(await flagged('import { Loader } from "./loader.svelte";\nexport const l = new Loader(() => Promise.resolve(1));')).toEqual(["no-restricted-syntax"]);
-    expect(await flagged('<script lang="ts">\n  import { Loader } from "$lib/loader.svelte";\n  const l = new Loader<number>(async () => 1);\n  void l;\n</script>\n', "frontend/src/Example.svelte")).toEqual(["no-restricted-syntax"]);
+    expect(await flagged('import { Loader } from "./loader.svelte";\nexport const l = new Loader(() => Promise.resolve(1));')).toEqual([rule]);
+    expect(await flagged('<script lang="ts">\n  import { Loader } from "$lib/loader.svelte";\n  const l = new Loader<number>(async () => 1);\n  void l;\n</script>\n', "frontend/src/Example.svelte")).toEqual([rule]);
   });
-  it("leaves a callback that takes the signal alone, and the Loader's own tests", async () => {
-    expect(await flagged('import { Loader } from "./loader.svelte";\nexport const l = new Loader((signal) => Promise.resolve(signal.aborted));')).toEqual([]);
+  it("flags a named function passed as the callback, since the rule can't see what it does with the signal", async () => {
+    expect(await flagged('import { Loader } from "./loader.svelte";\nimport { load } from "./load";\nexport const l = new Loader(load);')).toEqual([rule]);
+    expect(await flagged('import { Loader } from "./loader.svelte";\nimport { pages } from "./load";\nexport const l = new Loader(pages.load);')).toEqual([rule]);
+    expect(await flagged('import { Loader } from "./loader.svelte";\nexport const l = new Loader();')).toEqual([rule]);
+  });
+  it("flags a callback that takes the signal but never passes it on", async () => {
+    expect(await flagged('import { Loader } from "./loader.svelte";\nimport { load } from "./load";\nexport const l = new Loader((signal) => load("/api/x"));')).toEqual([rule, "@typescript-eslint/no-unused-vars"]);
+    expect(await flagged('import { Loader } from "./loader.svelte";\nexport const l = new Loader((signal) => Promise.resolve(signal.aborted));')).toEqual([rule]);
+    expect(await flagged('import { Loader } from "./loader.svelte";\nimport { load } from "./load";\nexport const l = new Loader(async (_signal) => load("/api/x"));')).toEqual([rule]);
+    expect(await flagged('import { Loader } from "./loader.svelte";\nimport { load } from "./load";\nexport const l = new Loader(({ aborted }) => load("/api/x", { aborted }));')).toEqual([rule]);
+    expect(await flagged('<script lang="ts">\n  import { Loader } from "$lib/loader.svelte";\n  import { load } from "$lib/load";\n  const l = new Loader((signal: AbortSignal) => load(String(signal.reason)));\n  void l;\n</script>\n', "frontend/src/Example.svelte")).toEqual([rule]);
+  });
+  it("leaves a callback that passes the signal to a call, as an argument or in its options, and the Loader's own tests", async () => {
+    expect(await flagged('import { Loader } from "./loader.svelte";\nimport { load } from "./load";\nexport const l = new Loader((signal) => load("/api/x", { signal }));')).toEqual([]);
+    expect(await flagged('import { Loader } from "./loader.svelte";\nimport { load } from "./load";\nexport const l = new Loader<number>(async function (signal: AbortSignal) {\n  return load("/api/x", signal);\n});')).toEqual([]);
+    expect(await flagged('import { Loader } from "./loader.svelte";\nimport { load } from "./load";\nexport const l = new Loader(async (signal) => ({ n: await load("/api/x", { failed: "x", signal: signal }) }));')).toEqual([]);
+    expect(await flagged('<script lang="ts">\n  import { Loader } from "$lib/loader.svelte";\n  import { load } from "$lib/load";\n  const l = new Loader<number>((signal) => load("/api/x", { signal }), () => {});\n  void l;\n</script>\n', "frontend/src/Example.svelte")).toEqual([]);
     expect(await flagged('import { Loader } from "./loader.svelte";\nexport const l = new Loader(() => Promise.resolve(1));', "frontend/src/lib/loader.svelte.test.ts")).toEqual([]);
   });
 });

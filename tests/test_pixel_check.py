@@ -1059,6 +1059,31 @@ class RestartTests(unittest.TestCase):
             jobs.wake_for_unchecked_pixels(running, opened)
         self.assertFalse(running.jobs["pixels.tend"].wake_pending)
 
+    def test_the_registered_syncthing_reconcile_job_wakes_the_tend_for_a_newly_added_pixel_and_not_once_it_is_proven(self):
+        from darkroom.server import jobs
+        from darkroom.storage.models import PixelPerson
+
+        running = jobs.for_serving(self.settings, self.engine, 0.0)
+        self.addCleanup(running.stop)
+        self.tend(running, 1000.0)
+        tend_job = running.jobs["pixels.tend"]
+        tend_job.wake_pending = False
+        running.run_one("syncthing.reconcile", 1500.0)
+        self.assertFalse(tend_job.wake_pending)
+        with Session(self.engine, expire_on_commit=False) as opened:
+            added = Pixel(name="New", google_account_id=self.pixel.google_account_id, created=2000.0)
+            opened.add(added)
+            opened.flush()
+            opened.add(PixelPerson(pixel_id=added.id, person_id=self.person))
+            opened.commit()
+        running.run_one("syncthing.reconcile", 2050.0)
+        self.assertTrue(tend_job.wake_pending)
+        self.tend(running, 2100.0)
+        self.assertFalse(self.held(running, added.id))
+        tend_job.wake_pending = False
+        running.run_one("syncthing.reconcile", 2150.0)
+        self.assertFalse(tend_job.wake_pending)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -301,6 +301,9 @@ class PlacedCopyCheck:
     def unproven(self, opened: Session) -> set[int]:
         return set(opened.execute(select(Pixel.id)).scalars()) - self.proven
 
+    def proven_pixels(self, opened: Session) -> set[int]:
+        return set(opened.execute(select(Pixel.id)).scalars()) & self.proven
+
     def changed_unaccounted(self, photos: Photos) -> set[int]:
         found = listing(photos, self.unaccounted)
         return {pixel_id for pixel_id in self.unaccounted if found.get(pixel_id) != self.listed.get(pixel_id)}
