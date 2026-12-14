@@ -62,7 +62,7 @@ export function pixelSyncthing(pixel: PixelSyncthing, now: number): Chipped & { 
     case "held": return { tone: "warn", label: "Folder held", lines: heldLines(pixel) };
     case "waiting": return { tone: "neutral", label: "Waiting for the Pixel", lines: ["Paired; the Pixel has not connected yet."] };
     case "not_seen": return { tone: "warn", label: `Not seen for ${pixel.days} days`, lines: ["Darkroom reaches the Pixel only on the home network. Check it is on, on the Wi-Fi, with Syncthing running."] };
-    case "sending": return { tone: "ok", label: "Sending", lines: [pixel.completion === null ? "Progress not reported yet" : `${Math.floor(pixel.completion)}% sent`] };
+    case "sending": return { tone: "ok", label: "Sending", lines: pixel.completion === null ? [] : [`${Math.floor(pixel.completion)}% sent`] };
     case "connected": return { tone: "ok", label: "Connected", lines: ["Up to date"] };
     case "not_connected": return { tone: "neutral", label: "Not connected", lines: [`Last seen ${ago(pixel.last_seen, now)}.`] };
   }
