@@ -5,7 +5,7 @@
     { "expect_text": { "selector": "article[aria-label='Moving photos to Blair Example']", "text": "3 of 8 moved" } },
     { "expect_text": { "selector": "article[aria-label='Moving photos to Blair Example']", "text": "1 failed" } },
     { "expect_text": { "selector": "section[aria-label='In progress']", "text": "500 found so far" } },
-    { "expect_text": { "selector": "section[aria-label='In progress'] .text-warn", "text": "Waiting, will try again: Immich could not be reached" } },
+    { "expect_text": { "selector": "section[aria-label='In progress'] .warn", "text": "Waiting, will try again: Immich could not be reached" } },
     { "expect_text": { "selector": "section[aria-label='In progress']", "text": "Part 3 of 8" } },
     { "expect_text": { "selector": "section[aria-label='In progress']", "text": "671 of 1,240 photos" } },
     { "expect_text": { "selector": "section[aria-label='In progress']", "text": "Finishing: Sending to Immich" } },
@@ -16,7 +16,7 @@
     { "expect_text": { "selector": "section[aria-label='In progress']", "text": "15.2 of 16.0 GB" } },
     { "screenshot": "section" },
     { "click": "article[aria-label='Held photos waiting to upload'] a >> visible=true" },
-    { "expect_text": { "selector": "h1", "text": "Exceptions" } },
+    { "expect_text": { "selector": "h1", "text": "in progress" } },
     { "expect_text": { "selector": "nav[aria-label='Exception state'] a[aria-current=page]", "text": "Darkroom is on it" } },
     { "screenshot": "exceptions" }
   ]

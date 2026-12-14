@@ -2,10 +2,12 @@
   "name": "exceptions-needs-you",
   "page": "exceptions",
   "steps": [
-    { "expect_text": { "selector": "h1", "text": "Exceptions" } },
+    { "expect_text": { "selector": "h1", "text": "photos need you" } },
     { "expect_text": { "selector": "nav[aria-label='Exception state'] a[aria-current=page]", "text": "Needs you" } },
-    { "click": "[role=group][aria-labelledby=type-filter] button:has-text('Missing time zone')" },
-    { "wait_for": "[role=group][aria-labelledby=type-filter] button[aria-pressed=true]:has-text('Missing time zone')" },
+    { "goto": "/exceptions?type=unknown_offset" },
+    { "expect_text": { "selector": "main", "text": "Show all" } },
+    { "click": "section:has(h3:text-is('Missing time zone')) button:has-text('Show 3')" },
+    { "click": "li:has-text('IMG_4101.JPG') button:has-text('Details')" },
     { "expect_text": { "selector": "li:has-text('IMG_4101.JPG')", "text": "Google capture time" } },
     { "click": "li:has-text('IMG_1082.HEIC') button:has-text('Supply the offset')" },
     { "wait_for": "li:has-text('IMG_1082.HEIC') input[type=number]" },
@@ -20,14 +22,13 @@
     { "screenshot": "saved" },
     { "click": "li:has-text('IMG_4101.JPG') button:has-text('Undo')" },
     { "wait_for": "li:has-text('IMG_4101.JPG') button:has-text('Use Google’s time')" },
-    { "select": { "selector": "select#source-filter", "index": 1 } },
-    { "wait_for": "select#source-filter:has(option[value=import]:checked)" },
+    { "goto": "/exceptions?source=import" },
     { "click": "nav[aria-label='Exception state'] a:has-text('Darkroom is on it')" },
-    { "wait_for": "button:has-text('Show the')" },
-    { "click": "button:has-text('Show the')" },
-    { "expect_text": { "selector": "section[aria-labelledby=exceptions-heading]", "text": "Waiting for a sidecar" } },
+    { "wait_for": "section:has(h3:text-is('Waiting for a sidecar')) button:has-text('Show')" },
+    { "click": "section:has(h3:text-is('Waiting for a sidecar')) button:has-text('Show')" },
+    { "wait_for": "section:has(h3:text-is('Waiting for a sidecar')) li" },
     { "screenshot": "on-it" },
     { "goto": "/review" },
-    { "wait_for": "[role=group][aria-labelledby=type-filter] button[aria-pressed=true]:has-text('Possible duplicate')" }
+    { "expect_text": { "selector": "main", "text": "Possible duplicate" } }
   ]
 }

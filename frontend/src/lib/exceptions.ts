@@ -112,6 +112,16 @@ export function addressOf(filters: Omit<Filters, "compare">): string {
   return found ? `${BASE}?${found}` : BASE;
 }
 
+export const INTRO = "Nothing is removed until you decide.";
+
+export function filterLine(filters: Pick<Filters, "type" | "person" | "source">, people: readonly Pick<PersonView, "id" | "name">[]): string {
+  const parts: string[] = [];
+  if (filters.type) parts.push(typeLabel(filters.type));
+  if (filters.person) parts.push(personLabel(people, filters.person));
+  if (filters.source) parts.push(sourceLabels[filters.source]);
+  return parts.join(" · ");
+}
+
 export function exportLine(exportId: number): string {
   return `Only the photos of Takeout export #${exportId}.`;
 }
@@ -175,6 +185,12 @@ export function personLabel(people: readonly Pick<PersonView, "id" | "name">[], 
 
 export function rowMeta(row: Described, people: readonly Pick<PersonView, "id" | "name">[]): string {
   const parts = [personLabel(people, row.person_id), sourceLabels[row.source]];
+  if (row.export_id !== null) parts.push(`Takeout export #${row.export_id}`);
+  return parts.join(" · ");
+}
+
+export function placeLine(row: Pick<Described, "source" | "export_id">): string {
+  const parts: string[] = [sourceLabels[row.source]];
   if (row.export_id !== null) parts.push(`Takeout export #${row.export_id}`);
   return parts.join(" · ");
 }
