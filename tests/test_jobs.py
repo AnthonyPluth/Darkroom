@@ -962,6 +962,93 @@ class BuildTests(unittest.TestCase):
                 scheduler.wait(5)
                 self.assertEqual(reconciled.call_args.kwargs["people"], set())
 
+    def test_asking_for_peoples_backfill_wakes_the_reconcile_to_run_their_batches_alone(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            scheduler = self.immich_jobs(folder)
+            scheduler.backfill_now(set())
+            self.assertFalse(scheduler.jobs[jobs.RECONCILE_JOB].wake_pending)
+            scheduler.backfill_now({2, 3})
+            self.assertTrue(scheduler.jobs[jobs.RECONCILE_JOB].wake_pending)
+            self.assertEqual([scheduler.batch_asked(person) for person in (1, 2, 3)], [False, True, True])
+            during = []
+
+            def ran(*args, **kwargs):
+                during.append([scheduler.batch_asked(person) for person in (1, 2, 3)])
+                return jobs.backfill.Summary()
+            with mock.patch.object(jobs.immich_reconcile, "reconcile_all", return_value={}) as reconciled, mock.patch.object(scheduler.share, "problem", return_value=None), \
+                    mock.patch.object(jobs.backfill, "run_all", side_effect=ran) as backfilled:
+                self.assertEqual(scheduler.run_due(5.0), [jobs.RECONCILE_JOB])
+                scheduler.wait(5)
+            self.assertEqual((reconciled.call_args.kwargs["people"], reconciled.call_args.kwargs["fresh_only"]), (set(), True))
+            self.assertEqual(backfilled.call_args.kwargs["people"], {2, 3})
+            self.assertEqual(during, [[False, True, True]])
+            self.assertEqual([scheduler.batch_asked(person) for person in (1, 2, 3)], [False, False, False])
+            self.assertEqual(scheduler.jobs[jobs.RECONCILE_JOB].next_due, float("inf"))
+
+    def test_people_asked_for_while_the_reconcile_runs_are_kept_for_its_next_woken_run(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            scheduler = self.immich_jobs(folder)
+            calls = []
+
+            def ran(*args, **kwargs):
+                calls.append(kwargs.get("people"))
+                if len(calls) == 1:
+                    scheduler.backfill_now({4})
+                    self.assertTrue(scheduler.batch_asked(4))
+                return jobs.backfill.Summary()
+            with mock.patch.object(jobs.immich_reconcile, "reconcile_all", return_value={}), mock.patch.object(scheduler.share, "problem", return_value=None), \
+                    mock.patch.object(jobs.backfill, "run_all", side_effect=ran):
+                scheduler.backfill_now({2})
+                self.assertEqual(scheduler.run_due(5.0), [jobs.RECONCILE_JOB])
+                scheduler.wait(5)
+                self.assertTrue(scheduler.batch_asked(4))
+                self.assertEqual(scheduler.run_due(6.0), [jobs.RECONCILE_JOB])
+                scheduler.wait(5)
+            self.assertEqual(calls, [{2}, {4}])
+            self.assertFalse(scheduler.batch_asked(4))
+
+    def test_a_scheduled_reconcile_backfills_everyone_and_settles_the_people_asked_for(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            scheduler = self.immich_jobs(folder)
+            scheduler.backfill_now({2})
+            with mock.patch.object(jobs.immich_reconcile, "reconcile_all", return_value={}), mock.patch.object(scheduler.share, "problem", return_value=None), \
+                    mock.patch.object(jobs.backfill, "run_all", return_value=jobs.backfill.Summary()) as backfilled:
+                scheduler.run_one(jobs.RECONCILE_JOB, 5.0)
+            self.assertIsNone(backfilled.call_args.kwargs["people"])
+            self.assertFalse(scheduler.batch_asked(2))
+
+    def test_people_asked_for_are_let_go_when_their_batch_cannot_run(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            for name, environment, problem in (("the share check failed", {}, "moved"), ("no Immich address", {"IMMICH_URL": ""}, None)):
+                with self.subTest(name):
+                    scheduler = self.immich_jobs(folder, **environment)
+                    scheduler.backfill_now({2})
+                    with mock.patch.object(jobs.immich_reconcile, "reconcile_all", return_value={}), mock.patch.object(scheduler.share, "problem", return_value=problem), \
+                            mock.patch.object(jobs.backfill, "run_all", return_value=jobs.backfill.Summary()) as backfilled:
+                        self.assertEqual(scheduler.run_due(5.0), [jobs.RECONCILE_JOB])
+                        scheduler.wait(5)
+                    backfilled.assert_not_called()
+                    self.assertFalse(scheduler.batch_asked(2))
+
+    def test_the_run_now_job_leaves_to_the_batch_the_requests_of_people_it_was_asked_for(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            scheduler = self.immich_jobs(folder)
+            scheduler.backfill_now({2})
+            with mock.patch.object(jobs.run_now, "Runner") as made:
+                scheduler.run_one("exceptions.run_now", 5.0)
+            asked = made.call_args.kwargs["batch_asked"]
+            self.assertEqual((asked(1), asked(2)), (False, True))
+
     def test_a_backfill_or_sweep_cut_short_with_progress_runs_the_reconcile_again_soon_and_otherwise_an_hour_later(self):
         import tempfile
         from darkroom.domain import backfill, immich_reconcile

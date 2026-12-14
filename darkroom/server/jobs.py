@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Collection
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -47,6 +47,31 @@ class Registered:
     woken_run: bool = False
 
 
+@dataclass
+class AskedBackfill:
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    waiting: set[int] = field(default_factory=set)
+    running: set[int] = field(default_factory=set)
+
+    def add(self, people: Collection[int]) -> None:
+        with self.lock:
+            self.waiting |= set(people)
+
+    def take(self) -> set[int]:
+        with self.lock:
+            taken, self.waiting = self.waiting, set()
+            self.running |= taken
+            return taken
+
+    def done(self, people: Collection[int]) -> None:
+        with self.lock:
+            self.running -= set(people)
+
+    def covers(self, person_id: int) -> bool:
+        with self.lock:
+            return person_id in self.waiting or person_id in self.running
+
+
 class Scheduler:
     def __init__(self, zone: str = "UTC") -> None:
         self.zone = ZoneInfo(zone)
@@ -58,6 +83,7 @@ class Scheduler:
         self.share: share_check.ShareCheck | None = None
         self.syncthing: syncthing_version.Gate | None = None
         self.transport = transport.Transport()
+        self.asked_backfill = AskedBackfill()
 
     def every(self, name: str, interval: float, run: Job, first_after: float = 0.0, now: float = 0.0, own_thread: bool = False,
               describe: Describe | None = None) -> None:
@@ -149,6 +175,15 @@ class Scheduler:
             with self.timing:
                 job.wake_pending = True
         self.waking.set()
+
+    def backfill_now(self, people: Collection[int]) -> None:
+        if not people:
+            return
+        self.asked_backfill.add(people)
+        self.wake(RECONCILE_JOB)
+
+    def batch_asked(self, person_id: int) -> bool:
+        return self.asked_backfill.covers(person_id)
 
     def soon(self, name: str, at: float) -> None:
         job = self.jobs.get(name)
@@ -488,7 +523,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
             except immich.NotConfigured:
                 client = None
             run_now.Runner(current, run_now_rest, tools=run.Tools(), stopping=scheduler.stopping.is_set, share_problem=share.problem, client=client,
-                          left=run_now_left).drain(opened)
+                          left=run_now_left, batch_asked=scheduler.batch_asked).drain(opened)
 
     def watch_imports(at: float) -> None:
         current = live()
@@ -561,12 +596,14 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
     reconciling = heartbeat.Doing()
 
     def reconcile_immich(at: float) -> None:
+        asked = scheduler.asked_backfill.take()
         try:
-            reconcile_steps(at)
+            reconcile_steps(at, asked)
         finally:
+            scheduler.asked_backfill.done(asked)
             reconciling.step(None)
 
-    def reconcile_steps(at: float) -> None:
+    def reconcile_steps(at: float, asked: set[int]) -> None:
         current = live()
         try:
             client = immich.Client.at(current)
@@ -583,10 +620,11 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
                 scheduler.wake(PIXEL_TEND_JOB)
             refused = share.problem(opened)
             backfilled = backfill.Summary()
-            if refused is None and not woken:
+            if refused is None and (asked or not woken):
                 reconciling.step("backfill")
                 backfilled = backfill.run_all(opened, current, share_photos, at, client,
-                                              drain=backfill.Drain(scheduler.stopping.is_set, lambda: share.problem(opened) is None), doing=reconciling.step)
+                                              drain=backfill.Drain(scheduler.stopping.is_set, lambda: share.problem(opened) is None), doing=reconciling.step,
+                                              people=asked if woken else None)
         if backfilled.queued:
             scheduler.wake(PIXEL_TEND_JOB)
         if backfilled.unfinished or any(report.sweep_unfinished for report in done.values()):

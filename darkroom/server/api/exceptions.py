@@ -97,7 +97,9 @@ def run_exception(request: Request) -> Annotated[Response, contract.ExceptionRun
 
 def run_all(request: Request) -> Annotated[Response, contract.ExceptionRunAllReply]:
     with db.session(engine_of(request), writing=True) as opened:
-        ids = exceptions.ask_all(opened, review.person_of_session(opened, *who(request)), now())
+        ids, people = exceptions.ask_all(opened, review.person_of_session(opened, *who(request)), now())
+    if people and request.backfill is not None:
+        request.backfill(people)
     woken(request)
     return json_response({"ids": ids}, 202)
 

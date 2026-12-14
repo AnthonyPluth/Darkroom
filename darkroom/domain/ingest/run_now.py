@@ -72,6 +72,10 @@ def not_stopping() -> bool:
     return False
 
 
+def nobody(person_id: int) -> bool:
+    return False
+
+
 @dataclass
 class Runner:
     settings: config.Settings
@@ -83,6 +87,7 @@ class Runner:
     client: immich.Client | None = None
     backfill_tools: backfill.Tools | None = None
     left: dict[int, Finish] = field(default_factory=dict)
+    batch_asked: Callable[[int], bool] = nobody
     photos: Photos = field(init=False)
 
     def __post_init__(self) -> None:
@@ -127,7 +132,7 @@ class Runner:
                 return self.finished(opened, request_id, "done", None, "nothing", gave_up, self.clock())
             if run_requests.start(opened, request_id, self.clock()) is None:
                 return None
-            return self.begun(opened, request_id, kind, item_id)
+            return self.begun(opened, request_id, kind, item_id, asked_at)
 
     @contextlib.contextmanager
     def claimed(self, opened: Session, kind: str, item_id: int) -> Iterator[tuple[str, str] | None]:
@@ -139,13 +144,16 @@ class Runner:
         if person_id is None:
             yield None
             return
+        if self.batch_asked(person_id):
+            yield WAITING_BATCH, GAVE_UP_BATCH
+            return
         with tick_steps.ITEMS.if_free(backfill.PERSON, person_id) as free:
             yield None if free else (WAITING_BATCH, GAVE_UP_BATCH)
 
-    def begun(self, opened: Session, request_id: int, kind: str, item_id: int) -> str:
+    def begun(self, opened: Session, request_id: int, kind: str, item_id: int, asked_at: float) -> str:
         with tick_steps.ITEMS.telling(lambda lock: run_requests.waiting(opened, request_id, WAITING_LINES.get(lock, WAITING_TICK))):
             try:
-                state, step, outcome, line = self.carried_out(opened, kind, item_id)
+                state, step, outcome, line = self.carried_out(opened, kind, item_id, asked_at)
             except Exception as error:
                 opened.rollback()
                 monitoring.log("run now failed", kind=kind, error=type(error).__name__)
@@ -163,8 +171,8 @@ class Runner:
             self.left.pop(request_id, None)
         return outcome
 
-    def carried_out(self, opened: Session, kind: str, item_id: int) -> tuple[str, str | None, str, str]:
-        ran = self.hold(opened, item_id) if kind == run_requests.HOLD else self.backfill(opened, item_id)
+    def carried_out(self, opened: Session, kind: str, item_id: int, asked_at: float) -> tuple[str, str | None, str, str]:
+        ran = self.hold(opened, item_id) if kind == run_requests.HOLD else self.backfill(opened, item_id, asked_at)
         if not ran:
             return "done", None, "nothing", NOTHING
         outcome = summed([summary for _, summary, _ in ran])
@@ -234,14 +242,18 @@ class Runner:
             return finish_export.source_for_resolution(opened, self.settings, self.photos, stack, receipt, export, person, pictures)
         return found
 
-    def backfill(self, opened: Session, row_id: int) -> list[Ran] | None:
+    def backfill(self, opened: Session, row_id: int, asked_at: float) -> list[Ran] | None:
+        before = opened.get(ManagedBackfillItem, row_id, populate_existing=True)
+        if before is not None and before.checked_at >= asked_at:
+            batch = backfill_ran(opened, before, before.since >= asked_at)
+            opened.rollback()
+            return batch
+        reason = None if before is None else before.reason
+        opened.rollback()
         refused = self.share_problem(opened)
         opened.rollback()
         if refused is not None:
             return [(BACKFILL, "unchanged", "share")]
-        before = opened.get(ManagedBackfillItem, row_id, populate_existing=True)
-        reason = None if before is None else before.reason
-        opened.rollback()
         try:
             found = backfill.run_item(opened, self.settings, self.photos, row_id, self.clock(), self.client, self.backfill_tools, self.tools.notifier)
         except (immich.ImmichFailed, immich.NotConfigured, immich_reconcile.NotReady, OSError):
@@ -252,13 +264,19 @@ class Runner:
         report, after = found
         if report.handled == 0:
             return []
-        if after is None or (after.outcome in backfill.SETTLED and after.reason is None):
+        if after is None:
             return [(BACKFILL, "done", "mapped")]
-        if after.outcome == backfill.DECLINED and after.reason is None:
-            return [(BACKFILL, "done", "declined")]
-        if backfill.retried_of(opened, [after.id]):
-            return [(BACKFILL, "unchanged", "retried")]
-        return [(BACKFILL, "done" if after.reason != reason else "unchanged", "exception")]
+        return backfill_ran(opened, after, after.reason != reason)
+
+
+def backfill_ran(opened: Session, after: ManagedBackfillItem, changed: bool) -> list[Ran]:
+    if after.outcome in backfill.SETTLED and after.reason is None:
+        return [(BACKFILL, "done", "mapped")]
+    if after.outcome == backfill.DECLINED and after.reason is None:
+        return [(BACKFILL, "done", "declined")]
+    if backfill.retried_of(opened, [after.id]):
+        return [(BACKFILL, "unchanged", "retried")]
+    return [(BACKFILL, "done" if changed else "unchanged", "exception")]
 
 
 def account_of(opened: Session, receipt_id: int) -> int | None:
