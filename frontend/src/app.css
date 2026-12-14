@@ -4,7 +4,7 @@
   --color-bg: #101013;
   --color-card: #19191f;
   --color-raised: #22222b;
-  --color-line: #2f2f3b;
+  --color-line: #70708a;
   --color-ink: #f0eff5;
   --color-muted: #a7a5b8;
   --color-brand: #6344f0;
@@ -15,7 +15,7 @@
   --color-hold-line: #80591a;
   --color-ok: #5fd6c0;
   --color-ok-bg: #11332e;
-  --color-off: #3c3c4c;
+  --color-off: #70708a;
   --color-canvas: var(--color-bg);
   --color-rail: var(--color-card);
   --color-surface: var(--color-card);
@@ -387,6 +387,35 @@ html, body {
   font-size: 14px;
   font-weight: 600;
   line-height: 1.25;
+}
+.dr-details {
+  flex-basis: 100%;
+  order: 3;
+  font-size: 13px;
+}
+.dr-hold {
+  flex-wrap: wrap;
+}
+.dr-details summary,
+.dr-more > summary {
+  display: flex;
+  min-height: 44px;
+  cursor: pointer;
+  align-items: center;
+  font-weight: 700;
+  color: var(--color-route);
+}
+.dr-details ul {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 6px;
+  overflow-wrap: anywhere;
+}
+.dr-more {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 .dr .btn {
   min-height: 44px;

@@ -129,7 +129,7 @@ body{margin:0;background:#101013;color:#f0eff5;font:15px/1.45 system-ui,-apple-s
 .dot{width:14px;height:14px;border-radius:50%;background:#6344f0;display:block}
 .pitch{display:none}
 main{display:flex;align-items:flex-start;justify-content:center;padding:32px 16px}
-.card{width:100%;max-width:400px;background:#19191f;border:1px solid #2f2f3b;border-radius:12px;padding:20px;display:flex;flex-direction:column;gap:16px}
+.card{width:100%;max-width:400px;background:#19191f;border:1px solid #70708a;border-radius:12px;padding:20px;display:flex;flex-direction:column;gap:16px}
 h1{margin:0;font-size:24px;line-height:1.2}
 p{margin:0}
 .muted{color:#a7a5b8}

@@ -27,7 +27,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 - **Starts at:** `status`.
 - **Widths:** phone, desktop.
-- **Touches:** `a[href='/immich-check'] >> visible=true`.
+- **Touches:** `summary:has-text('More detail')`, `a[href='/immich-check'] >> visible=true`.
 - **Expects to see:** `are held`, `Immich check`, `Not in Immich yet`.
 - **Drive it:** `tools/control flow open-immich-check`; or `poetry run python tools/verify.py run --flow open-immich-check`.
 
@@ -45,7 +45,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 - **Starts at:** `status`; goes to: `/imports`, `/`.
 - **Widths:** phone, desktop.
-- **Touches:** `a[href='/manage'] >> visible=true`, `nav[aria-label='Setup pages'] a[href='/people']`, `a:has-text('← Setup')`, `a:has-text('Open Immich check')`, `a[href='/exceptions'] >> visible=true`.
+- **Touches:** `a[href='/manage'] >> visible=true`, `nav[aria-label='Setup pages'] a[href='/people']`, `a:has-text('← Setup')`, `summary:has-text('More detail')`, `a:has-text('Open Immich check')`, `a[href='/exceptions'] >> visible=true`.
 - **Expects to see:** `are held`, `Setup`, `People and devices`, `Immich check`, `Imports`, `need you`.
 - **Drive it:** `tools/control flow setup-navigation`; or `poetry run python tools/verify.py run --flow setup-navigation`.
 - **What usually breaks:**
@@ -63,6 +63,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 - **Starts at:** `status`.
 - **Widths:** phone, desktop.
+- **Touches:** `summary:has-text('More detail')`.
 - **Expects to see:** `waiting in 1 export.`, `Export of 9 Jun 2026`, `Waiting for Immich`.
 - **Drive it:** `tools/control flow status-retention`; or `poetry run python tools/verify.py run --flow status-retention`.
 
@@ -70,6 +71,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 - **Starts at:** `status`.
 - **Widths:** phone, desktop.
+- **Touches:** `summary:has-text('More detail')`.
 - **Expects to see:** `Syncthing is running with the settings Darkroom set.`, `Syncthing has not answered for 2 hours.`, `Syncthing down`, `The photo share failed Darkroom's check (the sentinel is missing from the share)`, `Share check failed`.
 - **Drive it:** `tools/control flow status-syncthing`; or `poetry run python tools/verify.py run --flow status-syncthing`.
 
@@ -77,7 +79,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 - **Starts at:** `status`; goes to: `/`.
 - **Widths:** phone, desktop.
-- **Touches:** `article[aria-label='Held photos waiting to upload'] a`, `article[aria-label='Avery Example'] a[href^='/exceptions?person=']`.
+- **Touches:** `summary:has-text('More detail')`, `article[aria-label='Held photos waiting to upload'] a`, `article[aria-label='Avery Example'] a[href^='/exceptions?person=']`.
 - **Expects to see:** `15 photos are held`, `24 more are on their way.`, `Held`, `Missing time zone`, `need a look on People.`, `Darkroom is on it`, `Needs you`, `13 photos need you`.
 - **Drive it:** `tools/control flow status-tiles`; or `poetry run python tools/verify.py run --flow status-tiles`.
 

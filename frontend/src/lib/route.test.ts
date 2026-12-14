@@ -59,6 +59,15 @@ describe("a person's route", () => {
     ]);
   });
 
+  it("keeps the full message of every alert held at a stop in the plate's details", () => {
+    const found = personRoute(person({ alerts: [
+      { id: 1, kind: "export_expiring", subject: "jo", message: "The export expires soon.", link: null, opened: NOW - 5 },
+      { id: 2, kind: "schedule_ending", subject: "jo", message: "The schedule ends in a week.", link: null, opened: NOW - 9 },
+    ] }), [], NOW);
+    expect(found.holds).toHaveLength(1);
+    expect(found.holds[0].details).toEqual(["The export expires soon.", "The schedule ends in a week."]);
+  });
+
   it("names the alert kinds the routes know", () => {
     expect(placeOf("sign_in_needed")).toMatchObject({ route: "google", stop: "Takeout" });
     expect(placeOf("syncthing_down")).toMatchObject({ route: "iphone", stop: "Pixel" });

@@ -35,6 +35,17 @@ describe("the theme", () => {
     expect(colours).toEqual(expected);
   });
 
+  it("draws borders and empty stops at 3:1 against the card, the page and the raised surface (WCAG 1.4.11)", () => {
+    const luminance = (hex: string) => {
+      const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const ratio = (a: string, b: string) => (Math.max(luminance(a), luminance(b)) + 0.05) / (Math.min(luminance(a), luminance(b)) + 0.05);
+    for (const stroke of ["color-line", "color-off"]) {
+      for (const ground of ["color-card", "color-bg", "color-raised"]) expect(ratio(declared[stroke], declared[ground]), `${stroke} on ${ground}`).toBeGreaterThanOrEqual(3);
+    }
+  });
+
   it("loads Archivo with its width axis from the build, never from Google", () => {
     const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
     const page = readFileSync(new URL("../index.html", import.meta.url), "utf8");

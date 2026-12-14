@@ -7,6 +7,7 @@
     { "expect_text": { "selector": "article[aria-label='Avery Example']", "text": "Held" } },
     { "wait_for": "article[aria-label='Avery Example'] ol[aria-label='From Google Photos to Immich'] li:has-text('Takeout')" },
     { "expect_text": { "selector": "article[aria-label='Avery Example']", "text": "Missing time zone" } },
+    { "click": "summary:has-text('More detail')" },
     { "expect_text": { "selector": "section[aria-label='Syncthing']", "text": "need a look on People." } },
     { "screenshot": "tiles" },
     { "click": "article[aria-label='Held photos waiting to upload'] a" },

@@ -55,6 +55,12 @@
   <div class="dr-hold">
     {#if hold.count !== null}<b>{holdCount(hold)}</b>{/if}
     <p>{hold.reason}</p>
+    {#if hold.details.length > 0}
+      <details class="dr-details">
+        <summary>Details</summary>
+        <ul>{#each hold.details as detail (detail)}<li>{detail}</li>{/each}</ul>
+      </details>
+    {/if}
     {#if hold.action}
       {@const action = hold.action}
       <a class="btn btn-primary" href={action.path} onclick={(e) => followLink(e, action.path)}>{action.label}</a>
@@ -151,65 +157,68 @@
             </section>
           {/if}
 
-          <section class="dr-card" aria-label="Syncthing">
-            <div class="dr-rh"><h2>Syncthing</h2><Chip tone={card.tone} label={card.label} /></div>
-            <div class="mt-2 flex flex-col gap-2 text-[14px]">
-              {#if syncthing.pixels.length > 0}
-                <p>{card.line} {pixelsLine(syncthing.pixels.length, looking)}</p>
+          <details class="dr-more">
+            <summary>More detail</summary>
+            <section class="dr-card" aria-label="Syncthing">
+              <div class="dr-rh"><h2>Syncthing</h2><Chip tone={card.tone} label={card.label} /></div>
+              <div class="mt-2 flex flex-col gap-2 text-[14px]">
+                {#if syncthing.pixels.length > 0}
+                  <p>{card.line} {pixelsLine(syncthing.pixels.length, looking)}</p>
+                {:else}
+                  <p>{card.line}</p>
+                  <p class="text-muted">No Pixel is paired yet.</p>
+                  <a class="self-start font-semibold underline underline-offset-4" href="/people" onclick={(e) => followLink(e, "/people")}>Open People</a>
+                {/if}
+              </div>
+            </section>
+
+            <RetentionWaiting />
+
+            <section class="dr-card" aria-label="Immich check">
+              <div class="dr-rh"><h2>Immich check</h2></div>
+              <div class="mt-2 flex flex-col gap-2 text-[14px]">
+                <p>See how the photos in your Immich library compare with Darkroom's records.</p>
+                <a class="inline-flex min-h-[44px] items-center self-start font-semibold underline underline-offset-4" href="/immich-check" onclick={(e) => followLink(e, "/immich-check")}>Open Immich check</a>
+              </div>
+            </section>
+
+            <section class="dr-card" aria-label="Recent events">
+              <div class="dr-rh"><h2>Recent events</h2></div>
+              {#if data.events.length === 0}
+                <p class="mt-2 text-[14px] text-muted">Nothing has happened yet.</p>
               {:else}
-                <p>{card.line}</p>
-                <p class="text-muted">No Pixel is paired yet.</p>
-                <a class="self-start font-semibold underline underline-offset-4" href="/people" onclick={(e) => followLink(e, "/people")}>Open People</a>
+                <ul class="mt-1.5 text-[14px]">
+                  {#each data.events as event (event.id)}
+                    <li class="flex flex-col gap-0.5 border-t border-line py-2.5 first:border-t-0">
+                      <span class="text-[13px] text-muted">{when(event.time, data.now)}</span>
+                      {#if detailOfEvent(event)}
+                        {@const address = detailOfEvent(event) ?? ""}
+                        <a class="underline underline-offset-4" href={address} onclick={(click) => followLink(click, address)}>{describeEvent(event)}</a>
+                      {:else}
+                        <span>{describeEvent(event)}</span>
+                      {/if}
+                    </li>
+                  {/each}
+                </ul>
               {/if}
-            </div>
-          </section>
+            </section>
 
-          <RetentionWaiting />
-
-          <section class="dr-card" aria-label="Immich check">
-            <div class="dr-rh"><h2>Immich check</h2></div>
-            <div class="mt-2 flex flex-col gap-2 text-[14px]">
-              <p>See how the photos in your Immich library compare with Darkroom's records.</p>
-              <a class="inline-flex min-h-[44px] items-center self-start font-semibold underline underline-offset-4" href="/immich-check" onclick={(e) => followLink(e, "/immich-check")}>Open Immich check</a>
-            </div>
-          </section>
-
-          <section class="dr-card" aria-label="Recent events">
-            <div class="dr-rh"><h2>Recent events</h2></div>
-            {#if data.events.length === 0}
-              <p class="mt-2 text-[14px] text-muted">Nothing has happened yet.</p>
-            {:else}
-              <ul class="mt-1.5 text-[14px]">
-                {#each data.events as event (event.id)}
-                  <li class="flex flex-col gap-0.5 border-t border-line py-2.5 first:border-t-0">
-                    <span class="text-[13px] text-muted">{when(event.time, data.now)}</span>
-                    {#if detailOfEvent(event)}
-                      {@const address = detailOfEvent(event) ?? ""}
-                      <a class="underline underline-offset-4" href={address} onclick={(click) => followLink(click, address)}>{describeEvent(event)}</a>
-                    {:else}
-                      <span>{describeEvent(event)}</span>
-                    {/if}
-                  </li>
-                {/each}
-              </ul>
-            {/if}
-          </section>
-
-          <section class="dr-card" aria-label="About">
-            <div class="dr-rh"><h2>About</h2></div>
-            <dl class="mt-2 grid grid-cols-[7.5rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-[14px]">
-              <dt class="text-muted">Version</dt>
-              {#if version.current.kind === "ready"}
-                <dd>{buildName(version.current.data)}</dd>
-              {:else if version.current.kind === "error"}
-                <dd class="text-muted">Couldn't load the version</dd>
-              {:else}
-                <dd class="text-muted">Loading...</dd>
-              {/if}
-              <dt class="text-muted">Browser worker</dt>
-              <dd>{data.status.worker_last_seen === null ? "The browser worker has not reported yet." : `Last seen ${ago(data.status.worker_last_seen, data.now)}.`}</dd>
-            </dl>
-          </section>
+            <section class="dr-card" aria-label="About">
+              <div class="dr-rh"><h2>About</h2></div>
+              <dl class="mt-2 grid grid-cols-[7.5rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-[14px]">
+                <dt class="text-muted">Version</dt>
+                {#if version.current.kind === "ready"}
+                  <dd>{buildName(version.current.data)}</dd>
+                {:else if version.current.kind === "error"}
+                  <dd class="text-muted">Couldn't load the version</dd>
+                {:else}
+                  <dd class="text-muted">Loading...</dd>
+                {/if}
+                <dt class="text-muted">Browser worker</dt>
+                <dd>{data.status.worker_last_seen === null ? "The browser worker has not reported yet." : `Last seen ${ago(data.status.worker_last_seen, data.now)}.`}</dd>
+              </dl>
+            </section>
+          </details>
         </div>
       </div>
     {/if}
