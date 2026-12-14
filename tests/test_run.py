@@ -97,6 +97,41 @@ class RunTests(unittest.TestCase):
         self.assertEqual(made.call_args.kwargs["wake"], built.return_value.wake)
         self.assertEqual(made.call_args.kwargs["tick"], built.return_value.import_tick)
 
+    def serving_engines(self, url):
+        server = mock.Mock()
+        server.server_address = ("127.0.0.1", 1234)
+        server.serve_forever.side_effect = KeyboardInterrupt
+        with tempfile.TemporaryDirectory() as folder:
+            values = {"DARKROOM_DATA_DIR": folder, "DARKROOM_PHOTOS_ROOT": folder, "DARKROOM_ALLOW_NO_AUTH": "1", "DARKROOM_PUBLIC_URL": "http://127.0.0.1",
+                      "DATABASE_URL": url.replace("{folder}", folder)}
+            with mock.patch.dict(os.environ, values, clear=True), mock.patch.object(run.handler, "make_server", return_value=server) as made, \
+                    mock.patch.object(run, "migrate", return_value=0), mock.patch.object(run.jobs, "build") as built, \
+                    mock.patch.object(run.jobs, "gate_syncthing", side_effect=lambda scheduler, *rest: scheduler) as gated, \
+                    mock.patch.object(run.secret_key, "ensure", side_effect=lambda settings, engine: settings), \
+                    mock.patch.object(run.app_settings, "carry_over", return_value=[]), \
+                    mock.patch.object(run.stored_settings, "effective", side_effect=lambda settings, engine: mock.Mock(settings=settings, problems=[])), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(run.main(["serve"]), 0)
+        web, scheduled = made.call_args.kwargs["engine"], built.call_args.args[1]
+        self.addCleanup(web.dispose)
+        self.addCleanup(scheduled.dispose)
+        self.assertIs(gated.call_args.args[2], scheduled)
+        return web, scheduled
+
+    def test_on_postgresql_the_scheduler_gets_its_own_engine_and_pool_and_both_serialise_writes(self):
+        web, scheduled = self.serving_engines("postgresql://darkroom:pw@127.0.0.1:1/darkroom")
+        self.assertIsNot(web, scheduled)
+        self.assertIsNot(web.pool, scheduled.pool)
+        self.assertEqual((web.dialect.name, scheduled.dialect.name), ("postgresql", "postgresql"))
+        self.assertEqual(web.url, scheduled.url)
+        for engine in (web, scheduled):
+            self.assertTrue(db.event.contains(engine, "before_cursor_execute", db.take_write_lock_before_writing))
+
+    def test_on_sqlite_the_scheduler_gets_its_own_engine_on_the_same_file(self):
+        web, scheduled = self.serving_engines("sqlite:///{folder}/darkroom.db")
+        self.assertIsNot(web, scheduled)
+        self.assertEqual((web.dialect.name, web.url), (scheduled.dialect.name, scheduled.url))
+
     def test_serve_refuses_to_start_when_no_auth_is_misused(self):
         for values in ({"DARKROOM_ALLOW_NO_AUTH": "1", "DARKROOM_HOST": "0.0.0.0"},
                        {"DARKROOM_ALLOW_NO_AUTH": "1", "OIDC_ISSUER": "https://id.example", "OIDC_CLIENT_ID": "x", "DARKROOM_PUBLIC_URL": "https://d.example"}):
