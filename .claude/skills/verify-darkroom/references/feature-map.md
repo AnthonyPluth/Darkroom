@@ -27,8 +27,8 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 - **Starts at:** `status`.
 - **Widths:** phone, desktop.
-- **Touches:** `a[href='/immich-check'] >> visible=true`.
-- **Expects to see:** `Status`, `Immich check`, `Not in Immich yet`.
+- **Touches:** `summary:has-text('More detail')`, `a[href='/immich-check'] >> visible=true`.
+- **Expects to see:** `are held`, `Immich check`, `Not in Immich yet`.
 - **Drive it:** `tools/control flow open-immich-check`; or `poetry run python tools/verify.py run --flow open-immich-check`.
 
 #### `open-people`
@@ -36,7 +36,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Starts at:** `status`.
 - **Widths:** phone, desktop.
 - **Touches:** `a[href='/people'] >> visible=true`.
-- **Expects to see:** `Status`, `People and devices`.
+- **Expects to see:** `are held`, `People and devices`.
 - **Drive it:** `tools/control flow open-people`; or `poetry run python tools/verify.py run --flow open-people`.
 - **What usually breaks:**
   - Starts on Status and follows Status's own link into People and devices, which opens the page directly, not the Setup list. People is no longer in the navigation: it is under Setup (`/manage`).
@@ -45,8 +45,8 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 - **Starts at:** `status`; goes to: `/imports`, `/`.
 - **Widths:** phone, desktop.
-- **Touches:** `a[href='/manage'] >> visible=true`, `nav[aria-label='Setup pages'] a[href='/people']`, `a:has-text('← Setup')`, `a:has-text('Open Immich check')`, `a[href='/exceptions'] >> visible=true`.
-- **Expects to see:** `Status`, `Setup`, `People and devices`, `Immich check`, `Imports`, `Exceptions`.
+- **Touches:** `a[href='/manage'] >> visible=true`, `nav[aria-label='Setup pages'] a[href='/people']`, `a:has-text('← Setup')`, `summary:has-text('More detail')`, `a:has-text('Open Immich check')`, `a[href='/exceptions'] >> visible=true`.
+- **Expects to see:** `are held`, `Setup`, `People and devices`, `Immich check`, `Imports`, `need you`.
 - **Drive it:** `tools/control flow setup-navigation`; or `poetry run python tools/verify.py run --flow setup-navigation`.
 - **What usually breaks:**
   - The navigation is Status, Exceptions, Exports, then Setup: below a rule in the sidebar at desktop, last of four in the tab bar at phone width. A setup page marks Setup current (`a[href='/manage'][aria-current=page]`, the visible one of the two navigations) and starts with "← Setup".
@@ -56,13 +56,14 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Starts at:** `status`.
 - **Widths:** phone, desktop.
 - **Touches:** `article[aria-label='Held photos waiting to upload'] a >> visible=true`.
-- **Expects to see:** `3 of 8 moved`, `1 failed`, `500 found so far`, `Waiting, will try again: Immich could not be reached`, `Part 3 of 8`, `671 of 1,240 photos`, `Finishing: Sending to Immich`, `2 of 18 done`, `16 left`, `3 released, not yet in Immich`, `4.4 of 8.1 GB`, `15.2 of 16.0 GB`, `Exceptions`, `Darkroom is on it`.
+- **Expects to see:** `3 of 8 moved`, `1 failed`, `500 found so far`, `Waiting, will try again: Immich could not be reached`, `Part 3 of 8`, `671 of 1,240 photos`, `Finishing: Sending to Immich`, `2 of 18 done`, `16 left`, `3 released, not yet in Immich`, `4.4 of 8.1 GB`, `15.2 of 16.0 GB`, `in progress`, `Darkroom is on it`.
 - **Drive it:** `tools/control flow status-in-progress`; or `poetry run python tools/verify.py run --flow status-in-progress`.
 
 #### `status-retention`
 
 - **Starts at:** `status`.
 - **Widths:** phone, desktop.
+- **Touches:** `summary:has-text('More detail')`.
 - **Expects to see:** `waiting in 1 export.`, `Export of 9 Jun 2026`, `Waiting for Immich`.
 - **Drive it:** `tools/control flow status-retention`; or `poetry run python tools/verify.py run --flow status-retention`.
 
@@ -70,6 +71,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 - **Starts at:** `status`.
 - **Widths:** phone, desktop.
+- **Touches:** `summary:has-text('More detail')`.
 - **Expects to see:** `Syncthing is running with the settings Darkroom set.`, `Syncthing has not answered for 2 hours.`, `Syncthing down`, `The photo share failed Darkroom's check (the sentinel is missing from the share)`, `Share check failed`.
 - **Drive it:** `tools/control flow status-syncthing`; or `poetry run python tools/verify.py run --flow status-syncthing`.
 
@@ -77,8 +79,8 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 - **Starts at:** `status`; goes to: `/`.
 - **Widths:** phone, desktop.
-- **Touches:** `section[aria-label='At a glance'] a[href='/exceptions?state=on_it']`, `article[aria-label='Avery Example'] a[href^='/exceptions?person=']`.
-- **Expects to see:** `Photos that need you`, `Open Exceptions`, `Darkroom is on it`, `Part 3 of 8, and finishing`, `Pixels needing a look`, `need a look on People.`, `Needs you`, `Exceptions`, `13 photos need you`.
+- **Touches:** `summary:has-text('More detail')`, `article[aria-label='Held photos waiting to upload'] a`, `article[aria-label='Avery Example'] a[href^='/exceptions?person=']`.
+- **Expects to see:** `15 photos are held`, `24 more are on their way.`, `Held`, `Missing time zone`, `need a look on People.`, `Darkroom is on it`, `Needs you`, `13 photos need you`.
 - **Drive it:** `tools/control flow status-tiles`; or `poetry run python tools/verify.py run --flow status-tiles`.
 
 ## People and devices (`people`)
@@ -96,7 +98,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Starts at:** `people`.
 - **Widths:** phone, desktop.
 - **Touches:** `button[aria-label='Start backfill for Blair Example']`, `section[aria-label='Immich, Avery Example'] a:has-text('open in Exceptions')`.
-- **Expects to see:** `New Takeout exports are imported the old way`, `exceptions, open in Exceptions`, `Switching on`, `On for 3 days.`, `so the backfill cannot be turned on`, `New Takeout exports go to Immich.`, `Exceptions`, `Avery Example · Backfill`.
+- **Expects to see:** `New Takeout exports are imported the old way`, `exceptions, open in Exceptions`, `Switching on`, `On for 3 days.`, `so the backfill cannot be turned on`, `New Takeout exports go to Immich.`, `need you`, `Avery Example · Backfill`.
 - **Console errors it expects:** `409`.
 - **Drive it:** `tools/control flow people-immich`; or `poetry run python tools/verify.py run --flow people-immich`.
 
@@ -206,64 +208,64 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Reach it:** the navigation's Exceptions, at `/exceptions`; control `tools/control goto exceptions`.
 - **Drive it:** `tools/control goto exceptions`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="exceptions"`.
 - **What usually breaks:**
-  - Needs you holds the recorded pending pair (IMG_0101), the demo's held photos (IMG_1082, IMG_4101, IMG_4102, IMG_1078, IMG_1074) and Avery's backfill exceptions; with the import (make verify, `start --with-import`) it also holds the two likely re-encodes the import held back (IMG_0001(1) and IMG_0102(1)). Darkroom is on it holds the waiting entries of an unfinished export, whose 21 waiting for a sidecar collapse into one row ("Show the 21"). Compare opens the pair view at `/exceptions?compare=<pair id>`, and `/review` opens Needs you filtered to possible duplicates. Skip, the offsets, keep both and undo change demo data; `reset` puts it back.
+  - Needs you holds the recorded pending pair (IMG_0101), the demo's held photos (IMG_1082, IMG_4101, IMG_4102, IMG_1078, IMG_1074) and Avery's backfill exceptions; with the import (make verify, `start --with-import`) it also holds the two likely re-encodes the import held back (IMG_0001(1) and IMG_0102(1)). Darkroom is on it holds the waiting entries of an unfinished export, whose 21 waiting for a sidecar collapse into one group card ("Show 21"); a group of more than one photo opens on Show, and a photo's longer explanation and facts sit behind its Details button, while its name links to its detail page. Compare opens the pair view at `/exceptions?compare=<pair id>`, and `/review` opens Needs you filtered to possible duplicates. Skip, the offsets, keep both and undo change demo data; `reset` puts it back.
 
 ### Flows on Exceptions
 
 #### `exception-detail-skip`
 
-- **Starts at:** `exceptions`.
+- **Starts at:** `exceptions`; goes to: `/exceptions?type=unknown_offset`.
 - **Widths:** phone, desktop.
-- **Touches:** `[role=group][aria-labelledby=type-filter] button:has-text('Missing time zone')`, `li:has-text('IMG_1082.HEIC') button:has-text('Skip')`, `li:has-text('IMG_1082.HEIC') a:has-text('Details')`, `section[aria-labelledby=wrong-heading] button:has-text('Undo Skip')`, `a:has-text('← Exceptions')`.
+- **Touches:** `section:has(h3:text-is('Missing time zone')) button:has-text('Show 3')`, `li:has-text('IMG_1082.HEIC') button:has-text('Skip')`, `li:has-text('IMG_1082.HEIC') h4 a`, `section[aria-labelledby=wrong-heading] button:has-text('Undo Skip')`, `a:has-text('← Exceptions')`.
 - **Expects to see:** `Skipped. Darkroom is keeping the copy.`, `IMG_1082.HEIC`, `Needs you`.
 - **Drive it:** `tools/control flow exception-detail-skip`; or `poetry run python tools/verify.py run --flow exception-detail-skip`.
 
 #### `exceptions-backfill-account`
 
-- **Starts at:** `exceptions`.
+- **Starts at:** `exceptions`; goes to: `/exceptions?type=backfill_no_source_account&source=backfill`.
 - **Widths:** phone, desktop.
-- **Touches:** `[role=group][aria-labelledby=type-filter] button:has-text('Google account unknown')`, `li:has-text('IMG_5140.JPG') a:has-text('Details')`, `section[aria-labelledby=wrong-heading] button:has-text('Choose the Google account')`, `section[aria-labelledby=wrong-heading] label:has-text('avery.photos@example.com')`, `section[aria-labelledby=wrong-heading] button:has-text('Use this account')`, `section[aria-labelledby=wrong-heading] button:has-text('Leave it off the Pixels')`, `a:has-text('← Exceptions')`.
-- **Expects to see:** `Choose the Google account it came from, or leave it off the Pixels.`, `IMG_5140.JPG`, `chose the Google account it came from.`, `avery.photos@example.com`, `chose to leave it off the Pixels.`.
+- **Touches:** `li:has-text('IMG_5140.JPG') button:has-text('Details')`, `li:has-text('IMG_5140.JPG') h4 a`, `section[aria-labelledby=wrong-heading] button:has-text('Choose the Google account')`, `section[aria-labelledby=wrong-heading] label:has-text('avery.photos@example.com')`, `section[aria-labelledby=wrong-heading] button:has-text('Use this account')`, `section[aria-labelledby=wrong-heading] button:has-text('Leave it off the Pixels')`, `a:has-text('← Exceptions')`.
+- **Expects to see:** `Google account unknown · Backfill`, `Choose the Google account it came from, or leave it off the Pixels.`, `IMG_5140.JPG`, `chose the Google account it came from.`, `avery.photos@example.com`, `chose to leave it off the Pixels.`.
 - **Drive it:** `tools/control flow exceptions-backfill-account`; or `poetry run python tools/verify.py run --flow exceptions-backfill-account`.
 
 #### `exceptions-backfill-actions`
 
-- **Starts at:** `exceptions`.
+- **Starts at:** `exceptions`; goes to: `/exceptions?source=backfill`.
 - **Widths:** phone, desktop.
-- **Touches:** `button:has-text('Show 2 more')`, `li:has-text('IMG_0003.MOV') button:has-text('Check again')`, `li:has-text('IMG_0003.MOV') button:has-text('Leave it out of Immich')`, `li:has-text('IMG_0003.MOV') a:has-text('Details')`, `section[aria-labelledby=wrong-heading] button:has-text('Undo Leave it out of Immich')`, `a:has-text('← Exceptions')`.
-- **Expects to see:** `Check again after putting it back, or leave it out of Immich.`, `Ran now, just now: Backfill: the share check failed, so nothing was tried.`, `Left out of Immich. Darkroom keeps the file as it is.`, `6 photos need you`, `IMG_0003.MOV`, `owner_declined`, `left it out of Immich.`, `was missing · undone`, `7 photos need you`.
+- **Touches:** `li:has-text('IMG_0003.MOV') button:has-text('Details')`, `li:has-text('IMG_0003.MOV') button:has-text('Check again')`, `li:has-text('IMG_0003.MOV') button:has-text('Leave it out of Immich')`, `li:has-text('IMG_0003.MOV') h4 a`, `section[aria-labelledby=wrong-heading] button:has-text('Undo Leave it out of Immich')`, `a:has-text('← Exceptions')`, `button:has-text('Show 2 more')`.
+- **Expects to see:** `Show all`, `Check again after putting it back, or leave it out of Immich.`, `Ran now, just now: Backfill: the share check failed, so nothing was tried.`, `Left out of Immich. Darkroom keeps the file as it is.`, `6 photos need you`, `IMG_0003.MOV`, `owner_declined`, `left it out of Immich.`, `was missing · undone`, `7 photos need you`.
 - **Drive it:** `tools/control flow exceptions-backfill-actions`; or `poetry run python tools/verify.py run --flow exceptions-backfill-actions`.
 
 #### `exceptions-backfill-live`
 
-- **Starts at:** `exceptions`.
+- **Starts at:** `exceptions`; goes to: `/exceptions?source=backfill`.
 - **Widths:** phone, desktop.
-- **Touches:** `li:has-text('IMG_5130.HEIC') a:has-text('Details')`, `section[aria-labelledby=wrong-heading] button:has-text('Choose the companion')`, `section[aria-labelledby=wrong-heading] label:has-text('IMG_5130.MOV')`, `section[aria-labelledby=wrong-heading] button:has-text('Send as one Live Photo')`, `a:has-text('← Exceptions')`.
-- **Expects to see:** `Choose its companion, send the still and the video as separate items, or check again.`, `IMG_5130.HEIC`, `chose its companion.`, `Paired with`, `Backfill:`.
+- **Touches:** `section:has(h3:text-is('Live Photo unclear')) button:has-text('Show 2')`, `li:has-text('IMG_5130.HEIC') button:has-text('Details')`, `li:has-text('IMG_5130.HEIC') h4 a`, `section[aria-labelledby=wrong-heading] button:has-text('Choose the companion')`, `section[aria-labelledby=wrong-heading] label:has-text('IMG_5130.MOV')`, `section[aria-labelledby=wrong-heading] button:has-text('Send as one Live Photo')`, `a:has-text('← Exceptions')`.
+- **Expects to see:** `Show all`, `Choose its companion, send the still and the video as separate items, or check again.`, `IMG_5130.HEIC`, `chose its companion.`, `Paired with`, `Backfill:`.
 - **Drive it:** `tools/control flow exceptions-backfill-live`; or `poetry run python tools/verify.py run --flow exceptions-backfill-live`.
 
 #### `exceptions-backfill-sends`
 
-- **Starts at:** `exceptions`.
+- **Starts at:** `exceptions`; goes to: `/exceptions?source=backfill`.
 - **Widths:** phone, desktop.
-- **Touches:** `li:has-text('IMG_5120.JPG') a:has-text('Details')`, `section[aria-labelledby=wrong-heading] button:has-text('Send it as it is now')`, `a:has-text('← Exceptions')`.
-- **Expects to see:** `File changed on disk`, `Send the file as it is now, check again after putting the old one back, or leave it out of Immich.`, `IMG_5120.JPG`, `Does not try it again by itself: backfill runs skip it until you choose.`, `chose to send the file as it is now.`, `send_as_is · was changed`, `Backfill:`.
+- **Touches:** `li:has-text('IMG_5120.JPG') button:has-text('Details')`, `li:has-text('IMG_5120.JPG') h4 a`, `section[aria-labelledby=wrong-heading] button:has-text('Send it as it is now')`, `a:has-text('← Exceptions')`.
+- **Expects to see:** `Show all`, `File changed on disk`, `Send the file as it is now, check again after putting the old one back, or leave it out of Immich.`, `IMG_5120.JPG`, `Does not try it again by itself: backfill runs skip it until you choose.`, `chose to send the file as it is now.`, `send_as_is · was changed`, `Backfill:`.
 - **Drive it:** `tools/control flow exceptions-backfill-sends`; or `poetry run python tools/verify.py run --flow exceptions-backfill-sends`.
 
 #### `exceptions-compare`
 
 - **Starts at:** `exceptions`.
 - **Widths:** phone, desktop.
-- **Touches:** `li:has-text('IMG_0101.JPG') button:has-text('Compare')`, `a:has-text('← Exceptions')`, `a:has-text('Past decisions')`.
-- **Expects to see:** `Possible duplicates`, `Likely re-encode`, `In library`, `From export`.
+- **Touches:** `section:has(h3:text-is('Possible duplicate')) button:has-text('Show 2')`, `li:has-text('IMG_0101.JPG') button:has-text('Compare')`, `a:has-text('← Exceptions')`, `a:has-text('Past decisions')`.
+- **Expects to see:** `Possible duplicates`, `Likely re-encode`, `In library`, `From export`, `Possible duplicate`.
 - **Drive it:** `tools/control flow exceptions-compare`; or `poetry run python tools/verify.py run --flow exceptions-compare`.
 
 #### `exceptions-needs-you`
 
-- **Starts at:** `exceptions`; goes to: `/review`.
+- **Starts at:** `exceptions`; goes to: `/exceptions?type=unknown_offset`, `/exceptions?source=import`, `/review`.
 - **Widths:** phone, desktop.
-- **Touches:** `[role=group][aria-labelledby=type-filter] button:has-text('Missing time zone')`, `li:has-text('IMG_1082.HEIC') button:has-text('Supply the offset')`, `li:has-text('IMG_1082.HEIC') button:has-text('Cancel')`, `li:has-text('IMG_1082.HEIC') button:has-text('Skip')`, `li:has-text('IMG_1082.HEIC') button:has-text('Undo')`, `li:has-text('IMG_4101.JPG') button:has-text('Use Google’s time')`, `li:has-text('IMG_4101.JPG') button:has-text('Undo')`, `nav[aria-label='Exception state'] a:has-text('Darkroom is on it')`, `button:has-text('Show the')`.
-- **Expects to see:** `Exceptions`, `Needs you`, `Google capture time`, `Skipped. Darkroom is keeping the copy.`, `Saved; it goes to Immich on the next import tick.`, `Waiting for a sidecar`.
+- **Touches:** `section:has(h3:text-is('Missing time zone')) button:has-text('Show 3')`, `li:has-text('IMG_4101.JPG') button:has-text('Details')`, `li:has-text('IMG_1082.HEIC') button:has-text('Supply the offset')`, `li:has-text('IMG_1082.HEIC') button:has-text('Cancel')`, `li:has-text('IMG_1082.HEIC') button:has-text('Skip')`, `li:has-text('IMG_1082.HEIC') button:has-text('Undo')`, `li:has-text('IMG_4101.JPG') button:has-text('Use Google’s time')`, `li:has-text('IMG_4101.JPG') button:has-text('Undo')`, `nav[aria-label='Exception state'] a:has-text('Darkroom is on it')`, `section:has(h3:text-is('Waiting for a sidecar')) button:has-text('Show')`.
+- **Expects to see:** `photos need you`, `Needs you`, `Show all`, `Google capture time`, `Skipped. Darkroom is keeping the copy.`, `Saved; it goes to Immich on the next import tick.`, `Possible duplicate`.
 - **Drive it:** `tools/control flow exceptions-needs-you`; or `poetry run python tools/verify.py run --flow exceptions-needs-you`.
 
 ## exceptions-on-it (`exceptions-on-it`)
@@ -277,7 +279,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 - **Starts at:** `exceptions-on-it`.
 - **Widths:** phone, desktop.
-- **Touches:** `li:has-text('IMG_2210.JPG') a:has-text('Details')`, `section[aria-labelledby=wrong-heading] button:has-text('Run now')`, `a:has-text('← Exceptions')`.
+- **Touches:** `li:has-text('IMG_2210.JPG') h4 a`, `section[aria-labelledby=wrong-heading] button:has-text('Run now')`, `a:has-text('← Exceptions')`.
 - **Expects to see:** `IMG_2210.JPG`, `The result shows here when it is done.`, `unknown_offset`, `Newest last`, `Ran now at `, `Saved decision: its person or Immich account changed, so nothing was sent.`, `Darkroom is on it`.
 - **Drive it:** `tools/control flow exception-detail`; or `poetry run python tools/verify.py run --flow exception-detail`.
 
@@ -389,7 +391,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Starts at:** `immich-check`; goes to: `/immich-check`.
 - **Widths:** phone, desktop.
 - **Touches:** `article[aria-label='Held photos'] a[href^='/exceptions?type=unknown_offset&person=']`, `button:has-text('Check again')`.
-- **Expects to see:** `Immich check`, `1`, `Immich has no such photo that you can read`, `The time zone is not known`, `Exceptions`, `Missing time zone`, `Immich stopped answering partway through`, `no Immich user and key saved, so there is nothing to compare`.
+- **Expects to see:** `Immich check`, `1`, `Immich has no such photo that you can read`, `The time zone is not known`, `need you`, `Missing time zone · Avery Example`, `Immich stopped answering partway through`, `no Immich user and key saved, so there is nothing to compare`.
 - **Drive it:** `tools/control flow immich-check`; or `poetry run python tools/verify.py run --flow immich-check`.
 
 ## Settings (`settings`)

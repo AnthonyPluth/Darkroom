@@ -125,7 +125,7 @@ class FakeSyncthing:
         if route == ("GET", "/rest/db/ignores"):
             return 200, {"ignore": self.ignores.get(folder), "expanded": self.ignores.get(folder)}
         if route == ("GET", "/rest/db/completion"):
-            return 200, self.completions.get((folder, (received.query.get("device") or [""])[0]), {"completion": 0})
+            return 200, {"remoteState": "valid", **self.completions.get((folder, (received.query.get("device") or [""])[0]), {"completion": 0})}
         if route == ("POST", "/rest/db/scan"):
             self.scans.append(folder)
             return (500, {}) if folder in self.errors else (200, {})

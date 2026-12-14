@@ -125,15 +125,15 @@ def revoke(request: Request) -> Response:
 
 
 CONSENT_EXTRA = """
-.lead{color:#b3ab9d}
-.box{border:1px solid #3a352c;border-radius:8px;padding:14px 16px;display:flex;flex-direction:column;gap:8px}
+.lead{color:#a7a5b8}
+.box{border:1px solid #2f2f3b;border-radius:8px;padding:14px 16px;display:flex;flex-direction:column;gap:8px}
 .box ul{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:4px}
 form{margin:0}
 .actions{display:flex;flex-wrap:wrap;gap:12px}
 button{min-height:48px;padding:0 20px;border-radius:8px;font:inherit;font-weight:600;cursor:pointer}
-button.primary{border:1px solid #e2693f;background:#e2693f;color:#1a0e08}
-button.quiet{border:1px solid #3a352c;background:transparent;color:#f1ece2}
-button:focus-visible{outline:3px solid #f1ece2;outline-offset:2px}
+button.primary{border:1px solid #6344f0;background:#6344f0;color:#fff}
+button.quiet{border:1px solid #2f2f3b;background:transparent;color:#f0eff5}
+button:focus-visible{outline:3px solid #f0eff5;outline-offset:2px}
 """
 CONSENT_STYLE = PAGE_STYLE + CONSENT_EXTRA
 CONSENT_STYLE_HASH = base64.b64encode(hashlib.sha256(CONSENT_STYLE.encode()).digest()).decode()

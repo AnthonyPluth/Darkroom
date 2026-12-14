@@ -14,6 +14,7 @@ from darkroom import config, tls
 TIMEOUT = 15.0
 MAX_REPLY = 4 * 1024 * 1024
 SEND_ONLY = "sendonly"
+REMOTE_VALID = "valid"
 NO_VERSIONING = {"type": ""}
 ON_SOCKET = "http://localhost"
 ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"

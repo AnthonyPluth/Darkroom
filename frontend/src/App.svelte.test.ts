@@ -12,6 +12,8 @@ const LABELS = ["Status", "Exceptions", "Exports", "Setup"];
 const SETUP_LABELS = ["People and devices", "Imports", "Move photos", "Browser", "Immich check", "Settings", "Logs"];
 const HEADINGS: Record<string, string> = { "/people": "People and devices", "/imports": "Imports", "/transfer": "Move photos", "/browser": "Remote browser", "/immich-check": "Immich check", "/settings": "Settings", "/logs": "Logs" };
 const COUNT = "GET /api/exceptions?state=needs_you&grouped=0&page=99999";
+const LIST = "GET /api/exceptions?state=needs_you";
+const HEADLINES: Record<string, string> = { Status: "0 photos are held", Exceptions: "0 photos need you", Exports: "Exports", Setup: "Setup" };
 const noExceptions = { state: "needs_you", rows: [], counts: { state: {}, type: {}, person: {}, source: {} }, total: 0, grouped: true, page: 0, page_size: 100 };
 const quiet = { "GET /api/me": me, "GET /api/status": emptyStatus, "GET /api/version": devVersion, "GET /api/events": { events: [] }, "GET /api/people": { people: [] }, "GET /api/accounts": { accounts: [joAccount] }, "GET /api/pixels": { pixels: [], syncthing: [] }, "GET /api/pairing/device": { device_id: "DRKROOM-AAAAAAA" }, "GET /api/exceptions": noExceptions };
 
@@ -63,18 +65,22 @@ describe("signed in", () => {
       expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(LABELS);
       expect(within(nav).getByRole("link", { name: "Status" })).toHaveAttribute("aria-current", "page");
     }
-    expect(screen.getByRole("heading", { level: 1, name: "Status" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "0 photos are held" })).toBeInTheDocument();
     expect(screen.getByTestId("signed-in-as")).toHaveTextContent("Sam Example");
-    const signOut = screen.getByRole("button", { name: "Sign out" });
-    const form = signOut.closest("form");
+    await userEvent.click(screen.getByTestId("signed-in-as"));
+    const menu = await screen.findByText("Signed in as", { selector: "[data-popover-content] p" });
+    const form = menu.closest("[data-popover-content]")?.querySelector("form");
     expect(form).toHaveAttribute("method", "post");
     expect(form).toHaveAttribute("action", "/auth/logout");
-    expect(signOut).toHaveAttribute("type", "submit");
+    expect(form?.querySelector("button")).toHaveAttribute("type", "submit");
   });
 
   it("opens the account menu on the phone bar, with the same sign-out form", async () => {
     start(quiet);
-    await userEvent.click(await screen.findByRole("button", { name: "Account: Sam Example" }));
+    const triggers = await screen.findAllByRole("button", { name: "Account: Sam Example" });
+    expect(triggers).toHaveLength(2);
+    expect(triggers[1].closest("header")).not.toBeNull();
+    await userEvent.click(triggers[1]);
     const menu = await screen.findByText("Signed in as", { selector: "[data-popover-content] p" });
     const form = menu.closest("[data-popover-content]")?.querySelector("form");
     expect(form).toHaveAttribute("action", "/auth/logout");
@@ -84,7 +90,7 @@ describe("signed in", () => {
 
   it("shows the number of photos that need the owner on the Exceptions item of both navigations, and nothing when none wait", async () => {
     let waiting = 4;
-    start({ ...quiet, [COUNT]: () => ({ ...noExceptions, total: waiting }) });
+    start({ ...quiet, [COUNT]: () => ({ ...noExceptions, total: waiting }), [LIST]: () => ({ ...noExceptions, total: waiting }) });
     const rail = await screen.findByRole("navigation", { name: "Main" });
     const tabs = screen.getByRole("navigation", { name: "Main tabs" });
     for (const nav of [rail, tabs]) {
@@ -101,7 +107,7 @@ describe("signed in", () => {
 
   it("hides the count again when a later refresh fails", async () => {
     let answer: unknown = { ...noExceptions, total: 4 };
-    start({ ...quiet, [COUNT]: () => answer });
+    start({ ...quiet, [COUNT]: () => answer, [LIST]: () => answer });
     const rail = await screen.findByRole("navigation", { name: "Main" });
     expect(await within(rail).findByLabelText("4 waiting")).toBeInTheDocument();
     answer = reply(500, { error: "down" });
@@ -145,7 +151,7 @@ describe("signed in", () => {
     await screen.findByText("No one has been added yet.");
     for (const label of ["Exceptions", "Exports", "Setup", "Status"]) {
       await userEvent.click(within(nav).getByRole("link", { name: label }));
-      expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(label);
+      expect(await screen.findByRole("heading", { level: 1, name: HEADLINES[label] })).toBeInTheDocument();
       expect(within(nav).getByRole("link", { name: label })).toHaveAttribute("aria-current", "page");
     }
     await userEvent.click(within(nav).getByRole("link", { name: "Setup" }));
@@ -266,24 +272,23 @@ describe("Setup", () => {
   it("follows Status's links straight into the setup pages, not the Setup list", async () => {
     const status = { ...emptyStatus, alerts: [signInAlert], in_progress: [{ kind: "transfer", id: 1, recipient: "Blair Example", moved: 1, failed: 0, total: 2 }] };
     start({ ...quiet, "GET /api/status": status });
-    const links: [string, string][] = [["Open remote browser", "/browser"], ["Open Move photos", "/transfer"], ["Add the first person", "/people"], ["Open Immich check", "/immich-check"], ["Open People", "/people"]];
+    const links: [string, string][] = [["Open remote browser", "/browser"], ["Moving photos to Blair Example", "/transfer"], ["Add the first person", "/people"], ["Open Immich check", "/immich-check"], ["Open People", "/people"]];
     for (const [name, path] of links) {
       await userEvent.click(await screen.findByRole("link", { name }));
       expect(location.pathname).toBe(path);
       expect(await screen.findByRole("heading", { level: 1, name: HEADINGS[path] })).toBeInTheDocument();
       expect(within(screen.getByRole("navigation", { name: "Main" })).getByRole("link", { name: "Setup" })).toHaveAttribute("aria-current", "page");
       await userEvent.click(within(screen.getByRole("navigation", { name: "Main" })).getByRole("link", { name: "Status" }));
-      expect(await screen.findByRole("heading", { level: 1, name: "Status" })).toBeInTheDocument();
+      expect(await screen.findByRole("heading", { level: 1, name: "0 photos are held" })).toBeInTheDocument();
     }
   });
 
-  it("follows the Pixels tile, the backfill card and a person's needs on Status straight to People and devices", async () => {
+  it("follows the backfill job and a person's hold on Status straight to People and devices", async () => {
     const backfill = { kind: "backfill", id: 4, name: "Avery Example", done: 8700, left: 1300, exceptions: 4 };
     start({ ...quiet, "GET /api/status": { ...seededStatus, in_progress: [backfill] } });
     const links = [
-      () => within(screen.getByRole("region", { name: "At a glance" })).getByRole("link", { name: /^Pixels needing a look/ }),
-      () => within(screen.getByRole("region", { name: "In progress" })).getByRole("link", { name: "Open People" }),
-      () => within(screen.getByRole("article", { name: "Sam Example" })).getByRole("link"),
+      () => within(screen.getByRole("region", { name: "In progress" })).getByRole("link", { name: "Backfill to Immich for Avery Example" }),
+      () => within(screen.getByRole("article", { name: "Sam Example" })).getByRole("link", { name: "Open People" }),
     ];
     for (const link of links) {
       await screen.findByRole("region", { name: "In progress" });
@@ -293,7 +298,7 @@ describe("Setup", () => {
       for (const nav of navs()) expect(within(nav).getByRole("link", { name: "Setup" })).toHaveAttribute("aria-current", "page");
       expect(screen.getByRole("link", { name: "← Setup" })).toHaveAttribute("href", "/manage");
       await userEvent.click(within(navs()[0]).getByRole("link", { name: "Status" }));
-      expect(await screen.findByRole("heading", { level: 1, name: "Status" })).toBeInTheDocument();
+      expect(await screen.findByRole("heading", { level: 1, name: "0 photos are held" })).toBeInTheDocument();
     }
   });
 });

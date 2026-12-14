@@ -4,18 +4,19 @@
   import { actGet, ignoreFailure } from "$lib/act";
   import { apiCall } from "$lib/contract";
   import {
-    PAST_THE_LAST_PAGE, addressOf, backFromCompare, checkable, compareAddress, countAddress, detailAddress, emptyLine, exportLine, filtersOf, groupAddress, groupKey, heading, listAddress, personOptions, SHOWN_AT_FIRST, sourceOptions, stateLabels, STATES, sum, typeOptions,
-    type ExceptionState, type Filters,
+    PAST_THE_LAST_PAGE, INTRO, addressOf, backFromCompare, checkable, compareAddress, countAddress, detailAddress, emptyLine, exportLine, filterLine, filtersOf, groupAddress, groupKey, heading, listAddress,
+    personLabel, SHOWN_AT_FIRST, stateLabels, STATES, typeLabel, type ExceptionState,
   } from "$lib/exceptions";
+  import { thousands } from "$lib/inProgress";
   import { ago, nowSeconds } from "$lib/format";
   import { Loader } from "$lib/loader.svelte";
   import { followLink, router } from "$lib/nav.svelte";
   import { refreshPending, releasePending, reservePending, showPending } from "$lib/pending.svelte";
   import { RUN_FAILED, RunWatch, askRun, finishedAt, isOpen, runKey, runnable, tally, tickLine, type RunView } from "$lib/runs.svelte";
-  import Chip from "../components/Chip.svelte";
-  import ComparePair from "../components/ComparePair.svelte";
+    import ComparePair from "../components/ComparePair.svelte";
   import ExceptionItem from "../components/ExceptionItem.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
+  import PageBand from "../components/PageBand.svelte";
   import FormError from "../forms/FormError.svelte";
 
 
@@ -84,14 +85,11 @@
     void router.search;
     if (filters.compare !== null) return;
     showAll = false;
+    shownGroups = {};
     expanded = {};
     groupError = "";
     void loader.load();
   });
-
-  function go(next: Omit<Filters, "compare">): void {
-    router.go(addressOf(next));
-  }
 
   function tab(state: ExceptionState): string {
     return addressOf({ state, type: null, person: filters.person, source: filters.source, exportId: filters.exportId });
@@ -217,25 +215,89 @@
     };
   }
 
-  type Shown = { row: ExceptionRow; group: ExceptionRow | null };
+  let comparing = $state<number | null>(null);
 
-  function rowsOf(list: Exceptions): Shown[] {
-    return list.rows.flatMap((row): Shown[] => {
-      const open = row.id === null ? expanded[groupKey(row)] : undefined;
-      return open ? open.rows.map((member) => ({ row: member, group: row })) : [{ row, group: null }];
-    });
+  type Group = { key: string; head: ExceptionRow; rows: ExceptionRow[]; count: number };
+  let shownGroups = $state<Record<string, boolean>>({});
+
+  function groupsOf(rows: readonly ExceptionRow[]): Group[] {
+    const found: Group[] = [];
+    for (const row of rows) {
+      const key = groupKey(row);
+      const group = found.find((known) => known.key === key);
+      if (group === undefined) found.push({ key, head: row, rows: row.id === null ? [] : [row], count: row.count });
+      else if (row.id !== null) {
+        group.rows.push(row);
+        group.count += row.count;
+      }
+    }
+    return found;
   }
 
-  let comparing = $state<number | null>(null);
+  function show(group: Group): void {
+    if (group.head.id === null) void expand(group.head);
+    else shownGroups = { ...shownGroups, [group.key]: true };
+  }
+
+  function hide(group: Group): void {
+    if (group.head.id === null) {
+      expanded = Object.fromEntries(Object.entries(expanded).filter(([key]) => key !== group.key));
+    } else {
+      shownGroups = { ...shownGroups, [group.key]: false };
+    }
+  }
 
   function keyOf(row: ExceptionRow): string {
     return row.id === null ? `group-${groupKey(row)}` : `${row.kind}-${row.id}`;
   }
 </script>
 
+{#snippet groupCard(group: Group, data: { now: number; people: readonly { id: number; name: string }[] })}
+  {@const backend = group.head.id === null ? expanded[group.key] : undefined}
+  {@const open = group.head.id === null ? backend !== undefined : group.rows.length === 1 || shownGroups[group.key] === true}
+  {@const members = group.head.id === null ? (backend?.rows ?? []) : group.rows}
+  {@const headRun = group.head.id === null ? runOf(group.head, null, data.now) : null}
+  {@const titleId = `group-${group.key}`}
+  <section class="dr-card" class:held={open && filters.state === "needs_you"} aria-labelledby={titleId}>
+    <div class="dr-grp">
+      <span class="n" class:on={filters.state === "on_it"}>{thousands(group.count)}</span>
+      <h3 id={titleId}>{typeLabel(group.head.type)}</h3>
+      <p>{personLabel(data.people, group.head.person_id)}. {group.head.wrong}</p>
+      {#if group.count > 1}
+        <div class="dr-grp-act">
+          {#if open}
+            <button type="button" class="btn" aria-expanded="true" onclick={() => hide(group)}>Hide</button>
+          {:else}
+            <button type="button" class="btn btn-primary" aria-expanded="false" disabled={opening === group.key} onclick={() => show(group)}>Show {thousands(group.count)}</button>
+          {/if}
+        </div>
+      {/if}
+    </div>
+    {#if headRun && filters.state === "on_it"}
+      <div class="dr-acts">
+        <button type="button" class="btn" disabled={headRun.busy} onclick={headRun.start}>Run now</button>
+      </div>
+      {#if headRun.last}<p class="mt-2 text-sm text-muted">Last run: {headRun.last}</p>{/if}
+      {#if headRun.error}<div class="mt-2"><FormError message={headRun.error} /></div>{/if}
+    {/if}
+    {#if open || (group.head.id !== null && members.length > 0)}
+      <ul hidden={!open}>
+        {#each members as row (keyOf(row))}
+          <ExceptionItem {row} now={data.now} compare={(id) => router.go(compareAddress(id, filters))}
+            changed={() => recount(group.head.id === null ? group.head : null)} run={runOf(row, group.head.id === null ? group.head : null, data.now)}
+            details={(row.kind === "hold" || row.kind === "backfill") && row.id !== null ? detailAddress(row.kind, row.id, filters) : null} />
+        {/each}
+      </ul>
+      {#if backend?.more}
+        <div class="mt-3"><button type="button" class="btn" disabled={opening !== null} onclick={() => expand(group.head, backend.page + 1)}>Show more of the {thousands(backend.total)}</button></div>
+      {/if}
+    {/if}
+  </section>
+{/snippet}
+
 {#if filters.compare !== null}
-  <div class="flex flex-col gap-4">
-    <a class="inline-flex min-h-11 items-center self-start font-semibold" href={backFromCompare(filters)} onclick={(event) => followLink(event, backFromCompare(filters))}>← Exceptions</a>
+  <div class="flex flex-col gap-4 px-4 pt-5 pb-6 md:px-10 md:py-8">
+    <a class="inline-flex min-h-[44px] items-center self-start font-semibold" href={backFromCompare(filters)} onclick={(event) => followLink(event, backFromCompare(filters))}>← Exceptions</a>
     {#if filters.exportId != null}
       {@const everyExport = compareAddress(comparing ?? (filters.compare > 0 ? filters.compare : null), { ...filters, exportId: null })}
       <p class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -248,124 +310,75 @@
     {/key}
   </div>
 {:else}
-  <div class="flex flex-col gap-6">
-    <div class="flex flex-col gap-1">
-      <h1 class="text-xl font-bold tracking-tight">Exceptions</h1>
-      <p class="text-ink-muted">Photos Darkroom can’t finish on its own, and what it is doing about the rest. Nothing here is removed until you decide.</p>
-    </div>
+  <div class="dr">
+    <PageBand title={loader.current.kind === "ready" ? heading(filters.state, loader.current.data.list.total) : "Exceptions"} sub={INTRO}>
+      <nav aria-label="Exception state" class="dr-seg">
+        {#each STATES as state (state)}
+          <a href={tab(state)} aria-current={filters.state === state ? "page" : undefined} onclick={(event) => followLink(event, tab(state))}>
+            {`${stateLabels[state]} `}{#if tabCounts}<span class="tabular-nums">{thousands(tabCounts[state] ?? 0)}</span>{/if}
+          </a>
+        {/each}
+      </nav>
+    </PageBand>
 
-    <nav aria-label="Exception state" class="flex overflow-x-auto border-b border-line">
-      {#each STATES as state (state)}
-        <a href={tab(state)} aria-current={filters.state === state ? "page" : undefined}
-          class="-mb-px flex min-h-11 items-center gap-2 border-b-2 border-transparent px-3 py-2.5 font-semibold whitespace-nowrap text-ink-muted aria-[current=page]:border-ink aria-[current=page]:text-ink"
-          onclick={(event) => followLink(event, tab(state))}>
-          {stateLabels[state]}
-          {#if tabCounts}<Chip tone={state === "needs_you" ? "warn" : "neutral"} label={String(tabCounts[state] ?? 0)} />{/if}
-        </a>
-      {/each}
-    </nav>
-
-    {#if loader.current.kind === "loading"}
-      <p role="status" class="text-ink-muted">Loading...</p>
-    {:else if loader.current.kind === "error"}
-      <LoadFailed message={loader.current.message} retry={() => loader.load()} />
-    {:else}
-      {@const data = loader.current.data}
-      {@const list = data.list}
-      {@const types = typeOptions(list.counts.type, filters.type)}
-      {@const persons = personOptions(list.counts.person, data.people, filters.person)}
-      {@const sources = sourceOptions(list.counts.source, filters.source)}
-      {@const shown = rowsOf(list)}
-      {@const visible = showAll ? shown : shown.slice(0, SHOWN_AT_FIRST)}
-      {#if data.tick}
-        {@const ticked = tick ?? { read: data.tick, at: data.now }}
-        {@const all = batches[ALL]}
-        <section class="card md:p-5" aria-labelledby="tick-heading">
-          <div class="flex items-center justify-between gap-3">
-            <div class="flex min-w-0 flex-col gap-0.5">
-              <h2 id="tick-heading" class="font-semibold">Import tick</h2>
-              <p class="text-ink-muted">{tickLine(ticked.read, ticked.at)}</p>
-            </div>
-            <button type="button" class="btn flex-none" disabled={all?.open} onclick={runAll}>Run all now</button>
-          </div>
-          {#if all?.ended}
-            <p role="status" class="border-l-3 border-ok pl-2.5 text-sm">Ran now, {ago(finishedAt(all.ended, data.now), data.now)}: {tally(all.ended)}.</p>
-          {/if}
-          <FormError message={all?.error ?? ""} />
-        </section>
-      {/if}
-      <section class="flex flex-col gap-3" aria-label="Filters">
-        {#if filters.exportId != null}
-          {@const everyExport = addressOf({ ...filters, exportId: null })}
-          <p class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <span>{exportLine(filters.exportId)}</span>
-            <a class="font-semibold underline" href={everyExport} onclick={(event) => followLink(event, everyExport)}>Show every export</a>
-          </p>
-        {/if}
-        <div class="flex flex-col gap-1.5">
-          <span class="label" id="type-filter">Type</span>
-          <div class="flex gap-1.5 overflow-x-auto pb-0.5 md:flex-wrap md:overflow-visible" role="group" aria-labelledby="type-filter">
-            <button type="button" class="btn flex-none px-3 aria-pressed:border-ink aria-pressed:bg-ink aria-pressed:text-surface" aria-pressed={filters.type === null}
-              onclick={() => go({ ...filters, type: null })}>All <span class="font-bold tabular-nums opacity-85">{sum(list.counts.type)}</span></button>
-            {#each types as option (option.value)}
-              <button type="button" class="btn flex-none px-3 aria-pressed:border-ink aria-pressed:bg-ink aria-pressed:text-surface" aria-pressed={filters.type === option.value}
-                onclick={() => go({ ...filters, type: option.value })}>{option.label} <span class="font-bold tabular-nums opacity-85">{option.count}</span></button>
-            {/each}
-          </div>
-        </div>
-        <div class="grid grid-cols-2 gap-2 md:flex md:gap-3">
-          <div class="flex min-w-0 flex-col gap-1.5 md:min-w-48">
-            <label class="label" for="person-filter">Person</label>
-            <select id="person-filter" class="input" value={filters.person ?? ""} onchange={(event) => go({ ...filters, person: event.currentTarget.value || null })}>
-              <option value="">Everyone ({sum(list.counts.person)})</option>
-              {#each persons as option (option.value)}
-                <option value={option.value}>{option.label} ({option.count})</option>
-              {/each}
-            </select>
-          </div>
-          <div class="flex min-w-0 flex-col gap-1.5 md:min-w-48">
-            <label class="label" for="source-filter">Source</label>
-            <select id="source-filter" class="input" value={filters.source ?? ""}
-              onchange={(event) => go({ ...filters, source: (sources.find((option) => option.value === event.currentTarget.value)?.value ?? null) as Filters["source"] })}>
-              <option value="">All sources ({sum(list.counts.source)})</option>
-              {#each sources as option (option.value)}
-                <option value={option.value}>{option.label} ({option.count})</option>
-              {/each}
-            </select>
-          </div>
-        </div>
-      </section>
-
-      <section class="card md:p-5" aria-labelledby="exceptions-heading">
-        <div class="flex items-center justify-between gap-3">
-          <h2 id="exceptions-heading" class="text-md font-semibold">{heading(filters.state, list.total)}</h2>
-          <span class="hidden text-sm text-ink-muted md:inline">Oldest first</span>
-        </div>
-        <FormError message={groupError} />
-        {#if shown.length === 0}
-          <p class="text-ink-muted">{emptyLine(filters.state, filtered)}</p>
+    <div class="dr-main">
+      <div class="dr-wide flex flex-col gap-3">
+        {#if loader.current.kind === "loading"}
+          <p role="status" class="text-muted">Loading...</p>
+        {:else if loader.current.kind === "error"}
+          <LoadFailed message={loader.current.message} retry={() => loader.load()} />
         {:else}
-          <ul class="flex flex-col">
-            {#each visible as entry (keyOf(entry.row))}
-              <ExceptionItem row={entry.row} people={data.people} now={data.now} compare={(id) => router.go(compareAddress(id, filters))}
-                expand={(row) => expand(row)} changed={() => recount(entry.group)} expanding={opening === groupKey(entry.row)} run={runOf(entry.row, entry.group, data.now)}
-                details={(entry.row.kind === "hold" || entry.row.kind === "backfill") && entry.row.id !== null ? detailAddress(entry.row.kind, entry.row.id, filters) : null} />
+          {@const data = loader.current.data}
+          {@const list = data.list}
+          {@const groups = groupsOf(list.rows)}
+          {@const visible = showAll ? groups : groups.slice(0, SHOWN_AT_FIRST)}
+          {#if data.tick}
+            {@const ticked = tick ?? { read: data.tick, at: data.now }}
+            {@const all = batches[ALL]}
+            <section class="dr-card" aria-labelledby="tick-heading">
+              <div class="dr-rh">
+                <div class="flex min-w-0 flex-col gap-0.5">
+                  <h2 id="tick-heading">Import tick</h2>
+                  <p class="text-[14px] text-muted">{tickLine(ticked.read, ticked.at)}</p>
+                </div>
+                <button type="button" class="btn flex-none" disabled={all?.open} onclick={runAll}>Run all now</button>
+              </div>
+              {#if all?.ended}
+                <p role="status" class="mt-2 border-l-3 border-ok pl-2.5 text-sm">Ran now, {ago(finishedAt(all.ended, data.now), data.now)}: {tally(all.ended)}.</p>
+              {/if}
+              <FormError message={all?.error ?? ""} />
+            </section>
+          {/if}
+          {#if filters.exportId != null}
+            {@const everyExport = addressOf({ ...filters, exportId: null })}
+            <p class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[14px]">
+              <span class="text-muted">{exportLine(filters.exportId)}</span>
+              <a class="inline-flex min-h-[44px] items-center font-semibold underline underline-offset-4" href={everyExport} onclick={(event) => followLink(event, everyExport)}>Show every export</a>
+            </p>
+          {/if}
+          {#if filters.type !== null || filters.person !== null || filters.source !== null}
+            {@const everything = addressOf({ ...filters, type: null, person: null, source: null })}
+            <p class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[14px]">
+              <span class="text-muted">{filterLine(filters, data.people)}</span>
+              <a class="inline-flex min-h-[44px] items-center font-semibold underline underline-offset-4" href={everything} onclick={(event) => followLink(event, everything)}>Show all</a>
+            </p>
+          {/if}
+          <FormError message={groupError} />
+          {#if groups.length === 0}
+            <div class="dr-card"><p class="text-muted">{emptyLine(filters.state, filtered)}</p></div>
+          {:else}
+            {#each visible as group (group.key)}
+              {@render groupCard(group, data)}
             {/each}
-          </ul>
-          {#each list.rows.filter((row) => row.id === null && expanded[groupKey(row)]?.more) as group (groupKey(group))}
-            {@const open = expanded[groupKey(group)]}
-            {#if showAll || shown.length <= SHOWN_AT_FIRST}
-              <button type="button" class="btn self-start" disabled={opening !== null} onclick={() => expand(group, open.page + 1)}>Show more of the {open.total}</button>
+            {#if !showAll && groups.length > SHOWN_AT_FIRST}
+              <div><button type="button" class="btn" onclick={() => (showAll = true)}>Show {groups.length - SHOWN_AT_FIRST} more</button></div>
             {/if}
-          {/each}
-          {#if !showAll && shown.length > SHOWN_AT_FIRST}
-            <button type="button" class="btn self-start" onclick={() => (showAll = true)}>Show {shown.length - SHOWN_AT_FIRST} more</button>
+          {/if}
+          {#if filters.type === "possible_duplicate"}
+            <a class="inline-flex min-h-[44px] items-center self-start font-semibold underline underline-offset-4" href={compareAddress(null, filters)} onclick={(event) => followLink(event, compareAddress(null, filters))}>Past decisions</a>
           {/if}
         {/if}
-      </section>
-      {#if filters.type === "possible_duplicate"}
-        <a class="inline-flex min-h-11 items-center self-start font-semibold underline" href={compareAddress(null, filters)} onclick={(event) => followLink(event, compareAddress(null, filters))}>Past decisions</a>
-      {/if}
-    {/if}
+      </div>
+    </div>
   </div>
 {/if}

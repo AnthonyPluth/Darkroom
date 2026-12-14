@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { followLink } from "$lib/nav.svelte";
-  import type { ExceptionDetail, ExceptionRow, ExceptionSent, PersonView } from "$lib/api-types";
+  import type { ExceptionDetail, ExceptionRow, ExceptionSent } from "$lib/api-types";
   import { apiCall } from "$lib/contract";
-  import { backfillLabels, darkroomLine, holdButtons, photos, rowMeta, sinceLine, typeLabel, youLine } from "$lib/exceptions";
+  import { backfillLabels, darkroomLine, holdButtons, photos, placeLine, sinceLine, youLine } from "$lib/exceptions";
   import { holdFacts, isHoldAction, type HoldShape } from "$lib/holds";
   import { failedRun, isOpen, nextTry, ranLine, type RunView } from "$lib/runs.svelte";
   import FormError from "../forms/FormError.svelte";
@@ -11,13 +11,13 @@
   import BackfillLive from "./BackfillLive.svelte";
   import BackfillMore from "./BackfillMore.svelte";
   import BackfillSend from "./BackfillSend.svelte";
-  import Chip from "./Chip.svelte";
   import HoldActions from "./HoldActions.svelte";
 
-  let { row, people, now, compare, expand, changed, expanding = false, run = null, details = null }: {
-    row: ExceptionRow; people: readonly Pick<PersonView, "id" | "name">[]; now: number;
-    compare: (id: number) => void; expand: (row: ExceptionRow) => void; changed: () => void; expanding?: boolean; run?: RunView | null; details?: string | null;
+  let { row, now, compare, changed, run = null, details = null }: {
+    row: ExceptionRow; now: number; compare: (id: number) => void; changed: () => void; run?: RunView | null; details?: string | null;
   } = $props();
+
+  let more = $state(false);
 
   const failures = ["still_differs", "still_unusable"];
   let detail = $state<ExceptionDetail | null>(null);
@@ -93,58 +93,31 @@
   });
 </script>
 
-<li class="grid min-w-0 gap-2.5 border-t border-raised py-3.5 first:border-t-0 first:pt-0 md:grid-cols-[minmax(0,17rem)_minmax(0,1fr)_auto] md:items-start md:gap-5" aria-labelledby={labelId}>
-  <div class="flex min-w-0 items-start gap-3">
-    <span class="relative block size-12 flex-none md:size-14">
-      {#if group}
-        <span aria-hidden="true" class="absolute -top-1 left-1 block size-full rounded-sm border border-line bg-raised"></span>
-      {/if}
-      <span class="relative block size-full overflow-hidden rounded-sm border border-line bg-raised">
-        {#if thumbId !== null}
-          <img class="size-full object-cover" src="/api/exceptions/{row.kind}/{thumbId}/thumb" alt="" loading="lazy" />
-        {/if}
-      </span>
-    </span>
-    <div class="flex min-w-0 flex-col gap-0.5">
-      <h3 id={labelId} class="font-mono font-semibold break-all">{name}</h3>
-      <span class="text-sm text-ink-muted">{rowMeta(row, people)}</span>
-      <span class="text-sm text-ink-muted">{sinceLine(row, now)}</span>
-    </div>
-  </div>
-  <div class="flex min-w-0 flex-col gap-3">
-    <div class="self-start"><Chip tone={row.state === "needs_you" ? "warn" : "neutral"} label={typeLabel(row.type)} /></div>
-    <p>{row.wrong}</p>
-    {#if runLine}
-      <p role="status" class="border-l-3 pl-2.5 text-sm {runFailed ? 'border-danger' : 'border-ok'}" data-failed={runFailed ? "true" : undefined}>{runLine}</p>
+<li class="dr-ph" aria-labelledby={labelId}>
+  <span class="th">
+    {#if thumbId !== null}
+      <img class="size-full object-cover" src="/api/exceptions/{row.kind}/{thumbId}/thumb" alt="" loading="lazy" />
     {/if}
-    {#if run?.error}
-      <FormError message={run.error} />
+  </span>
+  <h4 id={labelId} class="self-end">
+    {#if details !== null && (single || backfillOne)}
+      {@const address = details}
+      <a class="underline decoration-line underline-offset-4 hover:decoration-route" href={address} onclick={(event) => followLink(event, address)}>{name}</a>
+    {:else}
+      {name}
     {/if}
-    {#if detailFailed}
-      <FormError message="Couldn't load this photo's details. Reload the page to try again." />
-    {/if}
-    {#if shown.length}
-      <dl class="grid grid-cols-1 gap-x-3 md:grid-cols-[8.25rem_minmax(0,1fr)] md:gap-y-1">
-        {#each shown as [label, value] (label)}
-          <dt class="text-sm text-ink-muted">{label}</dt>
-          <dd class="mb-1 min-w-0 wrap-break-word md:mb-0">{value}</dd>
-        {/each}
-      </dl>
-    {/if}
-    <dl class="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-1 md:grid-cols-[7rem_minmax(0,1fr)]">
-      <dt class="text-sm text-ink-muted">{row.state === "on_it" ? "Next" : "Darkroom"}</dt>
-      <dd>{darkroomLine(row)}{tryLine ? ` ${tryLine}` : ""}</dd>
-      {#if run?.last}
-        <dt class="text-sm text-ink-muted">Last run</dt>
-        <dd>{run.last}</dd>
-      {/if}
-      {#if you}
-        <dt class="text-sm text-ink-muted">You</dt>
-        <dd>{you}</dd>
-      {/if}
-    </dl>
-  </div>
-  <div class="flex min-w-0 flex-col gap-2 md:max-w-80 md:flex-row md:flex-wrap md:justify-end">
+  </h4>
+  <small class="self-start">{sinceLine(row, now)}. {placeLine(row)}</small>
+  {#if runLine}
+    <p role="status" class="dr-full border-l-3 pl-2.5 text-sm {runFailed ? 'border-danger' : 'border-ok'}" data-failed={runFailed ? "true" : undefined}>{runLine}</p>
+  {/if}
+  {#if run?.error}
+    <div class="dr-full"><FormError message={run.error} /></div>
+  {/if}
+  {#if detailFailed}
+    <div class="dr-full"><FormError message="Couldn't load this photo's details. Reload the page to try again." /></div>
+  {/if}
+  <div class="dr-acts">
     {#if backfillOne && row.id !== null && row.state === "needs_you"}
       <BackfillLive id={row.id} offered={backfillOffered} sent={backfillSent} blocked={run?.busy ?? false} companions={backfillNow?.backfill?.companions ?? null} />
       <BackfillMore id={row.id} offered={backfillOffered} sent={backfillSent} decided={backfillDecided} imported={decided} exportId={row.export_id}
@@ -152,22 +125,42 @@
       <BackfillSend id={row.id} offered={backfillOffered} sent={backfillSent} blocked={run?.busy ?? false} />
     {/if}
     {#if run && (row.state === "on_it" || checking)}
-      <button type="button" class="btn w-full md:w-auto" disabled={run.busy} onclick={runNow}>{row.state === "on_it" ? "Run now" : backfillLabels.check_again}</button>
+      <button type="button" class="btn" disabled={run.busy} onclick={runNow}>{row.state === "on_it" ? "Run now" : backfillLabels.check_again}</button>
     {/if}
-    {#if group}
-      <button type="button" class="btn w-full md:w-auto" disabled={expanding} onclick={() => expand(row)}>Show the {row.count}</button>
-    {:else if row.kind === "review" && row.state === "needs_you" && row.id !== null}
+    {#if row.kind === "review" && row.state === "needs_you" && row.id !== null}
       {@const pairId = row.id}
-      <button type="button" class="btn btn-primary w-full md:w-auto" onclick={() => compare(pairId)}>Compare</button>
+      <button type="button" class="btn btn-primary" onclick={() => compare(pairId)}>Compare</button>
     {:else if backfillOne && row.id !== null && (backfillOffered.includes("leave_out") || backfillOffered.includes("undo"))}
       <BackfillActions id={row.id} offered={backfillOffered} changed={backfillDecided} blocked={run?.busy ?? false} said="Left out of Immich. Darkroom keeps the file as it is." />
     {:else if single && row.id !== null && (buttons.length || undoable || start)}
       <HoldActions id={row.id} hold={shape?.hold ?? (row.type as HoldShape["hold"])} facts={held?.facts ?? null} actions={buttons} {name} changed={decided}
         {start} {outcome} {undoable} factsReady={shape !== null} />
     {/if}
-    {#if details !== null && (single || backfillOne)}
-      {@const address = details}
-      <a class="btn w-full md:w-auto" href={address} onclick={(event) => followLink(event, address)}>Details</a>
-    {/if}
+    <button type="button" class="btn" aria-expanded={more} aria-controls="{labelId}-more" onclick={() => (more = !more)}>Details</button>
   </div>
+  {#if more}
+    <div class="dr-more" id="{labelId}-more">
+      <p>{row.wrong}</p>
+      {#if shown.length}
+        <dl>
+          {#each shown as [label, value] (label)}
+            <dt>{label}</dt>
+            <dd>{value}</dd>
+          {/each}
+        </dl>
+      {/if}
+      <dl>
+        <dt>{row.state === "on_it" ? "Next" : "Darkroom"}</dt>
+        <dd>{darkroomLine(row)}{tryLine ? ` ${tryLine}` : ""}</dd>
+        {#if run?.last}
+          <dt>Last run</dt>
+          <dd>{run.last}</dd>
+        {/if}
+        {#if you}
+          <dt>You</dt>
+          <dd>{you}</dd>
+        {/if}
+      </dl>
+    </div>
+  {/if}
 </li>
