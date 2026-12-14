@@ -9,6 +9,7 @@ from darkroom.domain import backfill, backfill_decisions, exceptions, managed_ba
 from darkroom.domain.ingest import run_now, tick_steps
 from darkroom.storage.models import (DedupeDecision, Event, ManagedAssetVersion, ManagedBackfillDecision, ManagedBackfillItem, ManagedImportIntent, ManagedImportReceipt,
                                      MediaItem, Person, PixelCopy, RunRequest)
+from tests.standing_rules import asking
 from tests.import_world import NOW
 from tests.privacy import no_leaks
 from tests.test_backfill import MOTION_STILL, MOTION_VIDEO, NO_PAUSE, PHONE, BackfillWorld, live_only, motion_same, sha1, single_photo
@@ -133,7 +134,8 @@ class CheckAgainTests(unittest.TestCase):
         backfill.note(world.opened, world.jo(), item.id, "pending", NOW + 50)
         world.jo().managed_backfill = backfill.ON
         world.opened.commit()
-        request_id = check_again(world, row_of(world, item.id).id)
+        with asking():
+            request_id = check_again(world, row_of(world, item.id).id)
         after = row_of(world, item.id)
         self.assertEqual((after.outcome, after.reason, after.version_id is not None), ("mapped", "no_source_account", True))
         self.assertEqual(request_of(world.opened, request_id), ("done", "backfill", "done"))
@@ -376,7 +378,8 @@ def refused_name_photo(test):
     path.rename(renamed)
     world.opened.execute(update(MediaItem).where(MediaItem.id == item.id).values(path=str(renamed.relative_to(world.root))))
     world.opened.commit()
-    world.backfill()
+    with asking():
+        world.backfill()
     test.assertEqual((world.report(), world.uploads()), ({"name_refused": [REFUSED_NAME]}, []))
     return world, world.opened.get(MediaItem, item.id), renamed
 

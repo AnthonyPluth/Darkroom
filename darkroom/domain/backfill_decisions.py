@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 from collections.abc import Collection
-import re
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Final
@@ -10,7 +9,7 @@ from typing import Final
 from sqlalchemy import ColumnElement, and_, exists, or_, select
 from sqlalchemy.orm import Session
 
-from darkroom.domain import (accounts, backfill, backfill_live, dedupe, events, hold_resolutions, managed_compound, managed_ingest, media, pixel_folder,
+from darkroom.domain import (accounts, backfill, backfill_live, dedupe, events, hold_resolutions, managed_compound, media, pixel_folder,
                              run_requests, takeout_copies, xmp)
 from darkroom.storage import db, paths
 from darkroom.storage.models import (DedupeDecision, Export, GoogleAccount, ManagedBackfillDecision, ManagedBackfillItem, ManagedCompound,
@@ -30,7 +29,7 @@ SAFE_NAME: Final = backfill.OWNER_NAME
 OFFERED_FOR: Final = {SEND_AS_IS: "changed", CAPTURE_TIME: "unreadable", SAFE_NAME: "name_refused"}
 SENT_EVENT: Final = "backfill_send_as_is"
 TIME_EVENT: Final = "backfill_capture_time"
-NAME_EVENT: Final = "backfill_safe_name"
+NAME_EVENT: Final = backfill.SAFE_NAME_EVENT[0]
 NOT_SENDABLE: Final = "This is offered only for a single photo from Google Takeout that needs you for that reason."
 LIVE: Final = "This photo is half of a Live Photo, so Darkroom does not send it on its own."
 GONE: Final = "The file is not in the folder now, so there is nothing to send. Put it back, then check again."
@@ -73,7 +72,7 @@ MORE_EVENTS: Final = {
     SEND_NEW: ("backfill_send_new", "Its owner chose to send a new copy to this person's library; Darkroom sends it only where Immich holds no usable copy of "
                                     "these bytes for this person."),
     SEND_TO_IMMICH: ("backfill_send_to_immich", "Its owner chose to send it to Immich; Darkroom sends it only where Immich holds no copy of these bytes for this person."),
-    SOURCE_ACCOUNT: ("backfill_source_account", "Its owner chose the Google account it came from; Darkroom never sends it to that account's Pixels."),
+    SOURCE_ACCOUNT: backfill.ACCOUNT_EVENT,
     OFF_PIXELS: ("backfill_off_pixels", "Its owner chose to leave it off the Pixels; Immich keeps its copy."),
     RETRY_PIXELS: ("backfill_retry_pixels", "Its owner asked Darkroom to move its Pixel copies to the Immich original again."),
     SEND_ALONE: ("backfill_send_alone", "Its owner chose to send it without its companions; Darkroom sends it as a single photo."),
@@ -85,10 +84,7 @@ NO_ACCOUNT: Final = "That Google account doesn't serve this person: choose one o
 HELD_TWICE: Final = backfill.HELD_TWICE
 IN_IMMICH: Final = backfill.IN_IMMICH
 OFF_TEXT: Final = "Immich holds this photo, and you chose to leave it off the Pixels."
-UNSAFE: Final = re.compile("[\r\n\x00/\\\\\ud800-\udfff]")
-SUFFIX: Final = re.compile(r"[A-Za-z0-9]{1,10}")
-STEM_LIMIT: Final = 200
-STAND_IN: Final = "photo"
+safe_name: Final = backfill.safe_name
 
 
 class NoSuchItem(LookupError):
@@ -165,15 +161,6 @@ def undo(opened: Session, row_id: int, person_id: int | None, now: float) -> Man
     events.record(opened, now, UNDONE_EVENT, subject_of(row.id), f"No longer left out of Immich; it needs a look again because: {decision.prior_reason}.")
     opened.flush()
     return decision
-
-
-def safe_name(name: str) -> str | None:
-    stem, dot, suffix = name.rpartition(".")
-    if not dot or SUFFIX.fullmatch(suffix) is None:
-        return None
-    cleaned = "".join("_" if UNSAFE.match(char) or not char.isprintable() else char for char in stem)[:STEM_LIMIT].strip()
-    found = f"{cleaned or STAND_IN}.{suffix}"
-    return found if managed_ingest.nameable(found) else None
 
 
 def chosen() -> ColumnElement[bool]:
@@ -304,7 +291,7 @@ def safe_name_for(opened: Session, row_id: int, person_id: int | None, now: floa
     if name is None:
         raise Conflict(NO_SAFE_NAME)
     decided = decide(opened, row, ManagedBackfillDecision(action=SAFE_NAME, upload_name=name), person_id, now)
-    events.record(opened, now, NAME_EVENT, subject_of(row.id), "Its owner chose to send it under a safe name; the file in the folder keeps its name.")
+    events.record(opened, now, NAME_EVENT, subject_of(row.id), backfill.SAFE_NAME_EVENT[1])
     opened.flush()
     return decided
 

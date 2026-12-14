@@ -193,6 +193,10 @@ def resolve(opened: Session, receipt_id: int, action: str, offset_minutes: objec
     return row
 
 
+def chosen_without_a_person(opened: Session, receipt_id: int, action: str, now: float) -> ManagedHoldResolution:
+    return resolve(opened, receipt_id, action, None, None, None, now)
+
+
 def restorable(row: ManagedHoldResolution) -> dict[str, object] | None:
     try:
         saved = None if row.previous_metadata is None else json.loads(row.previous_metadata)

@@ -17,6 +17,7 @@ from darkroom.providers import immich
 from darkroom.storage import db
 from darkroom.storage.models import (Event, ManagedAssetOrigin, ManagedAssetVersion, ManagedCompoundMember, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt,
                                      ManagedSameShotHold, MediaItem, Person, ReviewItem, TakeoutEntry, Export, Transfer, TransferItem)
+from tests.standing_rules import asking
 from tests.import_world import NOW, tree
 from tests.privacy import no_leaks
 from tests.test_backfill import BackfillWorld, live_only
@@ -340,7 +341,8 @@ class ExceptionTests(unittest.TestCase):
 
     def test_every_held_item_is_listed_with_the_backfills_own_text(self):
         world = ParityWorld.prepared(self, "seeded")[0]
-        world.backfill()
+        with asking():
+            world.backfill()
         done = world.parity()
         reasons = backfill.exceptions(world.opened, world.ids["jo"])
         self.assertEqual({"no_instant", "no_source_account"}, set(reasons))

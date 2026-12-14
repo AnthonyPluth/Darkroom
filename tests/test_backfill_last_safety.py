@@ -13,6 +13,7 @@ from darkroom.domain import backfill, backfill_decisions, exceptions, managed_me
 from darkroom.storage import paths
 from darkroom.storage.models import (DedupeDecision, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedPixelSource, DuplicateRemoval, Export, ExportPart, ManagedBackfillDecision, ManagedBackfillItem, ManagedImportIntent,
                                      ManagedImportReceipt, MediaItem, Person, PixelCopy, RunRequest, TakeoutEntry, ThirdCopyRemoval, Transfer, TransferItem)
+from tests.standing_rules import asking
 from tests.import_world import NOW
 from tests.test_backfill import MOMENT, PHONE, BackfillWorld, live_only
 from tests.test_backfill_actions import PHOTO, drained, row_of
@@ -325,7 +326,8 @@ class RemovalInProgressTests(unittest.TestCase):
         with self.assertRaises(backfill_decisions.NoSuchItem):
             backfill_decisions.send_to_immich(world.opened, row_id, None, NOW + 300)
         world.opened.rollback()
-        drained(world)
+        with asking():
+            drained(world)
         self.assertEqual((counted(world, ManagedBackfillDecision), counted(world, RunRequest), len(world.uploads())), (0, 0, uploads))
 
 
