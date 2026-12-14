@@ -29,6 +29,7 @@ KEY = "pixel-source-person-key-canary"
 ADMIN_KEY = "pixel-source-admin-key-canary"
 CANARY = "IMG_name_canary"
 SECRET = "pixel-source-secret"
+FILE_CREATED = 1677752430.0
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -152,6 +153,59 @@ class PixelImmichSourceTests(unittest.TestCase):
         self.assertEqual((tended.restamped, tended.changed), (1, {self.jo_pixel}))
         self.assertEqual(copy.stat().st_mtime, taken)
         self.assertFalse((self.root / "jo").exists())
+
+    def catalogued_without_a_clock(self) -> tuple[MediaItem, int, str]:
+        item, version_id, asset_id = self.managed()
+        self.assets[asset_id].file_created_at = "2023-03-02T10:20:30.000Z"
+        item.path, item.captured_utc, item.mtime, item.immich_taken_utc = f"jo/immich-catalogue/{asset_id}.png", None, None, None
+        self.opened.commit()
+        return item, version_id, asset_id
+
+    def placed_path(self, item: MediaItem) -> Path:
+        copy = self.copy(self.jo_pixel, item)
+        assert copy is not None and copy.name is not None
+        return self.root / "_pixels" / str(self.jo_pixel) / "jo" / copy.name
+
+    def test_a_managed_copy_of_a_photo_with_no_clock_carries_immichs_file_time_and_asks_immich_once(self):
+        item, version_id, _ = self.catalogued_without_a_clock()
+        self.queue(item, version_id)
+        self.assertEqual(self.tend().placed, 1)
+        copy = self.placed_path(item)
+        self.assertEqual((copy.stat().st_mtime, copy.stat().st_atime), (FILE_CREATED, FILE_CREATED))
+        self.opened.refresh(item)
+        self.assertEqual(item.immich_taken_utc, FILE_CREATED)
+        os.utime(copy, (NOW, NOW))
+        with mock.patch.object(immich.ManagedReader, "get_asset", side_effect=AssertionError("asked Immich again")):
+            tended = self.tend(at=NOW + 10)
+        self.assertEqual((tended.restamped, tended.unstamped, tended.changed), (1, 0, {self.jo_pixel}))
+        self.assertEqual(copy.stat().st_mtime, FILE_CREATED)
+
+    def test_a_copy_placed_before_immichs_time_was_recorded_is_reset_to_it(self):
+        item, version_id, _ = self.catalogued_without_a_clock()
+        self.queue(item, version_id)
+        with mock.patch.object(pixel_folder, "capture_time", return_value=None), mock.patch.object(pixel_folder, "asked_immich", return_value=None):
+            self.assertEqual(self.tend().placed, 1)
+        copy = self.placed_path(item)
+        self.assertNotEqual(copy.stat().st_mtime, FILE_CREATED)
+        tended = self.tend(at=NOW + 10)
+        self.assertEqual((tended.restamped, tended.unstamped), (1, 0))
+        self.assertEqual(copy.stat().st_mtime, FILE_CREATED)
+        self.opened.refresh(item)
+        self.assertEqual(item.immich_taken_utc, FILE_CREATED)
+        self.assertEqual(self.tend(at=NOW + 20).restamped, 0)
+
+    def test_a_copy_whose_immich_original_is_gone_is_neither_placed_nor_reset(self):
+        item, version_id, asset_id = self.catalogued_without_a_clock()
+        self.queue(item, version_id)
+        self.assertEqual(self.tend().placed, 1)
+        copy = self.placed_path(item)
+        self.opened.execute(update(MediaItem).where(MediaItem.id == item.id).values(immich_taken_utc=None))
+        self.opened.commit()
+        os.utime(copy, (NOW, NOW))
+        self.assets[asset_id].trashed = True
+        tended = self.tend(at=NOW + 10)
+        self.assertEqual((tended.restamped, tended.unstamped), (0, 1))
+        self.assertEqual(copy.stat().st_mtime, NOW)
 
     def test_a_managed_copy_is_placed_from_the_verified_immich_original_with_reads_only(self):
         item, version_id, asset_id = self.managed()

@@ -709,9 +709,9 @@ class PixelCopyTimeTests(unittest.TestCase):
     tend = PixelFolderTests.tend
     match = PixelFolderTests.match
 
-    def timed(self, person: int, captured_utc: float | None, mtime: float | None = None) -> MediaItem:
+    def timed(self, person: int, captured_utc: float | None, mtime: float | None = None, immich_taken: float | None = None) -> MediaItem:
         item = self.item(person)
-        item.captured_utc, item.mtime = captured_utc, mtime
+        item.captured_utc, item.mtime, item.immich_taken_utc = captured_utc, mtime, immich_taken
         self.opened.flush()
         return item
 
@@ -728,13 +728,17 @@ class PixelCopyTimeTests(unittest.TestCase):
         self.assertEqual((found.st_mtime, found.st_atime), (TAKEN, TAKEN))
         self.assertEqual((kept_tree(self.root), self.originals_times()), (before, times))
 
-    def test_with_no_capture_time_the_recorded_modified_time_is_used_and_never_a_future_one(self):
-        recorded, future, unknown = self.timed(self.jo, None, mtime=TAKEN), self.timed(self.jo, NOW + 60, mtime=TAKEN + 5), self.timed(self.jo, NOW + 60, NOW + 90)
-        for each in (recorded, future, unknown):
+    def test_with_no_capture_time_immichs_time_is_used_and_never_a_written_or_future_time(self):
+        from_immich = self.timed(self.jo, None, mtime=NOW - 10, immich_taken=TAKEN)
+        future = self.timed(self.jo, NOW + 60, mtime=NOW - 10, immich_taken=TAKEN + 5)
+        written = self.timed(self.jo, None, mtime=TAKEN + 9)
+        unknown = self.timed(self.jo, NOW + 60, mtime=TAKEN, immich_taken=NOW + 90)
+        for each in (from_immich, future, written, unknown):
             pixel_folder.queue(self.opened, each, NOW)
-        self.assertEqual(self.tend().placed, 3)
-        self.assertEqual(self.copy_path(self.jo_pixel, recorded).stat().st_mtime, TAKEN)
+        self.assertEqual(self.tend().placed, 4)
+        self.assertEqual(self.copy_path(self.jo_pixel, from_immich).stat().st_mtime, TAKEN)
         self.assertEqual(self.copy_path(self.jo_pixel, future).stat().st_mtime, TAKEN + 5)
+        self.assertGreater(self.copy_path(self.jo_pixel, written).stat().st_mtime, NOW + 90)
         self.assertGreater(self.copy_path(self.jo_pixel, unknown).stat().st_mtime, NOW + 90)
         self.assertEqual(self.tend(at=NOW + 10).restamped, 0)
 
@@ -770,6 +774,22 @@ class PixelCopyTimeTests(unittest.TestCase):
         self.match(jo_item, self.jo_account, at=NOW + 20)
         self.assertEqual(self.tend(at=NOW + 30).pruned, 1)
         self.assertEqual(self.tend(at=NOW + 40).unstamped, 0)
+
+    def test_a_tend_stops_resetting_at_its_time_bound_and_the_next_tend_finishes(self):
+        items = [self.timed(self.jo, TAKEN) for _ in range(3)]
+        for each in items:
+            pixel_folder.queue(self.opened, each, NOW)
+        self.tend()
+        for each in items:
+            os.utime(self.copy_path(self.jo_pixel, each), (NOW, NOW))
+        ticks = iter([0.0, 0.0, pixel_folder.RESTAMP_SECONDS])
+        with mock.patch.object(pixel_folder, "clock", side_effect=lambda: next(ticks)):
+            tended = self.tend(at=NOW + 10)
+        self.assertEqual((tended.restamped, tended.restamp_left, tended.changed), (1, 2, {self.jo_pixel}))
+        self.assertEqual([self.copy_path(self.jo_pixel, each).stat().st_mtime for each in items], [TAKEN, NOW, NOW])
+        again = self.tend(at=NOW + 20)
+        self.assertEqual((again.restamped, again.restamp_left), (2, 0))
+        self.assertEqual({self.copy_path(self.jo_pixel, each).stat().st_mtime for each in items}, {TAKEN})
 
     def test_a_copy_swapped_for_a_link_to_the_original_is_refused_and_the_original_keeps_its_time(self):
         item = self.timed(self.jo, TAKEN)

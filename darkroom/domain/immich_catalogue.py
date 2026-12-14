@@ -123,6 +123,8 @@ class CatalogueRun(immich_reconcile.Run):
             self.opened.flush()
         elif (found.sha1, found.bytes) != (half.sha1, original.size):
             raise immich_reconcile.CopyMismatch("the catalogued item holds other bytes than the Immich asset")
+        if found.immich_taken_utc is None:
+            found.immich_taken_utc = half.taken
         return found
 
     def snapshot(self, asset: immich.Asset) -> str:

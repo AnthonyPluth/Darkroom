@@ -1080,7 +1080,7 @@ def place_pixel_copy(photos: Photos, pixel_id: int, person: str, relative: str, 
                 copy_fd(source, staged)
                 if fd_sha1(staged) != sha1:
                     raise NotAPixelCopy("the original no longer has the SHA-1 Darkroom recorded")
-                stamp_copy(staged, copy_time(taken, now) or copy_time(os.fstat(source).st_mtime, now))
+                stamp_copy(staged, copy_time(taken, now))
                 if found is False:
                     publish_staged(temp, incoming.fd, leaf, destination.fd)
                 else:

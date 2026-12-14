@@ -79,6 +79,12 @@ class StoreTests(ReconcileCase):
         self.assertEqual({row.status for row in self.rows().values()}, {"stored"})
         self.assertIn(confirmed.id, self.rows())
 
+    def test_a_stored_original_records_immichs_time_for_the_photo(self):
+        asset = self.photo(file_created_at="2024-05-06T07:08:09.000Z")
+        self.run_it()
+        item = self.world.opened.execute(select(MediaItem).where(MediaItem.sha1 == sha1(asset.data))).scalar_one()
+        self.assertEqual(item.immich_taken_utc, 1714979289.0)
+
     def test_a_second_run_changes_nothing_and_rewrites_no_original(self):
         self.photo()
         self.run_it(queue=reconcile.PixelFolderQueue())

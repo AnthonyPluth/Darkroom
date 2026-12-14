@@ -96,6 +96,12 @@ class CataloguingTests(CatalogueCase):
         (item,) = self.cataloged()
         self.assertEqual((report.cataloged, item.sha1, item.bytes, item.captured_utc, item.phash), (1, sha1(asset.data), len(asset.data), None, None))
 
+    def test_a_photo_with_no_clock_is_catalogued_with_immichs_file_time(self):
+        self.asset(data=b"generated screenshot bytes", file_created_at="2025-03-02T10:20:30.000Z")
+        self.run_it()
+        (item,) = self.cataloged()
+        self.assertEqual((item.captured_utc, item.mtime, item.immich_taken_utc), (None, None, 1740910830.0))
+
     def test_an_original_whose_metadata_cannot_be_read_now_is_not_catalogued_and_is_retried(self):
         asset = self.asset()
 

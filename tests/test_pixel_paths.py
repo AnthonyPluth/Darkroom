@@ -633,9 +633,12 @@ class PixelFolderPathTests(unittest.TestCase):
 TAKEN = 1_765_700_000.0
 
 
-class PixelCopyTimeTests(PixelFolderPathTests):
+class PixelCopyTimeTests(unittest.TestCase):
+    assert_kept_unchanged = PixelFolderPathTests.assert_kept_unchanged
+    no_links = PixelFolderPathTests.no_links
+
     def setUp(self):
-        super().setUp()
+        PixelFolderPathTests.setUp(self)
         self.original = self.root / "jo/originals/2024/IMG_0001.HEIC"
         self.written_at = self.original.stat().st_mtime_ns
         self.now = time.time()
@@ -658,16 +661,18 @@ class PixelCopyTimeTests(PixelFolderPathTests):
                 copy.unlink()
         self.assert_originals_untouched()
 
-    def test_without_a_capture_time_the_copy_takes_the_originals_own_modified_time(self):
+    def test_without_a_capture_time_the_copy_keeps_the_time_it_was_written_and_never_the_originals(self):
         os.utime(self.original, (TAKEN - 50, TAKEN - 50))
         self.written_at = self.original.stat().st_mtime_ns
-        self.assertEqual(self.placed(None).stat().st_mtime, TAKEN - 50)
+        before = time.time()
+        self.assertGreaterEqual(self.placed(None).stat().st_mtime, before - 1)
         self.assert_originals_untouched()
 
     def test_a_capture_time_in_the_future_is_never_used(self):
         os.utime(self.original, (TAKEN - 50, TAKEN - 50))
         self.written_at = self.original.stat().st_mtime_ns
-        self.assertEqual(self.placed(self.now + 3600).stat().st_mtime, TAKEN - 50)
+        before = time.time()
+        self.assertGreaterEqual(self.placed(self.now + 3600).stat().st_mtime, before - 1)
         self.placed(None).unlink()
         os.utime(self.original, (self.now + 7200, self.now + 7200))
         self.written_at = self.original.stat().st_mtime_ns
