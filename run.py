@@ -784,7 +784,7 @@ def serve() -> int:
         for line in unusable:
             print(f"config: {line}", file=sys.stderr)
         return 1
-    scheduler = jobs.for_serving(settings, engine, utc_now().timestamp())
+    scheduler = jobs.for_serving(settings, db.make_engine(db.database_url(settings)), utc_now().timestamp())
     scheduler.start(lambda: utc_now().timestamp())
     server = handler.make_server(settings, engine=engine, wake=scheduler.wake, tick=scheduler.import_tick, backfill=scheduler.backfill_now)
     worker_api = serve_worker_api(settings, engine)

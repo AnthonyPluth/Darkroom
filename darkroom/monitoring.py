@@ -54,7 +54,7 @@ def scrub(text: str) -> str:
     return JWT.sub(r"\1[removed]", text)
 
 
-def log(event: str, **counts: int | str | bool) -> None:
+def log(event: str, **counts: int | float | str | bool) -> None:
     scrubbed = scrub(event)
     fields = {name: scrub(value) if isinstance(value, str) else value for name, value in counts.items()}
     print(json.dumps({"event": scrubbed} | fields, sort_keys=True), file=sys.stderr)

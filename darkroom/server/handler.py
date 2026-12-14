@@ -4,6 +4,7 @@ import os
 import socketserver
 import stat
 import sys
+import time
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,6 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from sqlalchemy import Engine
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from darkroom import config, monitoring, tls
 from darkroom.config import Settings, no_auth_allowed
@@ -22,6 +24,10 @@ from darkroom.storage import db, stored_settings
 Authenticator = Callable[[Request], Principal | None]
 
 MAX_BODY = 8 * 1024 * 1024
+SLOW_REQUEST_SECONDS = 1.0
+STATIC_ROUTE = "(static)"
+NO_ROUTE = "(no route)"
+clock = time.monotonic
 
 AUTHENTICATORS: dict[str, Authenticator] = {"session": auth.session_principal, "worker": auth.worker_principal,
                                              "setup": wizard.principal, "setup-claim": wizard.claim_principal}
@@ -92,7 +98,25 @@ def line_breaks_in(response: Response) -> bool:
     return any("\r" in line or "\n" in line for line in lines)
 
 
+def route_template(request: Request) -> str:
+    found = routes.match(request.method, request.path)
+    if found is not None:
+        return found[0].path
+    return STATIC_ROUTE if request.method == "GET" and not request.path.startswith(("/api/", "/internal/")) else NO_ROUTE
+
+
 def safe_dispatch(request: Request) -> Response:
+    template = route_template(request)
+    began = clock()
+    with db.lock_holder(f"{request.method} {template}"):
+        response = guarded_dispatch(request, template)
+    seconds = clock() - began
+    if seconds > SLOW_REQUEST_SECONDS:
+        monitoring.log("slow request", method=request.method, route=template, status=response.status, seconds=round(seconds, 2))
+    return response
+
+
+def guarded_dispatch(request: Request, template: str) -> Response:
     try:
         response = dispatch(request)
     except OperationalError as error:
@@ -100,6 +124,9 @@ def safe_dispatch(request: Request) -> Response:
             monitoring.report()
             return error_response("something went wrong", 500)
         monitoring.log("request postponed: the database was busy", path=request.path)
+        return error_response(BUSY_MESSAGE, 503)
+    except PoolTimeout:
+        monitoring.log("request postponed: no database connection was free", method=request.method, route=template)
         return error_response(BUSY_MESSAGE, 503)
     except Exception:
         monitoring.report()
