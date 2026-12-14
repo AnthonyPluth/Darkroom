@@ -24,7 +24,7 @@ from darkroom.domain.managed_upload import Report
 from darkroom.providers import exiftool, immich
 from darkroom.storage import db, paths
 from darkroom.storage.models import (HOLD_ACTIONS, DedupeDecision, Export, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillDecision,
-                                     ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedImportIntent,
+                                     ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution, ManagedImportIntent,
                                      ManagedImportReceipt, ManagedPixelSource, ManagedSameShotHold, MediaItem, Person, PixelCopy, TakeoutEntry, known_contents, made_for)
 from darkroom.storage.paths import Photos
 
@@ -58,7 +58,11 @@ OWNER_TIME: Final = "capture_time"
 OWNER_NAME: Final = "safe_name"
 OWNER_COMPANION: Final = "companion"
 OWNER_SEND_ALONE: Final = "send_alone"
-OWNER_ALONE: Final = ("split", "half_alone", "accept_parts", OWNER_SEND_ALONE)
+OWNER_HALF_ALONE: Final = "half_alone"
+OWNER_ALONE: Final = ("split", OWNER_HALF_ALONE, "accept_parts", OWNER_SEND_ALONE)
+HALF_ALONE_EVENT: Final = ("backfill_half_alone", "Its owner chose to send the half that is here alone.")
+OFFSET_HOLD: Final = "unknown_offset"
+TAKEOUT_ONLY_TIER: Final = 5
 OWNER_NEW_LIVE: Final = "new_live"
 OWNER_SENDS: Final = {"send_new": "unusable", "send_to_immich": "not_in_immich"}
 OWNER_ACCOUNT: Final = "source_account"
@@ -739,6 +743,11 @@ class Backfill:
 
     def pair_input(self, item: MediaItem, role: managed_compound.MemberRole, handle: BinaryIO,
                    still_sidecar: str | None = None) -> managed_compound.Planned | str:
+        found = self.pair_plan(item, role, handle, still_sidecar)
+        return found if isinstance(found, str) else found[0]
+
+    def pair_plan(self, item: MediaItem, role: managed_compound.MemberRole, handle: BinaryIO,
+                  still_sidecar: str | None = None) -> tuple[managed_compound.Planned, str | None] | str:
         pinned = paths.OPEN_FILES / str(handle.fileno())
         tags = self.tools.read([pinned]).get(pinned)
         if tags is None or "Error" in tags:
@@ -748,8 +757,9 @@ class Backfill:
         kind: managed_metadata.Kind = "IMAGE" if role == "live_still" else "VIDEO"
         borrowed = item.sidecar_from_still or (item.sidecar_json is None and still_sidecar is not None)
         sidecar = item.sidecar_json if item.sidecar_json is not None else still_sidecar
-        intended = managed_metadata.intend(tags, xmp.GoogleMetadata.of(sidecar), kind, role, corrects=not borrowed, name=PurePosixPath(item.path).name)
-        return managed_compound.Planned(f"{SOURCE}{item.id}", role, item.sha1, item.bytes, intended)
+        google = xmp.GoogleMetadata.of(sidecar)
+        intended = managed_metadata.intend(tags, google, kind, role, corrects=not borrowed, name=PurePosixPath(item.path).name)
+        return managed_compound.Planned(f"{SOURCE}{item.id}", role, item.sha1, item.bytes, intended), managed_metadata.held_facts(tags, google, intended)
 
     def drive_pair(self, intent: ManagedImportIntent, pair: backfill_live.Pair, items: tuple[MediaItem, MediaItem],
                    frozen: managed_compound.Frozen, handles: list[BinaryIO], names: list[str]) -> str | None:
@@ -919,6 +929,159 @@ class Backfill:
             row = self.row_of(item.id)
             if row is None or row.outcome not in SETTLED:
                 self.takeout(item)
+
+    def lone_halves(self, items: Sequence[MediaItem], halves: Collection[int], recorded: backfill_live.Groups, frozen: backfill_live.Groups) -> set[int]:
+        found = [item for item in items if item.id in halves and item.id not in frozen.holds and item.id not in recorded.pairs
+                 and recorded.holds.get(item.id, LIVE_DEAD_END) == LIVE_DEAD_END and placed(self.person, item)]
+        if not found:
+            return set()
+        ids = [item.id for item in found]
+        moving = set(self.opened.scalars(select(ManagedBackfillItem.item_id).where(ManagedBackfillItem.item_id.in_(ids), ManagedBackfillItem.motion.is_not(None))))
+        refused = (represented_companions(self.opened, found) | copied_of(self.opened, ids) | copy_removals.removing(self.opened, ids)
+                   | set(live_choices(self.opened, ids)) | left_out(self.opened, ids) | moving)
+        return set(ids) - refused
+
+    def decide_alone(self, item: MediaItem, then: str) -> bool:
+        self.opened.commit()
+        db.write_lock(self.opened)
+        current = self.opened.get(MediaItem, item.id, populate_existing=True)
+        row = self.row_of(item.id)
+        if (current is None or current.person_id != self.person.id or (current.sha1, current.bytes, current.path) != (item.sha1, item.bytes, item.path)
+                or (row is not None and (row.outcome != "exception" or row.motion is not None)) or live_choices(self.opened, [item.id])
+                or copied(self.opened, item.id) or copy_removals.removing(self.opened, [item.id])):
+            self.opened.commit()
+            return False
+        record(self.opened, self.person, item.id, LIVE_DEAD_END, self.now, None, None)
+        self.opened.flush()
+        row = self.row_of(item.id)
+        if row is None:
+            self.opened.rollback()
+            return False
+        self.opened.add(ManagedBackfillDecision(backfill_item_id=row.id, action=OWNER_HALF_ALONE, prior_reason=LIVE_DEAD_END, prior_since=row.since,
+                                                decided_by_person_id=None, decided_at=self.now))
+        kind, text = HALF_ALONE_EVENT
+        events.record(self.opened, self.now, kind, f"backfill {row.id}", text)
+        if then != LIVE_DEAD_END:
+            record(self.opened, self.person, item.id, then, self.now, None, None)
+        self.opened.commit()
+        monitoring.log("a Live Photo half Darkroom cannot pair goes to Immich alone", item=item.id)
+        return True
+
+    def lone_backlog(self, only: int | None) -> None:
+        row = ManagedBackfillItem
+        imported = or_(MediaItem.export_id.is_(None), exists(select(Export.id).where(Export.id == MediaItem.export_id, Export.status == IMPORTED)))
+        query = (select(MediaItem).join(row, row.item_id == MediaItem.id)
+                 .where(row.person_id == self.person.id, row.outcome == "exception", row.reason == LIVE_DEAD_END, row.motion.is_(None),
+                        MediaItem.person_id == self.person.id, known_contents(), google_only(self.person), imported,
+                        transfer_ledger.not_transferred(self.person.id, MediaItem.sha1), *(() if only is None else (MediaItem.id == only,)))
+                 .order_by(MediaItem.id))
+        found = self.opened.scalars(query).all()
+        if not found:
+            return
+        takeouts = takeout_sources(self.opened, self.person)
+        halves = live_halves(self.opened, self.person, takeouts, found)
+        ids = {item.id for item in found}
+        frozen = backfill_live.frozen(self.opened, self.person.id, self.owner_id, ids)
+        recorded = backfill_live.recorded(self.opened, self.person.id, halves - frozen.holds.keys(), {item.id for item in takeouts})
+        for item in found:
+            if item.id in self.lone_halves([item], halves, recorded, frozen):
+                self.decide_alone(item, "pending")
+
+    def held_pairs(self, only: int | None) -> None:
+        compound, member, intent = ManagedCompound, ManagedCompoundMember, ManagedImportIntent
+        mine = () if only is None else (exists(select(member.id).where(member.compound_id == compound.id, member.resource_key == f"{SOURCE}{only}")),)
+        found = self.opened.execute(select(compound.id, intent.id).join(intent, intent.id == compound.intent_id)
+                                    .where(intent.kind == KIND, intent.person_id == self.person.id, intent.owner_id == self.owner_id,
+                                           compound.compound_key.startswith(backfill_live.LIVE_KEY, autoescape=True), compound.hold == OFFSET_HOLD,
+                                           compound.committed_at.is_(None), *mine)
+                                    .order_by(compound.id)).tuples().all()
+        self.opened.commit()
+        for compound_id, intent_id in found:
+            self.release_pair(compound_id, intent_id, again=only is not None)
+
+    def held_members(self, compound_id: int, intent_id: int) -> tuple[list[MediaItem], list[ManagedImportReceipt]] | None:
+        held = self.opened.get(ManagedCompound, compound_id, populate_existing=True)
+        if held is None:
+            return None
+        keys = dict(self.opened.execute(select(ManagedCompoundMember.role, ManagedCompoundMember.resource_key)
+                                        .where(ManagedCompoundMember.compound_id == compound_id)).tuples().all())
+        receipts = {row.resource_key: row for row in managed_metadata.members(self.opened, intent_id, held.compound_key)}
+        roles = [keys.get(role) for role in ("live_still", "live_video")]
+        if len(keys) != 2 or None in roles or set(receipts) != set(keys.values()):
+            return None
+        rows = [receipts[str(key)] for key in roles]
+        items = [self.opened.get(MediaItem, number, populate_existing=True) if (number := backfill_live.item_id(str(key))) is not None else None for key in roles]
+        intended = [managed_metadata.intended_of(row.expected_metadata) for row in rows]
+        if (any(row.state != "prepared" or row.send_attempts or row.send_lease_until is not None or row.asset_id is not None
+                or row.metadata_hold not in (None, OFFSET_HOLD) for row in rows)
+                or any(found is None or found.hold not in (None, OFFSET_HOLD) for found in intended)
+                or any(item is None or item.person_id != self.person.id or not placed(self.person, item) or (item.sha1, item.bytes) != (row.source_sha1, row.expected_bytes)
+                       for item, row in zip(items, rows, strict=True))
+                or self.opened.execute(select(ManagedHoldResolution.id).where(ManagedHoldResolution.receipt_id.in_([row.id for row in rows]),
+                                                                            ManagedHoldResolution.state.in_(hold_resolutions.OPEN)).limit(1)).first() is not None):
+            return None
+        return [item for item in items if item is not None], rows
+
+    def release_pair(self, compound_id: int, intent_id: int, again: bool) -> None:
+        found = self.held_members(compound_id, intent_id)
+        self.opened.commit()
+        if found is None:
+            return
+        items, rows = found
+        held = [row for row in rows if getattr(managed_metadata.intended_of(row.expected_metadata), "hold", None) is not None]
+        if (not again and held and all(row.hold_facts is not None for row in held)) or left_out(self.opened, [item.id for item in items]):
+            return
+        with contextlib.ExitStack() as stack:
+            try:
+                handles = [stack.enter_context(paths.open_library_file(self.photos, self.person.slug, item.path)) for item in items]
+                if any(item.bytes <= 0 or os.fstat(handle.fileno()).st_size != item.bytes or sha1_of(handle) != item.sha1
+                       for item, handle in zip(items, handles, strict=True)):
+                    return
+                first = self.pair_plan(items[0], "live_still", handles[0])
+                second = self.pair_plan(items[1], "live_video", handles[1], items[0].sidecar_json)
+            except (ValueError, OSError, exiftool.Missing, exiftool.Unreadable):
+                self.opened.rollback()
+                return
+        if isinstance(first, str) or isinstance(second, str):
+            return
+        (still, still_facts), (video, video_facts) = first, second
+        self.released(compound_id, rows, items, (still, managed_compound.zoned_like_still(still, video)), (still_facts, video_facts))
+
+    def released(self, compound_id: int, rows: list[ManagedImportReceipt], items: list[MediaItem], plans: tuple[managed_compound.Planned, managed_compound.Planned],
+                 facts: tuple[str | None, str | None]) -> None:
+        table = ManagedImportReceipt
+        db.write_lock(self.opened)
+
+        def unchanged(row: ManagedImportReceipt) -> ColumnElement[bool]:
+            return and_(table.id == row.id, table.state == "prepared", table.send_attempts == 0, table.send_lease_until.is_(None), table.asset_id.is_(None),
+                        table.updated_at == row.updated_at, table.expected_metadata == row.expected_metadata, table.source_sha1 == row.source_sha1,
+                        or_(table.metadata_hold.is_(None), table.metadata_hold == OFFSET_HOLD),
+                        ~exists().where(ManagedHoldResolution.receipt_id == table.id, ManagedHoldResolution.state.in_(hold_resolutions.OPEN)))
+
+        held = self.opened.get(ManagedCompound, compound_id, populate_existing=True)
+        if held is None or held.hold != OFFSET_HOLD or held.committed_at is not None:
+            self.opened.commit()
+            return
+        if any(plan.intended.hold is not None for plan in plans):
+            for row, fact in zip(rows, facts, strict=True):
+                if getattr(managed_metadata.intended_of(row.expected_metadata), "hold", None) is not None and fact is not None:
+                    self.opened.connection().execute(update(table).where(unchanged(row)).values(hold_facts=fact))
+            self.opened.commit()
+            return
+        written = [self.opened.connection().execute(update(table).where(unchanged(row)).values(
+            expected_metadata=managed_metadata.snapshot(plan.intended), metadata_hold=None, hold_facts=None, updated_at=self.now)).rowcount
+            for row, plan in zip(rows, plans, strict=True)]
+        cleared = self.opened.connection().execute(update(ManagedCompound).where(ManagedCompound.id == compound_id, ManagedCompound.hold == OFFSET_HOLD,
+                                                                                 ManagedCompound.committed_at.is_(None)).values(hold=None)).rowcount
+        if written != [1, 1] or cleared != 1:
+            self.opened.rollback()
+            return
+        for row, plan in zip(rows, plans, strict=True):
+            managed_ingest.record_automatic_time(self.opened, row.id, plan.intended, self.now, released=True)
+        for item in items:
+            reopen(self.opened, self.person, item.id, self.now)
+        self.opened.commit()
+        monitoring.log("a Live Photo held for its time zone was released", compound=compound_id)
 
     def chosen_alone(self, item: MediaItem, pair: backfill_live.Pair | None, sources: dict[int, MediaItem]) -> None:
         self.handled.add(item.id)
@@ -1209,6 +1372,8 @@ class Backfill:
         return int(self.opened.scalar(select(func.count()).select_from(MediaItem).where(*left_to_do(self.person))) or 0)
 
     def run(self, limit: int, only: int | None = None) -> Summary:
+        self.held_pairs(only)
+        self.lone_backlog(only)
         remaining = self.report.left_before = self.left()
         if only is not None and self.move_copies(only):
             self.report.left_after = self.left()
@@ -1238,6 +1403,7 @@ class Backfill:
         halves_paired = {half for pair in paired.values() for half in pair.items} - choices.keys()
         apart = alone | {item_id for item_id, choice in live_choices(self.opened, halves_paired).items() if choice.action in OWNER_ALONE}
         pairs = {item_id: pair for item_id, pair in paired.items() if not apart & set(pair.items)}
+        lone = self.lone_halves([item for item in pending if item.id not in alone and item.id not in paired], halves, recorded, frozen)
         for item in waiting:
             if item.id in self.handled:
                 continue
@@ -1262,6 +1428,8 @@ class Backfill:
                     self.takeout_pair(pair, (still, video), item.id in frozen.pairs)
             elif item.id in frozen.holds:
                 self.exception(item, LIVE_IN_FLIGHT)
+            elif item.id in lone and self.decide_alone(item, LIVE_DEAD_END):
+                self.chosen_alone(item, None, sources)
             elif item.id in halves:
                 self.exception(item, recorded.holds.get(item.id, LIVE_DEAD_END))
             else:
@@ -1634,6 +1802,40 @@ def live_halves(opened: Session, person: Person, items: Sequence[MediaItem], can
                 or (is_video(path) and item.sidecar_from_still)):
             halves.add(item.id)
     return halves
+
+
+def represented_companions(opened: Session, candidates: Sequence[MediaItem]) -> set[int]:
+    wanted = {item.id for item in candidates}
+    sources: dict[int, list[tuple[int, PurePosixPath]]] = defaultdict(list)
+    for item_id, export_id, source in opened.execute(select(DedupeDecision.takeout_item_id, DedupeDecision.export_id, DedupeDecision.source_path)
+                                                     .where(DedupeDecision.takeout_item_id.in_(sorted(wanted)), DedupeDecision.source_path.is_not(None))):
+        if item_id is not None:
+            sources[item_id].append((export_id, PurePosixPath(str(source))))
+    for export_id, name, item_id in opened.execute(select(TakeoutEntry.export_id, TakeoutEntry.name, TakeoutEntry.item_id)
+                                                   .where(TakeoutEntry.item_id.in_(sorted(wanted)), TakeoutEntry.kind == "media")):
+        if item_id is not None:
+            sources[item_id].append((export_id, PurePosixPath(name)))
+    exports = {export_id for listed in sources.values() for export_id, _ in listed} | {item.export_id for item in candidates if item.export_id is not None}
+    if not exports:
+        return set()
+    matched = and_(DedupeDecision.reversed_at.is_(None), or_(DedupeDecision.tier != TAKEOUT_ONLY_TIER, DedupeDecision.matched_item_id.is_not(None)))
+    found = Companions()
+    for export_id, source in opened.execute(select(DedupeDecision.export_id, DedupeDecision.source_path)
+                                            .where(DedupeDecision.export_id.in_(exports), DedupeDecision.source_path.is_not(None), matched)):
+        found.add(export_id, PurePosixPath(str(source)), None)
+    phone = exists(select(MediaItem.id).where(MediaItem.id == TakeoutEntry.item_id, MediaItem.source == "phone"))
+    decided = exists(select(DedupeDecision.id).where(DedupeDecision.id == TakeoutEntry.decision_id, matched))
+    for export_id, name, captured in opened.execute(select(TakeoutEntry.export_id, TakeoutEntry.name, TakeoutEntry.captured_utc)
+                                                    .where(TakeoutEntry.export_id.in_(exports), TakeoutEntry.kind == "media", or_(phone, decided))):
+        found.add(export_id, PurePosixPath(name), None)
+        found.add(("ledger", export_id), PurePosixPath(name), captured)
+    represented = set()
+    for item in candidates:
+        scopes = {export_id for export_id, _ in sources[item.id]} | ({item.export_id} if item.export_id is not None else set())
+        if (any(found.named_companion(export_id, source) for export_id, source in sources[item.id])
+                or any(found.timed_companion(("ledger", export_id), PurePosixPath(item.path), item.captured_utc) for export_id in scopes)):
+            represented.add(item.id)
+    return represented
 
 
 def alert_stuck(opened: Session, settings: config.Settings, person: Person, now: float, notifier: alerts.Notifier | None) -> None:
