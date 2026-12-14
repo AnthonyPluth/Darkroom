@@ -13,6 +13,7 @@ from darkroom.storage.paths import Photos
 from tests.fakes.immich import FakeAsset
 from tests.import_world import NOW, tree
 from tests.privacy import no_leaks
+from tests.shared import every_pixel
 from tests.test_immich_catalogue import OWNER, CatalogueCase
 from tests.test_immich_reconcile import SECRET
 
@@ -35,7 +36,7 @@ class BacklogCase(CatalogueCase):
 
     def tend(self, at):
         photos = Photos(self.settings.photos_root)
-        return pixel_folder.tend(self.world.opened, photos, pixel_folder.DEFAULT_CAP_BYTES, at, jobs.pixel_readers(self.settings))
+        return pixel_folder.tend(self.world.opened, photos, pixel_folder.DEFAULT_CAP_BYTES, at, jobs.pixel_readers(self.settings), every_pixel(self.world.opened))
 
 
 class SilentDropTests(BacklogCase):

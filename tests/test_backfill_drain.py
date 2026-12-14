@@ -343,6 +343,32 @@ class AskedFirstTests(unittest.TestCase):
     def drain(self):
         return backfill.Drain(stop=lambda: False, proceed=lambda: True, clock=Clock(step=1.0))
 
+    def test_an_asked_photo_whose_batch_records_nothing_ends_a_real_drain_once_it_is_tried(self):
+        world = BackfillWorld.seeded_world(self)
+        jo = world.jo()
+        jo.managed_backfill = backfill.ON
+        world.opened.commit()
+        item_id, row_id = self.asked(world, "IMG_5001.JPG", NOW + 90)
+        real_gate, real_sent, sent = backfill.gate, backfill.Backfill.sent, []
+
+        def removing(opened, person, number, *rest, **kept):
+            return backfill.REMOVING if number == item_id else real_gate(opened, person, number, *rest, **kept)
+
+        def sending(self, item, *rest):
+            found = real_sent(self, item, *rest)
+            sent.append((item.id, found))
+            return found
+        with mock.patch.object(backfill, "gate", removing), mock.patch.object(backfill, "run_person", wraps=backfill.run_person) as batches, \
+                mock.patch.object(backfill.monitoring, "log"), mock.patch.object(backfill.Backfill, "sent", sending):
+            backfill.run_all(world.opened, world.settings, world.photos, NOW + 100, tools=NO_PAUSE, drain=self.drain(), limit=1, people={jo.id})
+        self.assertEqual({number for number, _ in sent}, {item_id})
+        self.assertIn((item_id, (backfill.MOVED, None)), sent)
+        self.assertLessEqual(batches.call_count, 2)
+        self.assertLess(batches.call_count, backfill.DRAIN_BATCHES)
+        world.opened.expire_all()
+        row = world.opened.get(ManagedBackfillItem, row_id)
+        self.assertEqual((row.outcome, row.reason, row.checked_at), ("exception", "pending", NOW + 50))
+
     def test_without_a_request_a_retried_photo_still_waits_behind_the_untried_ones(self):
         world = BackfillWorld.seeded_world(self)
         jo = world.jo()

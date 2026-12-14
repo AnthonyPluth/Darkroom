@@ -8,6 +8,7 @@ from darkroom.domain import backfill, backfill_decisions, exceptions, pixel_sour
 from darkroom.storage.models import (DuplicateRemoval, Event, Export, GoogleAccount, ImmichAsset, ManagedBackfillDecision, ManagedPixelSource,
                                      PixelCopy, RunRequest)
 from tests.fakes.immich import FakeAsset, extract
+from tests.standing_rules import asking
 from tests.import_world import NOW
 from tests.privacy import no_leaks
 from tests.test_backfill import MOMENT, OWNER, PHONE, BackfillWorld, single_photo
@@ -47,7 +48,8 @@ def unusable_phone(test, change):
     world.fake.add_asset(asset)
     world.opened.add(ImmichAsset(person_id=world.ids["jo"], asset_id=asset.id, kind="photo", status="stored", sha1=phone.sha1, original_item_id=phone.id, seen_at=NOW))
     world.opened.commit()
-    world.backfill()
+    with asking():
+        world.backfill()
     test.assertEqual(state(world, phone.id), ("exception", "unusable"))
     return world, phone
 
@@ -62,7 +64,8 @@ def unrecorded_phone(test, in_immich):
     for asset in world.fake.state.assets:
         if asset.name == "IMG_7001.JPG":
             asset.exif = extract(asset.data, None)
-    world.backfill()
+    with asking():
+        world.backfill()
     test.assertEqual(state(world, phone.id), ("exception", "not_in_immich"))
     return world, phone
 
@@ -85,14 +88,16 @@ def refused_pixels(test):
                                state="pending", created_at=NOW)
     world.opened.add(removal)
     world.opened.commit()
-    world.backfill()
+    with asking():
+        world.backfill()
     test.assertEqual(state(world, phone.id), ("mapped", "pixel_refused"))
     return world, phone, removal
 
 
 def unknown_account(test):
     world = BackfillWorld.seeded_world(test)
-    world.backfill()
+    with asking():
+        world.backfill()
     item = world.google_only_item("IMG_5003.JPG")
     test.assertEqual(state(world, item.id), ("mapped", "no_source_account"))
     return world, item

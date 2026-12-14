@@ -23,6 +23,7 @@ from darkroom.storage.paths import Photos
 from darkroom.storage.models import HOLD_ACTIONS, HOLD_RESOLUTION_OFFSET_ACTIONS, DedupeDecision, Export, ManagedAssetVersion, ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, ManagedSameShotHold, Person, ReviewItem, TakeoutEntry, User
 from tests.privacy import no_leaks
 from tests.shared import fetch, own_database, settings_from, start_server
+from tests.standing_rules import asking
 from tests.test_managed_ingest import OWNER
 from tests.test_managed_parity import ImportWorld, ParityWorld, clean_world, dump, three, with_live_photo
 
@@ -609,7 +610,8 @@ class DistinctPhotoTests(unittest.TestCase):
 
     def test_a_backfill_same_shot_photo_is_uploaded_and_listed_nowhere(self):
         world = ParityWorld.prepared(self, "seeded")[0]
-        world.backfill()
+        with asking():
+            world.backfill()
         rows, waiting = self.counts(world)
         groups = {(row.group, row.code): row.count for row in rows}
         self.assertNotIn(("backfill", "same_shot"), groups)
@@ -618,7 +620,8 @@ class DistinctPhotoTests(unittest.TestCase):
 
     def test_each_groups_own_count_is_unchanged_by_the_distinct_total(self):
         world = ParityWorld.prepared(self, "seeded")[0]
-        world.backfill()
+        with asking():
+            world.backfill()
         before = [(row.group, row.code, row.count) for row in managed_parity.listed(world.opened, world.jo())]
         self.counts(world)
         self.assertEqual([(row.group, row.code, row.count) for row in managed_parity.listed(world.opened, world.jo())], before)
@@ -642,7 +645,8 @@ class DistinctPhotoTests(unittest.TestCase):
 
     def test_the_page_total_is_the_distinct_count_and_each_section_keeps_its_own(self):
         world = ParityWorld.prepared(self, "seeded")[0]
-        world.backfill()
+        with asking():
+            world.backfill()
         rows, waiting = self.counts(world)
         found = managed_parity_command.Facts(False, "on", managed_parity.Report(), rows, None, 0, 0, 0, waiting)
         view = managed_parity_view.build(found, 1.0)

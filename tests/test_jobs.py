@@ -925,6 +925,18 @@ class BuildTests(unittest.TestCase):
                     self.reconciled(scheduler, reports, backfilled)
                     self.assertEqual(scheduler.jobs["pixels.tend"].wake_pending, woken)
 
+    def test_a_backfill_that_maps_a_photo_wakes_the_third_copies_and_one_that_maps_none_does_not(self):
+        import tempfile
+        from darkroom.domain import backfill, immich_reconcile
+
+        cases = ((backfill.Summary(), False), (backfill.Summary(queued=1), False), (backfill.Summary(mapped=1), True))
+        with tempfile.TemporaryDirectory() as folder:
+            for backfilled, woken in cases:
+                with self.subTest(backfilled=backfilled):
+                    scheduler = self.immich_jobs(folder)
+                    self.reconciled(scheduler, {"jo": immich_reconcile.Report()}, backfilled)
+                    self.assertEqual(scheduler.jobs[jobs.THIRD_COPIES_JOB].wake_pending, woken)
+
     def test_a_reconcile_woken_by_the_check_leaves_the_backfill_to_the_scheduled_runs(self):
         import tempfile
 

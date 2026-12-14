@@ -15,7 +15,7 @@ from darkroom.domain import accounts, dedupe, pixel_folder, pixels
 from darkroom.storage import db
 from darkroom.storage.models import DedupeDecision, Event, Export, GoogleAccount, MediaItem, Pixel, PixelCopy, PixelPerson
 from darkroom.storage.paths import Photos
-from tests.shared import add_person, another_writer_holds_the_lock, impatient_engine, no_managed_reads, own_database
+from tests.shared import add_person, another_writer_holds_the_lock, every_pixel, impatient_engine, no_managed_reads, own_database
 
 NOW = 1_700_000_000.0
 
@@ -84,7 +84,7 @@ class PixelFolderTests(unittest.TestCase):
         return self.root / "_pixels" / str(pixel_id) / slug / "2024" / Path(item.path).name
 
     def tend(self, cap: int = pixel_folder.DEFAULT_CAP_BYTES, at: float = NOW) -> pixel_folder.Tended:
-        return pixel_folder.tend(self.opened, self.photos, cap, at, no_managed_reads)
+        return pixel_folder.tend(self.opened, self.photos, cap, at, no_managed_reads, every_pixel(self.opened))
 
     def test_a_queued_photo_is_copied_from_originals_to_each_pixel_that_serves_the_person(self):
         item = self.item(self.jo)
@@ -95,6 +95,17 @@ class PixelFolderTests(unittest.TestCase):
         self.assertEqual([(c.state, c.name) for c in self.copies(self.jo_pixel)], [("placed", f"2024/{Path(item.path).name}")])
         self.assertEqual(self.copies(self.sam_pixel), [])
         self.assertEqual(kept_tree(self.root), before)
+
+    def test_a_tend_touches_only_the_pixels_it_is_given_and_leaves_a_pixel_it_was_not_given_alone(self):
+        item = self.item(self.jo)
+        pixel_folder.queue(self.opened, item, NOW)
+        before = kept_tree(self.root)
+        others = every_pixel(self.opened) - {self.jo_pixel}
+        self.assertEqual(pixel_folder.tend(self.opened, self.photos, pixel_folder.DEFAULT_CAP_BYTES, NOW, no_managed_reads, others).placed, 0)
+        self.assertEqual(pixel_folder.tend(self.opened, self.photos, pixel_folder.DEFAULT_CAP_BYTES, NOW, no_managed_reads, frozenset()).placed, 0)
+        self.assertEqual([copy.state for copy in self.copies(self.jo_pixel)], ["queued"])
+        self.assertEqual(kept_tree(self.root), before)
+        self.assertEqual(pixel_folder.tend(self.opened, self.photos, pixel_folder.DEFAULT_CAP_BYTES, NOW, no_managed_reads, {self.jo_pixel}).placed, 1)
 
     def test_a_confirming_match_in_the_pixels_own_account_prunes_the_copy_only(self):
         item = self.item(self.jo)
