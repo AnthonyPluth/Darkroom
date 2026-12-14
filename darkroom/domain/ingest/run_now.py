@@ -88,6 +88,7 @@ class Runner:
     backfill_tools: backfill.Tools | None = None
     left: dict[int, Finish] = field(default_factory=dict)
     batch_asked: Callable[[int], bool] = nobody
+    deferred: set[int] = field(default_factory=set)
     photos: Photos = field(init=False)
 
     def __post_init__(self) -> None:
@@ -120,7 +121,7 @@ class Runner:
         if asked is None:
             return None
         kind, item_id, asked_at, shown = asked
-        with self.claimed(opened, kind, item_id) as waits:
+        with self.claimed(opened, request_id, kind, item_id) as waits:
             if waits is not None:
                 line, gave_up = waits
                 if self.clock() - asked_at < ACCOUNT_WAIT:
@@ -132,10 +133,10 @@ class Runner:
                 return self.finished(opened, request_id, "done", None, "nothing", gave_up, self.clock())
             if run_requests.start(opened, request_id, self.clock()) is None:
                 return None
-            return self.begun(opened, request_id, kind, item_id, asked_at)
+            return self.begun(opened, request_id, kind, item_id, asked_at if request_id in self.deferred else None)
 
     @contextlib.contextmanager
-    def claimed(self, opened: Session, kind: str, item_id: int) -> Iterator[tuple[str, str] | None]:
+    def claimed(self, opened: Session, request_id: int, kind: str, item_id: int) -> Iterator[tuple[str, str] | None]:
         if kind == run_requests.HOLD:
             yield (WAITING_ACCOUNT, GAVE_UP_ACCOUNT) if self.account_busy(opened, item_id) else None
             return
@@ -145,15 +146,16 @@ class Runner:
             yield None
             return
         if self.batch_asked(person_id):
+            self.deferred.add(request_id)
             yield WAITING_BATCH, GAVE_UP_BATCH
             return
         with tick_steps.ITEMS.if_free(backfill.PERSON, person_id) as free:
             yield None if free else (WAITING_BATCH, GAVE_UP_BATCH)
 
-    def begun(self, opened: Session, request_id: int, kind: str, item_id: int, asked_at: float) -> str:
+    def begun(self, opened: Session, request_id: int, kind: str, item_id: int, batched: float | None) -> str:
         with tick_steps.ITEMS.telling(lambda lock: run_requests.waiting(opened, request_id, WAITING_LINES.get(lock, WAITING_TICK))):
             try:
-                state, step, outcome, line = self.carried_out(opened, kind, item_id, asked_at)
+                state, step, outcome, line = self.carried_out(opened, kind, item_id, batched)
             except Exception as error:
                 opened.rollback()
                 monitoring.log("run now failed", kind=kind, error=type(error).__name__)
@@ -169,10 +171,11 @@ class Runner:
             self.left[request_id] = (state, step, outcome, line, at)
         else:
             self.left.pop(request_id, None)
+            self.deferred.discard(request_id)
         return outcome
 
-    def carried_out(self, opened: Session, kind: str, item_id: int, asked_at: float) -> tuple[str, str | None, str, str]:
-        ran = self.hold(opened, item_id) if kind == run_requests.HOLD else self.backfill(opened, item_id, asked_at)
+    def carried_out(self, opened: Session, kind: str, item_id: int, batched: float | None) -> tuple[str, str | None, str, str]:
+        ran = self.hold(opened, item_id) if kind == run_requests.HOLD else self.backfill(opened, item_id, batched)
         if not ran:
             return "done", None, "nothing", NOTHING
         outcome = summed([summary for _, summary, _ in ran])
@@ -242,10 +245,10 @@ class Runner:
             return finish_export.source_for_resolution(opened, self.settings, self.photos, stack, receipt, export, person, pictures)
         return found
 
-    def backfill(self, opened: Session, row_id: int, asked_at: float) -> list[Ran] | None:
+    def backfill(self, opened: Session, row_id: int, batched: float | None) -> list[Ran] | None:
         before = opened.get(ManagedBackfillItem, row_id, populate_existing=True)
-        if before is not None and before.checked_at >= asked_at:
-            batch = backfill_ran(opened, before, before.since >= asked_at)
+        if before is not None and batched is not None and before.checked_at >= batched:
+            batch = backfill_ran(opened, before, before.since >= batched)
             opened.rollback()
             return batch
         reason = None if before is None else before.reason

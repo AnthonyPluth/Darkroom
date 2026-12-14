@@ -5,7 +5,7 @@ from collections import Counter
 from types import SimpleNamespace
 from unittest import mock
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from darkroom.domain import backfill, immich_reconcile, managed_metadata, managed_upload, run_requests
 from darkroom.providers import immich
@@ -291,6 +291,33 @@ class AskedFirstTests(unittest.TestCase):
         self.assertEqual((row.checked_at, row.outcome), (NOW + 100, "mapped"))
         self.assertEqual(world.count(ManagedBackfillItem), 1)
         self.assertEqual(backfill.asked_left(world.opened, jo.id, NOW + 100), (1, 0))
+
+    def test_a_request_no_batch_can_reach_ends_the_follow_on_once_the_reachable_ones_are_tried(self):
+        world = BackfillWorld.seeded_world(self)
+        jo = world.jo()
+        jo.managed_backfill = backfill.ON
+        world.opened.commit()
+        _, reachable = self.asked(world, "IMG_6001.JPG", NOW + 90)
+        needs_you = world.google_only_item("IMG_5002.JPG")
+        backfill.note(world.opened, world.jo(), needs_you.id, "missing", NOW + 50)
+        stranded = world.opened.scalar(select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == needs_you.id))
+        run_requests.queue(world.opened, run_requests.BACKFILL, stranded, None, NOW + 90)
+        world.opened.commit()
+        nows = []
+
+        def batch(opened, settings, photos, person, now, *rest):
+            nows.append(now)
+            if len(nows) == 1:
+                opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.id == reachable).values(checked_at=now))
+                opened.commit()
+            return backfill.Summary(handled=FULL, exceptions=Counter(pending=FULL))
+        with mock.patch.object(backfill, "run_person", batch), mock.patch.object(backfill.monitoring, "log"):
+            backfill.run_all(world.opened, world.settings, world.photos, NOW + 100, drain=self.drain(), people={jo.id})
+        self.assertEqual(len(nows), 2)
+        self.assertEqual(backfill.asked_left(world.opened, jo.id, nows[-1]), (0, 1))
+
+    def drain(self):
+        return backfill.Drain(stop=lambda: False, proceed=lambda: True, clock=Clock(step=1.0))
 
     def test_without_a_request_a_retried_photo_still_waits_behind_the_untried_ones(self):
         world = BackfillWorld.seeded_world(self)

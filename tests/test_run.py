@@ -96,6 +96,7 @@ class RunTests(unittest.TestCase):
         self.assertIs(made.call_args.kwargs["engine"], engine.return_value)
         self.assertEqual(made.call_args.kwargs["wake"], built.return_value.wake)
         self.assertEqual(made.call_args.kwargs["tick"], built.return_value.import_tick)
+        self.assertEqual(made.call_args.kwargs["backfill"], built.return_value.backfill_now)
 
     def serving_engines(self, url):
         server = mock.Mock()

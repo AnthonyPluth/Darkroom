@@ -1056,6 +1056,10 @@ class BuildTests(unittest.TestCase):
                 scheduler.run_one("exceptions.run_now", 5.0)
             asked = made.call_args.kwargs["batch_asked"]
             self.assertEqual((asked(1), asked(2)), (False, True))
+            made.call_args.kwargs["deferred"].add(7)
+            with mock.patch.object(jobs.run_now, "Runner") as again:
+                scheduler.run_one("exceptions.run_now", 7.0)
+            self.assertEqual(again.call_args.kwargs["deferred"], {7})
 
     def test_a_backfill_or_sweep_cut_short_with_progress_runs_the_reconcile_again_soon_and_otherwise_an_hour_later(self):
         import tempfile

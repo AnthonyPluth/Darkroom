@@ -509,6 +509,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
 
     run_now_rest = finish_rest.beside()
     run_now_left: dict[int, run_now.Finish] = {}
+    run_now_deferred: set[int] = set()
     recovered = threading.Event()
 
     def run_now_requests(at: float) -> None:
@@ -524,7 +525,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
             except immich.NotConfigured:
                 client = None
             run_now.Runner(current, run_now_rest, tools=run.Tools(), stopping=scheduler.stopping.is_set, share_problem=share.problem, client=client,
-                          left=run_now_left, batch_asked=scheduler.batch_asked).drain(opened)
+                          left=run_now_left, batch_asked=scheduler.batch_asked, deferred=run_now_deferred).drain(opened)
 
     def watch_imports(at: float) -> None:
         current = live()

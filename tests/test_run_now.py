@@ -551,13 +551,21 @@ class BackfillRunTests(unittest.TestCase):
         self.assertEqual(request_of(world.opened, request_id), ("done", None, "nothing"))
         self.assertEqual(result_of(world.opened, request_id), run_now.GAVE_UP_BATCH)
 
+    def handed_to_batch(self, world):
+        deferred = set()
+        runner(world, backfill_tools=NO_PAUSE, batch_asked=lambda person_id: True, deferred=deferred).drain(world.opened)
+        return deferred
+
     def test_a_request_the_batch_ran_after_it_was_asked_takes_the_batchs_result_without_running_again(self):
         world, _row_id, request_id = self.backfilled()
+        deferred = self.handed_to_batch(world)
+        self.assertEqual(deferred, {request_id})
         backfill.run_all(world.opened, world.settings, world.photos, NOW + 95, tools=NO_PAUSE)
         before = world.fake.requests()
         with mock.patch.object(backfill, "run_item") as tried:
-            runner(world, backfill_tools=NO_PAUSE).drain(world.opened)
+            runner(world, backfill_tools=NO_PAUSE, deferred=deferred).drain(world.opened)
         tried.assert_not_called()
+        self.assertEqual(deferred, set())
         self.assertEqual(world.fake.requests(), before)
         self.assertEqual(request_of(world.opened, request_id), ("done", "backfill", "done"))
         self.assertEqual(result_of(world.opened, request_id), "Backfill: Immich holds it now.")
@@ -569,22 +577,34 @@ class BackfillRunTests(unittest.TestCase):
         for reason, since, expected, line in cases:
             with self.subTest(reason=reason, since=since):
                 world, row_id, request_id = self.backfilled()
+                deferred = self.handed_to_batch(world)
                 world.opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.id == row_id).values(reason=reason, since=since, checked_at=NOW + 95))
                 world.opened.commit()
                 with mock.patch.object(backfill, "run_item") as tried:
-                    runner(world, backfill_tools=NO_PAUSE).drain(world.opened)
+                    runner(world, backfill_tools=NO_PAUSE, deferred=deferred).drain(world.opened)
                 tried.assert_not_called()
                 self.assertEqual(request_of(world.opened, request_id), expected)
                 self.assertEqual(result_of(world.opened, request_id), line)
 
     def test_a_request_the_batch_did_not_reach_is_still_run_on_its_own_afterwards(self):
         world, row_id, request_id = self.backfilled()
+        deferred = self.handed_to_batch(world)
         world.opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.id == row_id).values(checked_at=NOW + 89))
+        world.opened.commit()
+        with mock.patch.object(backfill, "run_item", wraps=backfill.run_item) as tried:
+            runner(world, backfill_tools=NO_PAUSE, deferred=deferred).drain(world.opened)
+        self.assertEqual(tried.call_count, 1)
+        self.assertEqual(request_of(world.opened, request_id), ("done", "backfill", "done"))
+
+    def test_a_request_never_handed_to_a_batch_runs_its_own_photo_even_after_another_run_checked_its_row(self):
+        world, row_id, request_id = self.backfilled()
+        world.opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.id == row_id).values(reason="pending", checked_at=NOW + 95))
         world.opened.commit()
         with mock.patch.object(backfill, "run_item", wraps=backfill.run_item) as tried:
             runner(world, backfill_tools=NO_PAUSE).drain(world.opened)
         self.assertEqual(tried.call_count, 1)
         self.assertEqual(request_of(world.opened, request_id), ("done", "backfill", "done"))
+        self.assertEqual(result_of(world.opened, request_id), "Backfill: Immich holds it now.")
 
     def test_one_photos_run_never_holds_the_write_lock_across_an_immich_call_or_a_pause(self):
         world, _row_id, request_id = self.backfilled()
