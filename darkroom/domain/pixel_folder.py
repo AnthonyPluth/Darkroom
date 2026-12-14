@@ -44,10 +44,12 @@ class Tended:
     failed: int = 0
     refused: int = 0
     blocked: int = 0
+    restamped: int = 0
+    unstamped: int = 0
     changed: set[int] = field(default_factory=set)
 
     def add(self, other: Tended) -> None:
-        for name in ("placed", "pruned", "skipped", "deferred", "failed", "refused", "blocked"):
+        for name in ("placed", "pruned", "skipped", "deferred", "failed", "refused", "blocked", "restamped", "unstamped"):
             setattr(self, name, getattr(self, name) + getattr(other, name))
         self.changed |= other.changed
 
@@ -308,14 +310,18 @@ def placing(row: PixelCopy) -> tuple[object, ...]:
     return row.state, row.sha1, row.bytes, row.requeued, row.placed_at, row.name, row.person_id
 
 
-def place_managed(opened: Session, photos: Photos, readers: Readers, row: PixelCopy, pixel: Pixel, person: Person, item_path: str, now: float) -> Placed:
+def capture_time(captured_utc: float | None, mtime: float | None, now: float) -> float | None:
+    return paths.copy_time(captured_utc, now) or paths.copy_time(mtime, now)
+
+
+def place_managed(opened: Session, photos: Photos, readers: Readers, row: PixelCopy, pixel: Pixel, person: Person, item: MediaItem, now: float) -> Placed:
     source = pixel_source.carried(opened, row, pixel, now)
     if source is None:
         held(opened, row, now, "source_unrecorded")
         opened.commit()
         return "held"
-    copy_id, pixel_id, slug, expected = row.id, pixel.id, person.slug, placing(row)
-    name = row.name or pixel_source.copy_name(photos, slug, item_path, source.asset_id)
+    copy_id, pixel_id, slug, expected, taken = row.id, pixel.id, person.slug, placing(row), capture_time(item.captured_utc, item.mtime, now)
+    name = row.name or pixel_source.copy_name(photos, slug, item.path, source.asset_id)
     asset_id, sha1, size = source.asset_id, source.sha1, source.bytes
     opened.commit()
     try:
@@ -329,7 +335,7 @@ def place_managed(opened: Session, photos: Photos, readers: Readers, row: PixelC
                 opened.commit()
                 return "moved"
             try:
-                found.name = paths.publish_pixel_copy(photos, pixel_id, slug, name, staged, sha1, size)
+                found.name = paths.publish_pixel_copy(photos, pixel_id, slug, name, staged, sha1, size, taken)
             except (paths.OutsideRoot, paths.NotAPixelCopy, OSError):
                 return fail(opened, copy_id, now)
     except (immich.NotCustody, immich.NotVisible):
@@ -393,14 +399,14 @@ def fill(opened: Session, photos: Photos, pixel: Pixel, cap_bytes: int, now: flo
             opened.commit()
             continue
         if managed:
-            outcome = place_managed(opened, photos, readers, row, current, person, item.path, now)
+            outcome = place_managed(opened, photos, readers, row, current, person, item, now)
             tended.placed += outcome == "placed"
             tended.blocked += outcome == "held"
             tended.failed += outcome == "failed"
             used += row.bytes if outcome == "placed" and not again else 0
             continue
         try:
-            row.name = paths.place_pixel_copy(photos, pixel_id, person.slug, item.path, row.sha1, now)
+            row.name = paths.place_pixel_copy(photos, pixel_id, person.slug, item.path, row.sha1, now, capture_time(item.captured_utc, item.mtime, now))
             if again and not paths.pixel_copy_intact(photos, pixel_id, person.slug, row.name, row.sha1, row.bytes):
                 raise paths.NotAPixelCopy("the copy read back is not the one Darkroom recorded")
         except (paths.OutsideRoot, paths.NotAPixelCopy, OSError):
@@ -459,6 +465,26 @@ def prune(opened: Session, photos: Photos, pixel: Pixel, now: float) -> Tended:
     return tended
 
 
+def restamp(opened: Session, photos: Photos, pixel_id: int, now: float) -> Tended:
+    tended = Tended()
+    rows = opened.execute(
+        select(PixelCopy.name, PixelCopy.sha1, PixelCopy.bytes, Person.slug, MediaItem.captured_utc, MediaItem.mtime)
+        .join(Person, Person.id == PixelCopy.person_id).join(MediaItem, MediaItem.id == PixelCopy.item_id)
+        .where(PixelCopy.pixel_id == pixel_id, PixelCopy.state == "placed", PixelCopy.name.is_not(None), MediaItem.person_id == PixelCopy.person_id)
+        .order_by(PixelCopy.id)
+    ).all()
+    opened.commit()
+    for name, sha1, size, slug, captured_utc, mtime in rows:
+        stamp = capture_time(captured_utc, mtime, now)
+        if stamp is None or name is None:
+            continue
+        try:
+            tended.restamped += paths.restamp_pixel_copy(photos, pixel_id, slug, name, sha1, size, stamp)
+        except (paths.OutsideRoot, paths.NotAPixelCopy, OSError):
+            tended.unstamped += 1
+    return tended
+
+
 def tend(opened: Session, photos: Photos, cap_bytes: int, now: float, readers: Readers, pixels: Collection[int]) -> Tended:
     tended = Tended()
     for pixel in opened.execute(select(Pixel).order_by(Pixel.id)).scalars().all():
@@ -467,7 +493,8 @@ def tend(opened: Session, photos: Photos, cap_bytes: int, now: float, readers: R
             continue
         done = prune(opened, photos, pixel, now)
         done.add(fill(opened, photos, pixel, cap_bytes, now, readers))
-        if done.placed or done.pruned:
+        done.add(restamp(opened, photos, pixel_id, now))
+        if done.placed or done.pruned or done.restamped:
             done.changed.add(pixel_id)
         tended.add(done)
     return tended

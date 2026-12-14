@@ -1,6 +1,7 @@
 import dataclasses
 import hashlib
 import itertools
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -136,6 +137,21 @@ class PixelImmichSourceTests(unittest.TestCase):
         self.opened.add(decision)
         self.opened.commit()
         return decision.id
+
+    def test_a_managed_copy_carries_the_photos_capture_time_and_is_reset_after_a_change(self):
+        item, version_id, _ = self.managed()
+        taken = NOW - 400 * 86400.0
+        item.captured_utc = taken
+        self.opened.commit()
+        self.queue(item, version_id)
+        self.assertEqual(self.tend().placed, 1)
+        copy = self.copy_path(self.jo_pixel, item)
+        self.assertEqual((copy.stat().st_mtime, copy.stat().st_atime), (taken, taken))
+        os.utime(copy, (NOW, NOW))
+        tended = self.tend(at=NOW + 10)
+        self.assertEqual((tended.restamped, tended.changed), (1, {self.jo_pixel}))
+        self.assertEqual(copy.stat().st_mtime, taken)
+        self.assertFalse((self.root / "jo").exists())
 
     def test_a_managed_copy_is_placed_from_the_verified_immich_original_with_reads_only(self):
         item, version_id, asset_id = self.managed()

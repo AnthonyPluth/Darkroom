@@ -1,5 +1,6 @@
 import hashlib
 import itertools
+import os
 import tempfile
 import threading
 import unittest
@@ -695,6 +696,94 @@ class PruningApartFromTheTransportTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertTrue(transport_references(source))
         self.assertEqual(transport_references("from darkroom.storage.models import Pixel, PixelCopy\n"), set())
+
+TAKEN = NOW - 300 * 86400.0
+
+
+class PixelCopyTimeTests(unittest.TestCase):
+    setUp = PixelFolderTests.setUp
+    account = PixelFolderTests.account
+    item = PixelFolderTests.item
+    copies = PixelFolderTests.copies
+    copy_path = PixelFolderTests.copy_path
+    tend = PixelFolderTests.tend
+    match = PixelFolderTests.match
+
+    def timed(self, person: int, captured_utc: float | None, mtime: float | None = None) -> MediaItem:
+        item = self.item(person)
+        item.captured_utc, item.mtime = captured_utc, mtime
+        self.opened.flush()
+        return item
+
+    def originals_times(self) -> dict[str, int]:
+        return {str(path.relative_to(self.root)): path.stat().st_mtime_ns for path in sorted(self.root.rglob("*"))
+                if path.is_file() and not str(path.relative_to(self.root)).startswith("_")}
+
+    def test_a_copy_is_placed_with_the_photos_capture_time_and_the_original_is_untouched(self):
+        item = self.timed(self.jo, TAKEN, mtime=NOW - 10)
+        before, times = kept_tree(self.root), self.originals_times()
+        pixel_folder.queue(self.opened, item, NOW)
+        self.assertEqual(self.tend().placed, 1)
+        found = self.copy_path(self.jo_pixel, item).stat()
+        self.assertEqual((found.st_mtime, found.st_atime), (TAKEN, TAKEN))
+        self.assertEqual((kept_tree(self.root), self.originals_times()), (before, times))
+
+    def test_with_no_capture_time_the_recorded_modified_time_is_used_and_never_a_future_one(self):
+        recorded, future, unknown = self.timed(self.jo, None, mtime=TAKEN), self.timed(self.jo, NOW + 60, mtime=TAKEN + 5), self.timed(self.jo, NOW + 60, NOW + 90)
+        for each in (recorded, future, unknown):
+            pixel_folder.queue(self.opened, each, NOW)
+        self.assertEqual(self.tend().placed, 3)
+        self.assertEqual(self.copy_path(self.jo_pixel, recorded).stat().st_mtime, TAKEN)
+        self.assertEqual(self.copy_path(self.jo_pixel, future).stat().st_mtime, TAKEN + 5)
+        self.assertGreater(self.copy_path(self.jo_pixel, unknown).stat().st_mtime, NOW + 90)
+        self.assertEqual(self.tend(at=NOW + 10).restamped, 0)
+
+    def test_a_tend_resets_copies_already_in_the_folder_once_and_names_the_pixel_for_a_scan(self):
+        stale, untimed = self.timed(self.jo, TAKEN), self.timed(self.jo, None)
+        for each in (stale, untimed):
+            pixel_folder.queue(self.opened, each, NOW)
+        self.tend()
+        copy = self.copy_path(self.jo_pixel, stale)
+        os.utime(copy, (NOW, NOW))
+        untimed_at = self.copy_path(self.jo_pixel, untimed).stat().st_mtime_ns
+        before, times = kept_tree(self.root), self.originals_times()
+        tended = self.tend(at=NOW + 10)
+        self.assertEqual((tended.restamped, tended.unstamped, tended.placed, tended.changed), (1, 0, 0, {self.jo_pixel}))
+        self.assertEqual(copy.stat().st_mtime, TAKEN)
+        self.assertEqual(self.copy_path(self.jo_pixel, untimed).stat().st_mtime_ns, untimed_at)
+        again = self.tend(at=NOW + 20)
+        self.assertEqual((again.restamped, again.changed), (0, set()))
+        self.assertEqual([c.state for c in self.copies(self.jo_pixel)], ["placed", "placed"])
+        self.assertEqual((kept_tree(self.root), self.originals_times()), (before, times))
+
+    def test_a_tend_only_resets_placed_copies_of_the_pixels_it_is_given(self):
+        jo_item, sam_item = self.timed(self.jo, TAKEN), self.timed(self.sam, TAKEN)
+        for each in (jo_item, sam_item):
+            pixel_folder.queue(self.opened, each, NOW)
+        self.tend()
+        for each, pixel_id in ((jo_item, self.jo_pixel), (sam_item, self.sam_pixel)):
+            os.utime(self.copy_path(pixel_id, each), (NOW, NOW))
+        tended = pixel_folder.tend(self.opened, self.photos, pixel_folder.DEFAULT_CAP_BYTES, NOW + 10, no_managed_reads, {self.jo_pixel})
+        self.assertEqual(tended.restamped, 1)
+        self.assertEqual(self.copy_path(self.jo_pixel, jo_item).stat().st_mtime, TAKEN)
+        self.assertEqual(self.copy_path(self.sam_pixel, sam_item).stat().st_mtime, NOW)
+        self.match(jo_item, self.jo_account, at=NOW + 20)
+        self.assertEqual(self.tend(at=NOW + 30).pruned, 1)
+        self.assertEqual(self.tend(at=NOW + 40).unstamped, 0)
+
+    def test_a_copy_swapped_for_a_link_to_the_original_is_refused_and_the_original_keeps_its_time(self):
+        item = self.timed(self.jo, TAKEN)
+        pixel_folder.queue(self.opened, item, NOW)
+        self.tend()
+        copy = self.copy_path(self.jo_pixel, item)
+        copy.unlink()
+        copy.symlink_to(self.root / item.path)
+        times = self.originals_times()
+        tended = self.tend(at=NOW + 10)
+        self.assertEqual((tended.restamped, tended.unstamped, tended.changed), (0, 1, set()))
+        self.assertEqual(self.originals_times(), times)
+        self.assertTrue(copy.is_symlink())
+
 
 if __name__ == "__main__":
     unittest.main()
