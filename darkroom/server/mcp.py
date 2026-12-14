@@ -12,7 +12,7 @@ from darkroom import monitoring, oidc
 from darkroom.config import demo_allowed, no_auth_allowed
 from darkroom.domain import app_settings, browser_jobs, diagnostics, exceptions, exports, review
 from darkroom.server.api import logs as logs_api
-from darkroom.server.common import Request, engine_of, now
+from darkroom.server.common import Request, StartRefused, engine_of, now
 from darkroom.storage import db, kept_log
 from darkroom.storage.models import Person
 
@@ -41,21 +41,18 @@ NO_PERSON = ("This connection can't start jobs: Darkroom can't match the member 
              "no person in People has that member's verified email). The read tools still work. To start jobs, approve the assistant again while "
              "signed in as a member who is a person in People.")
 NO_SUCH_JOB = "job is one of {jobs}."
-NOT_HERE = "{job} doesn't run in this Darkroom (the Pixel tend doesn't run in the demo)."
+NOT_HERE = "{job} doesn't run in this Darkroom."
 JOBS = {
     "run_all_now": "Run all now on the Exceptions page: every photo Darkroom is on runs again, and each person's backfill batch is woken",
     "check_exports_now": "Check exports now on the Exports page: asks Google for each connected account's export status",
     "immich.check": "The Immich check: looks for photos Immich has newly stored and wakes the reconcile for the people who have some",
-    "immich.reconcile": "The Immich reconcile with each person's backfill, as its hourly run does",
-    "pixels.tend": "The Pixel tend: places queued copies in each Pixel's folder and prunes copies Google Photos already has, as its hourly run does",
 }
-SCHEDULED = ("immich.check", "immich.reconcile", "pixels.tend")
-NEVER = ("cleanup", "third_copies")
+SCHEDULED = ("immich.check",)
+NEVER = ("cleanup", "third_copies", "immich.reconcile", "pixels.tend")
 INSTRUCTIONS = (
     "A Darkroom photo service, used as the member who connected you. You can read its kept logs, its scheduled jobs, each Pixel's queue and "
     f"Syncthing connection, each person's Immich reconcile and backfill, the Exceptions counts and the settings. Once a member turns on {SWITCH} "
-    "under Settings, Assistants, run_job starts one of a few jobs a person can start (Run all now, Check exports now, the Immich check, the "
-    "reconcile, the Pixel tend): ask the person before each one. You can never leave a photo out of Immich, delete anything or change a setting; "
+    "under Settings, Assistants, run_job starts one of a few jobs a person can start (Run all now, Check exports now, the Immich check): ask the person before each one. You can never leave a photo out of Immich, delete anything or change a setting; "
     "when that is needed, tell the person what to do in Darkroom. Counts and states only: never photos, file names, captions, faces, places, keys "
     "or tokens. Times are UTC (ISO 8601). To debug, start with jobs (what ran, when, whether it finished and its last log line), then search the "
     "logs for that job or event, then the area's own tool.")
@@ -285,7 +282,11 @@ def check_exports_now(request: Request, person: Person) -> dict[str, object]:
 
 def start_scheduled(request: Request, name: str) -> dict[str, object]:
     assert request.start_job is not None
-    if not request.start_job(name):
+    try:
+        started = request.start_job(name)
+    except StartRefused as refused:
+        raise ToolError(f"Nothing was started: {refused}") from None
+    if not started:
         raise ToolError(NOT_HERE.format(job=name))
     return {"started": name, "note": "It starts within a few seconds, or right after the run in progress; read jobs for how it went."}
 

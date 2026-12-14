@@ -45,6 +45,10 @@ class Principal:
     scopes: frozenset[str] = frozenset()
 
 
+class StartRefused(Exception):
+    pass
+
+
 @dataclass(frozen=True)
 class Request:
     method: str

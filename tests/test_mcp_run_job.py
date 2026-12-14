@@ -6,7 +6,7 @@ from unittest import mock
 
 from darkroom import monitoring
 from darkroom.server import jobs, mcp, routes
-from darkroom.server.common import Principal, Request
+from darkroom.server.common import Principal, Request, StartRefused
 from darkroom.storage import db, kept_log
 from darkroom.storage.models import BrowserJob, GoogleAccount, User
 from tests.privacy import no_leaks
@@ -14,10 +14,10 @@ from tests.test_mcp_tools import ToolCase
 
 ROOT = Path(__file__).resolve().parent.parent
 JO_EMAIL = "jo-canary@example.test"
-JOBS_AN_ASSISTANT_MAY_START = ["run_all_now", "check_exports_now", "immich.check", "immich.reconcile", "pixels.tend"]
-SCHEDULED_JOBS_NOT_OFFERED = {"alerts.tick", "index", "alerts.push", "sessions.recheck", "browser.leases", "imports", "exceptions.run_now", "imports.watch",
+JOBS_AN_ASSISTANT_MAY_START = ["run_all_now", "check_exports_now", "immich.check"]
+SCHEDULED_JOBS_NOT_OFFERED = {"immich.reconcile", "pixels.tend", "alerts.tick", "index", "alerts.push", "sessions.recheck", "browser.leases", "imports", "exceptions.run_now", "imports.watch",
                               "exports.check", "exports.expiry", "schedules.watch", "cleanup", "third_copies", "transfers.tick", "transfers.camera_moves"}
-JOBS_THAT_DELETE_BY_PURPOSE = {"cleanup", "third_copies"}
+JOBS_THAT_DELETE_BY_PURPOSE = {"cleanup", "third_copies", "immich.reconcile", "pixels.tend"}
 
 
 class Started:
@@ -84,12 +84,12 @@ class SwitchTests(RunJobCase):
 
     def test_the_switch_is_off_by_default_and_turning_it_off_stops_the_next_call(self):
         self.jo()
-        self.refused({"job": "pixels.tend"})
+        self.refused({"job": "immich.check"})
         self.switch(True)
-        self.assertEqual(self.found("run_job", {"job": "pixels.tend"})["started"], "pixels.tend")
+        self.assertEqual(self.found("run_job", {"job": "immich.check"})["started"], "immich.check")
         self.switch(False)
-        self.assertEqual(self.refused({"job": "pixels.tend"}), mcp.SWITCH_OFF)
-        self.assertEqual(self.started.names, ["pixels.tend"])
+        self.assertEqual(self.refused({"job": "immich.check"}), mcp.SWITCH_OFF)
+        self.assertEqual(self.started.names, ["immich.check"])
 
     def test_a_connection_that_matches_no_person_cannot_start_a_job_and_is_told_why(self):
         self.switch(True)
@@ -115,14 +115,16 @@ class StartTests(RunJobCase):
         self.switch(True)
 
     def test_each_scheduled_job_is_started_through_the_scheduler_and_kept_in_the_log(self):
-        for name in ("immich.check", "immich.reconcile", "pixels.tend"):
+        found = self.found("run_job", {"job": "immich.check"})
+        self.assertEqual(found["started"], "immich.check")
+        self.assertEqual(self.started.names, ["immich.check"])
+        self.assertEqual([line.fields for line in self.logged()], [{"job": "immich.check", "connection": 7, "person": "jo-example"}])
+
+    def test_the_jobs_that_remove_files_are_refused(self):
+        for name in ("immich.reconcile", "pixels.tend"):
             with self.subTest(job=name):
-                found = self.found("run_job", {"job": name})
-                self.assertEqual(found["started"], name)
-        self.assertEqual(self.started.names, ["immich.check", "immich.reconcile", "pixels.tend"])
-        lines = sorted(self.logged(), key=lambda line: line.time)
-        self.assertEqual([line.fields for line in lines][-3:], [{"job": name, "connection": 7, "person": "jo-example"}
-                                                                 for name in ("immich.check", "immich.reconcile", "pixels.tend")])
+                self.assertIn("job is one of run_all_now, check_exports_now, immich.check", self.refused({"job": name}))
+        self.assertEqual(self.started.names, [])
 
     def test_run_all_now_queues_what_the_button_queues_wakes_the_runner_and_names_the_person(self):
         status, button = self.call("POST", "/api/exceptions/run-all")
@@ -156,8 +158,8 @@ class StartTests(RunJobCase):
         self.assertEqual(self.started.names, [])
 
     def test_a_job_this_darkroom_does_not_run_says_so(self):
-        self.started.known.discard("pixels.tend")
-        self.assertEqual(self.refused({"job": "pixels.tend"}), mcp.NOT_HERE.format(job="pixels.tend"))
+        self.started.known.discard("immich.check")
+        self.assertEqual(self.refused({"job": "immich.check"}), mcp.NOT_HERE.format(job="immich.check"))
         self.assertEqual(self.logged(), [])
 
     def test_without_the_scheduler_it_says_so(self):
@@ -211,21 +213,41 @@ class EveryScheduledJobTests(ToolCase):
 
 
 class StartNowTests(unittest.TestCase):
-    def test_start_now_runs_an_interval_job_at_the_next_poll_and_then_keeps_its_schedule(self):
+    def test_start_now_runs_an_interval_job_at_the_next_poll_without_moving_its_schedule(self):
         ran = []
         scheduler = jobs.Scheduler()
         scheduler.every("a.tick", 3600.0, ran.append, now=100.0, first_after=3600.0)
         self.assertEqual(scheduler.run_due(200.0), [])
-        self.assertTrue(scheduler.start_now("a.tick"))
+        self.assertTrue(scheduler.start_now("a.tick", 200.0))
         self.assertTrue(scheduler.waking.is_set())
+        self.assertEqual(scheduler.jobs["a.tick"].next_due, 3700.0)
         self.assertEqual(scheduler.run_due(201.0), ["a.tick"])
         scheduler.wait()
         self.assertEqual(ran, [201.0])
-        self.assertEqual(scheduler.jobs["a.tick"].next_due, 3801.0)
-        self.assertFalse(scheduler.ran_woken("a.tick"))
+        self.assertEqual(scheduler.jobs["a.tick"].next_due, 3700.0)
 
     def test_start_now_of_an_unknown_job_is_false(self):
-        self.assertFalse(jobs.Scheduler().start_now("pixels.tend"))
+        self.assertFalse(jobs.Scheduler().start_now("pixels.tend", 1.0))
+
+    def test_a_job_already_waiting_to_start_or_started_a_moment_ago_is_not_started_again(self):
+        ran = []
+        scheduler = jobs.Scheduler()
+        scheduler.every("a.tick", 3600.0, ran.append, now=100.0, first_after=3600.0)
+        self.assertTrue(scheduler.start_now("a.tick", 200.0))
+        with self.assertRaises(StartRefused):
+            scheduler.start_now("a.tick", 201.0)
+        scheduler.run_due(202.0)
+        scheduler.wait()
+        with self.assertRaises(StartRefused):
+            scheduler.start_now("a.tick", 202.0 + jobs.RESTART_SECONDS - 1)
+        self.assertTrue(scheduler.start_now("a.tick", 202.0 + jobs.RESTART_SECONDS))
+
+    def test_a_refused_start_reaches_the_assistant_as_nothing_started(self):
+        refusal = StartRefused("a.tick started 5 seconds ago")
+        request = mock.Mock(start_job=mock.Mock(side_effect=refusal))
+        with self.assertRaises(mcp.ToolError) as caught:
+            mcp.start_scheduled(request, "a.tick")
+        self.assertEqual(str(caught.exception), "Nothing was started: a.tick started 5 seconds ago")
 
 
 if __name__ == "__main__":

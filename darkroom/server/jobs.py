@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring, oidc
 from darkroom.config import Settings
+from darkroom.server.common import StartRefused
 from darkroom.domain import alert_push, alerts, backfill, browser_jobs, downloads, events, exports, immich_reconcile, immich_watch, index, managed_switch, managed_switch_command, pixel_check, pixel_folder, renewal, retention_gate, run_requests, share_check, syncthing_version, third_copies, transfer_camera_move, transfer_engine, transfer_library, transport, transport_status
 from darkroom.domain.ingest import cleanup, finish_export, heartbeat, part_free, part_ingest, run, run_now, tick_steps
 from darkroom.providers import immich, resend, syncthing
@@ -185,12 +186,16 @@ class Scheduler:
                 job.wake_pending = True
         self.waking.set()
 
-    def start_now(self, name: str) -> bool:
+    def start_now(self, name: str, at: float) -> bool:
         job = self.jobs.get(name)
         if job is None:
             return False
         with self.timing:
-            job.next_due = min(job.next_due, 0.0)
+            if job.wake_pending or (job.worker is not None and job.worker.is_alive()):
+                raise StartRefused(f"{name} is already running or about to start; read jobs for how it goes.")
+            if job.started is not None and at - job.started < RESTART_SECONDS:
+                raise StartRefused(f"{name} started {round(at - job.started)} seconds ago; wait at least {round(RESTART_SECONDS)} seconds between starts.")
+            job.wake_pending = True
         self.waking.set()
         return True
 
@@ -236,6 +241,7 @@ class Scheduler:
 
 
 ALERT_TICK_SECONDS = 600.0
+RESTART_SECONDS = 300.0
 PUSH_TICK_SECONDS = 60.0
 INDEX_SECONDS = 3600.0
 INDEX_FIRST_AFTER_SECONDS = 120.0
