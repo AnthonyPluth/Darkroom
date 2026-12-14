@@ -18,8 +18,9 @@ from darkroom import oidc
 from darkroom.config import Settings, demo_allowed, local_host, no_auth_allowed
 from darkroom.storage.models import OAUTH_AUTH_METHODS, OAuthClient, OAuthCode, OAuthConsent, OAuthGrant, OAuthToken, User
 
-READ = "read"
-SCOPES = (READ,)
+SCOPE = "assistant"
+SCOPES = (SCOPE,)
+OLD_SCOPES = {"read": SCOPE}
 ACCESS_PREFIX = "dra_"
 REFRESH_PREFIX = "drr_"
 CODE_PREFIX = "drc_"
@@ -183,14 +184,14 @@ def redirect_matches(registered: list[str], given: object) -> bool:
 
 def parse_scope(value: object, error: str = "invalid_scope") -> frozenset[str]:
     if value is None or (isinstance(value, str) and not value.strip()):
-        return frozenset({READ})
+        return frozenset({SCOPE})
     if not isinstance(value, str):
         raise OAuthError(error, "scope must be a string.")
-    parts = set(value.split())
+    parts = {OLD_SCOPES.get(part, part) for part in value.split()}
     unknown = parts - set(SCOPES)
     if unknown:
         raise OAuthError(error, f"Unknown scope {sorted(unknown)[0]!r}: Darkroom has {', '.join(SCOPES)}.")
-    return frozenset(parts | {READ})
+    return frozenset(parts | {SCOPE})
 
 
 def scope_text(scopes: frozenset[str] | set[str]) -> str:
@@ -428,7 +429,7 @@ def issue(opened: Session, grant: OAuthGrant, now: float) -> tuple[dict[str, obj
     opened.add_all([OAuthToken(token_hash=hashed(access), kind="access", grant_id=grant.id, created=now, expires=now + ACCESS_TTL),
                     OAuthToken(token_hash=hashed(refresh), kind="refresh", grant_id=grant.id, created=now, expires=now + REFRESH_TTL)])
     opened.flush()
-    return ({"access_token": access, "token_type": "Bearer", "expires_in": int(ACCESS_TTL), "refresh_token": refresh, "scope": grant.scope},
+    return ({"access_token": access, "token_type": "Bearer", "expires_in": int(ACCESS_TTL), "refresh_token": refresh, "scope": scope_text(parse_scope(grant.scope))},
             hashed(refresh))
 
 
@@ -486,7 +487,7 @@ def refresh(opened: Session, settings: Settings, client: OAuthClient, form: dict
         raise OAuthError("invalid_grant", "That refresh token was already used; the connection has been revoked.")
     if grant.revoked is not None or found.expires <= now or grant.resource != canonical:
         raise OAuthError("invalid_grant", "That refresh token is no longer valid.")
-    if form.get("scope") and not parse_scope(form.get("scope")) <= set(grant.scope.split()) | {READ}:
+    if form.get("scope") and not parse_scope(form.get("scope")) <= parse_scope(grant.scope):
         raise OAuthError("invalid_scope", "A refresh can't add scopes the person didn't approve.")
     if rows(opened.execute(update(OAuthToken).where(OAuthToken.token_hash == key, OAuthToken.consumed.is_(None)).values(consumed=now))) != 1:
         revoke_grant(opened, grant.id, "refresh_reuse", now)
@@ -527,7 +528,7 @@ def access_of(opened: Session, presented: str, canonical: str, now: float) -> Ac
                            .join(OAuthGrant, OAuthGrant.id == OAuthToken.grant_id).where(OAuthToken.token_hash == key, OAuthToken.kind == "access")).first()
     if found is None or not same(found.token_hash, key) or found.expires <= now or found.revoked is not None or found.resource != canonical or not found.sub:
         return None
-    return Access(found.id, found.client_id, found.sub, found.email, frozenset(found.scope.split()), found.last_used)
+    return Access(found.id, found.client_id, found.sub, found.email, parse_scope(found.scope), found.last_used)
 
 
 def touch(opened: Session, access: Access, now: float) -> None:

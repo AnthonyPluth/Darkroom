@@ -165,6 +165,7 @@ class Handler(BaseHTTPRequestHandler):
     tick: Callable[[], Mapping[str, object]] | None = None
     backfill: Callable[[Collection[int], Collection[int]], None] | None = None
     jobs: Callable[[], list[dict[str, object]]] | None = None
+    start_job: Callable[[str], bool] | None = None
 
     def peer(self) -> str:
         return str(self.client_address[0])
@@ -181,7 +182,7 @@ class Handler(BaseHTTPRequestHandler):
         request = Request(self.command, parts.path, parse_qs(parts.query), dict(self.headers.items()),
                           self.rfile.read(length) if length else b"", self.settings, self.engine, client=self.peer(), target=self.path,
                           worker_socket=self.worker_socket, wake=type(self).wake, tick=type(self).tick, jobs=type(self).jobs,
-                          backfill=type(self).backfill)
+                          backfill=type(self).backfill, start_job=type(self).start_job)
         try:
             self.answer(safe_dispatch(request))
         except DISCONNECTED as error:
@@ -247,8 +248,10 @@ class Server(ThreadingHTTPServer):
 def make_server(settings: Settings, host: str | None = None, port: int | None = None, engine: Engine | None = None,
                 wake: Callable[[], None] | None = None, tick: Callable[[], Mapping[str, object]] | None = None,
                 jobs: Callable[[], list[dict[str, object]]] | None = None,
-                backfill: Callable[[Collection[int], Collection[int]], None] | None = None) -> ThreadingHTTPServer:
-    hooks = {name: staticmethod(hook) for name, hook in (("wake", wake), ("tick", tick), ("jobs", jobs), ("backfill", backfill)) if hook is not None}
+                backfill: Callable[[Collection[int], Collection[int]], None] | None = None,
+                start_job: Callable[[str], bool] | None = None) -> ThreadingHTTPServer:
+    hooks = {name: staticmethod(hook) for name, hook in (("wake", wake), ("tick", tick), ("jobs", jobs), ("backfill", backfill), ("start_job", start_job))
+             if hook is not None}
     bound = type("BoundHandler", (Handler,), {"settings": settings, "engine": engine or db.make_engine(db.database_url(settings)), **hooks})
     return Server((host or settings.host, settings.port if port is None else port), bound)
 

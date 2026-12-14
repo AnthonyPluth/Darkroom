@@ -23,6 +23,16 @@
     { "screenshot": "assistant-disconnect-confirm" },
     { "click": "[role=dialog] button:has-text('Cancel')" },
     { "expect_text": { "selector": "section[aria-label='Assistants']", "text": "Approved by avery@example.com" } },
-    { "screenshot": "assistants" }
+    { "expect_text": { "selector": "section[aria-label='Assistants']", "text": "Assistants can only read" } },
+    { "screenshot": "assistants" },
+    { "click": "button[aria-label='Turn on: Let assistants run jobs']" },
+    { "wait_for": "button[aria-label='Turn off: Let assistants run jobs']" },
+    { "expect_text": { "selector": "section[aria-label='Assistants']", "text": "can then start Run all now" } },
+    { "scroll_to": "section[aria-label='Assistants']" },
+    { "screenshot": "assistants-on" },
+    { "click": "button[aria-label='Turn off: Let assistants run jobs']" },
+    { "wait_for": "button[aria-label='Turn on: Let assistants run jobs']" },
+    { "expect_text": { "selector": "section[aria-label='Assistants']", "text": "Assistants can only read" } },
+    { "screenshot": "assistants-off-again" }
   ]
 }

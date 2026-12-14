@@ -171,6 +171,7 @@ class Settings:
     third_copy_removal: bool = False
     third_copy_min_age_days: int = 30
     third_copy_per_run: int = 20
+    assistants_act: bool = False
 
 
 SECRET_KEY_FILE = "secret-key"
@@ -558,7 +559,7 @@ TunableValue = bool | int | tuple[str, ...]
 @dataclass(frozen=True)
 class Tunable:
     name: str
-    variable: str
+    variable: str | None
     kind: TunableKind
     least: int = 0
     most: int | None = None
@@ -571,6 +572,7 @@ TUNABLES = (
     Tunable("import_stall_minutes", "DARKROOM_IMPORT_STALL_MINUTES", "number", IMPORT_STALL_LEAST, IMPORT_STALL_MOST),
     Tunable("alerts_off", "DARKROOM_ALERTS_OFF", "kinds"),
     Tunable("pixel_folder_cap_gb", "PIXEL_FOLDER_CAP_GB", "number", PIXEL_FOLDER_CAP_LEAST),
+    Tunable("assistants_act", None, "switch"),
 )
 
 
@@ -649,7 +651,7 @@ def removal_on_note(note: str, tunable: Tunable) -> str:
 
 
 def tunables_in_environment(given: Mapping[str, str]) -> dict[Tunable, str]:
-    return {tunable: given.get(tunable.variable, "").strip() for tunable in TUNABLES if given.get(tunable.variable, "").strip()}
+    return {tunable: given.get(tunable.variable, "").strip() for tunable in TUNABLES if tunable.variable and given.get(tunable.variable, "").strip()}
 
 
 REMOVED_WORKER_VARIABLES = ("POLL_SECONDS", "BROWSER_WORKERS", "BROWSER_CHANNEL")

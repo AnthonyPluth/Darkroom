@@ -185,6 +185,15 @@ class Scheduler:
                 job.wake_pending = True
         self.waking.set()
 
+    def start_now(self, name: str) -> bool:
+        job = self.jobs.get(name)
+        if job is None:
+            return False
+        with self.timing:
+            job.next_due = min(job.next_due, 0.0)
+        self.waking.set()
+        return True
+
     def backfill_now(self, people: Collection[int], requests: Collection[int] = ()) -> None:
         if not people:
             return

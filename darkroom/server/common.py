@@ -63,6 +63,7 @@ class Request:
     tick: Callable[[], Mapping[str, object]] | None = None
     backfill: Callable[[Collection[int], Collection[int]], None] | None = None
     jobs: Callable[[], list[dict[str, object]]] | None = None
+    start_job: Callable[[str], bool] | None = None
 
 
 @dataclass(frozen=True)

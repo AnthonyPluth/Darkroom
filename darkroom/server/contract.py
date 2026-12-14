@@ -1200,6 +1200,7 @@ class SettingsView(TypedDict):
     import_stall_minutes: NumberSetting
     pixel_folder_cap_gb: NumberSetting
     alerts: list[AlertSetting]
+    assistants_act: SwitchSetting
 
 
 class SettingsBody(TypedDict):
@@ -1209,6 +1210,7 @@ class SettingsBody(TypedDict):
     import_stall_minutes: NotRequired[int]
     pixel_folder_cap_gb: NotRequired[int]
     alerts_off: NotRequired[list[SwitchableAlert]]
+    assistants_act: NotRequired[bool]
 
 
 class SetupSetting(TypedDict):

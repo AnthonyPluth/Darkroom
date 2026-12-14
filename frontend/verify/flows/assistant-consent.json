@@ -5,6 +5,19 @@
     { "goto": "/oauth/authorize?response_type=code&client_id=drk_demo-claude&redirect_uri=https%3A%2F%2Fclaude.ai%2Fapi%2Fmcp%2Fauth_callback&code_challenge=EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE&code_challenge_method=S256&state=demo-state" },
     { "expect_text": { "selector": "h1", "text": "Connect Claude?" } },
     { "expect_text": { "selector": "main", "text": "avery@example.com" } },
-    { "screenshot": "consent" }
+    { "expect_text": { "selector": "main", "text": "it can also start" } },
+    { "expect_text": { "selector": "main", "text": "Leave a photo out of Immich, delete anything or change a setting" } },
+    { "expect_text": { "selector": "main", "text": "(it's off now)" } },
+    { "screenshot": "consent" },
+    { "goto": "/settings" },
+    { "click": "button[aria-label='Turn on: Let assistants run jobs']" },
+    { "wait_for": "button[aria-label='Turn off: Let assistants run jobs']" },
+    { "goto": "/oauth/authorize?response_type=code&client_id=drk_demo-claude&redirect_uri=https%3A%2F%2Fclaude.ai%2Fapi%2Fmcp%2Fauth_callback&code_challenge=EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE&code_challenge_method=S256&state=demo-state" },
+    { "expect_text": { "selector": "main", "text": "(it's on now)" } },
+    { "screenshot": "consent-switch-on" },
+    { "goto": "/settings" },
+    { "click": "button[aria-label='Turn off: Let assistants run jobs']" },
+    { "wait_for": "button[aria-label='Turn on: Let assistants run jobs']" },
+    { "screenshot": "settings-switch-off-again" }
   ]
 }

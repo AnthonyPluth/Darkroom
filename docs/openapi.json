@@ -5857,6 +5857,9 @@
             },
             "type": "array"
           },
+          "assistants_act": {
+            "type": "boolean"
+          },
           "import_stall_minutes": {
             "type": "integer"
           },
@@ -5885,6 +5888,9 @@
             },
             "type": "array"
           },
+          "assistants_act": {
+            "$ref": "#/components/schemas/SwitchSetting"
+          },
           "import_stall_minutes": {
             "$ref": "#/components/schemas/NumberSetting"
           },
@@ -5903,6 +5909,7 @@
         },
         "required": [
           "alerts",
+          "assistants_act",
           "import_stall_minutes",
           "pixel_folder_cap_gb",
           "third_copy_min_age_days",

@@ -1098,6 +1098,7 @@ export interface SettingsBody {
   import_stall_minutes?: number;
   pixel_folder_cap_gb?: number;
   alerts_off?: ("syncthing_down" | "syncthing_settings_failed" | "syncthing_version" | "share_check_failed" | "pixel_held")[];
+  assistants_act?: boolean;
 }
 
 export interface SettingsView {
@@ -1107,6 +1108,7 @@ export interface SettingsView {
   import_stall_minutes: NumberSetting;
   pixel_folder_cap_gb: NumberSetting;
   alerts: AlertSetting[];
+  assistants_act: SwitchSetting;
 }
 
 export interface SetupAddressBody {

@@ -787,7 +787,7 @@ def serve() -> int:
     scheduler = jobs.for_serving(settings, db.make_engine(db.database_url(settings)), utc_now().timestamp())
     scheduler.start(lambda: utc_now().timestamp())
     server = handler.make_server(settings, engine=engine, wake=scheduler.wake, tick=scheduler.import_tick, jobs=scheduler.snapshot,
-                                 backfill=scheduler.backfill_now)
+                                 backfill=scheduler.backfill_now, start_job=scheduler.start_now)
     worker_api = serve_worker_api(settings, engine)
     log_started(settings)
     monitoring.log("serving", port=server.server_address[1])

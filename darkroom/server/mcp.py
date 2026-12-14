@@ -6,12 +6,15 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from sqlalchemy.orm import Session
+
 from darkroom import monitoring, oidc
 from darkroom.config import demo_allowed, no_auth_allowed
-from darkroom.domain import app_settings, diagnostics
+from darkroom.domain import app_settings, browser_jobs, diagnostics, exceptions, exports, review
 from darkroom.server.api import logs as logs_api
 from darkroom.server.common import Request, engine_of, now
 from darkroom.storage import db, kept_log
+from darkroom.storage.models import Person
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 MAX_TEXT = 200_000
@@ -31,12 +34,31 @@ RESULT_EVENTS = {
     "third_copies": "third copies removed",
     "sessions.recheck": "sessions rechecked",
 }
+SWITCH = "Let assistants run jobs"
+SWITCH_OFF = (f"Assistants can't start jobs in this Darkroom: {SWITCH} is off. A member can turn it on in Darkroom under Settings, Assistants. "
+              "The read tools still work.")
+NO_PERSON = ("This connection can't start jobs: Darkroom can't match the member who approved it to a person (Darkroom runs without sign-in, or "
+             "no person in People has that member's verified email). The read tools still work. To start jobs, approve the assistant again while "
+             "signed in as a member who is a person in People.")
+NO_SUCH_JOB = "job is one of {jobs}."
+NOT_HERE = "{job} doesn't run in this Darkroom (the Pixel tend doesn't run in the demo)."
+JOBS = {
+    "run_all_now": "Run all now on the Exceptions page: every photo Darkroom is on runs again, and each person's backfill batch is woken",
+    "check_exports_now": "Check exports now on the Exports page: asks Google for each connected account's export status",
+    "immich.check": "The Immich check: looks for photos Immich has newly stored and wakes the reconcile for the people who have some",
+    "immich.reconcile": "The Immich reconcile with each person's backfill, as its hourly run does",
+    "pixels.tend": "The Pixel tend: places queued copies in each Pixel's folder and prunes copies Google Photos already has, as its hourly run does",
+}
+SCHEDULED = ("immich.check", "immich.reconcile", "pixels.tend")
+NEVER = ("cleanup", "third_copies")
 INSTRUCTIONS = (
-    "Diagnostics for a Darkroom photo service, read as the member who connected you: its kept logs, its scheduled jobs, each Pixel's queue and "
-    "Syncthing connection, each person's Immich reconcile and backfill, the Exceptions counts and the settings. Everything is read-only: nothing "
-    "here starts, changes or deletes anything, so when something needs doing, tell the person what to do in Darkroom. Counts and states only: "
-    "never photos, file names, captions, faces, places, keys or tokens. Times are UTC (ISO 8601). To debug, start with jobs (what ran, when, "
-    "whether it finished and its last log line), then search the logs for that job or event, then the area's own tool.")
+    "A Darkroom photo service, used as the member who connected you. You can read its kept logs, its scheduled jobs, each Pixel's queue and "
+    f"Syncthing connection, each person's Immich reconcile and backfill, the Exceptions counts and the settings. Once a member turns on {SWITCH} "
+    "under Settings, Assistants, run_job starts one of a few jobs a person can start (Run all now, Check exports now, the Immich check, the "
+    "reconcile, the Pixel tend): ask the person before each one. You can never leave a photo out of Immich, delete anything or change a setting; "
+    "when that is needed, tell the person what to do in Darkroom. Counts and states only: never photos, file names, captions, faces, places, keys "
+    "or tokens. Times are UTC (ISO 8601). To debug, start with jobs (what ran, when, whether it finished and its last log line), then search the "
+    "logs for that job or event, then the area's own tool.")
 
 Tool = Callable[[Request, dict[str, Any]], Any]
 
@@ -224,6 +246,68 @@ def read_settings(request: Request, args: dict[str, Any]) -> Any:
         "from_environment": sorted(settings.from_environment)}}
 
 
+def switched_on(opened: Session) -> bool:
+    return app_settings.read(opened)["assistants_act"].value is True
+
+
+def acting_person(request: Request) -> Person:
+    user = request.user
+    with db.session(engine_of(request)) as opened:
+        if not switched_on(opened):
+            raise ToolError(SWITCH_OFF)
+        person_id = None if user is None else review.person_of_session(opened, user.sub, user.email)
+        person = None if person_id is None else opened.get(Person, person_id)
+        if person is None:
+            raise ToolError(NO_PERSON)
+        opened.expunge(person)
+        return person
+
+
+def run_all_now(request: Request, person: Person) -> dict[str, object]:
+    with db.session(engine_of(request), writing=True) as opened:
+        ids, people, handed = exceptions.ask_all(opened, person.id, now())
+    if people and request.backfill is not None:
+        request.backfill(people, handed)
+    if request.wake is not None:
+        request.wake()
+    return {"started": "run_all_now", "runs_queued": len(ids), "ids": ids}
+
+
+def check_exports_now(request: Request, person: Person) -> dict[str, object]:
+    try:
+        with db.session(engine_of(request)) as opened:
+            queued, skipped = exports.check_now(opened, now())
+            checks = [{"id": job.id, "account_id": job.account_id, "status": job.status} for job in queued]
+    except browser_jobs.Busy as error:
+        raise ToolError(f"Nothing was started: {error}") from None
+    return {"started": "check_exports_now", "checks_queued": checks, "already_waiting": skipped}
+
+
+def start_scheduled(request: Request, name: str) -> dict[str, object]:
+    assert request.start_job is not None
+    if not request.start_job(name):
+        raise ToolError(NOT_HERE.format(job=name))
+    return {"started": name, "note": "It starts within a few seconds, or right after the run in progress; read jobs for how it went."}
+
+
+def run_job(request: Request, args: dict[str, Any]) -> Any:
+    person = acting_person(request)
+    name = args.get("job")
+    if not isinstance(name, str) or name not in JOBS:
+        raise ToolError(NO_SUCH_JOB.format(jobs=", ".join(JOBS)))
+    if request.start_job is None:
+        raise ToolError(NO_SCHEDULER)
+    if name == "run_all_now":
+        done = run_all_now(request, person)
+    elif name == "check_exports_now":
+        done = check_exports_now(request, person)
+    else:
+        done = start_scheduled(request, name)
+    connection = request.user.grant if request.user is not None and request.user.grant is not None else 0
+    monitoring.log("assistant started a job", job=name, connection=connection, person=person.slug)
+    return done
+
+
 TOOLS: list[dict[str, Any]] = [
     {"name": "jobs", "description": "Each scheduled job: its schedule, whether it is running, when it last started and finished and how long it took, whether "
      "the last run finished (a run that failed or was postponed because the database was busy did not), when it is next due, its newest log line and, "
@@ -252,6 +336,12 @@ TOOLS: list[dict[str, Any]] = [
     {"name": "settings", "description": "The Settings page's values and Darkroom's configuration. Keys, secrets and email addresses show only whether "
      "they are set.",
      "inputSchema": schema(), "run": read_settings},
+    {"name": "run_job", "description": f"Starts one job a person can start, as the member who connected you, once a member has turned on {SWITCH} under "
+     "Settings, Assistants (while it is off, every call answers that it is off and where to turn it on). Ask the person before each call. It answers "
+     "what the app's own button answers. The jobs: " + "; ".join(f"{name}: {what}" for name, what in JOBS.items()) + ". Cleanup and third copies, "
+     "and anything else that deletes or changes a setting, can't be started from here.",
+     "inputSchema": schema({"job": {"type": "string", "enum": list(JOBS), "description": "The job to start."}}) | {"required": ["job"]},
+     "run": run_job, "acts": True},
 ]
 BY_NAME = {tool["name"]: tool for tool in TOOLS}
 
@@ -267,9 +357,15 @@ def call_tool(name: str, args: dict[str, Any], request: Request) -> str:
     return text
 
 
+def annotations_of(tool: dict[str, Any]) -> dict[str, bool]:
+    if tool.get("acts"):
+        return {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False}
+    return {"readOnlyHint": True, "openWorldHint": False}
+
+
 def listed_tools() -> list[dict[str, Any]]:
-    return [{"name": tool["name"], "description": tool["description"], "inputSchema": tool["inputSchema"],
-             "annotations": {"readOnlyHint": True, "openWorldHint": False}} for tool in TOOLS]
+    return [{"name": tool["name"], "description": tool["description"], "inputSchema": tool["inputSchema"], "annotations": annotations_of(tool)}
+            for tool in TOOLS]
 
 
 def handle(message: dict[str, Any], request: Request) -> dict[str, Any] | None:

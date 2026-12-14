@@ -12,11 +12,11 @@
   import LoadFailed from "../components/LoadFailed.svelte";
   import FormError from "../forms/FormError.svelte";
 
-  type Part = "removal" | "alerts" | "imports" | "pixels";
+  type Part = "removal" | "alerts" | "imports" | "pixels" | "assistants";
 
   const loader = new Loader<SettingsView>((signal) => apiCall<"GET /api/settings">("/api/settings", { failed: "Couldn't load the settings", signal }), (data) => fill(data));
   let numbers = $state<Record<NumberName, number | null>>({ third_copy_min_age_days: null, third_copy_per_run: null, import_stall_minutes: null, pixel_folder_cap_gb: null });
-  let errors = $state<Record<Part, string>>({ removal: "", alerts: "", imports: "", pixels: "" });
+  let errors = $state<Record<Part, string>>({ removal: "", alerts: "", imports: "", pixels: "", assistants: "" });
   let saved = $state<Part | null>(null);
   let busy = $state(false);
   let confirming = $state(false);
@@ -167,6 +167,8 @@
       }}
     />
 
-    <AssistantsSection />
+    <AssistantsSection
+      acting={{ on: view.assistants_act.on, busy, saved: saved === "assistants", error: errors.assistants, turn: (on) => void save("assistants", { assistants_act: on }) }}
+    />
   {/if}
 </div>
