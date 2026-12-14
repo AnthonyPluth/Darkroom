@@ -367,6 +367,7 @@ html, body {
 }
 .dr-hold {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   margin-top: 13px;
@@ -388,15 +389,23 @@ html, body {
   font-weight: 600;
   line-height: 1.25;
 }
-.dr-details {
+.dr-hold details {
   flex-basis: 100%;
-  order: 3;
-  font-size: 13px;
+  font-size: 14px;
+  line-height: 1.35;
 }
-.dr-hold {
-  flex-wrap: wrap;
+.dr-hold summary {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  cursor: pointer;
+  font-weight: 600;
+  text-decoration: underline;
 }
-.dr-details summary,
+.dr-hold li {
+  overflow-wrap: anywhere;
+  padding: 4px 0;
+}
 .dr-more > summary {
   display: flex;
   min-height: 44px;
@@ -404,13 +413,6 @@ html, body {
   align-items: center;
   font-weight: 700;
   color: var(--color-route);
-}
-.dr-details ul {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-bottom: 6px;
-  overflow-wrap: anywhere;
 }
 .dr-more {
   display: flex;

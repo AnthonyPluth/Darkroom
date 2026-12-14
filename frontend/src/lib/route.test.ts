@@ -45,6 +45,7 @@ describe("a person's route", () => {
     expect(found.holds[0]).toMatchObject({ route: null, stop: null, count: 3, reason: "Immich’s copy changed, Failed, and 1 more", since: NOW - 30 });
     expect(found.holds[0].action?.label).toBe("Open Exceptions");
     const quiet = personRoute(person({ alerts: [{ id: 1, kind: "failure", subject: "jo", message: "It failed.", link: null, opened: NOW }] }), [], NOW);
+    expect(quiet.holds.flatMap((hold) => hold.messages)).toEqual(["It failed."]);
     expect(quiet.holds[0].action).toBeNull();
     expect(quiet.routes.map((route) => route.reached)).toEqual([3, 3]);
   });
@@ -59,13 +60,13 @@ describe("a person's route", () => {
     ]);
   });
 
-  it("keeps the full message of every alert held at a stop in the plate's details", () => {
+  it("keeps the full message of every alert held at a stop on the plate", () => {
     const found = personRoute(person({ alerts: [
       { id: 1, kind: "export_expiring", subject: "jo", message: "The export expires soon.", link: null, opened: NOW - 5 },
       { id: 2, kind: "schedule_ending", subject: "jo", message: "The schedule ends in a week.", link: null, opened: NOW - 9 },
     ] }), [], NOW);
     expect(found.holds).toHaveLength(1);
-    expect(found.holds[0].details).toEqual(["The export expires soon.", "The schedule ends in a week."]);
+    expect(found.holds[0].messages).toEqual(["The export expires soon.", "The schedule ends in a week."]);
   });
 
   it("names the alert kinds the routes know", () => {

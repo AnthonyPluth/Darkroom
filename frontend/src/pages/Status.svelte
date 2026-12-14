@@ -55,15 +55,19 @@
   <div class="dr-hold">
     {#if hold.count !== null}<b>{holdCount(hold)}</b>{/if}
     <p>{hold.reason}</p>
-    {#if hold.details.length > 0}
-      <details class="dr-details">
-        <summary>Details</summary>
-        <ul>{#each hold.details as detail (detail)}<li>{detail}</li>{/each}</ul>
-      </details>
-    {/if}
     {#if hold.action}
       {@const action = hold.action}
       <a class="btn btn-primary" href={action.path} onclick={(e) => followLink(e, action.path)}>{action.label}</a>
+    {/if}
+    {#if hold.messages.length > 0}
+      <details>
+        <summary>Details</summary>
+        <ul>
+          {#each hold.messages as message (message)}
+            <li>{message}</li>
+          {/each}
+        </ul>
+      </details>
     {/if}
   </div>
 {/snippet}
