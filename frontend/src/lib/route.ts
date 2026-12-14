@@ -7,7 +7,7 @@ import { alertChip, needsSentence, pixelSyncthing } from "./view";
 export type RouteName = "iphone" | "google";
 export type StopState = "reached" | "stop" | "off";
 export type Link = { path: string; label: string };
-export type Hold = { key: string; route: RouteName | null; stop: string | null; count: number | null; reasons: string[]; reason: string; action: Link | null; since: number | null };
+export type Hold = { key: string; route: RouteName | null; stop: string | null; count: number | null; reasons: string[]; reason: string; messages: string[]; action: Link | null; since: number | null };
 export type Route = { name: RouteName; label: string; stops: { name: string; state: StopState }[]; reached: number };
 export type PersonRoute = { routes: Route[]; holds: Hold[]; since: number | null };
 
@@ -59,13 +59,13 @@ export function routesOf(person: Pick<PersonStatus, "pixels" | "accounts">): Rou
 
 function alertHold(alert: AlertView): Hold {
   const place = ALERT_PLACES[alert.kind] ?? null;
-  return { key: `alert-${alert.id}`, route: place?.route ?? null, stop: place?.stop ?? null, count: null, reasons: [alertChip(alert.kind).label], reason: "", action: place?.action ?? null, since: alert.opened };
+  return { key: `alert-${alert.id}`, route: place?.route ?? null, stop: place?.stop ?? null, count: null, reasons: [alertChip(alert.kind).label], reason: "", messages: alert.message ? [alert.message] : [], action: place?.action ?? null, since: alert.opened };
 }
 
 function signInHolds(person: Pick<PersonStatus, "accounts" | "alerts">): Hold[] {
   if (person.alerts.some((alert) => ALERT_PLACES[alert.kind]?.action === BROWSER)) return [];
   return person.accounts.filter((account) => account.session_state === "needs_sign_in").map((account) => ({
-    key: `account-${account.id}`, route: "google", stop: "Takeout", count: null, reasons: [`${account.email}: ${alertChip("sign_in_needed").label}`], reason: "", action: BROWSER, since: account.session_checked,
+    key: `account-${account.id}`, route: "google", stop: "Takeout", count: null, reasons: [`${account.email}: ${alertChip("sign_in_needed").label}`], reason: "", messages: [], action: BROWSER, since: account.session_checked,
   }));
 }
 
@@ -74,7 +74,7 @@ function pixelHolds(person: Pick<PersonStatus, "pixels">, now: number): Hold[] {
     if (pixel.syncthing === null) return [];
     const shown = pixelSyncthing(pixel.syncthing, now);
     if (shown.tone === "ok") return [];
-    return [{ key: `pixel-${pixel.id}`, route: "iphone" as const, stop: "Pixel", count: null, reasons: [`${pixel.name}: ${shown.label}`], reason: "", action: PEOPLE, since: pixel.syncthing.last_seen ?? pixel.last_sync }];
+    return [{ key: `pixel-${pixel.id}`, route: "iphone" as const, stop: "Pixel", count: null, reasons: [`${pixel.name}: ${shown.label}`], reason: "", messages: [], action: PEOPLE, since: pixel.syncthing.last_seen ?? pixel.last_sync }];
   });
 }
 
@@ -105,7 +105,7 @@ function merged(holds: readonly Hold[]): Hold[] {
     const times = members.flatMap((hold) => (hold.since === null ? [] : [hold.since]));
     return {
       key, route: members[0].route, stop: members[0].stop, count: counted.length === 0 ? null : counted.reduce((total, hold) => total + (hold.count ?? 0), 0),
-      reasons: ordered.flatMap((hold) => hold.reasons), reason: reasonLine(ordered.flatMap((hold) => hold.reasons)), action: ordered[0].action,
+      reasons: ordered.flatMap((hold) => hold.reasons), reason: reasonLine(ordered.flatMap((hold) => hold.reasons)), messages: [...new Set(ordered.flatMap((hold) => hold.messages))], action: ordered[0].action,
       since: times.length === 0 ? null : Math.min(...times),
     };
   });
@@ -123,7 +123,7 @@ function exceptionHolds(person: Pick<PersonStatus, "id">, rows: readonly Excepti
   return [...places.entries()].map(([key, members]) => {
     const [route, stop] = key === "elsewhere" ? [null, null] : (key.split("|") as [RouteName, string]);
     return {
-      key: `exceptions-${key}`, route, stop, count: members.reduce((total, row) => total + row.count, 0), reasons: typeLabels(members), reason: "", action,
+      key: `exceptions-${key}`, route, stop, count: members.reduce((total, row) => total + row.count, 0), reasons: typeLabels(members), reason: "", messages: [], action,
       since: Math.min(...members.map((row) => row.since)),
     };
   });

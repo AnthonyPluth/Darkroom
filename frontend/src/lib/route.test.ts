@@ -45,6 +45,7 @@ describe("a person's route", () => {
     expect(found.holds[0]).toMatchObject({ route: null, stop: null, count: 3, reason: "Immich’s copy changed, Failed, and 1 more", since: NOW - 30 });
     expect(found.holds[0].action?.label).toBe("Open Exceptions");
     const quiet = personRoute(person({ alerts: [{ id: 1, kind: "failure", subject: "jo", message: "It failed.", link: null, opened: NOW }] }), [], NOW);
+    expect(quiet.holds.flatMap((hold) => hold.messages)).toEqual(["It failed."]);
     expect(quiet.holds[0].action).toBeNull();
     expect(quiet.routes.map((route) => route.reached)).toEqual([3, 3]);
   });

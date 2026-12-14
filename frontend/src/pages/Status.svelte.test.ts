@@ -113,7 +113,9 @@ describe("the Status page with the seeded data", () => {
     ]);
     const plates = [...sam.querySelectorAll(".dr-hold")];
     expect(plates.map((plate) => plate.textContent?.replace(/\s+/g, " ").trim())).toEqual([
-      "Sign-in needed Open remote browser", "5 Possible duplicate, Missing time zone Open Exceptions", "Check backup Open People",
+      "Sign-in needed Open remote browser Details family.photos@example.com needs someone to sign in to Google again.",
+      "5 Possible duplicate, Missing time zone Open Exceptions",
+      "Check backup Open People Details 14 of Sam's originals have no match in Google yet.",
     ]);
     await userEvent.click(within(sam).getByRole("link", { name: "Open Exceptions" }));
     expect(router.path).toBe("/exceptions");

@@ -59,6 +59,16 @@
       {@const action = hold.action}
       <a class="btn btn-primary" href={action.path} onclick={(e) => followLink(e, action.path)}>{action.label}</a>
     {/if}
+    {#if hold.messages.length > 0}
+      <details>
+        <summary>Details</summary>
+        <ul>
+          {#each hold.messages as message (message)}
+            <li>{message}</li>
+          {/each}
+        </ul>
+      </details>
+    {/if}
   </div>
 {/snippet}
 

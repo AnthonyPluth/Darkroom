@@ -367,6 +367,7 @@ html, body {
 }
 .dr-hold {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   margin-top: 13px;
@@ -387,6 +388,23 @@ html, body {
   font-size: 14px;
   font-weight: 600;
   line-height: 1.25;
+}
+.dr-hold details {
+  flex-basis: 100%;
+  font-size: 14px;
+  line-height: 1.35;
+}
+.dr-hold summary {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  cursor: pointer;
+  font-weight: 600;
+  text-decoration: underline;
+}
+.dr-hold li {
+  overflow-wrap: anywhere;
+  padding: 4px 0;
 }
 .dr .btn {
   min-height: 44px;
