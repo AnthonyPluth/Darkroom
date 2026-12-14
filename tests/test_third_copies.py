@@ -27,7 +27,7 @@ from darkroom.storage.models import (
 )
 from tests.fakes.immich import FakeAsset, FakeImmich, FakePerson
 from tests.privacy import no_leaks
-from tests.shared import add_person, bound_share, own_database
+from tests.shared import add_person, bound_share, every_pixel, own_database
 
 OWNER = "11111111-1111-4111-8111-111111111111"
 OTHER = "22222222-2222-4222-8222-222222222222"
@@ -1332,7 +1332,7 @@ class RemovedCopyStillReachesThePixel(World):
         return item, version
 
     def tend(self, at=NOW):
-        return pixel_folder.tend(self.opened, self.photos, pixel_folder.DEFAULT_CAP_BYTES, at, self.readers)
+        return pixel_folder.tend(self.opened, self.photos, pixel_folder.DEFAULT_CAP_BYTES, at, self.readers, every_pixel(self.opened))
 
     def placed(self, item):
         return self.root / "_pixels" / str(self.pixel.id) / "jo" / "immich" / "2024" / Path(item.path).name
