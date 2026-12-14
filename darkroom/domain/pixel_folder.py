@@ -13,8 +13,8 @@ from darkroom import config, monitoring
 from darkroom.domain import accounts, alerts, events, pixel_source, transfer_ledger
 from darkroom.providers import immich
 from darkroom.storage import db, paths
-from darkroom.storage.models import (Alert, DedupeDecision, DuplicateRemoval, Event, Export, ManagedAssetVersion, MediaItem, Person, Pixel, PixelCopy, PixelPerson, UNKNOWN_SHA1,
-                                     known_contents)
+from darkroom.storage.models import (Alert, DedupeDecision, DuplicateRemoval, Event, Export, ManagedAssetVersion, MediaItem, Person, Pixel, PixelCopy, PixelPerson,
+                                     ThirdCopyRemoval, UNKNOWN_SHA1, known_contents)
 from darkroom.storage.paths import Photos
 
 GIGABYTE = 1024**3
@@ -128,6 +128,9 @@ def in_originals(opened: Session, item: MediaItem) -> Person:
     person = opened.get(Person, item.person_id)
     if person is None or item.source != "phone" or item.sha1 == UNKNOWN_SHA1 or not item.path.startswith(f"{person.slug}/originals/"):
         raise NotInOriginals("only a photo in the person's originals folder goes to a Pixel")
+    removed = select(ThirdCopyRemoval.id).where(ThirdCopyRemoval.item_id == item.id, ThirdCopyRemoval.state.in_(("pending", "removed"))).limit(1)
+    if opened.execute(removed).first() is not None:
+        raise NotInOriginals("Darkroom's copy of this photo is removed, so only its Immich original goes to a Pixel")
     return person
 
 
