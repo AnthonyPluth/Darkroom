@@ -2,7 +2,7 @@ import type { AlertView, ExceptionRow, PersonStatus } from "./api-types";
 import { addressOf, typeLabel } from "./exceptions";
 import { lasted } from "./format";
 import { thousands } from "./inProgress";
-import { alertChip, pixelSyncthing } from "./view";
+import { alertChip, needsSentence, pixelSyncthing } from "./view";
 
 export type RouteName = "iphone" | "google";
 export type StopState = "reached" | "stop" | "off";
@@ -166,4 +166,9 @@ export function onTheirWay(count: number): string | null {
 
 export function holdCount(hold: Pick<Hold, "count">): string | null {
   return hold.count === null ? null : thousands(hold.count);
+}
+
+export function bandSub(onIt: number, alerts: number, waiting: number): string {
+  const needs = alerts === 0 && waiting > 0 ? null : needsSentence(alerts);
+  return [onTheirWay(onIt), needs].filter((part) => part !== null).join(" ");
 }

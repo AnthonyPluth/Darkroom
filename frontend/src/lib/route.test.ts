@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ExceptionRow, PersonStatus } from "./api-types";
-import { heldHeadline, heldTag, holdCount, onTheirWay, personRoute, placeOf, reasonLine, routesOf } from "./route";
+import { bandSub, heldHeadline, heldTag, holdCount, onTheirWay, personRoute, placeOf, reasonLine, routesOf } from "./route";
 
 const NOW = 100_000;
 
@@ -67,6 +67,14 @@ describe("a person's route", () => {
 });
 
 describe("the Status page's words", () => {
+  it("gives no all-clear under a count of held photos", () => {
+    expect(bandSub(0, 0, 0)).toBe("Nothing needs you right now.");
+    expect(bandSub(2, 0, 0)).toBe("2 more are on their way. Nothing needs you right now.");
+    expect(bandSub(0, 0, 3)).toBe("");
+    expect(bandSub(2, 0, 3)).toBe("2 more are on their way.");
+    expect(bandSub(2, 1, 3)).toBe("2 more are on their way. One thing needs you.");
+  });
+
   it("counts held photos and those on their way", () => {
     expect(heldHeadline(0)).toBe("0 photos are held");
     expect(heldHeadline(1)).toBe("1 photo is held");

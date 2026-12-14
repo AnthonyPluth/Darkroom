@@ -10,8 +10,8 @@
   import { Loader } from "$lib/loader.svelte";
   import { followLink } from "$lib/nav.svelte";
   import { releasePending, reservePending, showPending } from "$lib/pending.svelte";
-  import { heldHeadline, heldTag, holdCount, onTheirWay, personRoute, placeOf, type Hold } from "$lib/route";
-  import { alertChip, needsSentence, syncthingCard } from "$lib/view";
+  import { heldHeadline, heldTag, holdCount, bandSub, personRoute, placeOf, type Hold } from "$lib/route";
+  import { alertChip, syncthingCard } from "$lib/view";
   import Chip from "../components/Chip.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
   import PageBand from "../components/PageBand.svelte";
@@ -49,9 +49,6 @@
     return alerts.filter((alert) => !owned.has(alert.id));
   }
 
-  function sub(onIt: number, alerts: number): string {
-    return [onTheirWay(onIt), needsSentence(alerts)].filter((part) => part !== null).join(" ");
-  }
 </script>
 
 {#snippet plate(hold: Hold)}
@@ -68,7 +65,7 @@
 <div class="dr">
   {#if loader.current.kind === "ready"}
     {@const data = loader.current.data}
-    <PageBand title={heldHeadline(data.waiting)} sub={sub(data.counts.state.on_it ?? 0, data.status.alerts.length)} />
+    <PageBand title={heldHeadline(data.waiting)} sub={bandSub(data.counts.state.on_it ?? 0, data.status.alerts.length, data.waiting)} />
   {:else}
     <PageBand title="Status" />
   {/if}
