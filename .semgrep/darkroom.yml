@@ -112,6 +112,20 @@ rules:
     paths:
       include: ["/darkroom/server/api/"]
 
+  - id: darkroom-json-bodies-through-validate
+    message: >-
+      Parse a request body with darkroom/validate.py's json_object (a size limit, no NaN or Infinity, an object
+      only, and a 400 the caller sees), not json.loads on the raw body.
+    severity: ERROR
+    languages: [python]
+    pattern-either:
+      - pattern: json.loads($R.body)
+      - pattern: json.loads($R.body.decode(...))
+      - pattern: json.loads($R.body, ...)
+      - pattern: json.loads($R.body.decode(...), ...)
+    paths:
+      include: ["/darkroom/server/"]
+
   - id: darkroom-log-through-monitoring
     message: >-
       Write log lines through darkroom/monitoring.py's log() (one JSON line, credentials and tokens scrubbed), not

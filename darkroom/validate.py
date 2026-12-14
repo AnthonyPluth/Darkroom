@@ -26,6 +26,8 @@ def json_object(raw: bytes, *, limit: int = 1_000_000) -> dict[str, object]:
         value = json.loads(raw or b"{}", parse_constant=no_constant, parse_float=finite)
     except ValueError as error:
         raise Invalid("the request is not valid JSON") from error
+    except RecursionError as error:
+        raise Invalid("the request is nested too deeply") from error
     if not isinstance(value, dict):
         raise Invalid("the request must be a JSON object")
     return value

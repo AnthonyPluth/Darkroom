@@ -1145,6 +1145,69 @@ class AuthSession(Base):
     cookie_renewed: Mapped[float | None] = mapped_column(Float)
 
 
+OAUTH_AUTH_METHODS = ("none", "client_secret_post", "client_secret_basic")
+OAUTH_TOKEN_KINDS = ("access", "refresh")
+
+
+class OAuthClient(Base):
+    __tablename__ = "oauth_clients"
+    __table_args__ = (one_of("auth_method", OAUTH_AUTH_METHODS, "ck_oauth_clients_auth_method"),)
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str | None] = mapped_column(String)
+    redirect_uris: Mapped[str] = mapped_column(Text, nullable=False)
+    auth_method: Mapped[str] = mapped_column(String, nullable=False)
+    secret_hash: Mapped[str | None] = mapped_column(String)
+    created: Mapped[float] = mapped_column(Float, nullable=False)
+    last_used: Mapped[float | None] = mapped_column(Float)
+
+
+class OAuthGrant(Base):
+    __tablename__ = "oauth_grants"
+    __table_args__ = (Index("ix_oauth_grants_client_id", "client_id"), {"sqlite_autoincrement": True})
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    client_id: Mapped[str] = mapped_column(ForeignKey("oauth_clients.id", ondelete="CASCADE"), nullable=False)
+    sub: Mapped[str | None] = mapped_column(String)
+    email: Mapped[str | None] = mapped_column(String)
+    scope: Mapped[str] = mapped_column(String, nullable=False)
+    resource: Mapped[str] = mapped_column(String, nullable=False)
+    created: Mapped[float] = mapped_column(Float, nullable=False)
+    last_used: Mapped[float | None] = mapped_column(Float)
+    revoked: Mapped[float | None] = mapped_column(Float)
+    revoked_reason: Mapped[str | None] = mapped_column(String)
+
+
+class OAuthCode(Base):
+    __tablename__ = "oauth_codes"
+    __table_args__ = (Index("ix_oauth_codes_grant_id", "grant_id"),)
+    code_hash: Mapped[str] = mapped_column(String, primary_key=True)
+    client_id: Mapped[str] = mapped_column(ForeignKey("oauth_clients.id", ondelete="CASCADE"), nullable=False)
+    grant_id: Mapped[int] = mapped_column(ForeignKey("oauth_grants.id", ondelete="CASCADE"), nullable=False)
+    redirect_uri: Mapped[str] = mapped_column(Text, nullable=False)
+    code_challenge: Mapped[str] = mapped_column(String, nullable=False)
+    resource: Mapped[str] = mapped_column(String, nullable=False)
+    created: Mapped[float] = mapped_column(Float, nullable=False)
+    used: Mapped[float | None] = mapped_column(Float)
+
+
+class OAuthToken(Base):
+    __tablename__ = "oauth_tokens"
+    __table_args__ = (one_of("kind", OAUTH_TOKEN_KINDS, "ck_oauth_tokens_kind"), Index("ix_oauth_tokens_grant_id", "grant_id"))
+    token_hash: Mapped[str] = mapped_column(String, primary_key=True)
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    grant_id: Mapped[int] = mapped_column(ForeignKey("oauth_grants.id", ondelete="CASCADE"), nullable=False)
+    created: Mapped[float] = mapped_column(Float, nullable=False)
+    expires: Mapped[float] = mapped_column(Float, nullable=False)
+    consumed: Mapped[float | None] = mapped_column(Float)
+    replaced_by: Mapped[str | None] = mapped_column(String)
+
+
+class OAuthConsent(Base):
+    __tablename__ = "oauth_consents"
+    token_hash: Mapped[str] = mapped_column(String, primary_key=True)
+    params: Mapped[str] = mapped_column(Text, nullable=False)
+    created: Mapped[float] = mapped_column(Float, nullable=False)
+
+
 class Setting(Base):
     __tablename__ = "settings"
     key: Mapped[str] = mapped_column(String, primary_key=True)

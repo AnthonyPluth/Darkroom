@@ -19,6 +19,11 @@ class ValidateTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(validate.Invalid):
                 validate.json_object(bad)
 
+    def test_json_object_refuses_nesting_too_deep_to_parse(self):
+        for bad in (b"[" * 200_000, b'{"a":' * 200_000):
+            with self.subTest(bad=bad[:10]), self.assertRaisesRegex(validate.Invalid, "nested too deeply|not valid JSON"):
+                validate.json_object(bad)
+
     def test_text(self):
         self.assertEqual(validate.text({"n": " Jo "}, "n"), "Jo")
         self.assertEqual(validate.text({}, "n", required=False), "")

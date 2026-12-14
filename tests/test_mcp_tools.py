@@ -1,0 +1,229 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from darkroom.domain import people
+from darkroom.server import jobs, mcp
+from darkroom.server.common import Request
+from darkroom.storage import db, kept_log
+from darkroom.storage.models import Event, Person
+from tests.api_world import SECRET_KEY, ApiCase
+from tests.privacy import no_leaks
+from tests.shared import settings_from
+
+IMMICH_ADMIN_CANARY = "immich-admin-key-canary-0123456789"
+PERSON_KEY_CANARY = "person-immich-key-canary-0123456789"
+RESEND_CANARY = "re_resend-key-canary-0123456789"
+OIDC_SECRET_CANARY = "oidc-client-secret-canary-0123456789"
+EMAIL_CANARY = "alerts-canary@example.test"
+FILE_CANARY = "IMG_CANARY_20240101_0123.HEIC"
+FOLDER_CANARY = "holiday-canary-folder"
+CAPTION_TOKEN_CANARY = "bearer-token-canary-0123456789abcdef"
+
+
+def snapshot():
+    return [{"name": "pixels.tend", "interval": 300.0, "hour": None, "next_due": 1_000_300.0, "started": 1_000_000.0, "finished": 1_000_012.5,
+             "running": False, "wake_pending": False, "zone": "UTC"},
+            {"name": "immich.reconcile", "interval": None, "hour": 3, "next_due": 1_086_400.0, "started": 999_000.0, "finished": None,
+             "running": False, "wake_pending": True, "zone": "Europe/London"},
+            {"name": "immich.check", "interval": 60.0, "hour": None, "next_due": 1_000_060.0, "started": None, "finished": None,
+             "running": True, "wake_pending": False, "zone": "UTC"}]
+
+
+class ToolCase(ApiCase):
+    def setUp(self):
+        data = tempfile.TemporaryDirectory()
+        self.addCleanup(data.cleanup)
+        self.data = Path(data.name)
+        browser = tempfile.TemporaryDirectory()
+        self.addCleanup(browser.cleanup)
+        self.extra_env = {"DARKROOM_DATA_DIR": data.name, "IMMICH_ADMIN_KEY": IMMICH_ADMIN_CANARY, "RESEND_API_KEY": RESEND_CANARY,
+                          "ALERT_EMAIL_TO": EMAIL_CANARY, "IMMICH_URL": "https://immich.example", "DARKROOM_BROWSER_ROOT": browser.name}
+        super().setUp()
+        self.browser = Path(browser.name)
+        self.keeper = kept_log.Keeper(self.data, "jobs")
+        self.jobs = snapshot
+
+    def tool(self, name, arguments=None):
+        request = Request("POST", "/mcp", {}, {}, b"", self.settings, self.engine, jobs=self.jobs)
+        reply = mcp.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments or {}}}, request)
+        text = reply["result"]["content"][0]["text"]
+        self.replies.append(text.encode())
+        return reply["result"], text
+
+    def found(self, name, arguments=None):
+        result, text = self.tool(name, arguments)
+        self.assertNotIn("isError", result, text)
+        return json.loads(text)
+
+
+class JobsToolTests(ToolCase):
+    def test_each_job_says_when_it_ran_whether_it_finished_and_its_newest_lines(self):
+        self.keeper.keep(1_000_012.0, "pixel folders tended", {"placed": 3, "deferred": 1})
+        self.keeper.keep(999_100.0, "job postponed: the database was busy", {"job": "immich.reconcile"})
+        found = {job["name"]: job for job in self.found("jobs")["jobs"]}
+        tend = found["pixels.tend"]
+        self.assertEqual((tend["schedule"], tend["last_run"], tend["last_seconds"]), ("every 300 s", "finished", 12.5))
+        self.assertEqual((tend["last_started"], tend["next_due"]), ("1970-01-12T13:46:40Z", "1970-01-12T13:51:40Z"))
+        self.assertEqual(tend["last_result"]["fields"], {"placed": 3, "deferred": 1})
+        reconcile = found["immich.reconcile"]
+        self.assertEqual(reconcile["schedule"], "daily at 03:00 Europe/London")
+        self.assertTrue(reconcile["last_run"].startswith("did not finish"))
+        self.assertEqual(reconcile["last_log"]["event"], "job postponed: the database was busy")
+        self.assertTrue(reconcile["woken"])
+        self.assertEqual((found["immich.check"]["last_run"], found["immich.check"]["running"]), ("running", True))
+
+    def test_without_the_scheduler_it_says_so(self):
+        self.jobs = None
+        self.assertEqual(self.found("jobs"), {"jobs": [], "note": mcp.NO_SCHEDULER})
+
+    def test_the_result_events_are_the_ones_the_jobs_log(self):
+        sources = "".join(Path(path).read_text() for path in ("darkroom/server/jobs.py", "darkroom/domain/immich_watch.py", "darkroom/domain/pixels.py",
+                                                               "darkroom/domain/immich_reconcile.py", "darkroom/oidc.py"))
+        for name, event in mcp.RESULT_EVENTS.items():
+            with self.subTest(job=name):
+                self.assertIn(f'"{event}"', sources)
+                self.assertIn(f'"{name}"', sources)
+
+    def test_the_scheduler_snapshot_has_what_the_tool_reads(self):
+        scheduler = jobs.Scheduler("Europe/London")
+        scheduler.every("a.tick", 60.0, lambda at: None, now=100.0)
+        scheduler.daily_at("b.daily", 3, lambda at: None, now=100.0)
+        found = {job["name"]: job for job in scheduler.snapshot()}
+        self.assertEqual((found["a.tick"]["interval"], found["a.tick"]["next_due"], found["a.tick"]["started"], found["a.tick"]["running"]), (60.0, 100.0, None, False))
+        self.assertEqual((found["b.daily"]["hour"], found["b.daily"]["zone"]), (3, "Europe/London"))
+
+
+class LogsToolTests(ToolCase):
+    def test_lines_come_newest_first_and_page_with_before(self):
+        for index in range(5):
+            self.keeper.keep(float(index + 1), "syncthing reconciled", {"n": index})
+        found = self.found("logs", {"limit": 2, "search": "syncthing"})
+        self.assertEqual([line["time"] for line in found["lines"]], [5.0, 4.0])
+        self.assertEqual(found["lines"][0]["at"], "1970-01-01T00:00:05Z")
+        found = self.found("logs", {"limit": 2, "before": found["older"]})
+        self.assertEqual([line["time"] for line in found["lines"]], [3.0, 2.0])
+
+    def test_bad_arguments_are_a_tool_error(self):
+        for arguments in ({"limit": 0}, {"limit": 201}, {"limit": 1.5}, {"limit": True}, {"search": "x" * 201}, {"before": "soon"}):
+            with self.subTest(arguments=arguments):
+                result, _ = self.tool("logs", arguments)
+                self.assertTrue(result["isError"])
+
+    def test_paths_file_names_and_tokens_in_a_line_are_removed(self):
+        photo = self.photos / "jo" / FOLDER_CANARY / FILE_CANARY
+        with no_leaks(self, FILE_CANARY, FOLDER_CANARY, CAPTION_TOKEN_CANARY, str(self.photos), str(self.browser), replies=self.replies):
+            self.keeper.keep(10.0, "copy failed", {"error": f"[Errno 2] No such file: '{photo}'"})
+            self.keeper.keep(11.0, "download failed", {"error": f"{self.browser}/{FOLDER_CANARY}/takeout-001.zip unreadable", "name": FILE_CANARY})
+            self.keeper.keep(12.0, "request failed", {"error": f"Authorization: Bearer {CAPTION_TOKEN_CANARY}"})
+            found = self.found("logs")
+        fields = [line["fields"] for line in found["lines"]]
+        self.assertEqual(fields[2]["error"], f"[Errno 2] No such file: '{mcp.PATH_REMOVED}")
+        self.assertEqual(fields[1]["name"], mcp.NAME_REMOVED)
+
+    def test_no_part_of_a_library_path_survives_however_it_is_written(self):
+        folder, file, place = "Summer canary holiday", "IMG canary 1234.JPG", "Paris (canary) été"
+        canaries = ("Summer canary", "canary holiday", "IMG canary", "canary 1234", "Paris (canary", "canary) été")
+        written = []
+        for root in (self.photos, self.browser):
+            path = f"{root}/jo/{folder}/{place}/{file}"
+            written += [f"[Errno 2] No such file or directory: '{path}'", f'cannot open "{path}", skipped', f"cannot open {path}, skipped",
+                        f"OSError({path!r})", json.dumps({"path": path}), f"{path}.", f"({path})", f"failed at {path}\nTraceback (most recent call last):",
+                        f"[Errno 2] No such file or directory: \"{root}/jo/it's {folder}/{file}\""]
+        with no_leaks(self, *canaries, str(self.photos), str(self.browser), replies=self.replies):
+            for index, text in enumerate(written):
+                self.keeper.keep(float(index + 1), "copy failed", {"error": text})
+            self.keeper.keep(100.0, f"copy failed for {self.photos}/jo/{folder}", {"name": file, "other": f"{place}/{file}"})
+            found = self.found("logs", {"limit": 200})
+        self.assertEqual(len(found["lines"]), len(written) + 1)
+        for line in found["lines"]:
+            self.assertNotIn("canary", json.dumps(line, ensure_ascii=False))
+
+
+class AreaToolTests(ToolCase):
+    def test_pixels_syncthing_immich_and_exceptions_give_counts_and_states(self):
+        person = self.person("Jo Example")
+        account = self.account(person["id"])
+        pixel = self.pixel(account["id"], name="Pixel A")
+        with db.session(self.engine, writing=True) as opened:
+            opened.add(Event(time=5.0, type="immich_reconciled", subject=person["slug"], detail="matched 3, new 1"))
+        pixels = self.found("pixels")
+        self.assertEqual([(item["pixel_id"], item["name"], item["paired"]) for item in pixels["pixels"]], [(pixel["id"], "Pixel A", False)])
+        self.assertIn("queue", pixels["pixels"][0])
+        self.assertEqual(pixels["tend"]["name"], "pixels.tend")
+        syncthing = self.found("syncthing")
+        self.assertIn("state", syncthing["transport"])
+        self.assertEqual([item["pixel_id"] for item in syncthing["pixels"]], [pixel["id"]])
+        immich = self.found("immich")
+        self.assertTrue(immich["immich_configured"])
+        jo = immich["people"][0]
+        self.assertEqual((jo["key_saved"], jo["last_reconcile"]), (False, {"time": "1970-01-01T00:00:05Z", "outcome": "reconciled", "detail": "matched 3, new 1"}))
+        self.assertEqual(immich["minute_check"]["last_run"], "running")
+        exceptions = self.found("exceptions")
+        self.assertEqual(set(exceptions), {"total", "by_state", "groups"})
+
+    def test_an_unknown_tool_is_a_tool_error(self):
+        result, text = self.tool("delete_everything")
+        self.assertTrue(result["isError"])
+        self.assertIn("Unknown tool", text)
+
+
+class SettingsToolTests(ToolCase):
+    def test_settings_show_secrets_only_as_set_or_not_set(self):
+        person = self.person("Jo Example")
+        with db.session(self.engine, writing=True) as opened:
+            found = opened.get(Person, person["id"])
+            found.immich_user_id = "6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b"
+            found.immich_api_key_sealed = people.seal_key(PERSON_KEY_CANARY, SECRET_KEY)
+        canaries = (IMMICH_ADMIN_CANARY, PERSON_KEY_CANARY, RESEND_CANARY, EMAIL_CANARY, SECRET_KEY)
+        with no_leaks(self, *canaries, replies=self.replies):
+            found = self.found("settings")
+            immich = self.found("immich")
+        configuration = found["configuration"]
+        self.assertEqual((configuration["immich_admin_key"], configuration["resend_api_key"], configuration["alert_email_to"]), ("set", "set", "set"))
+        self.assertEqual((configuration["oidc_client_secret"], configuration["sign_in"]), ("not set", "none (DARKROOM_ALLOW_NO_AUTH)"))
+        self.assertEqual(configuration["secret_key"], self.settings.key_origin)
+        self.assertTrue(immich["people"][0]["key_saved"])
+
+    def test_an_oidc_client_secret_is_never_shown(self):
+        self.settings = settings_from(OIDC_ISSUER="https://id.example", OIDC_CLIENT_ID="darkroom", OIDC_CLIENT_SECRET=OIDC_SECRET_CANARY,
+                                      OIDC_ALLOWED_EMAILS=EMAIL_CANARY, DARKROOM_DATA_DIR=str(self.data))
+        with no_leaks(self, OIDC_SECRET_CANARY, EMAIL_CANARY, replies=self.replies):
+            found = self.found("settings")
+        self.assertEqual((found["configuration"]["oidc_client_secret"], found["configuration"]["oidc_allowed_emails"]), ("set", "1 listed"))
+
+
+class ProtocolTests(unittest.TestCase):
+    def setUp(self):
+        self.request = Request("POST", "/mcp", {}, {}, b"", settings_from())
+
+    def test_initialize_answers_a_known_version_and_falls_back_to_the_newest(self):
+        for asked, answered in (("2025-03-26", "2025-03-26"), ("1999-01-01", mcp.PROTOCOL_VERSIONS[0])):
+            with self.subTest(asked=asked):
+                reply = mcp.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": asked}}, self.request)
+                self.assertEqual(reply["result"]["protocolVersion"], answered)
+                self.assertEqual(reply["result"]["capabilities"], {"tools": {"listChanged": False}})
+
+    def test_unknown_methods_and_bad_params_are_json_rpc_errors(self):
+        self.assertEqual(mcp.handle({"jsonrpc": "2.0", "id": 1, "method": "resources/list"}, self.request)["error"]["code"], -32601)
+        self.assertEqual(mcp.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": []}, self.request)["error"]["code"], -32602)
+        self.assertEqual(mcp.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": 3}}, self.request)["error"]["code"], -32602)
+        self.assertIsNone(mcp.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}, self.request))
+
+    def test_every_tool_is_read_only_and_takes_no_unexpected_arguments(self):
+        for tool in mcp.listed_tools():
+            with self.subTest(tool=tool["name"]):
+                self.assertEqual(tool["annotations"], {"readOnlyHint": True, "openWorldHint": False})
+                self.assertFalse(tool["inputSchema"]["additionalProperties"])
+
+    def test_a_long_reply_is_cut(self):
+        with mock.patch.object(mcp, "MAX_TEXT", 40):
+            text = mcp.call_tool("jobs", {}, self.request)
+        self.assertTrue(text.startswith('{"jobs":[],"note":"The scheduler'))
+        self.assertIn("cut at 40 characters", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
