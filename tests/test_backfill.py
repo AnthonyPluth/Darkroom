@@ -13,7 +13,8 @@ from darkroom.domain import backfill, dedupe, hold_automatic, holds, managed_bac
 from darkroom.domain.ingest import finish_export, hold_apply, hold_readback, offset_release, place
 from darkroom.providers import exiftool, immich
 from darkroom.server import jobs
-from darkroom.storage.models import (Alert, DedupeDecision, DuplicateRemoval, Event, Export, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillItem,
+from darkroom.storage.models import (Alert, DedupeDecision, DuplicateRemoval, Event, Export, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillDecision,
+                                     ManagedBackfillItem,
                                      ManagedEnrichmentGap, ManagedHoldResolution,
                                      ManagedCompound, ManagedCompoundMember, ManagedImportIntent, ManagedImportReceipt, ManagedPixelSource, MediaItem,
                                      ManagedSameShotHold, Person, PixelCopy, TakeoutEntry)
@@ -654,13 +655,15 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual(world.opened.scalar(select(ManagedCompound.hold)), "unusable")
         self.assertEqual((world.backfill(at=NOW + 200).mapped, len(world.uploads())), (0, 1))
 
-    def test_a_live_photo_whose_placement_decisions_are_missing_is_held_even_when_the_ledger_preserves_the_names(self):
+    def test_a_live_photo_whose_placement_decisions_are_missing_is_never_linked_and_its_halves_go_alone(self):
         world = BackfillWorld.ran(self, live_only, 1)[0]
         world.opened.execute(delete(DedupeDecision))
         world.opened.commit()
-        self.assertEqual(world.backfill().mapped, 0)
-        self.assertEqual((world.report(), world.uploads(), world.count(ManagedCompound)),
-                         ({"live_partial": ["IMG_3001.HEIC", "IMG_3001.MOV"]}, [], 0))
+        self.assertEqual(world.backfill().mapped, 1)
+        self.assertEqual((world.report(), world.count(ManagedCompound)), ({"no_instant": ["IMG_3001.MOV"]}, 0))
+        self.assertEqual([(asset.name, asset.live_video_id) for asset in world.fake.state.assets], [("IMG_3001.HEIC", None)])
+        decided = world.opened.scalars(select(ManagedBackfillDecision.action).join(ManagedBackfillItem, ManagedBackfillItem.id == ManagedBackfillDecision.backfill_item_id)).all()
+        self.assertEqual(decided, ["half_alone", "half_alone"])
 
     def test_two_videos_claiming_one_still_leave_all_halves_held(self):
         world = BackfillWorld(self)
