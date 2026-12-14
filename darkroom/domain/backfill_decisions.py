@@ -42,7 +42,7 @@ NO_SAFE_NAME: Final = "Darkroom can't make a safe name for this file: its name h
 CHOSEN: Final = "You already chose this for the photo. Check again sends it."
 COMPANION: Final = backfill.OWNER_COMPANION
 SPLIT: Final = "split"
-HALF_ALONE: Final = "half_alone"
+HALF_ALONE: Final = backfill.OWNER_HALF_ALONE
 ACCEPT_PARTS: Final = "accept_parts"
 NEW_LIVE: Final = backfill.OWNER_NEW_LIVE
 LIVE_FOR: Final = {COMPANION: "live_ambiguous", SPLIT: "live_ambiguous", HALF_ALONE: "live_partial", ACCEPT_PARTS: "compound_conflict",
@@ -50,7 +50,7 @@ LIVE_FOR: Final = {COMPANION: "live_ambiguous", SPLIT: "live_ambiguous", HALF_AL
 LIVE_EVENTS: Final = {
     COMPANION: ("backfill_companion", "Its owner chose its companion; Darkroom sends the two as one Live Photo."),
     SPLIT: ("backfill_split", "Its owner chose to send the still and the video as separate items."),
-    HALF_ALONE: ("backfill_half_alone", "Its owner chose to send the half that is here alone."),
+    HALF_ALONE: backfill.HALF_ALONE_EVENT,
     ACCEPT_PARTS: ("backfill_accept_parts", "Its owner accepted Immich's parts as they are; Darkroom links, hides and changes nothing in Immich."),
     NEW_LIVE: ("backfill_new_live", "Its owner chose to send the pair as a new Live Photo; Darkroom checks Immich again before it sends anything."),
 }
