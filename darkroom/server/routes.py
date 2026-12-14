@@ -3,12 +3,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from darkroom.server import auth, viewer, wizard
-from darkroom.server.api import accounts, browser, browser_internal, demo, exceptions, exports, holds, immich_controls, imports, logs, parity, people, pixels, retention, review, settings, status, transfer
+from darkroom.server import assistant_http, auth, viewer, wizard
+from darkroom.server.api import accounts, assistants, browser, browser_internal, demo, exceptions, exports, holds, immich_controls, imports, logs, parity, people, pixels, retention, review, settings, status, transfer
 from darkroom.server.api import wizard as setup
 from darkroom.server.common import Request, Response
 
-AUTH_KINDS = ("session", "worker", "setup", "setup-claim", "public")
+AUTH_KINDS = ("session", "session-page", "assistant", "worker", "setup", "setup-claim", "public")
 SETUP_KINDS = ("setup", "setup-claim")
 
 
@@ -45,6 +45,8 @@ ROUTES: tuple[Route, ...] = (
     Route("GET", "/api/settings", settings.settings_view, "session"),
     Route("POST", "/api/settings", settings.change_settings, "session"),
     Route("GET", "/api/logs", logs.recent_logs, "session"),
+    Route("GET", "/api/assistants", assistants.list_assistants, "session"),
+    Route("DELETE", "/api/assistants/{id}", assistants.disconnect, "session"),
     Route("GET", "/api/accounts", accounts.list_accounts, "session"),
     Route("POST", "/api/accounts", accounts.create_account, "session"),
     Route("PATCH", "/api/accounts/{id}", accounts.update_account, "session"),
@@ -121,6 +123,16 @@ ROUTES: tuple[Route, ...] = (
     Route("POST", "/api/decisions/{id}/reverse", review.reverse, "session"),
     Route("GET", "/api/media", review.list_media, "session"),
     Route("POST", "/api/media/{id}/reassign", review.reassign, "session"),
+    Route("GET", "/.well-known/oauth-protected-resource", assistant_http.protected_resource, "public"),
+    Route("GET", "/.well-known/oauth-protected-resource/mcp", assistant_http.protected_resource_of_mcp, "public"),
+    Route("GET", "/.well-known/oauth-authorization-server", assistant_http.authorization_server, "public"),
+    Route("POST", "/oauth/register", assistant_http.register, "public"),
+    Route("POST", "/oauth/token", assistant_http.token, "public"),
+    Route("POST", "/oauth/revoke", assistant_http.revoke, "public"),
+    Route("GET", "/oauth/authorize", assistant_http.authorize_page, "session-page"),
+    Route("POST", "/oauth/authorize", assistant_http.authorize_answer, "session-page"),
+    Route("POST", "/mcp", assistant_http.rpc, "assistant"),
+    Route("GET", "/mcp", assistant_http.rpc_stream, "assistant"),
     Route("GET", "/api/setup", setup.setup_state, "setup"),
     Route("POST", "/api/setup/claim", setup.claim_setup, "setup-claim"),
     Route("POST", "/api/setup/address", setup.set_address, "setup"),

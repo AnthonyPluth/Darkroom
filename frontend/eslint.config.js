@@ -15,6 +15,10 @@ const RESTRICTED = {
     selector: "CallExpression[callee.name='fetch'], CallExpression[callee.object.name=/^(window|globalThis|self)$/][callee.property.name='fetch']",
     message: "Call the server through api() in lib/api.ts, or apiCall() in lib/contract.ts (it sends the cookies and turns a failure into an Error); fetch() belongs only in lib/api.ts.",
   },
+  loaderSignal: {
+    selector: "NewExpression[callee.name='Loader'][arguments.0.params.length=0]",
+    message: "A Loader's callback takes the AbortSignal and passes it to its requests (`new Loader((signal) => apiCall(..., { signal }))`), and the page stops the Loader when it unmounts, so leaving a page cancels what it was fetching.",
+  },
 };
 const restrict = (...names) => ["error", ...names.map((n) => RESTRICTED[n])];
 
@@ -63,13 +67,14 @@ export default defineConfig(
     files: [FRONTEND],
     languageOptions: { globals: { ...globals.browser } },
     rules: {
-      "no-restricted-syntax": restrict("errorCast", "fetch"),
+      "no-restricted-syntax": restrict("errorCast", "fetch", "loaderSignal"),
       "darkroom/no-silent-catch": "error",
       "no-console": ["error", { allow: ["error", "warn"] }],
     },
     plugins: { darkroom },
   },
   { files: ["frontend/src/lib/api.ts"], rules: { "no-restricted-syntax": restrict("errorCast") } },
+  { files: ["frontend/src/lib/loader.svelte.test.ts"], rules: { "no-restricted-syntax": restrict("errorCast", "fetch") } },
   {
     rules: {
       "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_", varsIgnorePattern: "^_", caughtErrorsIgnorePattern: "^_" }],

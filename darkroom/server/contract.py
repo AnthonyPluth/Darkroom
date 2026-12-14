@@ -1317,3 +1317,17 @@ class RetentionExport(TypedDict):
 class Retention(TypedDict):
     totals: list[RetentionReason]
     exports: list[RetentionExport]
+
+
+class AssistantConnection(TypedDict):
+    id: int
+    client: str | None
+    who: str
+    created: float
+    last_used: float | None
+
+
+class Assistants(TypedDict):
+    url: str | None
+    reason: str | None
+    connections: list[AssistantConnection]
