@@ -485,6 +485,16 @@ class ReconcilerTests(unittest.TestCase):
         self.reconcile(at=NOW + 20)
         self.assertEqual((self.opened.get(PixelTransport, self.jo_pixel).completion, self.opened.get(Pixel, self.jo_pixel).last_sync), (40.5, NOW + 10))
 
+    def test_a_completion_syncthing_reports_before_it_knows_the_pixels_folder_is_no_figure(self):
+        self.reconcile()
+        self.fake.connections = {JO_DEVICE: {"connected": True, "type": "tcp-client"}}
+        self.fake.completions = {(self.folder_id(self.jo_pixel), JO_DEVICE): {"completion": 0, "needItems": 0, "needDeletes": 0, "remoteState": "unknown"}}
+        self.reconcile(at=NOW + 10)
+        jo = self.opened.get(PixelTransport, self.jo_pixel)
+        self.assertEqual((jo.connected, jo.completion, jo.synced), (True, None, False))
+        pixel = self.opened.get(Pixel, self.jo_pixel)
+        self.assertEqual(transport_status.pixel_view(pixel, jo, True, 0, 0, NOW + 10).state, "sending")
+
     def test_the_minute_job_refreshes_whether_each_pixel_is_connected_without_reconciling(self):
         moving = transport.Transport()
 
