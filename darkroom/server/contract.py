@@ -1194,9 +1194,6 @@ class AlertSetting(TypedDict):
 
 
 class SettingsView(TypedDict):
-    third_copy_removal: SwitchSetting
-    third_copy_min_age_days: NumberSetting
-    third_copy_per_run: NumberSetting
     import_stall_minutes: NumberSetting
     pixel_folder_cap_gb: NumberSetting
     alerts: list[AlertSetting]
@@ -1204,9 +1201,6 @@ class SettingsView(TypedDict):
 
 
 class SettingsBody(TypedDict):
-    third_copy_removal: NotRequired[bool]
-    third_copy_min_age_days: NotRequired[int]
-    third_copy_per_run: NotRequired[int]
     import_stall_minutes: NotRequired[int]
     pixel_folder_cap_gb: NotRequired[int]
     alerts_off: NotRequired[list[SwitchableAlert]]

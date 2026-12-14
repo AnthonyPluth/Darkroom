@@ -22,7 +22,7 @@ describe("pages", () => {
       "Pick a camera in your Immich library, take a look at some of its photos, then choose who all of its photos go to.",
       "A browser running inside Darkroom, used to sign in to Google.",
       "Compares the photos Darkroom recorded as sent to Immich with what Immich holds right now.",
-      "Turn third-copy removal on or off, choose which alerts Darkroom sends, and set its limits.",
+      "Choose which alerts Darkroom sends, and set its limits.",
       "What Darkroom's own processes wrote down, newest first, to see why something is or isn't happening.",
     ]);
     expect(PAGES.some((p) => SETUP_PAGES.some((s) => s.path === p.path))).toBe(false);

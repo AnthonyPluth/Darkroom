@@ -18,11 +18,10 @@ from tests.api_world import ApiCase
 from tests.privacy import no_leaks
 from tests.shared import own_database, settings_from
 
-VARIABLES = {"third_copy_removal": "DARKROOM_THIRD_COPY_REMOVAL", "third_copy_min_age_days": "DARKROOM_THIRD_COPY_MIN_AGE_DAYS",
-             "third_copy_per_run": "DARKROOM_THIRD_COPY_PER_RUN", "import_stall_minutes": "DARKROOM_IMPORT_STALL_MINUTES",
-             "alerts_off": "DARKROOM_ALERTS_OFF", "pixel_folder_cap_gb": "PIXEL_FOLDER_CAP_GB", "assistants_act": None}
-DEFAULTS = {"third_copy_removal": False, "third_copy_min_age_days": 30, "third_copy_per_run": 20, "import_stall_minutes": 30, "alerts_off": (), "pixel_folder_cap_gb": 50,
-            "assistants_act": False}
+VARIABLES = {"import_stall_minutes": "DARKROOM_IMPORT_STALL_MINUTES", "alerts_off": "DARKROOM_ALERTS_OFF", "pixel_folder_cap_gb": "PIXEL_FOLDER_CAP_GB", "assistants_act": None}
+DEFAULTS = {"import_stall_minutes": 30, "alerts_off": (), "pixel_folder_cap_gb": 50, "assistants_act": False}
+RETIRED = {"third_copy_removal": "DARKROOM_THIRD_COPY_REMOVAL", "third_copy_min_age_days": "DARKROOM_THIRD_COPY_MIN_AGE_DAYS",
+           "third_copy_per_run": "DARKROOM_THIRD_COPY_PER_RUN"}
 ENV_CANARY = "settings-env-canary-0123456789"
 
 
@@ -34,7 +33,7 @@ def stored(engine, **values):
 
 def stored_rows(engine):
     with db.session(engine) as opened:
-        return {row.name: row.value for row in opened.query(StoredSetting) if row.name in VARIABLES}
+        return {row.name: row.value for row in opened.query(StoredSetting) if row.name in VARIABLES or row.name in RETIRED}
 
 
 def setting_events(engine):
@@ -49,15 +48,19 @@ class RegistryTests(unittest.TestCase):
 
     def test_the_bounds_are_the_ones_config_had(self):
         bounds = {tunable.name: (tunable.least, tunable.most) for tunable in config.TUNABLES if tunable.kind == "number"}
-        self.assertEqual(bounds, {"third_copy_min_age_days": (7, 3650), "third_copy_per_run": (1, 200), "import_stall_minutes": (5, 1440), "pixel_folder_cap_gb": (1, None)})
+        self.assertEqual(bounds, {"import_stall_minutes": (5, 1440), "pixel_folder_cap_gb": (1, None)})
+
+    def test_third_copy_removal_has_no_value_on_the_page_or_in_the_settings(self):
+        fields = {field.name for field in dataclasses.fields(config.Settings)}
+        for name in RETIRED:
+            with self.subTest(name=name):
+                self.assertNotIn(name, app_settings.BY_NAME)
+                self.assertNotIn(name, fields)
 
     def test_a_stored_text_is_read_strictly_and_anything_unreadable_is_none(self):
         by_name = {tunable.name: tunable for tunable in config.TUNABLES}
         cases = {
-            "third_copy_removal": (("1", True), ("0", False), ("yes", None), ("true", None), ("", None), (None, None), ("2", None)),
-            "third_copy_min_age_days": (("7", 7), ("3650", 3650), ("6", None), ("3651", None), ("30d", None), ("-5", None), ("1.5", None), ("", None), ("²", None)),
-            "third_copy_per_run": (("1", 1), ("200", 200), ("0", None), ("201", None)),
-            "import_stall_minutes": (("5", 5), ("1440", 1440), ("4", None), ("1441", None)),
+            "import_stall_minutes": (("5", 5), ("1440", 1440), ("4", None), ("1441", None), ("30d", None), ("-5", None), ("1.5", None), ("", None), ("²", None)),
             "pixel_folder_cap_gb": (("1", 1), ("5000", 5000), ("0", None), ("50GB", None), ("1234567890", None)),
             "alerts_off": (("", ()), ("pixel_held", ("pixel_held",)), ("pixel_held, syncthing_down", ("syncthing_down", "pixel_held")), ("nope", None),
                            ("pixel_held,nope", None), (None, None)),
@@ -80,14 +83,11 @@ class NoLongerFromTheEnvironmentTests(unittest.TestCase):
 
     def test_a_stored_value_is_what_darkroom_uses_and_an_unreadable_one_is_the_default(self):
         engine = own_database(self)
-        stored(engine, third_copy_removal="1", third_copy_min_age_days="45", third_copy_per_run="5", import_stall_minutes="10", alerts_off="pixel_held",
-               pixel_folder_cap_gb="7", assistants_act="1")
+        stored(engine, import_stall_minutes="10", alerts_off="pixel_held", pixel_folder_cap_gb="7", assistants_act="1")
         found = stored_settings.effective(settings_from(), engine).settings
         self.assertEqual({name: getattr(found, name) for name in DEFAULTS},
-                         {"third_copy_removal": True, "third_copy_min_age_days": 45, "third_copy_per_run": 5, "import_stall_minutes": 10,
-                          "alerts_off": ("pixel_held",), "pixel_folder_cap_gb": 7, "assistants_act": True})
-        stored(engine, third_copy_removal="yes", third_copy_min_age_days="3", third_copy_per_run="x", import_stall_minutes="", alerts_off="nope",
-               pixel_folder_cap_gb="0", assistants_act="on")
+                         {"import_stall_minutes": 10, "alerts_off": ("pixel_held",), "pixel_folder_cap_gb": 7, "assistants_act": True})
+        stored(engine, import_stall_minutes="", alerts_off="nope", pixel_folder_cap_gb="0", assistants_act="on")
         found = stored_settings.effective(settings_from(), engine).settings
         self.assertEqual({name: getattr(found, name) for name in DEFAULTS}, DEFAULTS)
 
@@ -96,7 +96,7 @@ class NoLongerFromTheEnvironmentTests(unittest.TestCase):
             settings = settings_from(DARKROOM_PHOTOS_ROOT=folder, DARKROOM_DATA_DIR=folder, PIXEL_FOLDER_CAP_GB="0", DARKROOM_IMPORT_STALL_MINUTES="1",
                                      DARKROOM_THIRD_COPY_MIN_AGE_DAYS="x", DARKROOM_ALERTS_OFF="nope")
         said = " ".join(config.problems(settings) + config.refuses_to_start(settings))
-        for variable in filter(None, VARIABLES.values()):
+        for variable in (*filter(None, VARIABLES.values()), *RETIRED.values()):
             self.assertNotIn(variable, said)
 
 
@@ -108,55 +108,40 @@ class CarryOverTests(unittest.TestCase):
         return app_settings.carry_over(self.engine, values, at)
 
     def test_a_set_variable_with_no_stored_value_is_stored_once_and_recorded(self):
-        notes = self.carry({"DARKROOM_THIRD_COPY_REMOVAL": "1", "DARKROOM_THIRD_COPY_PER_RUN": " 5 ", "PIXEL_FOLDER_CAP_GB": "7", "DARKROOM_ALERTS_OFF": "pixel_held, syncthing_down"})
-        self.assertEqual(stored_rows(self.engine), {"third_copy_removal": "1", "third_copy_per_run": "5", "pixel_folder_cap_gb": "7", "alerts_off": "syncthing_down,pixel_held"})
-        self.assertEqual(len(notes), 4)
+        notes = self.carry({"DARKROOM_IMPORT_STALL_MINUTES": " 10 ", "PIXEL_FOLDER_CAP_GB": "7", "DARKROOM_ALERTS_OFF": "pixel_held, syncthing_down"})
+        self.assertEqual(stored_rows(self.engine), {"import_stall_minutes": "10", "pixel_folder_cap_gb": "7", "alerts_off": "syncthing_down,pixel_held"})
+        self.assertEqual(len(notes), 3)
         self.assertTrue(all("moved to the Settings page" in note and "remove" in note for note in notes))
-        self.assertEqual(setting_events(self.engine), [("third_copy_removal", "off → on, carried over from DARKROOM_THIRD_COPY_REMOVAL"),
-                                                       ("third_copy_per_run", "20 → 5, carried over from DARKROOM_THIRD_COPY_PER_RUN"),
+        self.assertEqual(setting_events(self.engine), [("import_stall_minutes", "30 → 10, carried over from DARKROOM_IMPORT_STALL_MINUTES"),
                                                        ("alerts_off", "none → syncthing_down, pixel_held, carried over from DARKROOM_ALERTS_OFF"),
                                                        ("pixel_folder_cap_gb", "50 → 7, carried over from PIXEL_FOLDER_CAP_GB")])
 
     def test_a_stored_value_is_never_replaced_and_the_variable_is_named_as_ignored(self):
-        stored(self.engine, third_copy_removal="0", import_stall_minutes="60")
-        notes = self.carry({"DARKROOM_THIRD_COPY_REMOVAL": "1", "DARKROOM_IMPORT_STALL_MINUTES": "10"})
-        self.assertEqual(stored_rows(self.engine), {"third_copy_removal": "0", "import_stall_minutes": "60"})
+        stored(self.engine, alerts_off="pixel_held", import_stall_minutes="60")
+        notes = self.carry({"DARKROOM_ALERTS_OFF": "syncthing_down", "DARKROOM_IMPORT_STALL_MINUTES": "10"})
+        self.assertEqual(stored_rows(self.engine), {"alerts_off": "pixel_held", "import_stall_minutes": "60"})
         self.assertEqual(setting_events(self.engine), [])
         self.assertEqual(len(notes), 2)
         self.assertTrue(all("set and ignored" in note and "Settings page" in note for note in notes))
 
-    def test_an_unreadable_stored_value_is_never_replaced_so_removal_stays_off(self):
-        stored(self.engine, third_copy_removal="maybe", third_copy_per_run="")
-        notes = self.carry({"DARKROOM_THIRD_COPY_REMOVAL": "1", "DARKROOM_THIRD_COPY_PER_RUN": "5"})
-        self.assertEqual(stored_rows(self.engine), {"third_copy_removal": "maybe", "third_copy_per_run": ""})
+    def test_an_unreadable_stored_value_is_never_replaced(self):
+        stored(self.engine, import_stall_minutes="maybe", pixel_folder_cap_gb="")
+        notes = self.carry({"DARKROOM_IMPORT_STALL_MINUTES": "10", "PIXEL_FOLDER_CAP_GB": "5"})
+        self.assertEqual(stored_rows(self.engine), {"import_stall_minutes": "maybe", "pixel_folder_cap_gb": ""})
         self.assertEqual(setting_events(self.engine), [])
         self.assertTrue(all("set and ignored" in note for note in notes))
         found = stored_settings.effective(settings_from(), self.engine).settings
-        self.assertFalse(found.third_copy_removal)
-        self.assertEqual(app_settings.environment_notes(stored_settings.stored_values(self.engine), {"DARKROOM_THIRD_COPY_REMOVAL": "1"}), [notes[0]])
+        self.assertEqual((found.import_stall_minutes, found.pixel_folder_cap_gb), (30, 50))
+        self.assertEqual(app_settings.environment_notes(stored_settings.stored_values(self.engine), {"DARKROOM_IMPORT_STALL_MINUTES": "10"}), [notes[0]])
 
-    def test_with_removal_stored_on_the_note_says_plainly_that_it_is_on_whatever_the_variable_says(self):
-        for text in ("0", "1", "off", "maybe"):
+    def test_the_retired_third_copy_variables_are_never_carried_over_stored_or_recorded(self):
+        for text in ("0", "1", "45", "maybe"):
             with self.subTest(text=text):
-                stored(self.engine, third_copy_removal="1")
-                notes = self.carry({"DARKROOM_THIRD_COPY_REMOVAL": text})
-                checked = app_settings.environment_notes(stored_settings.stored_values(self.engine), {"DARKROOM_THIRD_COPY_REMOVAL": text})
-                for note in (*notes, *checked):
-                    self.assertIn("third-copy removal is ON", note)
-                    self.assertIn("turn it off on the Settings page", note)
-                    self.assertIn("DARKROOM_THIRD_COPY_REMOVAL=0 no longer stops it", note)
-                self.assertEqual(stored_rows(self.engine), {"third_copy_removal": "1"})
-
-    def test_removal_carried_over_on_says_it_is_on_and_off_or_unreadable_says_nothing_of_the_kind(self):
-        notes = self.carry({"DARKROOM_THIRD_COPY_REMOVAL": "1"})
-        self.assertIn("third-copy removal is ON", notes[0])
-        self.assertIn("turn it off on the Settings page", notes[0])
-        for value in ("0", "maybe"):
-            with self.subTest(value=value):
-                stored(self.engine, third_copy_removal=value)
-                notes = self.carry({"DARKROOM_THIRD_COPY_REMOVAL": "1"})
-                checked = app_settings.environment_notes(stored_settings.stored_values(self.engine), {"DARKROOM_THIRD_COPY_REMOVAL": "1"})
-                self.assertNotIn("is ON", notes[0] + checked[0])
+                given = {variable: text for variable in RETIRED.values()}
+                self.assertEqual(self.carry(given), [])
+                self.assertEqual(app_settings.environment_notes(stored_settings.stored_values(self.engine), given), [])
+                self.assertEqual(stored_rows(self.engine), {})
+                self.assertEqual(setting_events(self.engine), [])
 
     def test_carrying_over_twice_stores_once(self):
         self.carry({"DARKROOM_IMPORT_STALL_MINUTES": "10"})
@@ -166,13 +151,12 @@ class CarryOverTests(unittest.TestCase):
         self.assertIn("set and ignored", notes[0])
 
     def test_an_invalid_value_is_not_carried_over_and_the_note_says_the_default_applies(self):
-        values = {"DARKROOM_THIRD_COPY_REMOVAL": "yes", "DARKROOM_THIRD_COPY_MIN_AGE_DAYS": "3", "DARKROOM_THIRD_COPY_PER_RUN": "500",
-                  "DARKROOM_IMPORT_STALL_MINUTES": ENV_CANARY, "DARKROOM_ALERTS_OFF": "pixel_held,nope", "PIXEL_FOLDER_CAP_GB": "0"}
+        values = {"DARKROOM_IMPORT_STALL_MINUTES": ENV_CANARY, "DARKROOM_ALERTS_OFF": "pixel_held,nope", "PIXEL_FOLDER_CAP_GB": "0"}
         with no_leaks(self, ENV_CANARY):
             notes = self.carry(values)
         self.assertEqual(stored_rows(self.engine), {})
         self.assertEqual(setting_events(self.engine), [])
-        self.assertEqual(len(notes), 6)
+        self.assertEqual(len(notes), 3)
         for note in notes:
             with self.subTest(note=note):
                 self.assertIn("not a valid value", note)
@@ -188,11 +172,12 @@ class CarryOverTests(unittest.TestCase):
     def test_serve_carries_over_before_it_reads_the_stored_settings_and_logs_the_note(self):
         with tempfile.TemporaryDirectory() as folder:
             values = {"DARKROOM_PHOTOS_ROOT": folder, "DARKROOM_DATA_DIR": folder, "DARKROOM_ALLOW_NO_AUTH": "1", "DARKROOM_PUBLIC_URL": "http://127.0.0.1",
-                      "DARKROOM_THIRD_COPY_REMOVAL": "1", "DATABASE_URL": f"sqlite:///{folder}/darkroom.db"}
+                      "DARKROOM_IMPORT_STALL_MINUTES": "10", "DARKROOM_THIRD_COPY_REMOVAL": "0", "DARKROOM_THIRD_COPY_PER_RUN": "5",
+                      "DATABASE_URL": f"sqlite:///{folder}/darkroom.db"}
             seen = []
 
             def stop(settings, engine, now):
-                seen.append(settings.third_copy_removal)
+                seen.append(settings.import_stall_minutes)
                 raise SystemExit(7)
 
             with contextlib.redirect_stderr(io.StringIO()) as err, mock.patch.dict(os.environ, values, clear=True), mock.patch.object(run.jobs, "for_serving", side_effect=stop):
@@ -200,11 +185,17 @@ class CarryOverTests(unittest.TestCase):
                     run.main(["serve"])
             engine = db.make_engine(f"sqlite:///{folder}/darkroom.db")
             self.addCleanup(engine.dispose)
-            self.assertEqual(stored_rows(engine), {"third_copy_removal": "1"})
-        self.assertEqual(seen, [True])
-        line = next(line for line in err.getvalue().splitlines() if "DARKROOM_THIRD_COPY_REMOVAL" in line)
+            self.assertEqual(stored_rows(engine), {"import_stall_minutes": "10"})
+        self.assertEqual(seen, [10])
+        line = next(line for line in err.getvalue().splitlines() if "DARKROOM_IMPORT_STALL_MINUTES" in line)
         self.assertIn('"level": "warning"', line)
         self.assertIn("moved to the Settings page", line)
+        retired = [line for line in err.getvalue().splitlines() if "DARKROOM_THIRD_COPY_REMOVAL" in line]
+        self.assertEqual(len(retired), 1, retired)
+        self.assertIn('"level": "warning"', retired[0])
+        self.assertIn("DARKROOM_THIRD_COPY_PER_RUN", retired[0])
+        self.assertIn("set and ignored", retired[0])
+        self.assertIn("once Immich is proven to hold it", retired[0])
 
     def test_check_config_names_each_variable_and_stores_nothing(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -220,11 +211,13 @@ class CarryOverTests(unittest.TestCase):
                 run.main(["check-config"])
             self.assertEqual(stored_rows(engine), {"import_stall_minutes": "60"})
         warned = [line for line in err.getvalue().splitlines() if line.startswith("config: warning:")]
-        self.assertTrue(any("DARKROOM_THIRD_COPY_REMOVAL" in line and "will be moved to the Settings page" in line for line in warned), warned)
+        self.assertTrue(any("DARKROOM_THIRD_COPY_REMOVAL" in line and "set and ignored" in line and "once Immich is proven to hold it" in line for line in warned), warned)
+        self.assertFalse(any("DARKROOM_THIRD_COPY_REMOVAL" in line and "Settings page" in line and "moved" in line for line in warned), warned)
         self.assertTrue(any("DARKROOM_IMPORT_STALL_MINUTES" in line and "set and ignored" in line for line in warned), warned)
         self.assertTrue(any("PIXEL_FOLDER_CAP_GB" in line and "not a valid value" in line for line in warned), warned)
         self.assertIn("  import_stall_minutes: 60 (stored)", out.getvalue().splitlines())
-        self.assertIn("  third_copy_removal: off (default)", out.getvalue().splitlines())
+        self.assertIn("  pixel_folder_cap_gb: 50 (default)", out.getvalue().splitlines())
+        self.assertNotIn("third_copy", out.getvalue())
 
 
 class SettingsApiTests(ApiCase):
@@ -235,9 +228,7 @@ class SettingsApiTests(ApiCase):
 
     def test_the_view_gives_every_value_with_its_default_and_bounds(self):
         reply = self.view()
-        self.assertEqual(reply["third_copy_removal"], {"on": False, "default": False})
-        self.assertEqual(reply["third_copy_min_age_days"], {"value": 30, "default": 30, "least": 7, "most": 3650})
-        self.assertEqual(reply["third_copy_per_run"], {"value": 20, "default": 20, "least": 1, "most": 200})
+        self.assertFalse(set(RETIRED) & set(reply))
         self.assertEqual(reply["import_stall_minutes"], {"value": 30, "default": 30, "least": 5, "most": 1440})
         self.assertEqual(reply["pixel_folder_cap_gb"], {"value": 50, "default": 50, "least": 1, "most": None})
         self.assertEqual([alert["kind"] for alert in reply["alerts"]], list(config.SWITCHABLE_ALERTS))
@@ -256,13 +247,13 @@ class SettingsApiTests(ApiCase):
                 self.assertEqual(self.call("POST", "/api/settings", body)[0], 400)
 
     def test_a_change_is_stored_shown_and_recorded_with_who_and_old_and_new(self):
-        status, reply = self.call("POST", "/api/settings", {"third_copy_min_age_days": 45, "third_copy_removal": True, "alerts_off": ["pixel_held"]})
+        status, reply = self.call("POST", "/api/settings", {"import_stall_minutes": 45, "pixel_folder_cap_gb": 60, "alerts_off": ["pixel_held"]})
         self.assertEqual(status, 200, reply)
-        self.assertEqual((reply["third_copy_min_age_days"]["value"], reply["third_copy_removal"]["on"]), (45, True))
+        self.assertEqual((reply["import_stall_minutes"]["value"], reply["pixel_folder_cap_gb"]["value"]), (45, 60))
         self.assertEqual([alert["kind"] for alert in reply["alerts"] if not alert["on"]], ["pixel_held"])
-        self.assertEqual(stored_rows(self.engine), {"third_copy_min_age_days": "45", "third_copy_removal": "1", "alerts_off": "pixel_held"})
-        self.assertEqual(setting_events(self.engine), [("third_copy_removal", "off → on"), ("third_copy_min_age_days", "30 → 45"), ("alerts_off", "none → pixel_held")])
-        self.assertEqual(self.view()["third_copy_min_age_days"]["value"], 45)
+        self.assertEqual(stored_rows(self.engine), {"import_stall_minutes": "45", "pixel_folder_cap_gb": "60", "alerts_off": "pixel_held"})
+        self.assertEqual(setting_events(self.engine), [("import_stall_minutes", "30 → 45"), ("alerts_off", "none → pixel_held"), ("pixel_folder_cap_gb", "50 → 60")])
+        self.assertEqual(self.view()["import_stall_minutes"]["value"], 45)
 
     def test_the_change_names_the_person_signed_in(self):
         jo = self.person("Jo Example", email="jo@example.test")
@@ -276,19 +267,12 @@ class SettingsApiTests(ApiCase):
         self.assertEqual(status, 200)
         self.assertEqual(len(setting_events(self.engine)), 1)
 
-    def test_turning_removal_off_is_one_request(self):
-        self.call("POST", "/api/settings", {"third_copy_removal": True})
-        status, reply = self.call("POST", "/api/settings", {"third_copy_removal": False})
-        self.assertEqual((status, reply["third_copy_removal"]["on"]), (200, False))
-        self.assertEqual(stored_rows(self.engine)["third_copy_removal"], "0")
-        self.assertTrue(setting_events(self.engine)[-1][1].startswith("on → off"))
-
     def test_out_of_range_and_wrong_values_are_refused_and_change_nothing(self):
-        refused = ({"third_copy_min_age_days": 6}, {"third_copy_min_age_days": 3651}, {"third_copy_per_run": 0}, {"third_copy_per_run": 201},
-                   {"import_stall_minutes": 4}, {"import_stall_minutes": 1441}, {"pixel_folder_cap_gb": 0}, {"pixel_folder_cap_gb": -1},
-                   {"pixel_folder_cap_gb": 1_000_000_000}, {"third_copy_per_run": "5"}, {"third_copy_per_run": 5.5}, {"third_copy_per_run": True},
-                   {"third_copy_removal": 1}, {"third_copy_removal": "yes"}, {"alerts_off": ["nope"]}, {"alerts_off": "pixel_held"},
-                   {"alerts_off": ["pixel_held", "pixel_held"]}, {"something_else": 1}, {}, {"third_copy_per_run": 5, "import_stall_minutes": 1})
+        refused = ({"import_stall_minutes": 4}, {"import_stall_minutes": 1441}, {"pixel_folder_cap_gb": 0}, {"pixel_folder_cap_gb": -1},
+                   {"pixel_folder_cap_gb": 1_000_000_000}, {"import_stall_minutes": "5"}, {"import_stall_minutes": 5.5}, {"import_stall_minutes": True},
+                   {"alerts_off": ["nope"]}, {"alerts_off": "pixel_held"}, {"alerts_off": ["pixel_held", "pixel_held"]}, {"something_else": 1}, {},
+                   {"pixel_folder_cap_gb": 5, "import_stall_minutes": 1}, {"third_copy_removal": False}, {"third_copy_removal": True},
+                   {"third_copy_min_age_days": 30}, {"third_copy_per_run": 20}, {"import_stall_minutes": 60, "third_copy_removal": False})
         for body in refused:
             with self.subTest(body=body):
                 status, reply = self.call("POST", "/api/settings", body)
@@ -298,10 +282,10 @@ class SettingsApiTests(ApiCase):
         self.assertEqual(setting_events(self.engine), [])
 
     def test_a_refusal_names_the_bounds(self):
-        status, reply = self.call("POST", "/api/settings", {"third_copy_per_run": 500})
+        status, reply = self.call("POST", "/api/settings", {"import_stall_minutes": 5000})
         self.assertEqual(status, 400)
-        self.assertIn("1", reply["error"])
-        self.assertIn("200", reply["error"])
+        self.assertIn("5", reply["error"])
+        self.assertIn("1440", reply["error"])
 
 
 class SettingsApiSignInTests(unittest.TestCase):

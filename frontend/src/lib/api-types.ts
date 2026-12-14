@@ -1092,9 +1092,6 @@ export interface ScheduleCheckedBody {
 }
 
 export interface SettingsBody {
-  third_copy_removal?: boolean;
-  third_copy_min_age_days?: number;
-  third_copy_per_run?: number;
   import_stall_minutes?: number;
   pixel_folder_cap_gb?: number;
   alerts_off?: ("syncthing_down" | "syncthing_settings_failed" | "syncthing_version" | "share_check_failed" | "pixel_held")[];
@@ -1102,9 +1099,6 @@ export interface SettingsBody {
 }
 
 export interface SettingsView {
-  third_copy_removal: SwitchSetting;
-  third_copy_min_age_days: NumberSetting;
-  third_copy_per_run: NumberSetting;
   import_stall_minutes: NumberSetting;
   pixel_folder_cap_gb: NumberSetting;
   alerts: AlertSetting[];

@@ -26,9 +26,6 @@ def switch_view(shown: dict[str, app_settings.Shown], name: str) -> contract.Swi
 def view_of(shown: dict[str, app_settings.Shown]) -> contract.SettingsView:
     off = cast(tuple[str, ...], shown["alerts_off"].value)
     return {
-        "third_copy_removal": switch_view(shown, "third_copy_removal"),
-        "third_copy_min_age_days": number_view(shown, "third_copy_min_age_days"),
-        "third_copy_per_run": number_view(shown, "third_copy_per_run"),
         "import_stall_minutes": number_view(shown, "import_stall_minutes"),
         "pixel_folder_cap_gb": number_view(shown, "pixel_folder_cap_gb"),
         "alerts": [{"kind": cast(contract.SwitchableAlert, kind), "title": alerts.TITLES[kind], "on": kind not in off} for kind in config.SWITCHABLE_ALERTS],

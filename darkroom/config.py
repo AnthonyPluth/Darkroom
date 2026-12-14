@@ -168,9 +168,6 @@ class Settings:
     syncthing_key: str = field(default="", repr=False)
     alerts_off: tuple[str, ...] = ()
     build: Build = Build()
-    third_copy_removal: bool = False
-    third_copy_min_age_days: int = 30
-    third_copy_per_run: int = 20
     assistants_act: bool = False
 
 
@@ -532,24 +529,12 @@ def resend_problems(settings: Settings) -> list[str]:
 
 IMPORT_STALL_LEAST = 5
 IMPORT_STALL_MOST = 24 * 60
-THIRD_COPY_MIN_AGE_LEAST = 7
-THIRD_COPY_MIN_AGE_MOST = 3650
-THIRD_COPY_PER_RUN_LEAST = 1
-THIRD_COPY_PER_RUN_MOST = 200
 PIXEL_FOLDER_CAP_LEAST = 1
 LONGEST_NUMBER = 9
 
 
 def import_stall_minutes(settings: Settings) -> int:
     return min(max(settings.import_stall_minutes, IMPORT_STALL_LEAST), IMPORT_STALL_MOST)
-
-
-def third_copy_min_age_days(settings: Settings) -> int:
-    return min(max(settings.third_copy_min_age_days, THIRD_COPY_MIN_AGE_LEAST), THIRD_COPY_MIN_AGE_MOST)
-
-
-def third_copy_per_run(settings: Settings) -> int:
-    return min(max(settings.third_copy_per_run, THIRD_COPY_PER_RUN_LEAST), THIRD_COPY_PER_RUN_MOST)
 
 
 TunableKind = Literal["switch", "number", "kinds"]
@@ -566,9 +551,6 @@ class Tunable:
 
 
 TUNABLES = (
-    Tunable("third_copy_removal", "DARKROOM_THIRD_COPY_REMOVAL", "switch"),
-    Tunable("third_copy_min_age_days", "DARKROOM_THIRD_COPY_MIN_AGE_DAYS", "number", THIRD_COPY_MIN_AGE_LEAST, THIRD_COPY_MIN_AGE_MOST),
-    Tunable("third_copy_per_run", "DARKROOM_THIRD_COPY_PER_RUN", "number", THIRD_COPY_PER_RUN_LEAST, THIRD_COPY_PER_RUN_MOST),
     Tunable("import_stall_minutes", "DARKROOM_IMPORT_STALL_MINUTES", "number", IMPORT_STALL_LEAST, IMPORT_STALL_MOST),
     Tunable("alerts_off", "DARKROOM_ALERTS_OFF", "kinds"),
     Tunable("pixel_folder_cap_gb", "PIXEL_FOLDER_CAP_GB", "number", PIXEL_FOLDER_CAP_LEAST),
@@ -645,13 +627,20 @@ def pending_tunable_note(tunable: Tunable, value: TunableValue) -> str:
             f"remove {tunable.variable} from the environment once it is")
 
 
-def removal_on_note(note: str, tunable: Tunable) -> str:
-    return (f"{note}. Note: third-copy removal is ON, as the Settings page stores it, and {tunable.variable}=0 no longer stops it; "
-            "to stop it, turn it off on the Settings page")
-
-
 def tunables_in_environment(given: Mapping[str, str]) -> dict[Tunable, str]:
     return {tunable: given.get(tunable.variable, "").strip() for tunable in TUNABLES if tunable.variable and given.get(tunable.variable, "").strip()}
+
+
+REMOVED_THIRD_COPY_VARIABLES = ("DARKROOM_THIRD_COPY_REMOVAL", "DARKROOM_THIRD_COPY_MIN_AGE_DAYS", "DARKROOM_THIRD_COPY_PER_RUN")
+
+
+def ignored_third_copy_variables() -> tuple[str, ...]:
+    return tuple(name for name in REMOVED_THIRD_COPY_VARIABLES if env(name))
+
+
+def ignored_third_copy_note(names: tuple[str, ...]) -> str:
+    return (f"{', '.join(names)} {'is' if len(names) == 1 else 'are'} set and ignored: Darkroom removes its own copy of a photo once Immich is proven to hold it, "
+            "with no switch, minimum age or number per run to set, here or on the Settings page, so remove these lines (docs/third-copies.md)")
 
 
 REMOVED_WORKER_VARIABLES = ("POLL_SECONDS", "BROWSER_WORKERS", "BROWSER_CHANNEL")

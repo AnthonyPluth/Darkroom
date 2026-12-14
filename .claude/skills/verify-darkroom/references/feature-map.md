@@ -411,8 +411,8 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 - **Starts at:** `settings`.
 - **Widths:** phone, desktop.
-- **Touches:** `button:has-text('Turn removal on…')`, `[role=dialog] button:has-text('Cancel')`, `button[aria-label='Turn off: Pixel folder held']`, `button[aria-label='Turn on: Pixel folder held']`, `button[aria-label='Disconnect: Claude']`, `button[aria-label='Turn on: Let assistants run jobs']`, `button[aria-label='Turn off: Let assistants run jobs']`.
-- **Expects to see:** `Settings`, `Removal off`, `python run.py third-copies dry-run`, `Saved.`, `Approved by avery@example.com`, `will no longer be able to read`, `Assistants can only read`, `can then start Run all now`.
+- **Touches:** `button[aria-label='Turn off: Pixel folder held']`, `button[aria-label='Turn on: Pixel folder held']`, `button[aria-label='Disconnect: Claude']`, `[role=dialog] button:has-text('Cancel')`, `button[aria-label='Turn on: Let assistants run jobs']`, `button[aria-label='Turn off: Let assistants run jobs']`.
+- **Expects to see:** `Settings`, `Pixel folder limit, in GB`, `Saved.`, `Approved by avery@example.com`, `will no longer be able to read`, `Assistants can only read`, `can then start Run all now`.
 - **Drive it:** `tools/control flow settings`; or `poetry run python tools/verify.py run --flow settings`.
 
 ## Logs (`logs`)

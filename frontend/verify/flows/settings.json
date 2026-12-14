@@ -3,12 +3,7 @@
   "page": "settings",
   "steps": [
     { "expect_text": { "selector": "h1", "text": "Settings" } },
-    { "expect_text": { "selector": "section[aria-label='Third copies']", "text": "Removal off" } },
-    { "click": "button:has-text('Turn removal on…')" },
-    { "expect_text": { "selector": "[role=dialog]", "text": "python run.py third-copies dry-run" } },
-    { "screenshot": "removal-confirm" },
-    { "click": "[role=dialog] button:has-text('Cancel')" },
-    { "expect_text": { "selector": "section[aria-label='Third copies']", "text": "Removal off" } },
+    { "expect_text": { "selector": "section[aria-label='Pixels']", "text": "Pixel folder limit, in GB" } },
     { "click": "button[aria-label='Turn off: Pixel folder held']" },
     { "wait_for": "button[aria-label='Turn on: Pixel folder held']" },
     { "expect_text": { "selector": "section[aria-label='Alerts'] [role=status]", "text": "Saved." } },
