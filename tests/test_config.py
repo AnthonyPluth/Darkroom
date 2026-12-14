@@ -51,7 +51,7 @@ def python_files() -> list[Path]:
 
 def variables_read() -> set[str]:
     named = {first or second for path in python_files() for first, second in READS.findall(path.read_text())}
-    indirect = {*config.REMOVED_ALERT_VARIABLES, *config.REMOVED_BROWSER_VARIABLES, *config.REMOVED_WORKER_VARIABLES, *(entry.variable for entry in config.STORABLE),
+    indirect = {*config.REMOVED_ALERT_VARIABLES, *config.REMOVED_BROWSER_VARIABLES, *config.REMOVED_WORKER_VARIABLES, *config.REMOVED_THIRD_COPY_VARIABLES, *(entry.variable for entry in config.STORABLE),
                 *(tunable.variable for tunable in config.TUNABLES)}
     return named | indirect
 
@@ -78,6 +78,7 @@ class EnvironmentAllowlistTests(unittest.TestCase):
 
         self.assertEqual({tunable.variable for tunable in config.TUNABLES} - set(plan.APP_SETTINGS), set())
         self.assertEqual(set(config.REMOVED_WORKER_VARIABLES) - set(plan.REMOVED_SETTINGS), set())
+        self.assertEqual(set(config.REMOVED_THIRD_COPY_VARIABLES) - set(plan.APP_SETTINGS), set())
 
 
 class ConfigTests(unittest.TestCase):
@@ -150,31 +151,32 @@ class ConfigTests(unittest.TestCase):
                 self.assertEqual(config.problems(config.load()), [])
 
 
-class ThirdCopySettingsTests(unittest.TestCase):
-    def read(self, name, raw):
-        from darkroom.storage import stored_settings
+class RetiredThirdCopyVariablesTests(unittest.TestCase):
+    def test_no_setting_reads_them(self):
+        values = {variable: "1" for variable in config.REMOVED_THIRD_COPY_VARIABLES}
+        with mock.patch.dict(os.environ, {}, clear=True):
+            unset = config.load()
+        with mock.patch.dict(os.environ, values, clear=True):
+            self.assertEqual(config.load(), unset)
+        for name in ("third_copy_removal", "third_copy_min_age_days", "third_copy_per_run"):
+            self.assertFalse(hasattr(unset, name), name)
 
-        return getattr(stored_settings.combined(config.load(), {name: (raw, None)}).settings, name)
+    def test_check_config_names_each_one_set_as_ignored_and_says_why(self):
+        for given in ({"DARKROOM_THIRD_COPY_REMOVAL": "0"}, {"DARKROOM_THIRD_COPY_MIN_AGE_DAYS": "30d", "DARKROOM_THIRD_COPY_PER_RUN": "5"}):
+            with self.subTest(given=given):
+                code, out, err = check_config(self, given)
+                self.assertEqual(code, 0, err)
+                warned = [line for line in err.splitlines() if "THIRD_COPY" in line]
+                self.assertEqual(len(warned), 1, warned)
+                for variable in config.REMOVED_THIRD_COPY_VARIABLES:
+                    self.assertEqual(variable in warned[0], variable in given, warned)
+                self.assertIn("set and ignored", warned[0])
+                self.assertIn("once Immich is proven to hold it", warned[0])
+                self.assertNotIn("third_copy", out)
 
-    def test_removal_is_on_only_for_exactly_1(self):
-        with mock.patch.dict(os.environ, {"DARKROOM_THIRD_COPY_REMOVAL": "1"}, clear=True):
-            self.assertFalse(config.load().third_copy_removal)
-        for raw, on in (("1", True), (" 1 ", True), ("0", False), ("", False), ("true", False), ("yes", False), ("on", False), ("2", False)):
-            with self.subTest(raw):
-                self.assertEqual(self.read("third_copy_removal", raw), on)
-
-    def test_the_minimum_age_and_the_per_run_cap_are_the_default_unless_stored_within_their_bounds(self):
-        for raw, used in (("", 30), ("30", 30), ("7", 7), ("45", 45), ("3650", 3650), ("30d", 30), ("4 weeks", 30), ("-5", 30), ("1.5", 30), ("3", 30), ("0", 30), ("99999", 30)):
-            with self.subTest(raw):
-                self.assertEqual(self.read("third_copy_min_age_days", raw), used)
-        for raw, used in (("", 20), ("1", 1), ("5", 5), ("200", 200), ("0", 20), ("500", 20), ("x", 20)):
-            with self.subTest(raw):
-                self.assertEqual(self.read("third_copy_per_run", raw), used)
-
-    def test_check_config_reports_an_unreadable_minimum_age(self):
-        _, _, err = check_config(self, {"DARKROOM_THIRD_COPY_MIN_AGE_DAYS": "30d"})
-        self.assertIn("DARKROOM_THIRD_COPY_MIN_AGE_DAYS is set and ignored: it is not a valid value (a whole number from 7 to 3650)", err)
-        self.assertIn("the default, 30, applies", err)
+    def test_check_config_says_nothing_of_them_when_none_is_set(self):
+        _, _, err = check_config(self, {"DARKROOM_THIRD_COPY_REMOVAL": "  "})
+        self.assertNotIn("THIRD_COPY", err)
 
 
 class LocalHostTests(unittest.TestCase):

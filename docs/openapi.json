@@ -5862,15 +5862,6 @@
           },
           "pixel_folder_cap_gb": {
             "type": "integer"
-          },
-          "third_copy_min_age_days": {
-            "type": "integer"
-          },
-          "third_copy_per_run": {
-            "type": "integer"
-          },
-          "third_copy_removal": {
-            "type": "boolean"
           }
         },
         "required": [],
@@ -5890,24 +5881,12 @@
           },
           "pixel_folder_cap_gb": {
             "$ref": "#/components/schemas/NumberSetting"
-          },
-          "third_copy_min_age_days": {
-            "$ref": "#/components/schemas/NumberSetting"
-          },
-          "third_copy_per_run": {
-            "$ref": "#/components/schemas/NumberSetting"
-          },
-          "third_copy_removal": {
-            "$ref": "#/components/schemas/SwitchSetting"
           }
         },
         "required": [
           "alerts",
           "import_stall_minutes",
-          "pixel_folder_cap_gb",
-          "third_copy_min_age_days",
-          "third_copy_per_run",
-          "third_copy_removal"
+          "pixel_folder_cap_gb"
         ],
         "type": "object"
       },
@@ -6183,22 +6162,6 @@
           "people",
           "syncthing",
           "worker_last_seen"
-        ],
-        "type": "object"
-      },
-      "SwitchSetting": {
-        "additionalProperties": false,
-        "properties": {
-          "default": {
-            "type": "boolean"
-          },
-          "on": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "default",
-          "on"
         ],
         "type": "object"
       },

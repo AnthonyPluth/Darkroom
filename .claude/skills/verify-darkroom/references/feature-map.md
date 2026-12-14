@@ -410,8 +410,8 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 - **Starts at:** `settings`.
 - **Widths:** phone, desktop.
-- **Touches:** `button:has-text('Turn removal on…')`, `[role=dialog] button:has-text('Cancel')`, `button[aria-label='Turn off: Pixel folder held']`, `button[aria-label='Turn on: Pixel folder held']`, `button[aria-label='Disconnect: Claude']`.
-- **Expects to see:** `Settings`, `Removal off`, `python run.py third-copies dry-run`, `Saved.`, `Approved by avery@example.com`, `will no longer be able to read`.
+- **Touches:** `button[aria-label='Turn off: Pixel folder held']`, `button[aria-label='Turn on: Pixel folder held']`, `button[aria-label='Disconnect: Claude']`, `[role=dialog] button:has-text('Cancel')`.
+- **Expects to see:** `Settings`, `Pixel folder limit, in GB`, `Saved.`, `Approved by avery@example.com`, `will no longer be able to read`.
 - **Drive it:** `tools/control flow settings`; or `poetry run python tools/verify.py run --flow settings`.
 
 ## Logs (`logs`)

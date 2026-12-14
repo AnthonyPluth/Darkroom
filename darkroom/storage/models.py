@@ -936,7 +936,7 @@ class ThirdCopyRemoval(Base):
         one_of("state", THIRD_COPY_STATES, "ck_third_copy_removals_state"),
         CheckConstraint("length(sha1) = 40 AND bytes > 0 AND length(path) > 0 AND length(asset_id) > 0 AND length(owner_id) > 0",
                         name="ck_third_copy_removals_identity"),
-        CheckConstraint("google_tier IN (1, 2)", name="ck_third_copy_removals_tier"),
+        CheckConstraint("google_tier IS NULL OR google_tier IN (1, 2)", name="ck_third_copy_removals_tier"),
         CheckConstraint("(state = 'removed') = (removed_at IS NOT NULL)", name="ck_third_copy_removals_removed"),
         CheckConstraint("state != 'refused' OR reason IS NOT NULL", name="ck_third_copy_removals_reason"),
         Index("ix_third_copy_removals_person_state", "person_id", "state"),
@@ -954,7 +954,7 @@ class ThirdCopyRemoval(Base):
     asset_id: Mapped[str] = mapped_column(String, nullable=False)
     immich_evidence: Mapped[str] = mapped_column(Text, nullable=False)
     google_decision_id: Mapped[int | None] = mapped_column(ForeignKey("dedupe_decisions.id", ondelete="SET NULL"))
-    google_tier: Mapped[int] = mapped_column(Integer, nullable=False)
+    google_tier: Mapped[int | None] = mapped_column(Integer)
     google_evidence: Mapped[str] = mapped_column(Text, nullable=False)
     state: Mapped[str] = mapped_column(String, nullable=False, default="pending", server_default="pending")
     reason: Mapped[str | None] = mapped_column(String)

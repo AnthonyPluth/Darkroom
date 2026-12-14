@@ -815,7 +815,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0062")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0089")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0090")
             for table, _, point, _ in columns:
                 self.assertIsNone(connection.exec_driver_sql(f"SELECT {point} FROM {table}").scalar_one())
             config.attributes["connection"] = connection
@@ -862,7 +862,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0063")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0089")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0090")
             config.attributes["connection"] = connection
             command.downgrade(config, "0063")
             self.assertEqual(connection.exec_driver_sql("SELECT status, hold_path FROM review_items").one(), ("pending", "_inbox/jo/review/export-1/a.jpg"))
@@ -1749,6 +1749,43 @@ class MigrationTests(unittest.TestCase):
             config.attributes["connection"] = connection
             command.downgrade(config, "0088")
             self.assertFalse(set(tables) & set(inspect(connection).get_table_names()))
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+
+    def test_0090_a_third_copy_removal_may_have_no_google_tier_and_the_retired_settings_are_cleared(self):
+        self.start_at("0089")
+        config = db.alembic_config(self.engine)
+        row = ("INSERT INTO third_copy_removals (person_id, item_id, group_key, path, sha1, bytes, owner_id, asset_id, immich_evidence, google_tier, google_evidence, "
+               "state, created_at, removed_at) VALUES (1, 1, '1', 'jo/originals/immich/a.jpg', '" + "a" * 40 + "', 7, 'owner', 'asset', '{{}}', {tier}, '{{}}', "
+               "'removed', 1.0, 2.0)")
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
+            connection.exec_driver_sql("INSERT INTO media_items (id, person_id, source, path, sha1, bytes, indexed_at) VALUES (1, 1, 'phone', 'jo/originals/immich/a.jpg', 'ab', 7, 1.0)")
+            connection.exec_driver_sql(row.format(tier=1))
+            for name, value in (("third_copy_removal", "0"), ("third_copy_min_age_days", "45"), ("third_copy_per_run", "5"), ("import_stall_minutes", "10")):
+                connection.exec_driver_sql(f"INSERT INTO stored_settings (name, value, updated) VALUES ('{name}', '{value}', 1.0)")
+            before = snapshot(connection, ("people", "media_items", "third_copy_removals"), " ORDER BY id")
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+            self.assertEqual(connection.exec_driver_sql("SELECT name, value FROM stored_settings ORDER BY name").all(), [("import_stall_minutes", "10")])
+            connection.exec_driver_sql(row.format(tier="NULL"))
+        for label, tier in (("weak tier", 3), ("tier zero", 0)):
+            with self.subTest(label), self.assertRaises(IntegrityError), self.engine.begin() as connection:
+                connection.exec_driver_sql(row.format(tier=tier))
+        with self.assertRaisesRegex(RuntimeError, "record of files Darkroom deleted"), self.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0089")
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("DELETE FROM third_copy_removals WHERE google_tier IS NULL")
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0089")
+        with self.assertRaises(IntegrityError), self.engine.begin() as connection:
+            connection.exec_driver_sql(row.format(tier="NULL"))
+        with self.engine.begin() as connection:
             self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
         db.migrate(self.engine)
         with self.engine.begin() as connection:

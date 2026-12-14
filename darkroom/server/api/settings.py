@@ -22,9 +22,6 @@ def number_view(shown: dict[str, app_settings.Shown], name: str) -> contract.Num
 def view_of(shown: dict[str, app_settings.Shown]) -> contract.SettingsView:
     off = cast(tuple[str, ...], shown["alerts_off"].value)
     return {
-        "third_copy_removal": {"on": bool(shown["third_copy_removal"].value), "default": bool(config.default_of(app_settings.BY_NAME["third_copy_removal"]))},
-        "third_copy_min_age_days": number_view(shown, "third_copy_min_age_days"),
-        "third_copy_per_run": number_view(shown, "third_copy_per_run"),
         "import_stall_minutes": number_view(shown, "import_stall_minutes"),
         "pixel_folder_cap_gb": number_view(shown, "pixel_folder_cap_gb"),
         "alerts": [{"kind": cast(contract.SwitchableAlert, kind), "title": alerts.TITLES[kind], "on": kind not in off} for kind in config.SWITCHABLE_ALERTS],
@@ -32,10 +29,6 @@ def view_of(shown: dict[str, app_settings.Shown]) -> contract.SettingsView:
 
 
 def wanted_value(tunable: config.Tunable, value: object) -> config.TunableValue:
-    if tunable.kind == "switch":
-        if not isinstance(value, bool):
-            raise validate.Invalid(f"{tunable.name} must be true or false")
-        return value
     if tunable.kind == "kinds":
         if not isinstance(value, list) or not all(isinstance(kind, str) and kind in config.SWITCHABLE_ALERTS for kind in value) or len(set(value)) != len(value):
             raise validate.Invalid(f"{tunable.name} must list each alert kind at most once, from {', '.join(config.SWITCHABLE_ALERTS)}")
