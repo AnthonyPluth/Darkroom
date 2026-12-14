@@ -2,7 +2,7 @@
   "name": "open-people",
   "page": "status",
   "steps": [
-    { "expect_text": { "selector": "h1", "text": "Status" } },
+    { "expect_text": { "selector": "h1", "text": "are held" } },
     { "click": "a[href='/people'] >> visible=true" },
     { "expect_text": { "selector": "h1", "text": "People and devices" } },
     { "screenshot": "people" }

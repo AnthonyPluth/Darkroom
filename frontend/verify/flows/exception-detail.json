@@ -2,7 +2,7 @@
   "name": "exception-detail",
   "page": "exceptions-on-it",
   "steps": [
-    { "click": "li:has-text('IMG_2210.JPG') a:has-text('Details')" },
+    { "click": "li:has-text('IMG_2210.JPG') h4 a" },
     { "expect_text": { "selector": "h1", "text": "IMG_2210.JPG" } },
     { "expect_text": { "selector": "section[aria-labelledby=wrong-heading]", "text": "The result shows here when it is done." } },
     { "expect_text": { "selector": "section[aria-labelledby=details-heading]", "text": "unknown_offset" } },

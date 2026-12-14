@@ -4,12 +4,20 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { router } from "$lib/nav.svelte";
 import { notePending, pending } from "$lib/pending.svelte";
-import type { Exceptions } from "$lib/api-types";
+import type { ExceptionRow, Exceptions } from "$lib/api-types";
 import { devVersion, emptyStatus, reply, runningCard, seededStatus, serve, someEvents, syncthingStatus, transport } from "../test/server";
 import Status from "./Status.svelte";
 
-function counted(needs: number, onIt: number, person: Record<string, number> = {}): Exceptions {
-  return { state: "needs_you", rows: [], counts: { state: { needs_you: needs, on_it: onIt }, type: {}, person, source: {} }, total: needs, grouped: false, page: 99_999, page_size: 50 };
+function counted(needs: number, onIt: number, person: Record<string, number> = {}, rows: ExceptionRow[] = []): Exceptions {
+  return { state: "needs_you", rows, counts: { state: { needs_you: needs, on_it: onIt }, type: {}, person, source: {} }, total: needs, grouped: true, page: 0, page_size: 100 };
+}
+
+function held(person: number, source: ExceptionRow["source"], type: string, count: number, since = 700): ExceptionRow {
+  return { kind: "review", id: count === 1 ? 90 + person : null, type, state: "needs_you", person_id: person, source, export_id: null, name: null, since, wrong: "Why.", next: null, retried: false, actions: [], last_run: null, count, ids: [] };
+}
+
+function sectionOrder(): (string | null)[] {
+  return [...document.querySelectorAll("section")].map((each) => each.getAttribute("aria-label"));
 }
 
 beforeEach(() => {
@@ -44,8 +52,11 @@ describe("the Status page with no data", () => {
   it("says so and offers to add the first person", async () => {
     show({ "GET /api/status": emptyStatus, "GET /api/events": { events: [] } });
     expect(screen.getByRole("status")).toHaveTextContent("Loading");
+    expect(screen.getByRole("heading", { level: 1, name: "Status" })).toBeInTheDocument();
     expect(await screen.findByText("No one has been added yet.")).toBeInTheDocument();
-    expect(screen.getByText(/Nothing needs you right now\. The browser worker has not reported yet\./)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "0 photos are held" })).toBeInTheDocument();
+    expect(screen.getByText("Nothing needs you right now.")).toBeInTheDocument();
+    expect(screen.getByText("The browser worker has not reported yet.")).toBeInTheDocument();
     expect(screen.getByText("Nothing has happened yet.")).toBeInTheDocument();
     expect(screen.queryByLabelText("Open alerts")).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "In progress" })).not.toBeInTheDocument();
@@ -57,44 +68,75 @@ describe("the Status page with no data", () => {
 describe("the Status page with the seeded data", () => {
   const routes = { "GET /api/status": seededStatus, "GET /api/events": { events: someEvents } };
 
-  it("lists the open alerts, with a way to the remote browser for a sign-in", async () => {
-    show(routes);
-    const alerts = await screen.findByRole("region", { name: "Open alerts" });
-    expect(within(alerts).getByRole("heading", { name: "Needs you, 2" })).toBeInTheDocument();
-    expect(within(alerts).getByText("Sign-in needed")).toBeInTheDocument();
-    expect(within(alerts).getByText("Check backup")).toBeInTheDocument();
-    expect(within(alerts).getByText(/14 of Sam's originals/)).toBeInTheDocument();
-    expect(within(alerts).getAllByRole("link")).toHaveLength(1);
-    expect(screen.getByText(/2 things need you\. The browser worker was last seen 1 minute ago\./)).toBeInTheDocument();
-    await userEvent.click(within(alerts).getByRole("link", { name: "Open remote browser" }));
-    expect(router.path).toBe("/browser");
+  it("says in the band how many photos are held, how many more are on their way and how many things need the reader", async () => {
+    show({ ...routes, "GET /api/exceptions": counted(9, 29, { "2": 9 }) });
+    expect(await screen.findByRole("heading", { level: 1, name: "9 photos are held" })).toBeInTheDocument();
+    expect(screen.getByText("29 more are on their way. 2 things need you.")).toBeInTheDocument();
+    expect(screen.getByText("Last seen 1 minute ago.")).toBeInTheDocument();
   });
 
-  it("shows a card per person with their originals, last import and what needs them, and no account, Pixel or unmatched rows", async () => {
-    show({ ...routes, "GET /api/exceptions": counted(5, 0, { "2": 5 }) });
-    const jo = await screen.findByRole("article", { name: "Jo Example" });
-    expect(within(jo).getByText("Healthy")).toBeInTheDocument();
-    expect(within(jo).getByText("120 photos, 100 with GPS, 3 without a time")).toBeInTheDocument();
-    expect([...jo.querySelectorAll("dt")].map((term) => term.textContent)).toEqual(["Originals", "Last import"]);
-    expect(within(jo).queryByRole("link")).not.toBeInTheDocument();
-    for (const gone of ["jo.photos@example.com", "Session ok", /^Pixel 9a/, "Not checked yet", "Unmatched"]) expect(within(jo).queryByText(gone)).not.toBeInTheDocument();
+  it("says one photo and one more in the singular", async () => {
+    show({ ...routes, "GET /api/exceptions": counted(1, 1) });
+    expect(await screen.findByRole("heading", { level: 1, name: "1 photo is held" })).toBeInTheDocument();
+    expect(screen.getByText("1 more is on its way. 2 things need you.")).toBeInTheDocument();
+  });
 
-    const sam = screen.getByRole("article", { name: "Sam Example" });
-    expect(within(sam).getByText("Needs attention")).toBeInTheDocument();
-    expect([...sam.querySelectorAll("dt")].map((term) => term.textContent)).toEqual(["Originals", "Last import", "Needs you"]);
-    expect(within(sam).getByText("None yet")).toBeInTheDocument();
-    for (const gone of ["family.photos@example.com", "Sign-in needed", /Schedule ends/, "None"]) expect(within(sam).queryByText(gone)).not.toBeInTheDocument();
-    await userEvent.click(within(sam).getByRole("link", { name: "Sign-in, Check backup, 5 photos" }));
+  it("writes thousands with separators", async () => {
+    show({ ...routes, "GET /api/exceptions": counted(12_345, 2_000) });
+    expect(await screen.findByRole("heading", { level: 1, name: "12,345 photos are held" })).toBeInTheDocument();
+    expect(screen.getByText("2,000 more are on their way. 2 things need you.")).toBeInTheDocument();
+  });
+
+  it("shows a clear person with both routes reached and no plate", async () => {
+    show(routes);
+    const jo = await screen.findByRole("article", { name: "Jo Example" });
+    expect(within(jo).getByText("Clear")).toHaveClass("ok");
+    expect(jo).not.toHaveClass("held");
+    const lines = within(jo).getAllByRole("list");
+    expect(lines.map((line) => line.getAttribute("aria-label"))).toEqual(["From the iPhone to Google Photos", "From Google Photos to Immich"]);
+    expect(lines.map((line) => within(line).getAllByRole("listitem").map((stop) => stop.textContent))).toEqual([["iPhone", "Immich", "Pixel", "Google"], ["Google", "Takeout", "Darkroom", "Immich"]]);
+    expect(jo.querySelectorAll(".dr-hold")).toHaveLength(0);
+    expect(within(jo).queryByRole("link")).not.toBeInTheDocument();
+    for (const gone of ["jo.photos@example.com", "Unmatched", "Healthy"]) expect(within(jo).queryByText(gone)).not.toBeInTheDocument();
+  });
+
+  it("holds a person's photos at the stop where they wait, with the count, the reason and one action each", async () => {
+    show({ ...routes, "GET /api/exceptions": counted(5, 0, { "2": 5 }, [held(2, "import", "possible_duplicate", 4), held(2, "kept", "unknown_offset", 1)]) });
+    const sam = await screen.findByRole("article", { name: "Sam Example" });
+    expect(sam).toHaveClass("held");
+    expect(within(sam).getByText("Held 5 minutes")).not.toHaveClass("ok");
+    const [line] = within(sam).getAllByRole("list");
+    expect(line).toHaveAttribute("aria-label", "From Google Photos to Immich");
+    expect(line).toHaveAttribute("data-reached", "1");
+    expect(within(line).getAllByRole("listitem").map((stop) => [stop.textContent, stop.className.trim()])).toEqual([
+      ["Google", "dr-st"], ["Takeout, held here", "dr-st stop"], ["Darkroom, held here", "dr-st stop"], ["Immich", "dr-st off"],
+    ]);
+    const plates = [...sam.querySelectorAll(".dr-hold")];
+    expect(plates.map((plate) => plate.textContent?.replace(/\s+/g, " ").trim())).toEqual([
+      "Sign-in needed Open remote browser Details family.photos@example.com needs someone to sign in to Google again.",
+      "5 Possible duplicate, Missing time zone Open Exceptions",
+      "Check backup Open People Details 14 of Sam's originals have no match in Google yet.",
+    ]);
+    await userEvent.click(within(sam).getByRole("link", { name: "Open Exceptions" }));
     expect(router.path).toBe("/exceptions");
     expect(location.search).toBe("?person=2");
   });
 
-  it("links a person's needs to People when no photo needs them, and says Needs attention for a Pixel that needs a look", async () => {
+  it("takes the reader to the remote browser for a sign-in", async () => {
+    show(routes);
+    const sam = await screen.findByRole("article", { name: "Sam Example" });
+    await userEvent.click(within(sam).getByRole("link", { name: "Open remote browser" }));
+    expect(router.path).toBe("/browser");
+  });
+
+  it("holds a person's photos at the Pixel when one needs a look, and links to People", async () => {
     const pixel = { id: 24, name: "Pixel 5", google_account_id: 10, last_sync: null, syncthing: transport(24, "Pixel 5", "held", { copies: 1 }) };
-    show({ ...routes, "GET /api/status": { ...seededStatus, people: [{ ...seededStatus.people[0], pixels: [pixel] }] } });
+    show({ ...routes, "GET /api/status": { ...seededStatus, people: [{ ...seededStatus.people[0], accounts: [], pixels: [pixel] }] } });
     const jo = await screen.findByRole("article", { name: "Jo Example" });
-    expect(within(jo).getByText("Needs attention")).toBeInTheDocument();
-    await userEvent.click(within(jo).getByRole("link", { name: "1 Pixel" }));
+    const [line] = within(jo).getAllByRole("list");
+    expect(line).toHaveAttribute("data-reached", "2");
+    expect(within(jo).getByText("Pixel 5: Folder held")).toBeInTheDocument();
+    await userEvent.click(within(jo).getByRole("link", { name: "Open People" }));
     expect(router.path).toBe("/people");
   });
 
@@ -120,58 +162,13 @@ describe("the Status page with the seeded data", () => {
   });
 });
 
-describe("the Status page's tiles", () => {
-  const imports = [
-    { kind: "import", id: 3, created_at: 0, part: 3, parts: 8, photos_done: 671, photos: 1240, finishing: null },
-    { kind: "import", id: 4, created_at: 0, part: null, parts: 2, photos_done: null, photos: null, finishing: { phase: "send_to_immich", done: 1, total: 4 } },
-  ] as const;
-  const routes = { "GET /api/status": { ...syncthingStatus, in_progress: [...imports] }, "GET /api/events": { events: [] }, "GET /api/exceptions": counted(9, 29, { "2": 9 }) };
+describe("the Status page's requests", () => {
+  const routes = { "GET /api/status": syncthingStatus, "GET /api/events": { events: [] }, "GET /api/exceptions": counted(9, 29, { "2": 9 }) };
 
-  it("counts the photos that need the reader, what Darkroom is on, the imports running and the Pixels needing a look, before the alerts", async () => {
-    show(routes);
-    const tiles = await screen.findByRole("region", { name: "At a glance" });
-    const links = within(tiles).getAllByRole("link");
-    expect(links.map((link) => [...link.children].map((part) => part.textContent))).toEqual([
-      ["Photos that need you", "9", "Open Exceptions"],
-      ["Darkroom is on it", "29"],
-      ["Imports running", "2", "Part 3 of 8, and finishing"],
-      ["Pixels needing a look", "3", "Open People"],
-    ]);
-    expect(links.map((link) => link.getAttribute("href"))).toEqual(["/exceptions", "/exceptions?state=on_it", "/exports", "/people"]);
-    expect(links[0]).toHaveClass("border-accent");
-    for (const other of links.slice(1)) expect(other).not.toHaveClass("border-accent");
-    expect(screen.getByText(/^2 things need you, and 9 photos\. The browser worker was last seen 1 minute ago\.$/)).toBeInTheDocument();
-    const order = [...document.querySelectorAll("section")].map((each) => each.getAttribute("aria-label"));
-    expect(order.indexOf("At a glance")).toBeLessThan(order.indexOf("Open alerts"));
-  });
-
-  it.each([
-    ["Photos that need you", "/exceptions", ""],
-    ["Darkroom is on it", "/exceptions", "?state=on_it"],
-    ["Imports running", "/exports", ""],
-    ["Pixels needing a look", "/people", ""],
-  ])("opens %s's page without a reload", async (name, path, search) => {
-    show(routes);
-    const tiles = await screen.findByRole("region", { name: "At a glance" });
-    await userEvent.click(within(tiles).getByRole("link", { name: new RegExp(`^${name}`) }));
-    expect(router.path).toBe(path);
-    expect(location.search).toBe(search);
-  });
-
-  it("shows zeros with no lines under them, and no accent, when nothing needs the reader or runs", async () => {
-    show({ "GET /api/status": emptyStatus, "GET /api/events": { events: [] } });
-    const tiles = await screen.findByRole("region", { name: "At a glance" });
-    const links = within(tiles).getAllByRole("link");
-    expect(links.map((link) => [...link.children].map((part) => part.textContent))).toEqual([
-      ["Photos that need you", "0", "Open Exceptions"], ["Darkroom is on it", "0"], ["Imports running", "0"], ["Pixels needing a look", "0", "Open People"],
-    ]);
-    expect(links[0]).not.toHaveClass("border-accent");
-  });
-
-  it("asks Exceptions only for its counts", async () => {
+  it("asks Exceptions once, for the grouped list of what needs the reader", async () => {
     const server = show(routes);
-    await screen.findByRole("region", { name: "At a glance" });
-    expect(server.calls.filter((call) => call.key.startsWith("GET /api/exceptions")).map((call) => call.key)).toEqual(["GET /api/exceptions?state=needs_you&grouped=0&page=99999"]);
+    await screen.findByRole("heading", { level: 1, name: "9 photos are held" });
+    expect(server.calls.filter((call) => call.key.startsWith("GET /api/exceptions")).map((call) => call.key)).toEqual(["GET /api/exceptions?state=needs_you"]);
   });
 
   it("drops its requests in flight when the page is left", () => {
@@ -191,7 +188,7 @@ describe("the Status page's tiles", () => {
     pending.count = 0;
     pending.askedAt = Number.NEGATIVE_INFINITY;
     const server = show(routes);
-    await screen.findByRole("region", { name: "At a glance" });
+    await screen.findByRole("heading", { level: 1, name: "9 photos are held" });
     expect(pending.count).toBe(9);
     await notePending();
     expect(server.calls.filter((call) => call.key.startsWith("GET /api/exceptions"))).toHaveLength(1);
@@ -200,7 +197,8 @@ describe("the Status page's tiles", () => {
   it("says why when the counts could not be loaded, and shows no stale numbers", async () => {
     show({ ...routes, "GET /api/exceptions": reply(500, { error: "the database is busy" }) });
     expect(await screen.findByRole("alert")).toHaveTextContent("the database is busy");
-    expect(screen.queryByRole("region", { name: "At a glance" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Status" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "People" })).not.toBeInTheDocument();
   });
 });
 
@@ -213,6 +211,7 @@ describe("when loading fails", () => {
     });
     expect(await screen.findByRole("alert")).toHaveTextContent("the database is busy");
     expect(screen.queryByText(/things need you/)).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Status" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("article", { name: "Jo Example" })).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -232,9 +231,9 @@ describe("the version row", () => {
     expect(within(about).getByRole("heading", { name: "About" })).toBeInTheDocument();
     const term = within(about).getByText("Version");
     expect(term.tagName).toBe("DT");
-    expect(term).toHaveClass("text-ink-muted");
+    expect(term).toHaveClass("text-muted");
     expect(term.nextElementSibling?.textContent?.trim()).toBe(shown);
-    const order = [...document.querySelectorAll("section")].map((section) => section.getAttribute("aria-label"));
+    const order = sectionOrder();
     expect(order.at(-1)).toBe("About");
     expect(order.indexOf("Recent events")).toBe(order.length - 2);
   });
@@ -250,9 +249,9 @@ describe("the version row", () => {
     const about = await screen.findByRole("region", { name: "About" });
     const term = within(about).getByText("Version");
     expect(term.nextElementSibling?.textContent?.trim()).toBe("Couldn't load the version");
-    expect(term.nextElementSibling).toHaveClass("text-ink-muted");
+    expect(term.nextElementSibling).toHaveClass("text-muted");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Open alerts" })).toBeInTheDocument();
+    expect(screen.getByRole("article", { name: "Sam Example" })).toHaveTextContent("Sign-in needed");
     expect(screen.getByRole("article", { name: "Jo Example" })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Recent events" })).toBeInTheDocument();
   });
@@ -279,24 +278,18 @@ describe("the version row", () => {
 describe("the Status page with Darkroom's Syncthing", () => {
   const routes = (status: typeof syncthingStatus) => ({ "GET /api/status": status, "GET /api/events": { events: [] } });
 
-  it("puts the card after People and before Recent events, with the service's state and one line for the Pixels", async () => {
-    show(routes(syncthingStatus));
+  it("puts the card after People and In progress and before the files waiting to be freed, with the service's state and one line for the Pixels", async () => {
+    show(routes({ ...syncthingStatus, in_progress: [{ kind: "held", released: 1 }] }));
     const card = await screen.findByRole("region", { name: "Syncthing" });
-    const order = [...document.querySelectorAll("section")].map((section) => section.getAttribute("aria-label"));
-    expect(order.indexOf("Syncthing")).toBe(order.indexOf("Recent events") - 1);
-    expect(order.indexOf("People")).toBeLessThan(order.indexOf("Syncthing"));
+    const order = sectionOrder();
+    expect(order.indexOf("In progress")).toBe(order.indexOf("Syncthing") - 1);
+    expect(order.indexOf("Syncthing")).toBe(order.indexOf("Files waiting to be freed") - 1);
+    expect(order.indexOf("People")).toBeLessThan(order.indexOf("In progress"));
     expect(within(card).getByRole("heading", { name: "Syncthing" })).toBeInTheDocument();
     expect(within(card).getByText("Running")).toBeInTheDocument();
     expect(within(card).getByText("Syncthing is running with the settings Darkroom set. 2 Pixels are up to date; 3 need a look on People.")).toBeInTheDocument();
     for (const gone of ["Connected", "Up to date", "Sending", "Folder held", "Pixel 9a", "Pixel 5"]) expect(within(card).queryByText(gone)).not.toBeInTheDocument();
     expect(within(card).queryByRole("link")).not.toBeInTheDocument();
-  });
-
-  it("puts one person card per row", async () => {
-    show(routes(syncthingStatus));
-    const jo = await screen.findByRole("article", { name: "Jo Example" });
-    expect(jo.parentElement).toHaveClass("grid");
-    expect(jo.parentElement).not.toHaveClass("md:grid-cols-2");
   });
 
   it("says no Pixel is paired yet, with the way to People", async () => {
@@ -323,16 +316,21 @@ describe("the Status page with Darkroom's Syncthing", () => {
     expect(within(card).queryByText("Not syncing")).not.toBeInTheDocument();
   });
 
-  it("labels the new alerts with their chips and no button", async () => {
+  it("lists alerts that are no one's in their own card, each with its message and the way to People", async () => {
     const opened = 900;
     const kinds = [["syncthing_down", "Syncthing down"], ["syncthing_settings_failed", "Settings not applied"], ["syncthing_version", "Untested Syncthing"],
       ["share_check_failed", "Share check failed"], ["pixel_held", "Folder held"]] as const;
     const listed = kinds.map(([kind], index) => ({ id: 50 + index, kind, subject: "syncthing", message: `Message ${index}.`, link: null, opened }));
     show(routes({ ...syncthingStatus, alerts: listed }));
     const alerts = await screen.findByRole("region", { name: "Open alerts" });
-    for (const [, label] of kinds) expect(within(alerts).getByText(label)).toBeInTheDocument();
-    expect(within(alerts).queryAllByRole("link")).toHaveLength(0);
+    expect(alerts).toHaveClass("held");
+    expect(within(alerts).getByRole("heading", { name: "Needs you" })).toBeInTheDocument();
+    for (const [, label] of kinds) expect(within(alerts).getByText(`${label}:`, { exact: false })).toBeInTheDocument();
+    for (const index of kinds.keys()) expect(within(alerts).getByText(`Message ${index}.`, { exact: false })).toHaveTextContent("Opened 1 minute ago.");
+    expect(within(alerts).getAllByRole("link", { name: "Open People" })).toHaveLength(kinds.length);
     expect(within(alerts).queryAllByRole("button")).toHaveLength(0);
+    await userEvent.click(within(alerts).getAllByRole("link")[0]);
+    expect(router.path).toBe("/people");
   });
 });
 
@@ -353,21 +351,23 @@ describe("the Status page's In progress section", () => {
     expect(screen.queryByText("In progress")).toBeNull();
   });
 
-  it("lists one card per piece of work in the signed-off order, wording and links, before People", async () => {
+  it("lists one row per piece of work in order, each heading a link to its page, with its count, bar and lines, after People", async () => {
     show({ "GET /api/status": { ...seededStatus, in_progress: [...working] }, "GET /api/events": { events: [] } });
     const section = await screen.findByRole("region", { name: "In progress" });
     expect(within(section).getByRole("heading", { name: "In progress" })).toBeInTheDocument();
+    expect(within(section).getByText("6 jobs")).toBeInTheDocument();
     const cards = within(section).getAllByRole("article");
     expect(cards.map((card) => card.getAttribute("aria-label"))).toEqual([
       "Moving photos to Blair Example", "Finding photos for a move to Casey Example", "Import of the export of 4 Jan 1970", "Backfill to Immich for Avery Example",
       "Held photos waiting to upload", "Downloading the export of 8 Jan 1970",
     ]);
-    expect(cards.map((card) => within(card).getByRole("link").textContent)).toEqual(["Open Move photos", "Open Move photos", "Open Exports", "Open People", "Open Exceptions", "Open Exports"]);
+    expect(cards.map((card) => within(card).getByRole("link").textContent)).toEqual(cards.map((card) => card.getAttribute("aria-label")));
+    expect(cards.map((card) => within(card).getByRole("link").getAttribute("href"))).toEqual(["/transfer", "/transfer", "/exports", "/people", "/exceptions?state=on_it", "/exports"]);
     expect(within(cards[0]).getByText("4,200 of 10,000 moved")).toBeInTheDocument();
     expect(within(cards[0]).getByText("12 failed")).toBeInTheDocument();
     expect(within(cards[0]).getByRole("progressbar")).toHaveAttribute("aria-valuenow", "42");
-    expect(within(cards[1]).getByText("3,500 found so far")).toHaveClass("text-ink-muted");
-    expect(within(cards[1]).getByText("Waiting, will try again: Immich could not be reached")).toHaveClass("text-warn");
+    expect(within(cards[1]).getByText("3,500 found so far")).toBeInTheDocument();
+    expect(within(cards[1]).getByText("Waiting, will try again: Immich could not be reached")).toHaveClass("warn");
     expect(within(cards[1]).queryByRole("progressbar")).toBeNull();
     expect(within(cards[2]).getByText("Part 2 of 5")).toBeInTheDocument();
     expect(within(cards[2]).getByText("1,840 of 6,200 photos")).toBeInTheDocument();
@@ -377,9 +377,9 @@ describe("the Status page's In progress section", () => {
     expect(within(cards[4]).getByText("37 released, not yet in Immich")).toBeInTheDocument();
     expect(within(cards[5]).getByText("Part 3 of 7")).toBeInTheDocument();
     expect(within(cards[5]).getByText("11.2 of 26.0 GB")).toBeInTheDocument();
-    const order = [...document.querySelectorAll("section")].map((each) => each.getAttribute("aria-label"));
-    expect(order.indexOf("In progress")).toBeLessThan(order.indexOf("People"));
-    await userEvent.click(within(cards[3]).getByRole("link", { name: "Open People" }));
+    const order = sectionOrder();
+    expect(order.indexOf("People")).toBeLessThan(order.indexOf("In progress"));
+    await userEvent.click(within(cards[3]).getByRole("link", { name: "Backfill to Immich for Avery Example" }));
     expect(router.path).toBe("/people");
   });
 
@@ -396,12 +396,13 @@ describe("the Status page's In progress section", () => {
 describe("the Status page's files waiting to be freed", () => {
   const routes = { "GET /api/status": seededStatus, "GET /api/events": { events: someEvents } };
 
-  it("sits after People and before Syncthing, and loads on its own", async () => {
+  it("sits after People and Syncthing and before the Immich check, and loads on its own", async () => {
     show({ ...routes, "GET /api/retention": { totals: [{ reason: "release_pending", count: 1 }], exports: [{ id: 1, created_at: null, reasons: [{ reason: "release_pending", count: 1 }] }] } });
     expect(await screen.findByText("Ready to free")).toBeInTheDocument();
-    const order = [...document.querySelectorAll("section")].map((section) => section.getAttribute("aria-label"));
+    const order = sectionOrder();
     expect(order.indexOf("People")).toBeLessThan(order.indexOf("Files waiting to be freed"));
-    expect(order.indexOf("Files waiting to be freed")).toBeLessThan(order.indexOf("Syncthing"));
+    expect(order.indexOf("Syncthing")).toBeLessThan(order.indexOf("Files waiting to be freed"));
+    expect(order.indexOf("Files waiting to be freed")).toBe(order.indexOf("Immich check") - 1);
   });
 
   it("fails alone: the rest of the page still shows", async () => {

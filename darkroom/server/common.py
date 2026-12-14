@@ -122,29 +122,29 @@ def redirect(location: str, cookies: tuple[str, ...] = ()) -> Response:
 PAGE_STYLE = """
 *{box-sizing:border-box}
 :root{color-scheme:dark}
-body{margin:0;background:#16140f;color:#f1ece2;font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+body{margin:0;background:#101013;color:#f0eff5;font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 .wrap{display:grid;min-height:100vh}
 .side{display:flex;flex-direction:column;gap:32px;padding:24px 16px 0}
 .brand{display:flex;align-items:center;gap:10px;font-size:20px;font-weight:700}
-.dot{width:14px;height:14px;border-radius:50%;background:#e2693f;display:block}
+.dot{width:14px;height:14px;border-radius:50%;background:#6344f0;display:block}
 .pitch{display:none}
 main{display:flex;align-items:flex-start;justify-content:center;padding:32px 16px}
-.card{width:100%;max-width:400px;background:#1f1c17;border:1px solid #3a352c;border-radius:12px;padding:20px;display:flex;flex-direction:column;gap:16px}
+.card{width:100%;max-width:400px;background:#19191f;border:1px solid #70708a;border-radius:12px;padding:20px;display:flex;flex-direction:column;gap:16px}
 h1{margin:0;font-size:24px;line-height:1.2}
 p{margin:0}
-.muted{color:#b3ab9d}
+.muted{color:#a7a5b8}
 .alert{background:#3a1a1a;color:#f08a84;border:1px solid #f08a84;border-radius:8px;padding:14px 16px;display:flex;flex-direction:column;gap:4px}
 .alert b{display:flex;align-items:center;gap:8px}
 .alert i{width:10px;height:10px;background:#f08a84;border-radius:1px;display:block}
-.alert span{color:#f1ece2}
-a.button{display:flex;align-items:center;justify-content:center;min-height:48px;padding:0 20px;border-radius:8px;border:1px solid #e2693f;background:#e2693f;color:#1a0e08;font-weight:600;text-decoration:none}
-a.button:focus-visible{outline:3px solid #f1ece2;outline-offset:2px}
+.alert span{color:#f0eff5}
+a.button{display:flex;align-items:center;justify-content:center;min-height:48px;padding:0 20px;border-radius:8px;border:1px solid #6344f0;background:#6344f0;color:#fff;font-weight:600;text-decoration:none}
+a.button:focus-visible{outline:3px solid #f0eff5;outline-offset:2px}
 @media (min-width:768px){
 .wrap{grid-template-columns:1fr 1fr}
-.side{background:#1b1813;padding:64px;justify-content:space-between;gap:0}
+.side{background:#19191f;padding:64px;justify-content:space-between;gap:0}
 .pitch{display:flex;flex-direction:column;gap:16px;max-width:420px}
 .pitch strong{font-size:36px;line-height:1.1;letter-spacing:-.01em}
-.pitch span{color:#b3ab9d;font-size:16px}
+.pitch span{color:#a7a5b8;font-size:16px}
 main{align-items:center;padding:48px}
 .card{padding:32px;gap:20px}
 h1{font-size:28px}

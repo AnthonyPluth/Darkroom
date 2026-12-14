@@ -23,7 +23,7 @@
     { "reload": true },
     { "expect_text": { "selector": "section[aria-label='Immich, Blair Example']", "text": "Switching on" } },
     { "click": "section[aria-label='Immich, Avery Example'] a:has-text('open in Exceptions')" },
-    { "expect_text": { "selector": "h1", "text": "Exceptions" } },
+    { "expect_text": { "selector": "h1", "text": "need you" } },
     { "expect_text": { "selector": "main", "text": "Avery Example · Backfill" } },
     { "screenshot": "backfill-exceptions" }
   ]

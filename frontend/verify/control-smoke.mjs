@@ -52,7 +52,7 @@ r = control("info");
 expect(r.json?.ok && r.json.viewport.width === 440 && r.json.route === "/", "info: the phone width, on Status");
 
 r = control("snapshot", "--text");
-expect(r.code === 0 && r.out.includes('heading "Status" [level=1]'), "snapshot: the accessibility tree, with the page's heading");
+expect(r.code === 0 && /heading "\d+ photos? (is|are) held" \[level=1\]/.test(r.out), "snapshot: the accessibility tree, with the page's heading");
 
 r = control("goto", "people");
 expect(r.json?.ok && r.json.route === "/people" && r.json.settled === true, "goto people: the page settles");
