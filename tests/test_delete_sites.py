@@ -71,7 +71,7 @@ def scan(path):
 class EveryDeleteSiteIsKnown(unittest.TestCase):
     def test_no_new_place_unlinks_renames_or_removes_a_file(self):
         found = set().union(*(scan(path).found for path in sorted((ROOT / "darkroom").rglob("*.py"))))
-        self.assertEqual(found - KNOWN, set(), "a new delete site: only the losing-copy and third-copy removers in darkroom/storage/paths.py may delete a photo (AGENTS.md, promise 2)")
+        self.assertEqual(found - KNOWN, set(), "a new delete site: only the losing-copy remover and the third-copy remover (a copy Immich is proven to hold) in darkroom/storage/paths.py may delete a photo (AGENTS.md, promise 2)")
         self.assertEqual(KNOWN - found, set(), "a delete site went away: take it off the list")
 
     def test_a_library_file_is_unlinked_only_by_the_two_removers(self):

@@ -4,22 +4,20 @@
   import type { SettingsBody, SettingsView } from "$lib/api-types";
   import { apiCall } from "$lib/contract";
   import { Loader } from "$lib/loader.svelte";
-  import { alertsOffAfter, bounds, DRY_RUN, NUMBER_LABELS, numberProblem, REMOVAL_DRY_RUN, REMOVAL_KEPT, REMOVAL_OFF, removalSentence, SETTINGS_INTRO, type NumberName } from "$lib/settings";
+  import { alertsOffAfter, bounds, NUMBER_LABELS, numberProblem, SETTINGS_INTRO, type NumberName } from "$lib/settings";
   import AssistantsSection from "../components/AssistantsSection.svelte";
   import Chip from "../components/Chip.svelte";
-  import Confirm from "../components/Confirm.svelte";
   import Field from "../components/Field.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
   import FormError from "../forms/FormError.svelte";
 
-  type Part = "removal" | "alerts" | "imports" | "pixels";
+  type Part = "alerts" | "imports" | "pixels";
 
   const loader = new Loader<SettingsView>((signal) => apiCall<"GET /api/settings">("/api/settings", { failed: "Couldn't load the settings", signal }), (data) => fill(data));
-  let numbers = $state<Record<NumberName, number | null>>({ third_copy_min_age_days: null, third_copy_per_run: null, import_stall_minutes: null, pixel_folder_cap_gb: null });
-  let errors = $state<Record<Part, string>>({ removal: "", alerts: "", imports: "", pixels: "" });
+  let numbers = $state<Record<NumberName, number | null>>({ import_stall_minutes: null, pixel_folder_cap_gb: null });
+  let errors = $state<Record<Part, string>>({ alerts: "", imports: "", pixels: "" });
   let saved = $state<Part | null>(null);
   let busy = $state(false);
-  let confirming = $state(false);
 
   onMount(() => {
     void loader.load();
@@ -28,8 +26,6 @@
 
   function fill(data: SettingsView): void {
     numbers = {
-      third_copy_min_age_days: data.third_copy_min_age_days.value,
-      third_copy_per_run: data.third_copy_per_run.value,
       import_stall_minutes: data.import_stall_minutes.value,
       pixel_folder_cap_gb: data.pixel_folder_cap_gb.value,
     };
@@ -84,32 +80,6 @@
     <LoadFailed message={loader.current.message} retry={() => loader.load()} />
   {:else}
     {@const view = loader.current.data}
-    {@const on = view.third_copy_removal.on}
-    <section class="card flex flex-col gap-4" aria-label="Third copies">
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <h2 class="text-md font-semibold">Third copies</h2>
-        <Chip tone={on ? "warn" : "neutral"} label={on ? "Removal on" : "Removal off"} />
-      </div>
-      <p>{on ? removalSentence(view) : REMOVAL_OFF}</p>
-      <p class="text-sm text-ink-muted">To see which files would go, run <code>{DRY_RUN}</code>. It deletes nothing.</p>
-      <div>
-        {#if on}
-          <button type="button" class="btn" disabled={busy} onclick={() => void save("removal", { third_copy_removal: false })}>Turn removal off</button>
-        {:else}
-          <button type="button" class="btn" disabled={busy} onclick={() => (confirming = true)}>Turn removal on…</button>
-        {/if}
-      </div>
-      <form class="flex flex-col gap-4 border-t border-raised pt-4" onsubmit={(event) => saveNumbers(event, "removal", view, ["third_copy_min_age_days", "third_copy_per_run"])}>
-        {@render numberField("third_copy_min_age_days", view)}
-        {@render numberField("third_copy_per_run", view)}
-        <div class="flex flex-wrap items-center gap-3">
-          <button type="submit" class="btn" disabled={busy}>Save limits</button>
-          {@render savedNote("removal")}
-        </div>
-      </form>
-      <FormError message={errors.removal} />
-    </section>
-
     <section class="card flex flex-col gap-4" aria-label="Alerts">
       <div class="flex flex-col gap-1">
         <h2 class="text-md font-semibold">Alerts</h2>
@@ -153,19 +123,6 @@
       </form>
       <FormError message={errors.pixels} />
     </section>
-
-    <Confirm
-      bind:open={confirming}
-      title="Turn on third-copy removal?"
-      message={removalSentence(view)}
-      more={[REMOVAL_KEPT, REMOVAL_DRY_RUN]}
-      confirm="Turn removal on"
-      run={() => send({ third_copy_removal: true })}
-      done={() => {
-        confirming = false;
-        saved = "removal";
-      }}
-    />
 
     <AssistantsSection />
   {/if}

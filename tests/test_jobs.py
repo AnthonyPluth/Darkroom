@@ -504,7 +504,7 @@ class BuildTests(unittest.TestCase):
             found = events.recent(opened)
             self.assertEqual([(e.type, e.detail) for e in found], [("sessions_rechecked", "checked=3 kept=1 ended=1 capped=0 unreachable=1")])
 
-    def test_a_busy_postponed_third_copy_run_is_not_due_again_that_day(self):
+    def test_a_busy_postponed_third_copy_run_is_tried_again_after_the_busy_wait_not_at_once(self):
         engine = own_database(self)
         scheduler = jobs.build(settings_from(), engine, at(1, 1))
         job = scheduler.jobs["third_copies"]
@@ -521,10 +521,9 @@ class BuildTests(unittest.TestCase):
                 other.next_due = float("inf")
         self.assertEqual(scheduler.run_due(first), ["third_copies"])
         scheduler.wait(5)
-        self.assertEqual(job.next_due, scheduler.next_daily(jobs.THIRD_COPY_HOUR, first))
-        self.assertGreaterEqual(job.next_due, first + 23 * 3600)
-        for minute in range(1, 60):
-            self.assertEqual(scheduler.run_due(first + 60 * minute), [])
+        self.assertGreaterEqual(job.next_due, first + jobs.BUSY_RETRY_SECONDS)
+        self.assertLess(job.next_due, first + jobs.THIRD_COPY_SECONDS)
+        self.assertEqual(scheduler.run_due(first + jobs.BUSY_RETRY_SECONDS - 1), [])
         self.assertEqual(ran, [first])
 
     def test_sessions_ended_before_the_recheck_fails_still_get_their_event(self):
@@ -646,7 +645,7 @@ class BuildTests(unittest.TestCase):
         export_id = world.hand_dropped().id
         scheduler = jobs.build(world.settings, world.engine)
         self.assertEqual((scheduler.jobs["imports"].interval, scheduler.jobs["imports"].own_thread), (60.0, True))
-        self.assertFalse(any(job.own_thread for name, job in scheduler.jobs.items() if name not in ("imports", "exceptions.run_now", "pixels.tend", "immich.reconcile", "transfers.tick", "transfers.camera_moves", "alerts.push")))
+        self.assertFalse(any(job.own_thread for name, job in scheduler.jobs.items() if name not in ("imports", "exceptions.run_now", "pixels.tend", "immich.reconcile", "transfers.tick", "transfers.camera_moves", "alerts.push", "third_copies")))
         scheduler.run_one("imports", NOW)
         self.assertEqual(world.reopen().get(Export, export_id).status, "downloaded")
         run.request_import(world.opened, export_id)
@@ -925,6 +924,18 @@ class BuildTests(unittest.TestCase):
                     scheduler = self.immich_jobs(folder)
                     self.reconciled(scheduler, reports, backfilled)
                     self.assertEqual(scheduler.jobs["pixels.tend"].wake_pending, woken)
+
+    def test_a_backfill_that_maps_a_photo_wakes_the_third_copies_and_one_that_maps_none_does_not(self):
+        import tempfile
+        from darkroom.domain import backfill, immich_reconcile
+
+        cases = ((backfill.Summary(), False), (backfill.Summary(queued=1), False), (backfill.Summary(mapped=1), True))
+        with tempfile.TemporaryDirectory() as folder:
+            for backfilled, woken in cases:
+                with self.subTest(backfilled=backfilled):
+                    scheduler = self.immich_jobs(folder)
+                    self.reconciled(scheduler, {"jo": immich_reconcile.Report()}, backfilled)
+                    self.assertEqual(scheduler.jobs[jobs.THIRD_COPIES_JOB].wake_pending, woken)
 
     def test_a_reconcile_woken_by_the_check_leaves_the_backfill_to_the_scheduled_runs(self):
         import tempfile
