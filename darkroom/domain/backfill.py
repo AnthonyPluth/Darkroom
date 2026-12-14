@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Sequence
@@ -17,7 +18,7 @@ from sqlalchemy import ColumnElement, Select, String, and_, exists, false, func,
 from sqlalchemy.orm import Session, aliased
 
 from darkroom import config, monitoring
-from darkroom.domain import (alerts, backfill_live, copy_removals, events, hold_resolutions, immich_reconcile, managed_compound, managed_ingest, managed_manifest, managed_metadata,
+from darkroom.domain import (accounts, alerts, backfill_live, copy_removals, events, hold_resolutions, immich_reconcile, managed_compound, managed_ingest, managed_manifest, managed_metadata,
                              managed_upload, media, pixel_folder, pixel_source, run_requests, same_shot, transfer_ledger, xmp)
 from darkroom.domain.ingest import pairing, tick_steps
 from darkroom.domain.managed_upload import Report
@@ -61,6 +62,16 @@ OWNER_SEND_ALONE: Final = "send_alone"
 OWNER_HALF_ALONE: Final = "half_alone"
 OWNER_ALONE: Final = ("split", OWNER_HALF_ALONE, "accept_parts", OWNER_SEND_ALONE)
 HALF_ALONE_EVENT: Final = ("backfill_half_alone", "Its owner chose to send the half that is here alone.")
+NAME_REFUSED: Final = "name_refused"
+SAFE_NAME_EVENT: Final = ("backfill_safe_name", "Its owner chose to send it under a safe name; the file in the folder keeps its name.")
+UNSAFE: Final = re.compile("[\r\n\x00/\\\\\ud800-\udfff]")
+SUFFIX: Final = re.compile(r"[A-Za-z0-9]{1,10}")
+STEM_LIMIT: Final = 200
+STAND_IN: Final = "photo"
+NO_SOURCE: Final = "no_source_account"
+ACCOUNT_EVENT: Final = ("backfill_source_account", "Its owner chose the Google account it came from; Darkroom never sends it to that account's Pixels.")
+UNWRITABLE: Final = "unwritable"
+WITHOUT_DESCRIPTION: Final = "drop_description"
 OFFSET_HOLD: Final = "unknown_offset"
 TAKEOUT_ONLY_TIER: Final = 5
 OWNER_NEW_LIVE: Final = "new_live"
@@ -337,6 +348,15 @@ def owner_values(opened: Session, item_id: int) -> managed_metadata.OwnerValues 
 def upload_name(opened: Session, item_id: int) -> str | None:
     found = decided(opened, item_id, OWNER_NAME)
     return None if found is None or found.upload_name is None or not managed_ingest.nameable(found.upload_name) else found.upload_name
+
+
+def safe_name(name: str) -> str | None:
+    stem, dot, suffix = name.rpartition(".")
+    if not dot or SUFFIX.fullmatch(suffix) is None:
+        return None
+    cleaned = "".join("_" if UNSAFE.match(char) or not char.isprintable() else char for char in stem)[:STEM_LIMIT].strip()
+    found = f"{cleaned or STAND_IN}.{suffix}"
+    return found if managed_ingest.nameable(found) else None
 
 
 def record(opened: Session, person: Person, item_id: int, reason: str | None, now: float, version_id: int | None, receipt_id: int | None) -> bool:
@@ -989,6 +1009,157 @@ class Backfill:
             if item.id in lone:
                 self.decide_alone(item, "pending")
 
+    def named_safely(self, item: MediaItem) -> str | None:
+        name = safe_name(PurePosixPath(item.path).name)
+        if name is None or not placed(self.person, item):
+            return None
+        self.opened.commit()
+        db.write_lock(self.opened)
+        current = self.opened.get(MediaItem, item.id, populate_existing=True)
+        row = self.row_of(item.id)
+        if (current is None or current.person_id != self.person.id or contents(current) != contents(item)
+                or (row is not None and (row.outcome != "exception" or row.motion is not None)) or decided(self.opened, item.id, OWNER_NAME) is not None
+                or copied(self.opened, item.id) or live_half(self.opened, self.person, item)):
+            self.opened.commit()
+            return None
+        record(self.opened, self.person, item.id, NAME_REFUSED, self.now, None, None)
+        self.opened.flush()
+        row = self.row_of(item.id)
+        if row is None:
+            self.opened.rollback()
+            return None
+        self.opened.add(ManagedBackfillDecision(backfill_item_id=row.id, action=OWNER_NAME, prior_reason=NAME_REFUSED, prior_since=row.since,
+                                                decided_by_person_id=None, decided_at=self.now, upload_name=name))
+        kind, text = SAFE_NAME_EVENT
+        events.record(self.opened, self.now, kind, f"backfill {row.id}", text)
+        self.opened.commit()
+        monitoring.log("a photo whose name Immich refuses goes under a safe name", item=item.id)
+        return name
+
+    def safe_name_backlog(self, only: int | None, limit: int) -> None:
+        row = ManagedBackfillItem
+        query = (select(MediaItem).join(row, row.item_id == MediaItem.id)
+                 .where(row.person_id == self.person.id, row.outcome == "exception", row.reason == NAME_REFUSED, row.motion.is_(None), ~owner_chose(OWNER_NAME),
+                        MediaItem.person_id == self.person.id, known_contents(), google_only(self.person),
+                        transfer_ledger.not_transferred(self.person.id, MediaItem.sha1), *(() if only is None else (MediaItem.id == only,)))
+                 .order_by(MediaItem.id))
+        found = [item for item in self.opened.scalars(query).all() if safe_name(PurePosixPath(item.path).name) is not None]
+        if not found:
+            return
+        refused = live_of(self.opened, [(self.person, item) for item in found]) | copied_of(self.opened, [item.id for item in found])
+        named = 0
+        for item in found:
+            if named >= limit:
+                return
+            if item.id not in refused and self.named_safely(item) is not None:
+                named += 1
+                self.opened.commit()
+                db.write_lock(self.opened)
+                record(self.opened, self.person, item.id, "pending", self.now, None, None)
+                self.opened.commit()
+
+    def standing_backlog(self, only: int | None, limit: int) -> None:
+        self.safe_name_backlog(only, limit)
+        self.account_backlog(only, limit)
+        self.description_backlog(only, limit)
+
+    def only_account(self) -> int | None:
+        serving = accounts.accounts_serving(self.opened, self.person.id)
+        return next(iter(serving)) if len(serving) == 1 else None
+
+    def account_chosen(self, item_id: int) -> bool:
+        self.opened.commit()
+        db.write_lock(self.opened)
+        account = self.only_account()
+        row = self.row_of(item_id)
+        item = self.opened.get(MediaItem, item_id, populate_existing=True)
+        if (account is None or row is None or item is None or item.person_id != self.person.id or row.outcome != "mapped" or row.reason != NO_SOURCE
+                or decided(self.opened, item_id, OWNER_ACCOUNT) is not None or off_pixels(self.opened, item_id) or copy_removals.removing(self.opened, [item_id])):
+            self.opened.commit()
+            return False
+        self.opened.add(ManagedBackfillDecision(backfill_item_id=row.id, action=OWNER_ACCOUNT, prior_reason=NO_SOURCE, prior_since=row.since,
+                                                decided_by_person_id=None, decided_at=self.now, account_id=account, sha1=item.sha1, bytes=item.bytes))
+        kind, text = ACCOUNT_EVENT
+        events.record(self.opened, self.now, kind, f"backfill {row.id}", text)
+        self.opened.commit()
+        monitoring.log("a photo of a person with one Google account takes that account as its source", item=item_id)
+        self.move_copies(item_id)
+        return True
+
+    def account_backlog(self, only: int | None, limit: int) -> None:
+        row = ManagedBackfillItem
+        if self.only_account() is None:
+            return
+        found = list(self.opened.scalars(select(row.item_id).join(MediaItem, MediaItem.id == row.item_id)
+                                        .where(row.person_id == self.person.id, row.outcome == "mapped", row.reason == NO_SOURCE, MediaItem.person_id == self.person.id,
+                                               ~owner_chose(OWNER_ACCOUNT), ~owner_chose(OWNER_OFF_PIXELS), *(() if only is None else (row.item_id == only,)))
+                                        .order_by(row.item_id)))
+        removing = copy_removals.removing(self.opened, found)
+        chosen = 0
+        for item_id in found:
+            if chosen >= limit:
+                return
+            if item_id not in removing and self.account_chosen(item_id):
+                chosen += 1
+
+    def drops_description(self, receipt: ManagedImportReceipt) -> bool:
+        intent = self.opened.get(ManagedImportIntent, receipt.intent_id, populate_existing=True)
+        tail = receipt.resource_key.removeprefix(KEY)
+        item_id = int(tail) if tail.isdigit() and receipt.resource_key.startswith(KEY) else None
+        if (intent is None or intent.kind != KIND or intent.person_id != self.person.id or intent.owner_id != self.owner_id or item_id is None
+                or receipt.resource_key != f"{KEY}{item_id}" or receipt.resource_key != receipt.compound_key or receipt.metadata_hold != UNWRITABLE
+                or not hold_resolutions.unsent(receipt) or getattr(managed_metadata.intended_of(receipt.expected_metadata), "role", None) != "single"):
+            return False
+        item = self.opened.get(MediaItem, item_id, populate_existing=True)
+        row = self.row_of(item_id)
+        tried = self.opened.execute(select(ManagedHoldResolution.id).where(ManagedHoldResolution.receipt_id == receipt.id,
+                                                                          or_(ManagedHoldResolution.action == WITHOUT_DESCRIPTION,
+                                                                              ManagedHoldResolution.state.in_(hold_resolutions.OPEN))).limit(1)).first()
+        return (item is not None and item.person_id == self.person.id and (item.sha1, item.bytes) == (receipt.source_sha1, receipt.expected_bytes)
+                and row is not None and row.outcome == "exception" and row.reason == UNWRITABLE and tried is None)
+
+    def without_description(self, receipt_id: int) -> bool:
+        self.opened.commit()
+        db.write_lock(self.opened)
+        receipt = self.opened.get(ManagedImportReceipt, receipt_id, populate_existing=True)
+        if receipt is None or not self.drops_description(receipt):
+            self.opened.commit()
+            return False
+        try:
+            hold_resolutions.chosen_without_a_person(self.opened, receipt_id, WITHOUT_DESCRIPTION, self.now)
+        except (hold_resolutions.Refused, hold_resolutions.Conflict, hold_resolutions.NoSuchHold):
+            self.opened.rollback()
+            return False
+        self.opened.commit()
+        monitoring.log("a photo whose description can't be written goes without it", receipt=receipt_id)
+        return True
+
+    def description_backlog(self, only: int | None, limit: int) -> None:
+        receipt, intent, resolution = ManagedImportReceipt, ManagedImportIntent, ManagedHoldResolution
+        tried = exists(select(resolution.id).where(resolution.receipt_id == receipt.id,
+                                                   or_(resolution.action == WITHOUT_DESCRIPTION, resolution.state.in_(hold_resolutions.OPEN))))
+        row = ManagedBackfillItem
+        waiting = exists(select(row.id).where(row.person_id == self.person.id, row.outcome == "exception", row.reason == UNWRITABLE,
+                                              receipt.resource_key == KEY + row.item_id.cast(String)))
+        query = (select(receipt).join(intent, intent.id == receipt.intent_id)
+                 .where(intent.kind == KIND, intent.person_id == self.person.id, intent.owner_id == self.owner_id, receipt.metadata_hold == UNWRITABLE,
+                        receipt.state == "prepared", receipt.send_attempts == 0, receipt.send_lease_until.is_(None), receipt.resource_key == receipt.compound_key,
+                        receipt.resource_key.startswith(KEY, autoescape=True), ~tried, waiting, *(() if only is None else (receipt.resource_key == f"{KEY}{only}",)))
+                 .order_by(receipt.id))
+        found = {int(held.resource_key.removeprefix(KEY)): held for held in self.opened.scalars(query).all() if held.resource_key.removeprefix(KEY).isdigit()}
+        if not found:
+            return
+        items = {item.id: item for item in self.opened.scalars(select(MediaItem).where(MediaItem.id.in_(found), MediaItem.person_id == self.person.id))}
+        ready = [held.id for item_id, held in sorted(found.items(), key=lambda pair: pair[1].id)
+                 if item_id in items and (items[item_id].sha1, items[item_id].bytes) == (held.source_sha1, held.expected_bytes)
+                 and getattr(managed_metadata.intended_of(held.expected_metadata), "role", None) == "single"]
+        dropped = 0
+        for receipt_id in ready:
+            if dropped >= limit:
+                return
+            if self.without_description(receipt_id):
+                dropped += 1
+
     def held_pairs(self, only: int | None) -> None:
         compound, member, intent = ManagedCompound, ManagedCompoundMember, ManagedImportIntent
         mine = () if only is None else (exists(select(member.id).where(member.compound_id == compound.id, member.resource_key == f"{SOURCE}{only}")),)
@@ -1261,7 +1432,7 @@ class Backfill:
     def takeout_problem(self, item: MediaItem) -> str | None:
         name = PurePosixPath(item.path).name
         if not managed_ingest.nameable(name):
-            safe = upload_name(self.opened, item.id)
+            safe = upload_name(self.opened, item.id) or self.named_safely(item)
             if safe is None:
                 return "name_refused"
             name = safe
@@ -1280,6 +1451,11 @@ class Backfill:
             managed_ingest.gave_up(self.opened, row, self.now)
             self.opened.commit()
             row = managed_upload.fresh(self.opened, receipt_id)
+            if row.metadata_hold == UNWRITABLE:
+                self.exception(item, UNWRITABLE, count=False)
+                if not self.without_description(receipt_id):
+                    self.tally(UNWRITABLE, 1)
+                return MOVED
             if row.metadata_hold is not None:
                 return row.metadata_hold
             return "unusable" if outcome.outcome == "unusable" else "pending"
@@ -1294,7 +1470,10 @@ class Backfill:
         if phone_original(self.person, item):
             origin(self.opened, version, "phone", item, None, self.now)
         known = export is not None or item.source == "phone"
-        self.mapped(item, version, None if known else "no_source_account", row.id, known)
+        self.mapped(item, version, None if known else NO_SOURCE, row.id, known)
+        if not known and self.account_chosen(item.id):
+            self.report.exceptions[NO_SOURCE] -= 1
+            self.report.exceptions = +self.report.exceptions
         return None
 
     def checked(self, receipt_id: int, last: bool) -> bool:
@@ -1376,6 +1555,7 @@ class Backfill:
     def run(self, limit: int, only: int | None = None) -> Summary:
         self.held_pairs(only)
         self.lone_backlog(only)
+        self.standing_backlog(only, limit)
         remaining = self.report.left_before = self.left()
         if only is not None and self.move_copies(only):
             self.report.left_after = self.left()

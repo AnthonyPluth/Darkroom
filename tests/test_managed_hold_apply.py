@@ -15,6 +15,7 @@ from darkroom.storage.models import (Event, ManagedBackfillItem, ManagedCompound
                                      ManagedImportReceipt, ManagedSameShotHold, ReviewItem, TakeoutEntry)
 from tests.fakes.immich import FakeAsset
 from tests.fixtures import media as fixtures
+from tests.standing_rules import asking
 from tests.import_world import DAY, NOW
 from tests.privacy import no_leaks
 from tests.test_backfill import MOMENT, BackfillWorld
@@ -225,7 +226,8 @@ class PreUploadResolutionTests(unittest.TestCase):
         if edited:
             world.opened.execute(update(TakeoutEntry).where(TakeoutEntry.item_id == item.id).values(is_edited=True, edited_of="IMG_6200.JPG"))
         world.opened.commit()
-        world.backfill()
+        with asking():
+            world.backfill()
         receipt = world.opened.scalars(select(ManagedImportReceipt)).one()
         self.assertEqual(receipt.metadata_hold, "unwritable")
         resolution_id = self.resolve(world, receipt.id, "drop_description", None, None)

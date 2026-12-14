@@ -209,7 +209,7 @@ class BackfillTests(unittest.TestCase):
         with no_leaks(self, KEY, SECRET, "IMG_5001", "IMG_7001", world.fake.url):
             summary = world.backfill()
         self.assertEqual(world.library(), before)
-        self.assertEqual(world.report(), {"no_instant": ["IMG_5005.JPG"], "no_source_account": ["IMG_5003.JPG"]})
+        self.assertEqual(world.report(), {"no_instant": ["IMG_5005.JPG"]})
         self.assertEqual(summary.mapped, 8)
         live = {name: world.opened.get(ManagedImportReceipt, row.receipt_id) for row in world.opened.execute(select(ManagedBackfillItem)).scalars()
                 if row.outcome == "mapped" and row.receipt_id is not None for name in world.names([row.item_id]) if name.startswith("IMG_3001")}
@@ -245,7 +245,7 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual(references, [(phone.id, copy_id)])
         self.assertEqual(world.opened.execute(select(PixelCopy.item_id)).scalars().all(), [phone.id])
         alert = world.opened.execute(select(Alert).where(Alert.key.startswith("managed:backfill:"))).scalar_one()
-        self.assertIn("2 photos of jo need a look", alert.message)
+        self.assertIn("1 photo of jo need a look", alert.message)
         held = world.opened.execute(select(ManagedImportReceipt.hold_facts).where(ManagedImportReceipt.metadata_hold == "no_instant")).scalar_one()
         self.assertEqual(json.loads(held), {"wall_clock": None, "file_utc": None, "google_utc": None, "place_known": False,
                                             "description_length": None, "description_unwritable": False})
