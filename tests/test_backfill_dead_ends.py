@@ -12,7 +12,7 @@ from darkroom.storage.models import (Alert, Event, Export, ImmichAsset, ManagedB
 from tests.import_world import NOW
 from tests.test_backfill import NO_PAUSE, OWNER, BackfillWorld, live_only, single_photo
 from tests.test_backfill_actions import PHOTO, row_of
-from tests.test_backfill_live_choices import drained, one_half_each
+from tests.test_backfill_live_choices import drained, one_half_each, statements
 from tests.test_managed_hold_apply import HANDSET_CLOCK, HANDSET_GOOGLE_TAKEN, HELD_BEFORE_GOOGLE_WON
 
 STILL, VIDEO, SINGLE = "IMG_4001.JPG", "MVI_4002.MOV", "IMG_5001.JPG"
@@ -170,6 +170,33 @@ def phone_partnered(test):
     return world
 
 
+def phone_partnered_halves(test, count):
+    world = BackfillWorld(test)
+
+    def build(builder):
+        for number in range(count):
+            still = builder.image_bytes(".HEIC")
+            world.original("jo", f"IMG_40{number:02d}.HEIC", still)
+            builder.photo(f"IMG_40{number:02d}.HEIC", data=still, part=0)
+            builder.add(f"IMG_40{number:02d}.MOV", builder.video_bytes(), "Photos from 2019", 0, "json", None, None, "")
+            builder.manifest.live_pairs[f"IMG_40{number:02d}.MOV"] = f"IMG_40{number:02d}.HEIC"
+    world.run_managed(build, parts=1)
+    world.backfill()
+    test.assertEqual(world.report(), {"live_partial": [f"IMG_40{number:02d}.MOV" for number in range(count)]})
+    return world
+
+
+def backlog_statements(world):
+    real = backfill.Backfill.lone_backlog
+    counts = []
+
+    def counted(self, only):
+        counts.append(statements(world, lambda: real(self, only))[1])
+    with mock.patch.object(backfill.Backfill, "lone_backlog", counted):
+        world.backfill(at=NOW + 300)
+    return counts
+
+
 class PhonePartnerTests(unittest.TestCase):
     def test_a_takeout_half_whose_companion_is_a_phone_original_still_needs_you_and_is_never_sent_alone(self):
         world = phone_partnered(self)
@@ -189,6 +216,11 @@ class PhonePartnerTests(unittest.TestCase):
         drained(world)
         self.assertEqual((world.report(), singles(world)), ({}, [(PHONE_PARTNERED, None, "timeline")]))
         self.assertEqual(decisions(world, PHONE_PARTNERED), [("half_alone", world.ids["jo"], "live_partial", None)])
+
+    def test_the_backlog_of_halves_left_waiting_is_read_in_the_same_number_of_queries_however_long_it_is(self):
+        few, many = phone_partnered_halves(self, 1), phone_partnered_halves(self, 4)
+        self.assertEqual(backlog_statements(few), backlog_statements(many))
+        self.assertEqual((many.uploads(), decisions(many, "IMG_4003.MOV")), ([], []))
 
 
 def video_held_for_its_offset(*args, **kwargs):

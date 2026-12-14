@@ -983,8 +983,9 @@ class Backfill:
         ids = {item.id for item in found}
         frozen = backfill_live.frozen(self.opened, self.person.id, self.owner_id, ids)
         recorded = backfill_live.recorded(self.opened, self.person.id, halves - frozen.holds.keys(), {item.id for item in takeouts})
+        lone = self.lone_halves(found, halves, recorded, frozen)
         for item in found:
-            if item.id in self.lone_halves([item], halves, recorded, frozen):
+            if item.id in lone:
                 self.decide_alone(item, "pending")
 
     def held_pairs(self, only: int | None) -> None:
