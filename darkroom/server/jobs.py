@@ -238,7 +238,9 @@ IMPORT_WATCH_SECONDS = 60.0
 EXPORT_CHECK_TICK_SECONDS = 600.0
 EXPIRY_WATCH_SECONDS = 3600.0
 CLEANUP_HOUR = 4
-THIRD_COPY_HOUR = CLEANUP_HOUR + 1
+THIRD_COPIES_JOB = "third_copies"
+THIRD_COPY_SECONDS = 3600.0
+THIRD_COPY_AGAIN_SECONDS = 60.0
 PIXEL_TEND_JOB = "pixels.tend"
 PIXEL_TEND_SECONDS = 3600.0
 RECONCILE_JOB = "immich.reconcile"
@@ -636,6 +638,8 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
                                               people=asked if woken else None)
         if backfilled.queued:
             scheduler.wake(PIXEL_TEND_JOB)
+        if backfilled.mapped:
+            scheduler.wake(THIRD_COPIES_JOB)
         if backfilled.unfinished or any(report.sweep_unfinished for report in done.values()):
             scheduler.soon(RECONCILE_JOB, at + RECONCILE_AGAIN_SECONDS)
         if refused is not None:
@@ -671,6 +675,8 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
                 monitoring.log("third copies not removed: the share check failed", reason=refused)
                 return
             report = third_copies.run_all(opened, current, share_photos, at)
+        if report.removed and report.refused["not_checked"]:
+            scheduler.soon(THIRD_COPIES_JOB, at + THIRD_COPY_AGAIN_SECONDS)
         monitoring.log("third copies removed", removed=report.removed, gone=report.gone, resumed=report.resumed, failed=report.failed, refused=sum(report.refused.values()))
 
     def tick_transfers(at: float) -> None:
@@ -708,7 +714,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
     scheduler.every("exports.expiry", EXPIRY_WATCH_SECONDS, watch_expiry, now=now)
     scheduler.daily_at("schedules.watch", SCHEDULE_WATCH_HOUR, watch_schedules, now=now)
     scheduler.daily_at("cleanup", CLEANUP_HOUR, clean_inbox, now=now)
-    scheduler.daily_at("third_copies", THIRD_COPY_HOUR, remove_third_copies, now=now)
+    scheduler.every(THIRD_COPIES_JOB, THIRD_COPY_SECONDS, remove_third_copies, first_after=THIRD_COPY_AGAIN_SECONDS, now=now, own_thread=True)
     scheduler.every(RECONCILE_JOB, IMMICH_RECONCILE_SECONDS, reconcile_immich, now=now, own_thread=True, describe=reconciling.fields)
     scheduler.every("immich.check", IMMICH_CHECK_SECONDS, check_immich, first_after=IMMICH_CHECK_SECONDS, now=now)
     scheduler.every("transfers.tick", TRANSFER_TICK_SECONDS, tick_transfers, now=now, own_thread=True)
