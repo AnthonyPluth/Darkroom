@@ -15,10 +15,6 @@ const RESTRICTED = {
     selector: "CallExpression[callee.name='fetch'], CallExpression[callee.object.name=/^(window|globalThis|self)$/][callee.property.name='fetch']",
     message: "Call the server through api() in lib/api.ts, or apiCall() in lib/contract.ts (it sends the cookies and turns a failure into an Error); fetch() belongs only in lib/api.ts.",
   },
-  loaderSignal: {
-    selector: "NewExpression[callee.name='Loader'][arguments.0.params.length=0]",
-    message: "A Loader's callback takes the AbortSignal and passes it to its requests (`new Loader((signal) => apiCall(..., { signal }))`), and the page stops the Loader when it unmounts, so leaving a page cancels what it was fetching.",
-  },
 };
 const restrict = (...names) => ["error", ...names.map((n) => RESTRICTED[n])];
 
@@ -37,6 +33,34 @@ const darkroom = {
             if (handler.params.length === 0 && body.type === "BlockStatement" && body.body.length === 0) {
               context.report({ node: handler, messageId: "silent" });
             }
+          },
+        };
+      },
+    },
+    "loader-signal": {
+      meta: {
+        type: "problem",
+        schema: [],
+        messages: {
+          signal: "A Loader's callback is written inline, takes the AbortSignal and passes it to its requests (`new Loader((signal) => apiCall(..., { signal }))`), and the page stops the Loader when it unmounts, so leaving a page cancels what it was fetching.",
+        },
+      },
+      create(context) {
+        const passedOn = (reference) => {
+          const used = reference.identifier;
+          const { parent } = used;
+          if ((parent.type === "CallExpression" || parent.type === "NewExpression") && parent.arguments.includes(used)) return true;
+          return parent.type === "Property" && parent.value === used && parent.parent.type === "ObjectExpression";
+        };
+        return {
+          NewExpression(node) {
+            if (node.callee.type !== "Identifier" || node.callee.name !== "Loader") return;
+            const callback = node.arguments[0];
+            const inline = callback?.type === "ArrowFunctionExpression" || callback?.type === "FunctionExpression";
+            const param = inline ? callback.params[0] : undefined;
+            const forwarded = param?.type === "Identifier"
+              && context.sourceCode.getDeclaredVariables(callback).some((variable) => variable.name === param.name && variable.references.some(passedOn));
+            if (!forwarded) context.report({ node: callback ?? node, messageId: "signal" });
           },
         };
       },
@@ -67,14 +91,15 @@ export default defineConfig(
     files: [FRONTEND],
     languageOptions: { globals: { ...globals.browser } },
     rules: {
-      "no-restricted-syntax": restrict("errorCast", "fetch", "loaderSignal"),
+      "no-restricted-syntax": restrict("errorCast", "fetch"),
       "darkroom/no-silent-catch": "error",
+      "darkroom/loader-signal": "error",
       "no-console": ["error", { allow: ["error", "warn"] }],
     },
     plugins: { darkroom },
   },
   { files: ["frontend/src/lib/api.ts"], rules: { "no-restricted-syntax": restrict("errorCast") } },
-  { files: ["frontend/src/lib/loader.svelte.test.ts"], rules: { "no-restricted-syntax": restrict("errorCast", "fetch") } },
+  { files: ["frontend/src/lib/loader.svelte.test.ts"], rules: { "darkroom/loader-signal": "off" } },
   {
     rules: {
       "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_", varsIgnorePattern: "^_", caughtErrorsIgnorePattern: "^_" }],

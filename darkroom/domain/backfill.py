@@ -149,6 +149,7 @@ class Summary:
     left_before: int = 0
     left_after: int = 0
     unfinished: bool = False
+    tried: set[int] = field(default_factory=set)
 
     def add(self, other: Summary) -> None:
         self.mapped, self.queued, self.covered = self.mapped + other.mapped, self.queued + other.queued, self.covered + other.covered
@@ -1389,6 +1390,7 @@ class Backfill:
         one = () if only is None else (MediaItem.id == only,)
         waiting = self.opened.execute(select(MediaItem).where(*left_to_do(self.person, only), *one).order_by(~asked, retried, checked, MediaItem.id)
                                       .limit(limit)).scalars().all()
+        self.report.tried = {item.id for item in waiting}
         pending = [item for item in waiting if item.source == "takeout"]
         exports = {item.export_id for item in pending if item.export_id is not None}
         status = dict(self.opened.execute(select(Export.id, Export.status).where(Export.id.in_(exports))).tuples().all()) if exports else {}
@@ -1454,8 +1456,9 @@ def asked_photo(person_id: int, *more: ColumnElement[bool]) -> ColumnElement[boo
     return exists(select(RunRequest.id).join(row, row.id == RunRequest.item_id).where(row.item_id == MediaItem.id, row.person_id == person_id, *asked_now(), *more))
 
 
-def asked_left(opened: Session, person: Person, at: float) -> int:
-    return int(opened.scalar(select(func.count()).select_from(MediaItem).where(*left_to_do(person), asked_photo(person.id, RunRequest.asked_at <= at))) or 0)
+def asked_left(opened: Session, person: Person, at: float, tried: Collection[int] = ()) -> int:
+    asked = opened.scalars(select(MediaItem.id).where(*left_to_do(person), asked_photo(person.id, RunRequest.asked_at <= at))).all()
+    return len(set(asked) - set(tried))
 
 
 def recheck_conflict() -> ColumnElement[bool]:
@@ -1935,6 +1938,7 @@ def run_all(opened: Session, settings: config.Settings, photos: Photos, now: flo
     total = Summary()
     active = [person for person in due(opened) if people is None or person.id in people]
     batches, started, first = 0, drain.clock() if drain is not None else 0.0, True
+    tried: dict[int, set[int]] = {}
     while active:
         again: list[Person] = []
         for person in active:
@@ -1957,7 +1961,9 @@ def run_all(opened: Session, settings: config.Settings, photos: Photos, now: flo
                 doing("backfill", person.id)
             try:
                 report = run_person(opened, settings, photos, person, at, client, tools, limit)
-                if drain is not None and report.handled >= limit and (moving(report) or asked_left(opened, person, at) > 0):
+                seen = tried.setdefault(person.id, set())
+                seen.update(report.tried)
+                if drain is not None and report.handled >= limit and (moving(report) or asked_left(opened, person, at, seen) > 0):
                     again.append(person)
             except (immich.ImmichFailed, immich_reconcile.NotReady, OSError) as error:
                 opened.rollback()

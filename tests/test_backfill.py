@@ -23,6 +23,7 @@ from tests.fixtures import media as fixtures
 from tests.fixtures.media import TINY_VIDEO
 from tests.import_world import NOW, tree
 from tests.privacy import no_leaks
+from tests.shared import every_pixel
 from tests.test_managed_ingest import KEY, OWNER, SECRET, ManagedWorld
 from tests.test_part_ingest import Crash
 
@@ -806,7 +807,7 @@ class BackfillTests(unittest.TestCase):
         world.backfill()
         world.fake.state.requests.clear()
         readers = jobs.pixel_readers(world.settings)
-        tended = pixel_folder.tend(world.opened, world.photos, pixel_folder.DEFAULT_CAP_BYTES, NOW + 300, readers)
+        tended = pixel_folder.tend(world.opened, world.photos, pixel_folder.DEFAULT_CAP_BYTES, NOW + 300, readers, every_pixel(world.opened))
         self.assertEqual((tended.placed, tended.blocked), (1, 0))
         phone = world.item(f"jo/originals/{PHONE}")
         self.assertEqual(world.opened.execute(select(PixelCopy.state).where(PixelCopy.item_id == phone.id)).scalar_one(), "placed")

@@ -592,8 +592,8 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
                 monitoring.log("pixel folders not tended: the share was bound again during the check; tending at the next cycle")
                 return
             reconcile_transport(scheduler, settings, opened, photos, at, force=True)
-            unchecked = frozenset(scheduler.placed_copies.unproven(opened))
-            tended = pixel_folder.tend(opened, photos, current.pixel_folder_cap_gb * pixel_folder.GIGABYTE, at, readers, unchecked)
+            proven = frozenset(scheduler.placed_copies.proven_pixels(opened))
+            tended = pixel_folder.tend(opened, photos, current.pixel_folder_cap_gb * pixel_folder.GIGABYTE, at, readers, proven)
             pixel_folder.alert_held(opened, current, at)
             held = len(scheduler.placed_copies.held_pixels(opened))
         scan_changed(scheduler, settings, tended.changed)

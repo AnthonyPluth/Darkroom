@@ -19,7 +19,7 @@ from darkroom.storage.paths import Photos
 from tests.fakes.immich import FakeAsset, FakeImmich, FakePerson
 from tests.privacy import no_leaks
 from tests.review_world import GOOGLE_ONLY_NAME, PAIR_NAME, ReviewCase
-from tests.shared import add_person, own_database, settings_from
+from tests.shared import add_person, every_pixel, own_database, settings_from
 from tests.test_pixel_folder import transport_references
 
 NOW = 1_700_000_000.0
@@ -111,7 +111,7 @@ class PixelImmichSourceTests(unittest.TestCase):
         return queued
 
     def tend(self, at: float = NOW) -> pixel_folder.Tended:
-        return pixel_folder.tend(self.opened, self.photos, pixel_folder.DEFAULT_CAP_BYTES, at, self.readers)
+        return pixel_folder.tend(self.opened, self.photos, pixel_folder.DEFAULT_CAP_BYTES, at, self.readers, every_pixel(self.opened))
 
     def copy(self, pixel_id: int, item: MediaItem) -> PixelCopy | None:
         return self.opened.execute(select(PixelCopy).where(PixelCopy.pixel_id == pixel_id, PixelCopy.item_id == item.id)
@@ -318,13 +318,13 @@ class PixelImmichSourceTests(unittest.TestCase):
         self.assertEqual(self.tend(at=NOW + 60).blocked, 2)
         for _, _, asset_id in later:
             self.assets[asset_id].trashed = False
-        tended = pixel_folder.tend(self.opened, self.photos, first.bytes + 1, NOW + 120, self.readers)
+        tended = pixel_folder.tend(self.opened, self.photos, first.bytes + 1, NOW + 120, self.readers, every_pixel(self.opened))
         self.assertEqual((tended.placed, tended.deferred), (0, 2))
         deferrals = self.opened.execute(select(Event.detail).where(Event.type == "pixel_copy_deferred")).scalars().all()
         self.assertEqual(sorted(deferrals), sorted(f"copy {self.copy(self.jo_pixel, item).id}" for item, _, _ in later))
         last = self.copy(self.jo_pixel, later[1][0]).id
         with mock.patch.object(pixel_folder, "lock_copy", wraps=pixel_folder.lock_copy) as locked:
-            self.assertEqual(pixel_folder.tend(self.opened, self.photos, first.bytes + 1, NOW + 180, self.readers).deferred, 2)
+            self.assertEqual(pixel_folder.tend(self.opened, self.photos, first.bytes + 1, NOW + 180, self.readers, every_pixel(self.opened)).deferred, 2)
         self.assertNotIn(last, [call.args[1] for call in locked.call_args_list])
         self.assertEqual(pixel_folder.alert_held(self.opened, settings_from(), NOW + 2 * 86400, lambda settings, title, message, link: "sent"), 0)
 
@@ -342,7 +342,7 @@ class PixelImmichSourceTests(unittest.TestCase):
                 settings = dataclasses.replace(settings_from(IMMICH_URL=url), secret_key=secret)
                 at = NOW + case * 10
                 with no_leaks(self, KEY, CANARY, SECRET):
-                    tended = pixel_folder.tend(self.opened, self.photos, pixel_folder.DEFAULT_CAP_BYTES, at, jobs.pixel_readers(settings))
+                    tended = pixel_folder.tend(self.opened, self.photos, pixel_folder.DEFAULT_CAP_BYTES, at, jobs.pixel_readers(settings), every_pixel(self.opened))
                 self.assertEqual((tended.placed, tended.blocked, tended.failed), (0, 1, 0))
                 self.assertEqual(self.copy(self.jo_pixel, item).state, "queued")
                 self.assertFalse(self.copy_path(self.jo_pixel, item).exists())
@@ -488,7 +488,8 @@ class PixelImmichSourceTests(unittest.TestCase):
         self.opened.get(Person, self.jo).immich_api_key_sealed = None
         self.opened.commit()
         before = len(self.fake.requests())
-        tended = pixel_folder.tend(self.opened, self.photos, pixel_folder.DEFAULT_CAP_BYTES, NOW + 20, jobs.pixel_readers(settings_from(IMMICH_URL=self.fake.url)))
+        tended = pixel_folder.tend(self.opened, self.photos, pixel_folder.DEFAULT_CAP_BYTES, NOW + 20, jobs.pixel_readers(settings_from(IMMICH_URL=self.fake.url)),
+                                   every_pixel(self.opened))
         self.assertEqual((tended.pruned, tended.blocked), (1, 0))
         self.assertEqual((self.copy(self.jo_pixel, item).state, self.copy_path(self.jo_pixel, item).exists()), ("pruned", False))
         self.assertEqual(len(self.fake.requests()), before)

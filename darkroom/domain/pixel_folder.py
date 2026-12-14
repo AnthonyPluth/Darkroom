@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -456,11 +456,11 @@ def prune(opened: Session, photos: Photos, pixel: Pixel, now: float) -> Tended:
     return tended
 
 
-def tend(opened: Session, photos: Photos, cap_bytes: int, now: float, readers: Readers, unchecked: frozenset[int] = frozenset()) -> Tended:
+def tend(opened: Session, photos: Photos, cap_bytes: int, now: float, readers: Readers, pixels: Collection[int]) -> Tended:
     tended = Tended()
     for pixel in opened.execute(select(Pixel).order_by(Pixel.id)).scalars().all():
         pixel_id = pixel.id
-        if pixel_id in unchecked:
+        if pixel_id not in pixels:
             continue
         done = prune(opened, photos, pixel, now)
         done.add(fill(opened, photos, pixel, cap_bytes, now, readers))
