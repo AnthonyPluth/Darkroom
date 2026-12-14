@@ -1162,6 +1162,11 @@ export interface Status {
   syncthing: SyncthingCard;
 }
 
+export interface SwitchSetting {
+  on: boolean;
+  default: boolean;
+}
+
 export interface SyncthingCard {
   state: "starting" | "running" | "down" | "settings_failed" | "version" | "key" | "share_check_failed";
   reason: string | null;

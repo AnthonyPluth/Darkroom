@@ -1175,6 +1175,11 @@ class ReassignBody(TypedDict):
 SwitchableAlert = Literal["syncthing_down", "syncthing_settings_failed", "syncthing_version", "share_check_failed", "pixel_held"]
 
 
+class SwitchSetting(TypedDict):
+    on: bool
+    default: bool
+
+
 class NumberSetting(TypedDict):
     value: int
     default: int

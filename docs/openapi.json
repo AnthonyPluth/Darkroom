@@ -6172,6 +6172,22 @@
         ],
         "type": "object"
       },
+      "SwitchSetting": {
+        "additionalProperties": false,
+        "properties": {
+          "default": {
+            "type": "boolean"
+          },
+          "on": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "default",
+          "on"
+        ],
+        "type": "object"
+      },
       "SyncthingCard": {
         "additionalProperties": false,
         "properties": {
