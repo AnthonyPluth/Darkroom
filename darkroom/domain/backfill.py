@@ -18,14 +18,14 @@ from sqlalchemy.orm import Session, aliased
 
 from darkroom import config, monitoring
 from darkroom.domain import (alerts, backfill_live, copy_removals, events, hold_resolutions, immich_reconcile, managed_compound, managed_ingest, managed_manifest, managed_metadata,
-                             managed_upload, media, pixel_folder, pixel_source, same_shot, transfer_ledger, xmp)
+                             managed_upload, media, pixel_folder, pixel_source, run_requests, same_shot, transfer_ledger, xmp)
 from darkroom.domain.ingest import pairing, tick_steps
 from darkroom.domain.managed_upload import Report
 from darkroom.providers import exiftool, immich
 from darkroom.storage import db, paths
 from darkroom.storage.models import (HOLD_ACTIONS, DedupeDecision, Export, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillDecision,
                                      ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution, ManagedImportIntent,
-                                     ManagedImportReceipt, ManagedPixelSource, ManagedSameShotHold, MediaItem, Person, PixelCopy, TakeoutEntry, known_contents, made_for)
+                                     ManagedImportReceipt, ManagedPixelSource, ManagedSameShotHold, MediaItem, Person, PixelCopy, RunRequest, TakeoutEntry, known_contents, made_for)
 from darkroom.storage.paths import Photos
 
 ON: Final = "on"
@@ -1384,9 +1384,11 @@ class Backfill:
         row = ManagedBackfillItem
         mine = and_(row.item_id == MediaItem.id, row.person_id == self.person.id)
         retried = exists(select(row.id).where(mine, or_(row.reason.in_(REVISIT), recheck_conflict())))
+        asked = asked_photo(self.person.id)
         checked = func.coalesce(select(row.checked_at).where(mine).scalar_subquery(), 0.0)
         one = () if only is None else (MediaItem.id == only,)
-        waiting = self.opened.execute(select(MediaItem).where(*left_to_do(self.person, only), *one).order_by(retried, checked, MediaItem.id).limit(limit)).scalars().all()
+        waiting = self.opened.execute(select(MediaItem).where(*left_to_do(self.person, only), *one).order_by(~asked, retried, checked, MediaItem.id)
+                                      .limit(limit)).scalars().all()
         pending = [item for item in waiting if item.source == "takeout"]
         exports = {item.export_id for item in pending if item.export_id is not None}
         status = dict(self.opened.execute(select(Export.id, Export.status).where(Export.id.in_(exports))).tuples().all()) if exports else {}
@@ -1441,6 +1443,19 @@ class Backfill:
         self.report.cleared = max(remaining - self.report.left_after, 0)
         self.report.handled, self.report.unverified = len(waiting), len(self.awaiting)
         return self.report
+
+
+def asked_now() -> tuple[ColumnElement[bool], ...]:
+    return RunRequest.kind == run_requests.BACKFILL, RunRequest.state == "queued", ManagedBackfillItem.checked_at < RunRequest.asked_at
+
+
+def asked_photo(person_id: int, *more: ColumnElement[bool]) -> ColumnElement[bool]:
+    row = ManagedBackfillItem
+    return exists(select(RunRequest.id).join(row, row.id == RunRequest.item_id).where(row.item_id == MediaItem.id, row.person_id == person_id, *asked_now(), *more))
+
+
+def asked_left(opened: Session, person: Person, at: float) -> int:
+    return int(opened.scalar(select(func.count()).select_from(MediaItem).where(*left_to_do(person), asked_photo(person.id, RunRequest.asked_at <= at))) or 0)
 
 
 def recheck_conflict() -> ColumnElement[bool]:
@@ -1911,10 +1926,14 @@ def progressed(report: Summary) -> bool:
     return bool(report.mapped or report.sent or (report.cleared and not report.exceptions["pending"]))
 
 
+def moving(report: Summary) -> bool:
+    return progressed(report) and not (report.failed and not report.sent)
+
+
 def run_all(opened: Session, settings: config.Settings, photos: Photos, now: float, client: immich.Client | None = None, tools: Tools | None = None,
-            drain: Drain | None = None, limit: int = BATCH, doing: Callable[[str, int], None] | None = None) -> Summary:
+            drain: Drain | None = None, limit: int = BATCH, doing: Callable[[str, int], None] | None = None, people: Collection[int] | None = None) -> Summary:
     total = Summary()
-    active = due(opened)
+    active = [person for person in due(opened) if people is None or person.id in people]
     batches, started, first = 0, drain.clock() if drain is not None else 0.0, True
     while active:
         again: list[Person] = []
@@ -1938,13 +1957,13 @@ def run_all(opened: Session, settings: config.Settings, photos: Photos, now: flo
                 doing("backfill", person.id)
             try:
                 report = run_person(opened, settings, photos, person, at, client, tools, limit)
+                if drain is not None and report.handled >= limit and (moving(report) or asked_left(opened, person, at) > 0):
+                    again.append(person)
             except (immich.ImmichFailed, immich_reconcile.NotReady, OSError) as error:
                 opened.rollback()
                 monitoring.log("Immich backfill postponed", person=person.id, error=type(error).__name__)
                 continue
             batches += 1
             total.add(report)
-            if drain is not None and report.handled >= limit and progressed(report) and not (report.failed and not report.sent):
-                again.append(person)
         active, first = again, False
     return total

@@ -5,16 +5,16 @@ from collections import Counter
 from types import SimpleNamespace
 from unittest import mock
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
-from darkroom.domain import backfill, immich_reconcile, managed_metadata, managed_upload
+from darkroom.domain import backfill, immich_reconcile, managed_metadata, managed_upload, run_requests
 from darkroom.providers import immich
 from darkroom.server import jobs
 from darkroom.storage.models import ManagedAssetVersion, ManagedBackfillItem, ManagedImportReceipt, MediaItem
 from tests.privacy import no_leaks
 from tests.shared import own_database, settings_from
 from tests.import_world import NOW
-from tests.test_backfill import BackfillWorld
+from tests.test_backfill import NO_PAUSE, BackfillWorld
 from tests.test_managed_ingest import KEY, SECRET
 from tests.test_part_ingest import Crash
 
@@ -75,11 +75,12 @@ def session():
 
 
 class DrainTests(unittest.TestCase):
-    def drive(self, scripts, drain=None, **kept):
+    def drive(self, scripts, drain=None, asked=None, **kept):
         script = Script(scripts)
         opened = session()
+        left = mock.Mock(side_effect=asked) if asked is not None else mock.Mock(return_value=0)
         with mock.patch.object(backfill, "due", return_value=people(*scripts)), mock.patch.object(backfill, "run_person", script), \
-                mock.patch.object(backfill.monitoring, "log"):
+                mock.patch.object(backfill.monitoring, "log"), mock.patch.object(backfill, "asked_left", left):
             total = backfill.run_all(opened, mock.Mock(), mock.Mock(), 0.0, **kept, drain=drain)
         return script.calls, total
 
@@ -228,6 +229,19 @@ class DrainTests(unittest.TestCase):
         calls, _ = self.drive({1: [full(), full(), full(), partial()], 2: [partial()]}, self.drain())
         self.assertEqual(calls, [1, 2, 1, 1, 1])
 
+    def test_only_the_people_a_run_was_asked_for_have_a_batch(self):
+        calls, _ = self.drive({1: [full()] * 3, 2: [partial()], 3: [partial()]}, self.drain(), people={2, 3})
+        self.assertEqual(calls, [2, 3])
+        calls, _ = self.drive({1: [partial()], 2: [partial()]}, self.drain(), people=set())
+        self.assertEqual(calls, [])
+
+    def test_a_full_batch_is_followed_while_photos_someone_asked_to_run_now_are_left_for_a_batch_to_take(self):
+        no_progress = backfill.Summary(handled=FULL, exceptions=Counter(pending=FULL))
+        calls, _ = self.drive({1: [no_progress] * 5}, self.drain(), asked=[1500, 500, 0])
+        self.assertEqual(calls, [1, 1, 1])
+        calls, _ = self.drive({1: [backfill.Summary(handled=FULL - 1, exceptions=Counter(pending=3))] * 5}, self.drain(), asked=[1500])
+        self.assertEqual(calls, [1])
+
     def test_the_limit_is_what_a_full_batch_means(self):
         script = Script({1: [backfill.Summary(mapped=1, handled=7), backfill.Summary(mapped=1, handled=3)]})
         with mock.patch.object(backfill, "due", return_value=people(1)), mock.patch.object(backfill, "run_person", script), mock.patch.object(backfill.monitoring, "log"):
@@ -249,6 +263,96 @@ class JobTests(unittest.TestCase):
                     self.assertEqual((drain.stop(), drain.proceed()), (False, problem is None))
             scheduler.stop()
             self.assertTrue(drain.stop())
+
+
+class AskedFirstTests(unittest.TestCase):
+    def asked(self, world, name, at):
+        item = world.google_only_item(name)
+        backfill.note(world.opened, world.jo(), item.id, "pending", NOW + 50)
+        row_id = world.opened.scalar(select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == item.id))
+        run_requests.queue(world.opened, run_requests.BACKFILL, row_id, None, at)
+        world.opened.commit()
+        return item.id, row_id
+
+    def test_a_batch_tries_the_photos_someone_asked_to_run_now_before_the_others(self):
+        world = BackfillWorld.seeded_world(self)
+        jo = world.jo()
+        jo.managed_backfill = backfill.ON
+        world.opened.commit()
+        _, row_id = self.asked(world, "IMG_6001.JPG", NOW + 90)
+        self.assertEqual(backfill.asked_left(world.opened, jo, NOW + 100), 1)
+        self.assertEqual(backfill.asked_left(world.opened, jo, NOW + 80), 0)
+        report = backfill.run_person(world.opened, world.settings, world.photos, world.jo(), NOW + 100, tools=NO_PAUSE, limit=1)
+        self.assertEqual(report.handled, 1)
+        world.opened.expire_all()
+        row = world.opened.get(ManagedBackfillItem, row_id)
+        self.assertEqual((row.checked_at, row.outcome), (NOW + 100, "mapped"))
+        self.assertEqual(world.count(ManagedBackfillItem), 1)
+        self.assertEqual(backfill.asked_left(world.opened, world.jo(), NOW + 100), 0)
+
+    def test_a_request_no_batch_can_reach_ends_the_follow_on_once_the_reachable_ones_are_tried(self):
+        world = BackfillWorld.seeded_world(self)
+        jo = world.jo()
+        jo.managed_backfill = backfill.ON
+        world.opened.commit()
+        _, reachable = self.asked(world, "IMG_6001.JPG", NOW + 90)
+        needs_you = world.google_only_item("IMG_5002.JPG")
+        backfill.note(world.opened, world.jo(), needs_you.id, "missing", NOW + 50)
+        stranded = world.opened.scalar(select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == needs_you.id))
+        run_requests.queue(world.opened, run_requests.BACKFILL, stranded, None, NOW + 90)
+        world.opened.commit()
+        nows = []
+
+        def batch(opened, settings, photos, person, now, *rest):
+            nows.append(now)
+            if len(nows) == 1:
+                opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.id == reachable).values(checked_at=now))
+                opened.commit()
+            return backfill.Summary(handled=FULL, exceptions=Counter(pending=FULL))
+        with mock.patch.object(backfill, "run_person", batch), mock.patch.object(backfill.monitoring, "log"):
+            backfill.run_all(world.opened, world.settings, world.photos, NOW + 100, drain=self.drain(), people={jo.id})
+        self.assertEqual(len(nows), 1)
+        self.assertEqual(backfill.asked_left(world.opened, world.jo(), nows[-1]), 0)
+
+    def test_a_request_no_batch_can_reach_ends_a_real_drain_once_the_asked_photos_are_tried(self):
+        world = BackfillWorld.seeded_world(self)
+        jo = world.jo()
+        jo.managed_backfill = backfill.ON
+        world.opened.commit()
+        unreadable = mock.patch.object(backfill.paths, "open_library_file", side_effect=PermissionError(13, "Permission denied"))
+        with unreadable:
+            backfill.run_person(world.opened, world.settings, world.photos, world.jo(), NOW + 40, tools=NO_PAUSE)
+        needs_you = world.google_only_item("IMG_5002.JPG")
+        backfill.note(world.opened, world.jo(), needs_you.id, "missing", NOW + 50)
+        world.opened.commit()
+        rows = dict(world.opened.execute(select(ManagedBackfillItem.id, ManagedBackfillItem.reason).where(ManagedBackfillItem.person_id == jo.id)).tuples().all())
+        for row_id in sorted(rows):
+            run_requests.queue(world.opened, run_requests.BACKFILL, row_id, None, NOW + 90)
+        world.opened.commit()
+        asked = sorted(row_id for row_id, reason in rows.items() if reason == "pending")
+        self.assertGreaterEqual(len(asked), 2)
+        self.assertEqual(rows[world.opened.scalar(select(ManagedBackfillItem.id).where(ManagedBackfillItem.item_id == needs_you.id))], "missing")
+        with unreadable, mock.patch.object(backfill, "run_person", wraps=backfill.run_person) as batches, mock.patch.object(backfill.monitoring, "log"):
+            backfill.run_all(world.opened, world.settings, world.photos, NOW + 100, tools=NO_PAUSE, drain=self.drain(), limit=1, people={jo.id})
+        world.opened.expire_all()
+        checked = [world.opened.get(ManagedBackfillItem, row_id) for row_id in asked]
+        self.assertEqual({(row.reason, row.checked_at >= NOW + 100) for row in checked}, {("pending", True)})
+        self.assertLessEqual(batches.call_count, len(asked))
+        self.assertEqual(backfill.asked_left(world.opened, world.jo(), NOW + 200), 0)
+
+    def drain(self):
+        return backfill.Drain(stop=lambda: False, proceed=lambda: True, clock=Clock(step=1.0))
+
+    def test_without_a_request_a_retried_photo_still_waits_behind_the_untried_ones(self):
+        world = BackfillWorld.seeded_world(self)
+        jo = world.jo()
+        jo.managed_backfill = backfill.ON
+        world.opened.commit()
+        item = world.google_only_item("IMG_6001.JPG")
+        backfill.note(world.opened, world.jo(), item.id, "pending", NOW + 50)
+        backfill.run_person(world.opened, world.settings, world.photos, world.jo(), NOW + 100, tools=NO_PAUSE, limit=1)
+        world.opened.expire_all()
+        self.assertEqual(world.opened.scalar(select(ManagedBackfillItem.checked_at).where(ManagedBackfillItem.item_id == item.id)), NOW + 50)
 
 
 def three_photos(builder):

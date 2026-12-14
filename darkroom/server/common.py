@@ -4,7 +4,7 @@ import base64
 import hashlib
 import html
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from io import BufferedIOBase
 from urllib.parse import urlsplit
@@ -61,6 +61,7 @@ class Request:
     worker_socket: bool = False
     wake: Callable[[], None] | None = None
     tick: Callable[[], Mapping[str, object]] | None = None
+    backfill: Callable[[Collection[int], Collection[int]], None] | None = None
     jobs: Callable[[], list[dict[str, object]]] | None = None
 
 

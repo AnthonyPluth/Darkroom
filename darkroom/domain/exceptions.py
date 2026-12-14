@@ -579,8 +579,13 @@ def on_it_in_order(opened: Session) -> list[tuple[str, int]]:
     return ordered + [("backfill", int(number)) for number in rows]
 
 
-def ask_all(opened: Session, person_id: int | None, now: float) -> list[int]:
-    return [run_requests.queue(opened, kind, item_id, person_id, now)[0].id for kind, item_id in on_it_in_order(opened)]
+def ask_all(opened: Session, person_id: int | None, now: float) -> tuple[list[int], set[int], set[int]]:
+    ordered = on_it_in_order(opened)
+    ids = [run_requests.queue(opened, kind, item_id, person_id, now)[0].id for kind, item_id in ordered]
+    rows = [item_id for kind, item_id in ordered if kind == "backfill"]
+    handed = {request_id for request_id, (kind, _) in zip(ids, ordered, strict=True) if kind == "backfill"}
+    people = set(opened.scalars(select(ManagedBackfillItem.person_id).where(ManagedBackfillItem.id.in_(rows)))) if rows else set()
+    return ids, people, handed
 
 
 def run_view(opened: Session, request_id: int) -> dict[str, object]:

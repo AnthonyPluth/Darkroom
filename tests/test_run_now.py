@@ -1,18 +1,21 @@
 import threading
 import time
 import unittest
+from collections import Counter
 from unittest import mock
 
-from sqlalchemy import select, update
+from sqlalchemy import event, insert, select, update
 from sqlalchemy.orm import Session
 
 from darkroom import monitoring
 from darkroom.domain import backfill, exceptions, hold_resolutions, immich_reconcile, managed_ingest, managed_metadata, managed_upload, run_requests
 from darkroom.domain.ingest import finish_export, hold_apply, hold_readback, offset_release, run, run_now, same_shot_apply, tick_steps
 from darkroom.providers import immich
+from darkroom.server import jobs
 from darkroom.storage.models import ManagedBackfillItem, ManagedImportReceipt, ManagedSameShotHold, MediaItem, RunRequest, TickAttempt
 from tests.import_world import NOW
 from tests.privacy import no_leaks
+from tests.shared import write_elsewhere, writers_during
 from tests.test_backfill import NO_PAUSE, BackfillWorld
 from tests.test_finish_tick import PollTests, TickWorld
 from tests.test_hold_automatic import NAME as DUPLICATE_NAME
@@ -20,6 +23,9 @@ from tests.test_hold_automatic import Duplicates
 from tests.test_managed_ingest import KEY, SECRET, ManagedWorld
 from tests.test_offset_release import NAME, OLD_RULE
 from tests.test_same_shot import World as SameShotWorld
+
+
+OTHER_WRITE = "UPDATE users SET last_seen = last_seen WHERE sub = ''"
 
 
 def runner(world, rest=None, at=NOW + 100, **given):
@@ -526,6 +532,150 @@ class BackfillRunTests(unittest.TestCase):
                 self.assertEqual(world.opened.execute(select(ManagedBackfillItem.reason).where(ManagedBackfillItem.id == row_id)).scalar_one(), "no_gps")
                 self.assertEqual(request_of(world.opened, request_id), ("failed", "backfill", "failed"))
                 self.assertEqual(result_of(world.opened, request_id), "Backfill: Immich could not be reached; Darkroom tries again on the next backfill run.")
+
+    def test_a_request_whose_persons_batch_was_woken_waits_for_that_batch_and_is_not_run_alone(self):
+        world, _row_id, request_id = self.backfilled()
+        asked_for = []
+
+        def woken(person_id):
+            asked_for.append(person_id)
+            return True
+        with mock.patch.object(backfill, "run_item") as tried:
+            runner(world, backfill_tools=NO_PAUSE, batch_asked=woken).drain(world.opened)
+        tried.assert_not_called()
+        self.assertEqual(asked_for, [world.jo().id])
+        self.assertEqual(request_of(world.opened, request_id), ("queued", None, None))
+        self.assertEqual(result_of(world.opened, request_id), run_now.WAITING_BATCH)
+        with mock.patch.object(backfill, "run_item") as tried:
+            runner(world, backfill_tools=NO_PAUSE, batch_asked=woken, clock=lambda: NOW + 90 + run_now.ACCOUNT_WAIT).drain(world.opened)
+        tried.assert_not_called()
+        self.assertEqual(request_of(world.opened, request_id), ("done", None, "nothing"))
+        self.assertEqual(result_of(world.opened, request_id), run_now.GAVE_UP_BATCH)
+
+    def test_a_request_on_a_photo_that_needs_you_runs_at_once_while_its_persons_batch_is_asked(self):
+        world, row_id, request_id = self.backfilled()
+        world.opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.id == row_id).values(reason="missing"))
+        world.opened.commit()
+        deferred = set()
+        with mock.patch.object(backfill, "run_item", wraps=backfill.run_item) as tried:
+            runner(world, backfill_tools=NO_PAUSE, batch_asked=lambda person_id: True, deferred=deferred).drain(world.opened)
+        self.assertEqual(tried.call_count, 1)
+        self.assertEqual(deferred, set())
+        self.assertEqual(request_of(world.opened, request_id)[0], "done")
+
+    def handed_to_batch(self, world):
+        deferred = set()
+        runner(world, backfill_tools=NO_PAUSE, batch_asked=lambda person_id: True, deferred=deferred).drain(world.opened)
+        return deferred
+
+    def test_a_request_the_batch_ran_after_it_was_asked_takes_the_batchs_result_without_running_again(self):
+        world, _row_id, request_id = self.backfilled()
+        deferred = self.handed_to_batch(world)
+        self.assertEqual(deferred, {request_id})
+        backfill.run_all(world.opened, world.settings, world.photos, NOW + 95, tools=NO_PAUSE)
+        before = world.fake.requests()
+        with mock.patch.object(backfill, "run_item") as tried:
+            runner(world, backfill_tools=NO_PAUSE, deferred=deferred).drain(world.opened)
+        tried.assert_not_called()
+        self.assertEqual(deferred, set())
+        self.assertEqual(world.fake.requests(), before)
+        self.assertEqual(request_of(world.opened, request_id), ("done", "backfill", "done"))
+        self.assertEqual(result_of(world.opened, request_id), "Backfill: Immich holds it now.")
+
+    def test_a_request_takes_the_line_a_run_of_its_own_would_have_given_for_what_the_batch_left(self):
+        cases = (("pending", NOW + 50, ("done", "backfill", "unchanged"), "Backfill: tried again; Darkroom tries again on the next backfill run."),
+                 ("missing", NOW + 95, ("done", "backfill", "done"), "Backfill: tried again; it still needs a look."),
+                 ("missing", NOW + 50, ("done", "backfill", "unchanged"), "Backfill: tried again; it still needs a look."))
+        for reason, since, expected, line in cases:
+            with self.subTest(reason=reason, since=since):
+                world, row_id, request_id = self.backfilled()
+                deferred = self.handed_to_batch(world)
+                world.opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.id == row_id).values(reason=reason, since=since, checked_at=NOW + 95))
+                world.opened.commit()
+                with mock.patch.object(backfill, "run_item") as tried:
+                    runner(world, backfill_tools=NO_PAUSE, deferred=deferred).drain(world.opened)
+                tried.assert_not_called()
+                self.assertEqual(request_of(world.opened, request_id), expected)
+                self.assertEqual(result_of(world.opened, request_id), line)
+
+    def test_a_request_the_batch_did_not_reach_is_still_run_on_its_own_afterwards(self):
+        world, row_id, request_id = self.backfilled()
+        deferred = self.handed_to_batch(world)
+        world.opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.id == row_id).values(checked_at=NOW + 89))
+        world.opened.commit()
+        with mock.patch.object(backfill, "run_item", wraps=backfill.run_item) as tried:
+            runner(world, backfill_tools=NO_PAUSE, deferred=deferred).drain(world.opened)
+        self.assertEqual(tried.call_count, 1)
+        self.assertEqual(request_of(world.opened, request_id), ("done", "backfill", "done"))
+
+    def test_a_request_handed_to_a_batch_that_finished_before_the_run_now_job_reached_it_takes_the_batchs_result(self):
+        world, _row_id, request_id = self.backfilled()
+        asked_for = jobs.AskedBackfill()
+        asked_for.add({world.jo().id}, {request_id})
+        taken = asked_for.take()
+        backfill.run_all(world.opened, world.settings, world.photos, NOW + 95, tools=NO_PAUSE, people=taken)
+        asked_for.done(taken)
+        before = world.fake.requests()
+        with mock.patch.object(backfill, "run_item") as tried:
+            runner(world, backfill_tools=NO_PAUSE, batch_asked=asked_for.covers, deferred=asked_for.requests).drain(world.opened)
+        tried.assert_not_called()
+        self.assertEqual(world.fake.requests(), before)
+        self.assertEqual(asked_for.requests, set())
+        self.assertEqual(request_of(world.opened, request_id), ("done", "backfill", "done"))
+        self.assertEqual(result_of(world.opened, request_id), "Backfill: Immich holds it now.")
+
+    def test_a_handed_request_that_is_no_longer_queued_is_forgotten(self):
+        world, _row_id, request_id = self.backfilled()
+        run_requests.start(world.opened, request_id, NOW + 91)
+        run_requests.finish(world.opened, request_id, "done", None, "nothing", run_now.NOTHING, NOW + 92)
+        deferred = {request_id}
+        runner(world, backfill_tools=NO_PAUSE, deferred=deferred).run_one(world.opened, request_id)
+        self.assertEqual(deferred, set())
+
+    def test_a_request_never_handed_to_a_batch_runs_its_own_photo_even_after_another_run_checked_its_row(self):
+        world, row_id, request_id = self.backfilled()
+        world.opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.id == row_id).values(reason="pending", checked_at=NOW + 95))
+        world.opened.commit()
+        with mock.patch.object(backfill, "run_item", wraps=backfill.run_item) as tried:
+            runner(world, backfill_tools=NO_PAUSE).drain(world.opened)
+        self.assertEqual(tried.call_count, 1)
+        self.assertEqual(request_of(world.opened, request_id), ("done", "backfill", "done"))
+        self.assertEqual(result_of(world.opened, request_id), "Backfill: Immich holds it now.")
+
+    def test_one_photos_run_never_holds_the_write_lock_across_an_immich_call_or_a_pause(self):
+        world, _row_id, request_id = self.backfilled()
+        world.fake.state.omit_size = True
+        paused = []
+        tools = backfill.Tools(pause=lambda seconds: paused.append(write_elsewhere(self, world.engine, OTHER_WRITE)))
+        with writers_during(self, world.engine, immich.Client, "open", OTHER_WRITE) as seen:
+            runner(world, backfill_tools=tools).drain(world.opened)
+        self.assertEqual(request_of(world.opened, request_id), ("done", "backfill", "unchanged"))
+        self.assertGreaterEqual(len(seen), 3)
+        self.assertEqual(len(paused), backfill.VERIFY_ROUNDS - 1)
+        self.assertEqual(set(seen) | set(paused), {"committed"})
+
+    def test_one_photos_run_asks_the_database_the_same_number_of_times_however_large_the_library(self):
+        counts = []
+        for extra in (0, 300):
+            world, _row_id, request_id = self.backfilled()
+            if extra:
+                template = world.google_only_item("IMG_5002.JPG")
+                world.opened.execute(insert(MediaItem), [{"person_id": template.person_id, "source": "takeout", "path": f"jo/google-only/generated-{number:04d}.jpg",
+                                                          "sha1": f"{number:040x}", "bytes": 10 + number, "indexed_at": 1.0, "export_id": template.export_id}
+                                                         for number in range(extra)])
+                world.opened.commit()
+            statements = Counter()
+
+            def counted(*_args, statements=statements):
+                statements["sql"] += 1
+            event.listen(world.engine, "before_cursor_execute", counted)
+            try:
+                runner(world, backfill_tools=NO_PAUSE).drain(world.opened)
+            finally:
+                event.remove(world.engine, "before_cursor_execute", counted)
+            self.assertEqual(request_of(world.opened, request_id), ("done", "backfill", "done"))
+            counts.append(statements["sql"])
+        self.assertEqual(counts[0], counts[1])
 
     def test_a_backfill_run_that_mapped_its_item_is_read_back_by_its_id(self):
         world, _row_id, request_id = self.backfilled()

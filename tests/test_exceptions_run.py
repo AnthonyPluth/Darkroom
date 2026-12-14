@@ -16,9 +16,11 @@ class ExceptionRunTests(HoldsWorld):
     def setUp(self):
         super().setUp()
         self.woken = []
-        patcher = mock.patch.object(handler.Handler, "wake", staticmethod(lambda: self.woken.append(1)))
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.batches = []
+        for name, hook in (("wake", lambda: self.woken.append(1)), ("backfill", lambda people, requests: self.batches.append((set(people), set(requests))))):
+            patcher = mock.patch.object(handler.Handler, name, staticmethod(hook))
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def add(self, *rows):
         with Session(self.engine) as opened:
@@ -121,6 +123,44 @@ class ExceptionRunTests(HoldsWorld):
         self.assertEqual(self.woken, [1])
         again = self.call("POST", "/api/exceptions/run-all")[1]
         self.assertEqual((again["ids"], len(self.requests())), (body["ids"], 4))
+
+    def test_run_all_wakes_the_backfill_batch_of_each_person_with_a_photo_on_it_and_processes_nothing_itself(self):
+        with Session(self.engine) as opened:
+            opened.add_all([MediaItem(id=2, person_id=1, source="takeout", path="jo/google-only/generated-backfill-canary-two.jpg", sha1=SHA1, bytes=5, indexed_at=1.0),
+                            MediaItem(id=3, person_id=2, source="takeout", path="sam/google-only/generated-backfill-canary-three.jpg", sha1=SHA1, bytes=5, indexed_at=1.0)])
+            opened.flush()
+            opened.add_all([ManagedBackfillItem(id=4, person_id=1, item_id=2, outcome="exception", reason="pending", checked_at=8.0, since=8.0),
+                            ManagedBackfillItem(id=5, person_id=2, item_id=3, outcome="exception", reason="missing", checked_at=8.0, since=8.0)])
+            opened.commit()
+            before = [(row.id, row.state, row.metadata_hold, row.updated_at) for row in opened.scalars(select(ManagedImportReceipt).order_by(ManagedImportReceipt.id))]
+        with no_leaks(self, ENTRY_NAME, COORDINATE, DESCRIPTION, OWNER, "generated-backfill-canary", replies=self.replies):
+            status, body = self.call("POST", "/api/exceptions/run-all")
+        self.assertEqual(status, 202, body)
+        with Session(self.engine) as opened:
+            handed = set(opened.scalars(select(RunRequest.id).where(RunRequest.kind == "backfill", RunRequest.item_id == 4)))
+        self.assertEqual(len(handed), 1)
+        self.assertEqual(self.batches, [({1}, handed)])
+        self.assertEqual(self.woken, [1])
+        self.assertIn(("backfill", 4, "queued"), self.requests())
+        self.assertNotIn(5, [item_id for kind, item_id, _ in self.requests() if kind == "backfill"])
+        with Session(self.engine) as opened:
+            after = [(row.id, row.state, row.metadata_hold, row.updated_at) for row in opened.scalars(select(ManagedImportReceipt).order_by(ManagedImportReceipt.id))]
+            self.assertEqual(after, before)
+            self.assertEqual(opened.get(ManagedBackfillItem, 4).checked_at, 8.0)
+
+    def test_run_all_with_no_backfill_photo_on_it_wakes_no_batch(self):
+        status, body = self.call("POST", "/api/exceptions/run-all")
+        self.assertEqual(status, 202, body)
+        self.assertEqual((self.batches, self.woken), ([], [1]))
+
+    def test_one_photos_run_now_wakes_no_batch(self):
+        with Session(self.engine) as opened:
+            opened.add(MediaItem(id=2, person_id=1, source="takeout", path="jo/google-only/generated-backfill-canary-two.jpg", sha1=SHA1, bytes=5, indexed_at=1.0))
+            opened.flush()
+            opened.add(ManagedBackfillItem(id=4, person_id=1, item_id=2, outcome="exception", reason="pending", checked_at=8.0, since=8.0))
+            opened.commit()
+        self.assertEqual(self.call("POST", "/api/exceptions/backfill/4/run")[0], 202)
+        self.assertEqual((self.batches, self.woken), ([], [1]))
 
     def test_a_runs_reply_carries_no_name_place_description_or_asset(self):
         made = self.call("POST", "/api/exceptions/hold/1/run")[1]["run"]
