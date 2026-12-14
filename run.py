@@ -124,8 +124,8 @@ def page_lines(loaded: stored_settings.Effective) -> list[str]:
 
 
 def ignored_notes() -> list[str]:
-    ignored = config.ignored_worker_variables()
-    return [config.ignored_worker_note(ignored)] if ignored else []
+    ignored, third_copies = config.ignored_worker_variables(), config.ignored_third_copy_variables()
+    return ([config.ignored_worker_note(ignored)] if ignored else []) + ([config.ignored_third_copy_note(third_copies)] if third_copies else [])
 
 
 def seal_secret() -> int:
@@ -646,7 +646,7 @@ def run_third_copies(argv: list[str]) -> int:
             if args.person and opened.query(Person).filter(Person.slug == args.person).one_or_none() is None:
                 print(f"no person called {args.person}", file=sys.stderr)
                 return 1
-            lines = third_copies.status_lines(opened, settings)
+            lines = third_copies.status_lines(opened)
             if args.action == "dry-run":
                 report = third_copies.run_all(opened, settings, Photos(settings.photos_root), utc_now().timestamp(), dry_run=True, slug=args.person)
                 lines += third_copies.report_lines(report, dry_run=True)

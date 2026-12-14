@@ -170,8 +170,9 @@ rules:
       a person's originals/ for writing, removes, renames, replaces, moves, copies onto or changes it. Save a new
       original through paths.write_once, and a sidecar through providers/exiftool.write_xmp. The only original ever
       deleted is the losing copy of a matched pair (#234), through paths.remove_losing_copy, called only by
-      takeout_copies (darkroom-losing-copy-one-caller), or a third copy proven in Immich and Google Photos, through
-      paths.claim_third_copy and paths.drop_third_copy, called only by third_copies (darkroom-third-copy-one-caller).
+      takeout_copies (darkroom-losing-copy-one-caller), or a third copy under google-only/ or originals/immich/ proven
+      in Immich, through paths.claim_third_copy and paths.drop_third_copy, called only by third_copies
+      (darkroom-third-copy-one-caller). Nothing under originals/legacy/ is ever deleted.
     severity: ERROR
     languages: [python]
     mode: taint
@@ -496,10 +497,11 @@ rules:
 
   - id: darkroom-third-copy-one-caller
     message: >-
-      A third copy is deleted only by darkroom/domain/third_copies.py, which proves at removal time that Immich holds the
-      person's own copy with the same SHA-1 and size and that Google Photos holds it, checks that nothing still needs the
-      file, records the removal and only then calls paths.claim_third_copy and paths.drop_third_copy (AGENTS.md,
-      promises 1 and 2). Call third_copies.run_all instead.
+      A third copy is deleted only by darkroom/domain/third_copies.py, which reads Immich again at removal time and
+      proves it holds the person's own copy (not trashed, offline or external) with the same SHA-1 and size, re-hashes
+      the file on disk, checks that nothing still needs the file, records the removal under the write lock and only
+      then calls paths.claim_third_copy and paths.drop_third_copy (AGENTS.md, promises 1 and 2). Call
+      third_copies.run_all instead.
     severity: ERROR
     languages: [python]
     patterns:
