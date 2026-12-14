@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ExceptionRow } from "./api-types";
-import { addressOf, backfillButtons, backfillLive, backfillMore, backfillSend, checkable, darkroomLine, emptyLine, filtersOf, heading, personLabel, sinceLine, sourceOptions, typeLabel, youLine } from "./exceptions";
+import { addressOf, backfillButtons, backfillLive, backfillMore, backfillSend, checkable, darkroomLine, emptyLine, filterLine, filtersOf, heading, personLabel, placeLine, sinceLine, sourceOptions, typeLabel, youLine } from "./exceptions";
 
 const row: ExceptionRow = {
   kind: "hold", id: 1, type: "no_instant", state: "needs_you", person_id: 1, source: "import", export_id: null, name: "a.jpg", since: 0,
@@ -21,6 +21,15 @@ describe("the exceptions page's words", () => {
     expect(filtersOf("?person=none").person).toBe("none");
     expect([filtersOf("?compare").compare, filtersOf("?compare=0").compare, filtersOf("").compare]).toEqual([0, null, null]);
     expect(addressOf({ state: "needs_you", type: null, person: null, source: null })).toBe("/exceptions");
+  });
+
+  it("names where a photo came from and which filters the list holds", () => {
+    expect(placeLine(row)).toBe("Import");
+    expect(placeLine({ ...row, source: "backfill", export_id: 9 })).toBe("Backfill · Takeout export #9");
+    const people = [{ id: 1, name: "Jo Example" }];
+    expect(filterLine({ type: "unknown_offset", person: "1", source: "pixel" }, people)).toBe("Missing time zone · Jo Example · Pixel");
+    expect(filterLine({ type: null, person: "none", source: null }, people)).toBe("Unmatched");
+    expect(filterLine({ type: null, person: null, source: null }, people)).toBe("");
   });
 
   it("says since when, what Darkroom does and what the owner can do", () => {

@@ -53,6 +53,10 @@ function show(routes: Record<string, unknown> = {}, at = "/exceptions") {
   return { ...server, ...render(Exceptions) };
 }
 
+async function explain(row: HTMLElement): Promise<void> {
+  await userEvent.click(within(row).getByRole("button", { name: "Details" }));
+}
+
 beforeEach(() => {
   polling.ms = 1;
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -73,14 +77,18 @@ describe("Needs you", () => {
     const tabs = screen.getByRole("navigation", { name: "Exception state" });
     expect(within(tabs).getByRole("link", { name: "Needs you 3" })).toHaveAttribute("aria-current", "page");
     expect(within(tabs).getByRole("link", { name: "Darkroom is on it 5" })).toHaveAttribute("href", "/exceptions?state=on_it");
-    expect(screen.getByRole("heading", { name: "3 photos need you" })).toBeInTheDocument();
-    expect(within(row).getByText("Jo Example · Import · Takeout export #9")).toBeInTheDocument();
-    expect(within(row).getByText("Missing time zone")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "3 photos need you" })).toBeInTheDocument();
+    const group = screen.getByRole("region", { name: "Missing time zone" });
+    expect(within(group).getByText("Jo Example. The photo says what time it was on the clock, but not which time zone.")).toBeInTheDocument();
+    expect(within(row).getByText("Held since today 11:00. Import · Takeout export #9")).toBeInTheDocument();
+    expect(row.querySelector("img")).toHaveAttribute("src", "/api/exceptions/hold/7/thumb");
+    await waitFor(() => expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Supply the offset", "Use Google’s time", "Skip", "Details"]));
+    expect(within(row).queryByText("Supply the offset, use Google’s time, or skip.")).not.toBeInTheDocument();
+    await explain(row);
+    expect(within(row).getByRole("button", { name: "Details" })).toHaveAttribute("aria-expanded", "true");
     expect(within(row).getByText("Waits for you. It never guesses a time zone.")).toBeInTheDocument();
     expect(within(row).getByText("Supply the offset, use Google’s time, or skip.")).toBeInTheDocument();
-    expect(row.querySelector("img")).toHaveAttribute("src", "/api/exceptions/hold/7/thumb");
-    expect(await within(row).findByText("12 Sep 2026, 14:03:22")).toBeInTheDocument();
-    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Supply the offset", "Use Google’s time", "Skip"]);
+    expect(within(row).getByText("12 Sep 2026, 14:03:22")).toBeInTheDocument();
     expect(server.sent("GET /api/exceptions?state=needs_you")).toHaveLength(1);
     expect(pending.count).toBe(3);
   });
@@ -88,7 +96,9 @@ describe("Needs you", () => {
   it("offers Compare for a possible duplicate and opens today's pair view for that pair, with a way back", async () => {
     show({ "GET /api/review": { reviews: [], pending: 0, before: 0 } });
     const row = await screen.findByRole("listitem", { name: "IMG_0101.JPG" });
-    expect(within(row).getByText("Unmatched · Import · Takeout export #1")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Possible duplicate" })).getByText("Unmatched. It looks like a photo already in the library.")).toBeInTheDocument();
+    expect(within(row).getByText("Waiting since today 11:00. Import · Takeout export #1")).toBeInTheDocument();
+    await explain(row);
     expect(within(row).getByText("Keeps both files aside. Nothing is removed until you decide.")).toBeInTheDocument();
     expect(within(row).getByText("Compare the two, then keep both or reassign.")).toBeInTheDocument();
     await userEvent.click(within(row).getByRole("button", { name: "Compare" }));
@@ -188,10 +198,11 @@ describe("Needs you", () => {
   it("says Darkroom won't try a backfill exception again and offers no action the server doesn't return", async () => {
     show();
     const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
-    expect(within(row).getByText("File changed on disk")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "File changed on disk" })).toContainElement(row);
+    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Details"]);
+    await explain(row);
     expect(within(row).getByText("Does not try it again by itself: backfill runs skip it until you choose.")).toBeInTheDocument();
     expect(within(row).queryByText("You")).not.toBeInTheDocument();
-    expect(within(row).queryByRole("button")).not.toBeInTheDocument();
   });
 
   it("records a hold's decision in its row with Undo, and counts again", async () => {
@@ -212,28 +223,42 @@ describe("Needs you", () => {
     expect(within(screen.getByRole("navigation", { name: "Exception state" })).getByRole("link", { name: "Darkroom is on it 6" })).toBeInTheDocument();
     await waitFor(() => expect(pending.count).toBe(2));
     expect(server.sent("POST /api/holds/7/resolve")[0].body).toEqual({ action: "skip" });
-    expect(within(row).getAllByRole("link").map((link) => link.textContent)).toEqual(["Details"]);
+    expect(within(row).getAllByRole("link").map((link) => link.textContent)).toEqual(["IMG_1082.HEIC"]);
   });
 
-  it("links each photo held in a row and each single backfill photo to its detail, keeping the list's filters, and no group or pair", async () => {
+  it("links each photo held in a row and each single backfill photo to its detail by its name, keeping the list's filters, and no group or pair", async () => {
     show({}, "/exceptions?type=unknown_offset");
     const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
-    const details = within(row).getByRole("link", { name: "Details" });
+    const details = within(row).getByRole("link", { name: "IMG_1082.HEIC" });
     expect(details).toHaveAttribute("href", "/exceptions/hold/7?state=needs_you&type=unknown_offset");
-    expect(within(screen.getByRole("listitem", { name: "IMG_5120.JPG" })).getByRole("link", { name: "Details" })).toHaveAttribute("href", "/exceptions/backfill/4?state=needs_you&type=unknown_offset");
-    expect(within(screen.getByRole("listitem", { name: "IMG_0101.JPG" })).queryByRole("link", { name: "Details" })).not.toBeInTheDocument();
+    expect(within(screen.getByRole("listitem", { name: "IMG_5120.JPG" })).getByRole("link", { name: "IMG_5120.JPG" })).toHaveAttribute("href", "/exceptions/backfill/4?state=needs_you&type=unknown_offset");
+    expect(within(screen.getByRole("listitem", { name: "IMG_0101.JPG" })).queryByRole("link")).not.toBeInTheDocument();
     await userEvent.click(details);
     expect(`${location.pathname}${location.search}`).toBe("/exceptions/hold/7?state=needs_you&type=unknown_offset");
   });
 
-  it("shows the first five rows and the rest on Show N more", async () => {
-    const many = Array.from({ length: 7 }, (_, index) => ({ ...hold, id: 20 + index, name: `IMG_${20 + index}.HEIC`, ids: [20 + index] }));
+  it("shows the first five groups and the rest on Show N more", async () => {
+    const many = Array.from({ length: 7 }, (_, index) => ({ ...hold, id: 20 + index, person_id: 20 + index, name: `IMG_${20 + index}.HEIC`, ids: [20 + index] }));
     show({ "GET /api/exceptions": listing(many) });
     await screen.findByRole("listitem", { name: "IMG_20.HEIC" });
+    expect(screen.getAllByRole("region", { name: "Missing time zone" })).toHaveLength(5);
     expect(screen.getAllByRole("listitem")).toHaveLength(5);
     await userEvent.click(screen.getByRole("button", { name: "Show 2 more" }));
     expect(screen.getAllByRole("listitem")).toHaveLength(7);
     expect(screen.queryByRole("button", { name: /^Show \d+ more$/ })).not.toBeInTheDocument();
+  });
+
+  it("keeps a group of a few photos closed until Show, and Hide closes it again", async () => {
+    const few = [20, 21, 22].map((id) => ({ ...hold, id, name: `IMG_${id}.HEIC`, ids: [id] }));
+    show({ "GET /api/exceptions": listing(few) });
+    const group = await screen.findByRole("region", { name: "Missing time zone" });
+    expect(within(group).getByText("3")).toBeInTheDocument();
+    expect(within(group).queryByRole("listitem")).not.toBeInTheDocument();
+    await userEvent.click(within(group).getByRole("button", { name: "Show 3" }));
+    expect(within(group).getAllByRole("listitem")).toHaveLength(3);
+    await userEvent.click(within(group).getByRole("button", { name: "Hide" }));
+    expect(within(group).queryByRole("listitem")).not.toBeInTheDocument();
+    expect(within(group).getByRole("button", { name: "Show 3" })).toHaveAttribute("aria-expanded", "false");
   });
 
   it("says when nothing needs the owner, and when nothing matches the filters", async () => {
@@ -248,22 +273,15 @@ describe("Needs you", () => {
 });
 
 describe("the filters", () => {
-  it("are type buttons with counts and person and source selects with counts, all kept in the address", async () => {
-    show();
-    const types = await screen.findByRole("group", { name: "Type" });
-    expect(within(types).getAllByRole("button").map((button) => button.textContent)).toEqual(["All 3", "File changed on disk 1", "Missing time zone 1", "Possible duplicate 1"]);
-    expect(within(types).getByRole("button", { name: "All 3" })).toHaveAttribute("aria-pressed", "true");
-    await userEvent.click(within(types).getByRole("button", { name: "Missing time zone 1" }));
-    expect(router.search).toBe("?type=unknown_offset");
-    await waitFor(() => expect(within(screen.getByRole("group", { name: "Type" })).getByRole("button", { name: "Missing time zone 1" })).toHaveAttribute("aria-pressed", "true"));
-    expect([...screen.getByLabelText("Person").querySelectorAll("option")].map((option) => option.textContent)).toEqual(["Everyone (3)", "Jo Example (1)", "Sam Example (1)", "Unmatched (1)"]);
-    await userEvent.selectOptions(screen.getByLabelText("Person"), "Sam Example (1)");
-    expect(router.search).toBe("?type=unknown_offset&person=2");
-    expect([...screen.getByLabelText("Source").querySelectorAll("option")].map((option) => option.textContent)).toEqual(["All sources (3)", "Import (2)", "Backfill (1)"]);
-    await userEvent.selectOptions(screen.getByLabelText("Source"), "Backfill (1)");
-    expect(router.search).toBe("?type=unknown_offset&person=2&source=backfill");
-    await userEvent.selectOptions(screen.getByLabelText("Source"), "All sources (3)");
-    expect(router.search).toBe("?type=unknown_offset&person=2");
+  it("say which filters the address holds, and Show all drops the type, person and source but keeps the export", async () => {
+    show({}, "/exceptions?type=possible_duplicate&person=none&source=import&export=1");
+    await screen.findByRole("listitem", { name: "IMG_0101.JPG" });
+    expect(screen.getByText("Possible duplicate · Unmatched · Import")).toBeInTheDocument();
+    expect(screen.getByText("Only the photos of Takeout export #1.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("link", { name: "Show all" }));
+    expect(router.search).toBe("?export=1");
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Show all" })).not.toBeInTheDocument());
+    expect(screen.getByText("Only the photos of Takeout export #1.")).toBeInTheDocument();
   });
 
   it("send the address's filters to the server, count the tabs without the type, and keep person and source on a tab change", async () => {
@@ -290,24 +308,19 @@ describe("the filters", () => {
     const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
     expect(screen.getByText("Only the photos of Takeout export #9.")).toBeInTheDocument();
     expect(pending.count).toBe(0);
-    expect(within(row).getByRole("link", { name: /Details/ })).toHaveAttribute("href", "/exceptions/hold/7?state=needs_you&type=possible_duplicate&export=9");
+    expect(within(row).getByRole("link", { name: "IMG_1082.HEIC" })).toHaveAttribute("href", "/exceptions/hold/7?state=needs_you&type=possible_duplicate&export=9");
     const tabs = screen.getByRole("navigation", { name: "Exception state" });
     expect(within(tabs).getByRole("link", { name: "Needs you 2" })).toHaveAttribute("href", "/exceptions?export=9");
     await userEvent.click(within(tabs).getByRole("link", { name: "Darkroom is on it 5" }));
     expect(router.search).toBe("?state=on_it&export=9");
-    await userEvent.click(await screen.findByRole("button", { name: "Show the 5" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Show 5" }));
     expect(await screen.findByRole("listitem", { name: "held-1.jpg" })).toBeInTheDocument();
     expect(server.sent("GET /api/exceptions?state=on_it&type=waiting_sidecar&person=1&source=import&export=9&grouped=0&page=0")).toHaveLength(1);
     await userEvent.click(screen.getByRole("link", { name: "Show every export" }));
     expect(router.search).toBe("?state=on_it");
-    expect(await screen.findByRole("listitem", { name: "5 photos" })).toBeInTheDocument();
+    const group = await screen.findByRole("region", { name: "Waiting for a sidecar" });
+    expect(within(group).getByRole("button", { name: "Show 5" })).toBeInTheDocument();
     expect(screen.queryByText(/Only the photos of Takeout export/)).not.toBeInTheDocument();
-  });
-
-  it("show the chosen type even when none are left", async () => {
-    show({}, "/exceptions?type=not_settled");
-    const types = await screen.findByRole("group", { name: "Type" });
-    expect(within(types).getByRole("button", { name: "Metadata still differs 0" })).toHaveAttribute("aria-pressed", "true");
   });
 });
 
@@ -330,7 +343,7 @@ describe("a held photo's saved decision", () => {
     }, "/exceptions?state=on_it");
     const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
     expect(await within(row).findByRole("status")).toHaveTextContent("Skipped. Darkroom is keeping the copy.");
-    expect(within(row).getByText("Skipped")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Skipped" })).toContainElement(row);
     await userEvent.click(within(row).getByRole("button", { name: "Undo" }));
     await waitFor(() => expect(server.sent("POST /api/holds/7/undo")).toHaveLength(1));
     expect(await within(row).findByRole("button", { name: "Supply the offset" })).toBeInTheDocument();
@@ -391,6 +404,7 @@ describe("a held photo's saved decision", () => {
     });
     const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
     expect(await within(row).findByText("Checked again. Immich still can’t provide a usable copy.")).toBeInTheDocument();
+    await explain(row);
     expect(within(row).getByText("In Immich’s trash")).toBeInTheDocument();
     expect(within(row).getByRole("button", { name: "Check again" })).toBeEnabled();
     expect(within(row).queryByRole("button", { name: "Undo" })).not.toBeInTheDocument();
@@ -399,6 +413,7 @@ describe("a held photo's saved decision", () => {
   it("says there is no clock in the file, with a reason that agrees, and shows Google's time only as Google's", async () => {
     show({ "GET /api/exceptions/hold/7": { ...detail, hold: { ...detail.hold!, facts: { wall_clock: null, file_utc: null, google_utc: 1789214602, place_known: false } } } });
     const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
+    await explain(row);
     expect(await within(row).findByText("No clock in the file")).toBeInTheDocument();
     expect(within(row).getByText("Photo clock")).toBeInTheDocument();
     const times = within(row).getAllByText(/ UTC$/);
@@ -444,12 +459,12 @@ describe("counting again after a decision", () => {
     const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
     await userEvent.click(within(row).getByRole("button", { name: "Skip" }));
     await waitFor(() => expect(answer).not.toBeNull());
-    await userEvent.click(within(screen.getByRole("group", { name: "Type" })).getByRole("button", { name: "Missing time zone 1" }));
+    router.go("/exceptions?type=unknown_offset");
     expect(await screen.findByRole("heading", { name: "1 photo needs you" })).toBeInTheDocument();
     answer!(new Response(JSON.stringify(listing([], { total: 9, counts: { ...counts, state: { needs_you: 9, on_it: 9 }, type: { unknown_offset: 9 } } }))));
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(screen.getByRole("heading", { name: "1 photo needs you" })).toBeInTheDocument();
-    expect(within(screen.getByRole("group", { name: "Type" })).getByRole("button", { name: "Missing time zone 1" })).toBeInTheDocument();
+    expect(screen.getByText("Missing time zone", { selector: "span" })).toBeInTheDocument();
   });
 });
 
@@ -507,11 +522,10 @@ describe("a large group of held photos", () => {
         return { resolution: { id: 1, receipt_id: 1, hold: "unknown_offset", action: "skip", offset_minutes: null, taken_local: null, state: "recorded", result: null, decided_by_person_id: 1, decided_at: NOW, applied_at: null, undone_at: null, can_undo: true } };
       },
     });
-    await userEvent.click(await screen.findByRole("button", { name: "Show the 150" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Show 150" }));
     const first = await screen.findByRole("listitem", { name: "IMG_1.HEIC" });
     await userEvent.click(within(first).getByRole("button", { name: "Skip" }));
     expect(await within(first).findByRole("status")).toHaveTextContent("Skipped.");
-    await userEvent.click(screen.getByRole("button", { name: "Show 95 more" }));
     await userEvent.click(screen.getByRole("button", { name: "Show more of the 149" }));
     expect(await screen.findByRole("listitem", { name: "IMG_150.HEIC" })).toBeInTheDocument();
     expect(screen.getByRole("listitem", { name: "IMG_101.HEIC" })).toBeInTheDocument();
@@ -534,11 +548,10 @@ describe("a large group of held photos", () => {
         return { resolution: { id: 1, receipt_id: 1, hold: "unknown_offset", action: "skip", offset_minutes: null, taken_local: null, state: "recorded", result: null, decided_by_person_id: 1, decided_at: NOW, applied_at: null, undone_at: null, can_undo: true } };
       },
     });
-    await userEvent.click(await screen.findByRole("button", { name: "Show the 101" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Show 101" }));
     const first = await screen.findByRole("listitem", { name: "IMG_1.HEIC" });
     await userEvent.click(within(first).getByRole("button", { name: "Skip" }));
     expect(await within(first).findByRole("status")).toHaveTextContent("Skipped.");
-    await userEvent.click(screen.getByRole("button", { name: "Show 95 more" }));
     await userEvent.click(await screen.findByRole("button", { name: "Show more of the 100" }));
     expect(await screen.findByRole("listitem", { name: "IMG_101.HEIC" })).toBeInTheDocument();
     expect(screen.getAllByRole("listitem", { name: /^IMG_\d+\.HEIC$/ })).toHaveLength(101);
@@ -560,12 +573,11 @@ describe("a large group of held photos", () => {
         return { run: { id: 500, kind: "hold", item_id: 1, state: "done", asked_by: 1, asked_at: NOW, started_at: NOW, finished_at: NOW, step: "hold resolutions", outcome: "done", result: "Saved decision: Immich's copy was read back and matches." } };
       },
     }, "/exceptions?state=on_it");
-    await userEvent.click(await screen.findByRole("button", { name: "Show the 101" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Show 101" }));
     await screen.findByRole("listitem", { name: "IMG_1.HEIC" });
     const card = screen.getByRole("region", { name: "Import tick" });
     await userEvent.click(within(card).getByRole("button", { name: "Run all now" }));
     expect(await within(card).findByText("Ran now, just now: 1 done.")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Show 95 more" }));
     await userEvent.click(await screen.findByRole("button", { name: /^Show more of the 10[01]$/ }));
     expect(await screen.findByRole("listitem", { name: "IMG_101.HEIC" })).toBeInTheDocument();
   });
@@ -584,30 +596,33 @@ describe("a large group of held photos", () => {
         return { resolution: { id: 1, receipt_id: 1, hold: "unknown_offset", action: "skip", offset_minutes: null, taken_local: null, state: "recorded", result: null, decided_by_person_id: 1, decided_at: NOW, applied_at: null, undone_at: null, can_undo: true } };
       },
     });
-    await userEvent.click(await screen.findByRole("button", { name: "Show the 150" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Show 150" }));
     await userEvent.click(within(await screen.findByRole("listitem", { name: "IMG_1.HEIC" })).getByRole("button", { name: "Skip" }));
-    await userEvent.click(screen.getByRole("button", { name: "Show 95 more" }));
     expect(await screen.findByRole("button", { name: "Show more of the 149" })).toBeInTheDocument();
   });
 });
 
 describe("Darkroom is on it", () => {
-  it("lists rows read only with their next step, and a group of more than 3 opens on Show the N", async () => {
+  it("lists rows read only with their next step behind Details, and a group of more than 3 opens on Show N", async () => {
     const members = waiting.ids.map((id) => ({ ...waiting, id, count: 1, ids: [id], name: `held-${id}.jpg` }));
     const server = show({
       "GET /api/exceptions?state=on_it": listing([waiting], { state: "on_it" }),
       "GET /api/exceptions?state=on_it&type=waiting_sidecar&person=1&source=import&grouped=0&page=0": listing(members, { state: "on_it", grouped: false }),
     }, "/exceptions?state=on_it");
-    const group = await screen.findByRole("listitem", { name: "5 photos" });
-    expect(screen.getByRole("heading", { name: "5 photos in progress" })).toBeInTheDocument();
-    expect(within(group).getByText("Next")).toBeInTheDocument();
-    expect(within(group).getByText("Darkroom imports it with the part that holds its metadata file.")).toBeInTheDocument();
-    expect(within(group).getByText(/^Oldest since /)).toBeInTheDocument();
-    expect(group.querySelector("img")).toHaveAttribute("src", "/api/exceptions/part_entry/1/thumb");
-    await userEvent.click(within(group).getByRole("button", { name: "Show the 5" }));
-    expect(await screen.findByRole("listitem", { name: "held-1.jpg" })).toBeInTheDocument();
-    expect(within(screen.getByRole("listitem", { name: "held-1.jpg" })).queryByRole("button")).not.toBeInTheDocument();
-    expect(screen.queryByRole("listitem", { name: "5 photos" })).not.toBeInTheDocument();
+    const group = await screen.findByRole("region", { name: "Waiting for a sidecar" });
+    expect(screen.getByRole("heading", { level: 1, name: "5 photos in progress" })).toBeInTheDocument();
+    expect(within(group).getByText("5")).toBeInTheDocument();
+    expect(within(group).getByText("Jo Example. Its Google metadata file is in a part that hasn't been imported yet.")).toBeInTheDocument();
+    expect(within(group).queryByRole("listitem")).not.toBeInTheDocument();
+    await userEvent.click(within(group).getByRole("button", { name: "Show 5" }));
+    const row = await within(group).findByRole("listitem", { name: "held-1.jpg" });
+    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Details"]);
+    expect(within(row).getByText(/^Since /)).toBeInTheDocument();
+    expect(row.querySelector("img")).toHaveAttribute("src", "/api/exceptions/part_entry/1/thumb");
+    await explain(row);
+    expect(within(row).getByText("Next")).toBeInTheDocument();
+    expect(within(row).getByText("Darkroom imports it with the part that holds its metadata file.")).toBeInTheDocument();
+    expect(within(group).getByRole("button", { name: "Hide" })).toHaveAttribute("aria-expanded", "true");
     expect(server.sent("GET /api/exceptions/hold/7")).toHaveLength(0);
   });
 
@@ -619,8 +634,7 @@ describe("Darkroom is on it", () => {
       "GET /api/exceptions?state=on_it&type=waiting_sidecar&person=1&source=import&grouped=0&page=0": listing(page(1, 100), { state: "on_it", grouped: false, total: 150 }),
       "GET /api/exceptions?state=on_it&type=waiting_sidecar&person=1&source=import&grouped=0&page=1": reply(500, { error: "down" }),
     }, "/exceptions?state=on_it");
-    await userEvent.click(await screen.findByRole("button", { name: "Show the 150" }));
-    await userEvent.click(await screen.findByRole("button", { name: "Show 95 more" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Show 150" }));
     await userEvent.click(screen.getByRole("button", { name: "Show more of the 150" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("down");
   });
@@ -671,18 +685,20 @@ describe("Darkroom is on it, Run now", () => {
     expect(within(screen.getByRole("listitem", { name: "IMG_5120.JPG" })).getByRole("button", { name: "Run now" })).toBeInTheDocument();
     expect(within(screen.getByRole("listitem", { name: "IMG_7001.JPG" })).queryByRole("button", { name: "Run now" })).not.toBeInTheDocument();
     expect(within(screen.getByRole("listitem", { name: "IMG_1111.HEIC" })).queryByRole("button", { name: "Run now" })).not.toBeInTheDocument();
-    expect(within(screen.getByRole("listitem", { name: "5 photos" })).queryByRole("button", { name: "Run now" })).not.toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Waiting for a sidecar" })).queryByRole("button", { name: "Run now" })).not.toBeInTheDocument();
   });
 
   it("says when the next try is due where the server says", async () => {
     onIt([refused]);
     const row = await screen.findByRole("listitem", { name: "IMG_7001.JPG" });
+    await explain(row);
     expect(within(row).getByText("Darkroom reads it from Immich again a day after the last try. Next try in about 30 minutes.")).toBeInTheDocument();
   });
 
   it("says when the hold's step next tries it, from its tick memory", async () => {
     onIt([readBack], { "GET /api/exceptions/hold/7": { ...detail, ...readBack, id: 7, step: { ...detail.step, last_step: "hold resolutions", outcome: "unchanged", tries: 3, next_try_at: NOW + 40 } } });
     const row = await screen.findByRole("listitem", { name: "IMG_1082.HEIC" });
+    await explain(row);
     expect(await within(row).findByText("Darkroom reads Immich's copy back in the import tick's hold steps. Next try in under a minute.")).toBeInTheDocument();
   });
 
@@ -831,11 +847,10 @@ describe("Darkroom is on it, Run now", () => {
       routes[`GET /api/exceptions/runs/${id}`] = { run: ended(id, item, outcome) };
     }
     const server = onIt([backfillGroup], routes);
-    const group = await screen.findByRole("listitem", { name: "16 photos" });
-    expect(within(group).getAllByRole("button").map((button) => button.textContent)).toEqual(["Run now", "Show the 16"]);
+    const group = await screen.findByRole("region", { name: "Waiting for Immich" });
+    expect(within(group).getAllByRole("button").map((button) => button.textContent)).toEqual(["Show 16", "Run now"]);
     await userEvent.click(within(group).getByRole("button", { name: "Run now" }));
-    expect(await within(group).findByText("Last run")).toBeInTheDocument();
-    expect(within(group).getByText("just now: 1 done, 2 unchanged, 1 failed.")).toBeInTheDocument();
+    expect(await within(group).findByText("Last run: just now: 1 done, 2 unchanged, 1 failed.")).toBeInTheDocument();
     expect(server.sent("POST /api/exceptions/backfill/24/run")).toHaveLength(1);
   });
 
@@ -845,9 +860,9 @@ describe("Darkroom is on it, Run now", () => {
       "GET /api/exceptions/runs/61": { run: run({ id: 61, kind: "backfill", item_id: 21, state: "done", outcome: "done", started_at: NOW - 40, finished_at: NOW - 30, result: "Backfill: Immich holds it now." }) },
       "POST /api/exceptions/backfill/22/run": reply(409, { error: "Darkroom has no step to run now for this photo." }),
     });
-    const group = await screen.findByRole("listitem", { name: "16 photos" });
+    const group = await screen.findByRole("region", { name: "Waiting for Immich" });
     await userEvent.click(within(group).getByRole("button", { name: "Run now" }));
-    expect(await within(group).findByText("just now: 1 done.")).toBeInTheDocument();
+    expect(await within(group).findByText("Last run: just now: 1 done.")).toBeInTheDocument();
     expect(within(group).getByRole("alert")).toHaveTextContent("Darkroom has no step to run now for this photo.");
     expect(server.sent("GET /api/exceptions/runs/61")).toHaveLength(1);
     expect(server.sent("POST /api/exceptions/backfill/23/run")).toHaveLength(0);
@@ -856,10 +871,10 @@ describe("Darkroom is on it, Run now", () => {
 
   it("shows only the refusal when a group's first run is refused", async () => {
     onIt([backfillGroup], { "POST /api/exceptions/backfill/21/run": reply(409, { error: "Darkroom has no step to run now for this photo." }) });
-    const group = await screen.findByRole("listitem", { name: "16 photos" });
+    const group = await screen.findByRole("region", { name: "Waiting for Immich" });
     await userEvent.click(within(group).getByRole("button", { name: "Run now" }));
     expect(await within(group).findByRole("alert")).toHaveTextContent("Darkroom has no step to run now for this photo.");
-    expect(within(group).queryByText("Last run")).not.toBeInTheDocument();
+    expect(within(group).queryByText(/^Last run/)).not.toBeInTheDocument();
   });
 
   it("queues everything on Run all now, keeps the buttons off until every run ends, then says how they went", async () => {
@@ -997,15 +1012,16 @@ describe("a backfill photo's actions", () => {
   it("offers Check again and Leave it out of Immich where the server does, says what they do, and links the detail", async () => {
     const server = needsYou();
     const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
-    expect(within(row).getByText("File missing")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "File missing" })).toContainElement(row);
+    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Check again", "Leave it out of Immich", "Details"]);
+    expect(within(row).getByRole("link", { name: "IMG_5120.JPG" })).toHaveAttribute("href", "/exceptions/backfill/4?state=needs_you");
+    await explain(row);
     expect(within(row).getByText("Check again after putting it back, or leave it out of Immich.")).toBeInTheDocument();
-    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Check again", "Leave it out of Immich"]);
-    expect(within(row).getByRole("link", { name: "Details" })).toHaveAttribute("href", "/exceptions/backfill/4?state=needs_you");
     expect(server.sent("GET /api/exceptions/backfill/4")).toHaveLength(0);
     cleanup();
     show({ "GET /api/exceptions": listing([{ ...missing, type: "backfill_compound_conflict", actions: ["check_again"] }]) });
     const other = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
-    expect(within(other).getAllByRole("button").map((button) => button.textContent)).toEqual(["Check again"]);
+    expect(within(other).getAllByRole("button").map((button) => button.textContent)).toEqual(["Check again", "Details"]);
   });
 
   it("checks the photo again through Run now's run, shows the server's result line, and counts again", async () => {
@@ -1024,8 +1040,8 @@ describe("a backfill photo's actions", () => {
     expect(server.sent("POST /api/exceptions/backfill/4/run")).toHaveLength(1);
     await waitFor(() => expect(screen.getByRole("heading", { name: "2 photos need you" })).toBeInTheDocument());
     await waitFor(() => expect(pending.count).toBe(2));
-    await waitFor(() => expect(within(row).queryByRole("button")).not.toBeInTheDocument());
-    expect(within(row).getByRole("link", { name: "Details" })).toBeInTheDocument();
+    await waitFor(() => expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Details"]));
+    expect(within(row).getByRole("link", { name: "IMG_5120.JPG" })).toBeInTheDocument();
   });
 
   it("keeps Leave it out of Immich off while the photo is being checked again", async () => {
@@ -1054,18 +1070,37 @@ describe("a backfill photo's actions", () => {
     const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
     await userEvent.click(within(row).getByRole("button", { name: "Leave it out of Immich" }));
     expect(await within(row).findByRole("status")).toHaveTextContent("Left out of Immich. Darkroom keeps the file as it is.");
-    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Undo"]);
-    expect(within(row).getByRole("link", { name: "Details" })).toBeInTheDocument();
+    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Undo", "Details"]);
+    expect(within(row).getByRole("link", { name: "IMG_5120.JPG" })).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("heading", { name: "2 photos need you" })).toBeInTheDocument());
     await waitFor(() => expect(pending.count).toBe(2));
     await userEvent.click(within(row).getByRole("button", { name: "Undo" }));
     expect(await within(row).findByRole("button", { name: "Leave it out of Immich" })).toBeInTheDocument();
-    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Check again", "Leave it out of Immich"]);
+    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Check again", "Leave it out of Immich", "Details"]);
     expect(within(row).queryByRole("status")).not.toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("heading", { name: "3 photos need you" })).toBeInTheDocument());
     await waitFor(() => expect(pending.count).toBe(3));
     expect(server.sent("POST /api/exceptions/backfill/4/leave-out")).toHaveLength(1);
     expect(server.sent("POST /api/exceptions/backfill/4/undo")).toHaveLength(1);
+  });
+
+  it("keeps a left-out photo's Undo in a group of photos through Hide and Show", async () => {
+    const group = [4, 5, 6].map((id) => ({ ...missing, id, name: `IMG_${5120 + id}.JPG`, ids: [id] }));
+    show({
+      "GET /api/exceptions?state=needs_you": listing(group),
+      "GET /api/exceptions/backfill/4": { ...missingDetail, id: 4 },
+      "POST /api/exceptions/backfill/4/leave-out": { exception: { ...leftOut, id: 4 } },
+    });
+    const region = await screen.findByRole("region", { name: "File missing" });
+    await userEvent.click(within(region).getByRole("button", { name: "Show 3" }));
+    const row = within(region).getAllByRole("listitem")[0];
+    await userEvent.click(within(row).getByRole("button", { name: "Leave it out of Immich" }));
+    expect(await within(row).findByRole("button", { name: "Undo" })).toBeInTheDocument();
+    await userEvent.click(within(region).getByRole("button", { name: "Hide" }));
+    await userEvent.click(within(region).getByRole("button", { name: "Show 3" }));
+    const again = within(region).getAllByRole("listitem")[0];
+    expect(within(again).getByRole("button", { name: "Undo" })).toBeInTheDocument();
+    expect(within(again).queryByRole("button", { name: "Leave it out of Immich" })).not.toBeInTheDocument();
   });
 
   it("shows each refusal from the server, changes nothing and keeps the buttons", async () => {
@@ -1112,7 +1147,7 @@ describe("a backfill photo's actions", () => {
     expect(await within(row).findByRole("button", { name: "Undo" })).toBeInTheDocument();
     late(new Response(JSON.stringify(missingDetail), { status: 200 }));
     await new Promise((done) => setTimeout(done, 20));
-    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Undo"]);
+    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Undo", "Details"]);
   });
 });
 
@@ -1130,11 +1165,12 @@ describe("a backfill photo the owner sends", () => {
   it("offers Send it as it is now first, then Check again, Leave it out and Details, and says so", async () => {
     show({ "GET /api/exceptions": listing([changedRow]), "GET /api/exceptions/backfill/4": changedDetail });
     const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
-    expect(within(row).getByText("File changed on disk")).toBeInTheDocument();
-    expect(within(row).getByText("Send the file as it is now, check again after putting the old one back, or leave it out of Immich.")).toBeInTheDocument();
-    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Send it as it is now", "Check again", "Leave it out of Immich"]);
+    expect(screen.getByRole("region", { name: "File changed on disk" })).toContainElement(row);
+    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Send it as it is now", "Check again", "Leave it out of Immich", "Details"]);
     expect(within(row).getByRole("button", { name: "Send it as it is now" })).toHaveClass("btn-primary");
-    expect(within(row).getByRole("link", { name: "Details" })).toBeInTheDocument();
+    expect(within(row).getByRole("link", { name: "IMG_5120.JPG" })).toBeInTheDocument();
+    await explain(row);
+    expect(within(row).getByText("Send the file as it is now, check again after putting the old one back, or leave it out of Immich.")).toBeInTheDocument();
   });
 
   it("sends it as it is now, follows the run it queued and counts again", async () => {
@@ -1156,7 +1192,7 @@ describe("a backfill photo the owner sends", () => {
     expect(server.sent("POST /api/exceptions/backfill/4/send-as-is")).toHaveLength(1);
     expect(server.sent("POST /api/exceptions/backfill/4/run")).toHaveLength(0);
     await waitFor(() => expect(pending.count).toBe(0));
-    await waitFor(() => expect(within(row).queryByRole("button")).not.toBeInTheDocument());
+    await waitFor(() => expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Details"]));
   });
 
   it("supplies the capture time through a form and checks what it sends", async () => {
@@ -1168,6 +1204,7 @@ describe("a backfill photo the owner sends", () => {
       "GET /api/exceptions/runs/70": { run: backfillRun({ state: "done", step: "backfill", outcome: "done", finished_at: NOW, result: mapped }) },
     });
     const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    await explain(row);
     expect(within(row).getByText("Supply the capture time, check again, or leave it out of Immich.")).toBeInTheDocument();
     await userEvent.click(within(row).getByRole("button", { name: "Supply the capture time" }));
     const form = within(row).getByRole("group", { name: "Supply the capture time" });
@@ -1194,6 +1231,7 @@ describe("a backfill photo the owner sends", () => {
       "POST /api/exceptions/backfill/4/safe-name": reply(409, { error: refusal }),
     });
     const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    await explain(row);
     expect(within(row).getByText("Send it under a safe name, or leave it out of Immich.")).toBeInTheDocument();
     await userEvent.click(within(row).getByRole("button", { name: "Send under a safe name" }));
     expect(await within(row).findByRole("alert")).toHaveTextContent(`${refusal} Reload the page to see where it is now.`);
@@ -1211,8 +1249,9 @@ describe("a backfill Live Photo the owner chooses for", () => {
   it("offers Choose the companion first, then Send separately and Check again, and says so", async () => {
     show({ "GET /api/exceptions": listing([unclear]), "GET /api/exceptions/backfill/4": unclearDetail });
     const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Choose the companion", "Send the still and the video as separate items", "Check again", "Details"]);
+    await explain(row);
     expect(within(row).getByText("Choose its companion, send the still and the video as separate items, or check again.")).toBeInTheDocument();
-    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Choose the companion", "Send the still and the video as separate items", "Check again"]);
     expect(within(row).getByRole("button", { name: "Choose the companion" })).toHaveClass("btn-primary");
     expect(within(row).getByRole("button", { name: "Send the still and the video as separate items" })).not.toHaveClass("btn-primary");
   });
@@ -1297,6 +1336,7 @@ describe("a backfill Live Photo the owner chooses for", () => {
     show({ "GET /api/exceptions": listing([partial]), "GET /api/exceptions/backfill/4": { ...changedDetail, ...partial },
       "POST /api/exceptions/backfill/4/half-alone": reply(409, { error: refusal }) });
     const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    await explain(row);
     expect(within(row).getByText("Send the half that is here alone, check again, or leave it out of Immich.")).toBeInTheDocument();
     await userEvent.click(within(row).getByRole("button", { name: "Send the half that is here alone" }));
     expect(await within(row).findByRole("alert")).toHaveTextContent(`${refusal} Reload the page to see where it is now.`);
@@ -1327,6 +1367,7 @@ describe("a backfill photo's last choices", () => {
         "GET /api/exceptions/runs/70": { run: backfillRun({ state: "done", step: "backfill", outcome: "done", finished_at: NOW, result: mapped }) },
       });
       const item = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+      await explain(item);
       expect(within(item).getByText(you)).toBeInTheDocument();
       expect(within(item).getByRole("button", { name: label })).toHaveClass("btn-primary");
       await userEvent.click(within(item).getByRole("button", { name: label }));
@@ -1343,8 +1384,9 @@ describe("a backfill photo's last choices", () => {
       "GET /api/exceptions/runs/70": { run: backfillRun({ state: "done", step: "backfill", outcome: "done", finished_at: NOW, result: mapped }) },
     });
     const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    await explain(row);
     expect(within(row).getByText("Choose the Google account it came from, or leave it off the Pixels.")).toBeInTheDocument();
-    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Choose the Google account", "Leave it off the Pixels"]);
+    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Choose the Google account", "Leave it off the Pixels", "Details"]);
     await userEvent.click(within(row).getByRole("button", { name: "Choose the Google account" }));
     const form = await within(row).findByRole("group", { name: "Choose the Google account" });
     expect(within(form).getAllByRole("radio").map((radio) => radio.closest("label")?.textContent?.trim())).toEqual(["family@x.test", "work@x.test"]);
@@ -1408,6 +1450,7 @@ describe("a backfill photo's last choices", () => {
       "POST /api/exports/9/import": { export_id: 9, status: "importing", stage: null, per_part: false },
     });
     const row = await screen.findByRole("listitem", { name: "IMG_5120.JPG" });
+    await explain(row);
     expect(within(row).getByText("Retry the export’s import.")).toBeInTheDocument();
     await userEvent.click(within(row).getByRole("button", { name: "Retry the export’s import" }));
     expect(await within(row).findByText("Darkroom is importing the export again and backfills this photo once that import finishes.")).toBeInTheDocument();

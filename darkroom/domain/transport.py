@@ -344,8 +344,9 @@ def read_reports(client: syncthing.Client, plan: Plan, outcome: Outcome) -> None
             completion = client.completion(want.folder, want.device)
             connected = connections.get(want.device, syncthing.Connection(False, "")).connected
             seen = stats.get(want.device)
-            outcome.reports[pixel_id] = Report(connected, None if seen is None else instant(seen.last_seen), completion.completion,
-                                               connected and completion.completion >= 100.0 and completion.need_items == 0 and completion.need_deletes == 0)
+            remote_knows_folder = completion.remote_state == syncthing.REMOTE_VALID
+            outcome.reports[pixel_id] = Report(connected, None if seen is None else instant(seen.last_seen), completion.completion if remote_knows_folder else None,
+                                               connected and remote_knows_folder and completion.completion >= 100.0 and completion.need_items == 0 and completion.need_deletes == 0)
     except syncthing.SyncthingFailed:
         outcome.unreported = True
         monitoring.log("syncthing's reports could not be read; the pixels are shown as not connected until they can be")
