@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO, Final
 
-from sqlalchemy import ColumnElement, Select, String, and_, case, exists, false, func, or_, select, union, update
+from sqlalchemy import ColumnElement, Select, String, and_, exists, false, func, or_, select, union, update
 from sqlalchemy.orm import Session, aliased
 
 from darkroom import config, monitoring
@@ -1218,7 +1218,7 @@ class Backfill:
         row = ManagedBackfillItem
         mine = and_(row.item_id == MediaItem.id, row.person_id == self.person.id)
         retried = exists(select(row.id).where(mine, or_(row.reason.in_(REVISIT), recheck_conflict())))
-        asked = exists(select(RunRequest.id).join(row, row.id == RunRequest.item_id).where(mine, *asked_now()))
+        asked = asked_photo(self.person.id)
         checked = func.coalesce(select(row.checked_at).where(mine).scalar_subquery(), 0.0)
         one = () if only is None else (MediaItem.id == only,)
         waiting = self.opened.execute(select(MediaItem).where(*left_to_do(self.person, only), *one).order_by(~asked, retried, checked, MediaItem.id)
@@ -1280,13 +1280,13 @@ def asked_now() -> tuple[ColumnElement[bool], ...]:
     return RunRequest.kind == run_requests.BACKFILL, RunRequest.state == "queued", ManagedBackfillItem.checked_at < RunRequest.asked_at
 
 
-def asked_left(opened: Session, person_id: int, at: float) -> tuple[int, int]:
+def asked_photo(person_id: int, *more: ColumnElement[bool]) -> ColumnElement[bool]:
     row = ManagedBackfillItem
-    tried = func.coalesce(func.sum(case((row.checked_at >= at, 1), else_=0)), 0)
-    left = func.coalesce(func.sum(case((row.checked_at < RunRequest.asked_at, 1), else_=0)), 0)
-    found = opened.execute(select(tried, left).select_from(RunRequest).join(row, row.id == RunRequest.item_id)
-                           .where(row.person_id == person_id, RunRequest.kind == run_requests.BACKFILL, RunRequest.state == "queued", RunRequest.asked_at <= at)).one()
-    return int(found[0]), int(found[1])
+    return exists(select(RunRequest.id).join(row, row.id == RunRequest.item_id).where(row.item_id == MediaItem.id, row.person_id == person_id, *asked_now(), *more))
+
+
+def asked_left(opened: Session, person: Person, at: float) -> int:
+    return int(opened.scalar(select(func.count()).select_from(MediaItem).where(*left_to_do(person), asked_photo(person.id, RunRequest.asked_at <= at))) or 0)
 
 
 def recheck_conflict() -> ColumnElement[bool]:
@@ -1754,7 +1754,7 @@ def run_all(opened: Session, settings: config.Settings, photos: Photos, now: flo
                 doing("backfill", person.id)
             try:
                 report = run_person(opened, settings, photos, person, at, client, tools, limit)
-                if drain is not None and report.handled >= limit and (moving(report) or all(asked_left(opened, person.id, at))):
+                if drain is not None and report.handled >= limit and (moving(report) or asked_left(opened, person, at) > 0):
                     again.append(person)
             except (immich.ImmichFailed, immich_reconcile.NotReady, OSError) as error:
                 opened.rollback()

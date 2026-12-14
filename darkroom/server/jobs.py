@@ -52,10 +52,12 @@ class AskedBackfill:
     lock: threading.Lock = field(default_factory=threading.Lock)
     waiting: set[int] = field(default_factory=set)
     running: set[int] = field(default_factory=set)
+    requests: set[int] = field(default_factory=set)
 
-    def add(self, people: Collection[int]) -> None:
+    def add(self, people: Collection[int], requests: Collection[int] = ()) -> None:
         with self.lock:
             self.waiting |= set(people)
+            self.requests |= set(requests)
 
     def take(self) -> set[int]:
         with self.lock:
@@ -183,10 +185,10 @@ class Scheduler:
                 job.wake_pending = True
         self.waking.set()
 
-    def backfill_now(self, people: Collection[int]) -> None:
+    def backfill_now(self, people: Collection[int], requests: Collection[int] = ()) -> None:
         if not people:
             return
-        self.asked_backfill.add(people)
+        self.asked_backfill.add(people, requests)
         self.wake(RECONCILE_JOB)
 
     def batch_asked(self, person_id: int) -> bool:
@@ -515,7 +517,6 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
 
     run_now_rest = finish_rest.beside()
     run_now_left: dict[int, run_now.Finish] = {}
-    run_now_deferred: set[int] = set()
     recovered = threading.Event()
 
     def run_now_requests(at: float) -> None:
@@ -531,7 +532,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
             except immich.NotConfigured:
                 client = None
             run_now.Runner(current, run_now_rest, tools=run.Tools(), stopping=scheduler.stopping.is_set, share_problem=share.problem, client=client,
-                          left=run_now_left, batch_asked=scheduler.batch_asked, deferred=run_now_deferred).drain(opened)
+                          left=run_now_left, batch_asked=scheduler.batch_asked, deferred=scheduler.asked_backfill.requests).drain(opened)
 
     def watch_imports(at: float) -> None:
         current = live()

@@ -1051,15 +1051,21 @@ class BuildTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             scheduler = self.immich_jobs(folder)
-            scheduler.backfill_now({2})
+            scheduler.backfill_now({2}, {5, 6})
             with mock.patch.object(jobs.run_now, "Runner") as made:
                 scheduler.run_one("exceptions.run_now", 5.0)
             asked = made.call_args.kwargs["batch_asked"]
             self.assertEqual((asked(1), asked(2)), (False, True))
+            self.assertEqual(made.call_args.kwargs["deferred"], {5, 6})
             made.call_args.kwargs["deferred"].add(7)
+            with mock.patch.object(jobs.immich_reconcile, "reconcile_all", return_value={}), mock.patch.object(scheduler.share, "problem", return_value=None), \
+                    mock.patch.object(jobs.backfill, "run_all", return_value=jobs.backfill.Summary()):
+                self.assertEqual(scheduler.run_due(6.0), [jobs.RECONCILE_JOB])
+                scheduler.wait(5)
+            self.assertFalse(scheduler.batch_asked(2))
             with mock.patch.object(jobs.run_now, "Runner") as again:
                 scheduler.run_one("exceptions.run_now", 7.0)
-            self.assertEqual(again.call_args.kwargs["deferred"], {7})
+            self.assertEqual(again.call_args.kwargs["deferred"], {5, 6, 7})
 
     def test_a_backfill_or_sweep_cut_short_with_progress_runs_the_reconcile_again_soon_and_otherwise_an_hour_later(self):
         import tempfile

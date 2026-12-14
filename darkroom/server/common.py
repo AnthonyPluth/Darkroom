@@ -61,7 +61,7 @@ class Request:
     worker_socket: bool = False
     wake: Callable[[], None] | None = None
     tick: Callable[[], Mapping[str, object]] | None = None
-    backfill: Callable[[Collection[int]], None] | None = None
+    backfill: Callable[[Collection[int], Collection[int]], None] | None = None
     jobs: Callable[[], list[dict[str, object]]] | None = None
 
 

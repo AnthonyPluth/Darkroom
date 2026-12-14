@@ -163,7 +163,7 @@ class Handler(BaseHTTPRequestHandler):
     worker_socket = False
     wake: Callable[[], None] | None = None
     tick: Callable[[], Mapping[str, object]] | None = None
-    backfill: Callable[[Collection[int]], None] | None = None
+    backfill: Callable[[Collection[int], Collection[int]], None] | None = None
     jobs: Callable[[], list[dict[str, object]]] | None = None
 
     def peer(self) -> str:
@@ -247,7 +247,7 @@ class Server(ThreadingHTTPServer):
 def make_server(settings: Settings, host: str | None = None, port: int | None = None, engine: Engine | None = None,
                 wake: Callable[[], None] | None = None, tick: Callable[[], Mapping[str, object]] | None = None,
                 jobs: Callable[[], list[dict[str, object]]] | None = None,
-                backfill: Callable[[Collection[int]], None] | None = None) -> ThreadingHTTPServer:
+                backfill: Callable[[Collection[int], Collection[int]], None] | None = None) -> ThreadingHTTPServer:
     hooks = {name: staticmethod(hook) for name, hook in (("wake", wake), ("tick", tick), ("jobs", jobs), ("backfill", backfill)) if hook is not None}
     bound = type("BoundHandler", (Handler,), {"settings": settings, "engine": engine or db.make_engine(db.database_url(settings)), **hooks})
     return Server((host or settings.host, settings.port if port is None else port), bound)

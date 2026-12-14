@@ -119,6 +119,7 @@ class Runner:
         asked = None if found is None or found.state != "queued" else (found.kind, found.item_id, found.asked_at, found.result)
         opened.rollback()
         if asked is None:
+            self.deferred.discard(request_id)
             return None
         kind, item_id, asked_at, shown = asked
         with self.claimed(opened, request_id, kind, item_id) as waits:
@@ -141,11 +142,12 @@ class Runner:
             yield (WAITING_ACCOUNT, GAVE_UP_ACCOUNT) if self.account_busy(opened, item_id) else None
             return
         person_id = opened.scalar(select(ManagedBackfillItem.person_id).where(ManagedBackfillItem.id == item_id))
+        batched = person_id is not None and self.batch_asked(person_id) and bool(backfill.retried_of(opened, [item_id]))
         opened.rollback()
         if person_id is None:
             yield None
             return
-        if self.batch_asked(person_id):
+        if batched:
             self.deferred.add(request_id)
             yield WAITING_BATCH, GAVE_UP_BATCH
             return

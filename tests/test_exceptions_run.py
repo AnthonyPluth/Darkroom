@@ -17,7 +17,7 @@ class ExceptionRunTests(HoldsWorld):
         super().setUp()
         self.woken = []
         self.batches = []
-        for name, hook in (("wake", lambda: self.woken.append(1)), ("backfill", lambda people: self.batches.append(set(people)))):
+        for name, hook in (("wake", lambda: self.woken.append(1)), ("backfill", lambda people, requests: self.batches.append((set(people), set(requests))))):
             patcher = mock.patch.object(handler.Handler, name, staticmethod(hook))
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -136,7 +136,10 @@ class ExceptionRunTests(HoldsWorld):
         with no_leaks(self, ENTRY_NAME, COORDINATE, DESCRIPTION, OWNER, "generated-backfill-canary", replies=self.replies):
             status, body = self.call("POST", "/api/exceptions/run-all")
         self.assertEqual(status, 202, body)
-        self.assertEqual(self.batches, [{1}])
+        with Session(self.engine) as opened:
+            handed = set(opened.scalars(select(RunRequest.id).where(RunRequest.kind == "backfill", RunRequest.item_id == 4)))
+        self.assertEqual(len(handed), 1)
+        self.assertEqual(self.batches, [({1}, handed)])
         self.assertEqual(self.woken, [1])
         self.assertIn(("backfill", 4, "queued"), self.requests())
         self.assertNotIn(5, [item_id for kind, item_id, _ in self.requests() if kind == "backfill"])
