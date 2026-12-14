@@ -1084,6 +1084,25 @@ describe("a backfill photo's actions", () => {
     expect(server.sent("POST /api/exceptions/backfill/4/undo")).toHaveLength(1);
   });
 
+  it("keeps a left-out photo's Undo in a group of photos through Hide and Show", async () => {
+    const group = [4, 5, 6].map((id) => ({ ...missing, id, name: `IMG_${5120 + id}.JPG`, ids: [id] }));
+    show({
+      "GET /api/exceptions?state=needs_you": listing(group),
+      "GET /api/exceptions/backfill/4": { ...missingDetail, id: 4 },
+      "POST /api/exceptions/backfill/4/leave-out": { exception: { ...leftOut, id: 4 } },
+    });
+    const region = await screen.findByRole("region", { name: "File missing" });
+    await userEvent.click(within(region).getByRole("button", { name: "Show 3" }));
+    const row = within(region).getAllByRole("listitem")[0];
+    await userEvent.click(within(row).getByRole("button", { name: "Leave it out of Immich" }));
+    expect(await within(row).findByRole("button", { name: "Undo" })).toBeInTheDocument();
+    await userEvent.click(within(region).getByRole("button", { name: "Hide" }));
+    await userEvent.click(within(region).getByRole("button", { name: "Show 3" }));
+    const again = within(region).getAllByRole("listitem")[0];
+    expect(within(again).getByRole("button", { name: "Undo" })).toBeInTheDocument();
+    expect(within(again).queryByRole("button", { name: "Leave it out of Immich" })).not.toBeInTheDocument();
+  });
+
   it("shows each refusal from the server, changes nothing and keeps the buttons", async () => {
     for (const refusal of refusals) {
       cleanup();

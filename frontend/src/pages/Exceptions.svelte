@@ -280,8 +280,8 @@
       {#if headRun.last}<p class="mt-2 text-sm text-muted">Last run: {headRun.last}</p>{/if}
       {#if headRun.error}<div class="mt-2"><FormError message={headRun.error} /></div>{/if}
     {/if}
-    {#if open}
-      <ul>
+    {#if open || (group.head.id !== null && members.length > 0)}
+      <ul hidden={!open}>
         {#each members as row (keyOf(row))}
           <ExceptionItem {row} now={data.now} compare={(id) => router.go(compareAddress(id, filters))}
             changed={() => recount(group.head.id === null ? group.head : null)} run={runOf(row, group.head.id === null ? group.head : null, data.now)}
