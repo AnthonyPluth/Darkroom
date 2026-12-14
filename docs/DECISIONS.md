@@ -1556,7 +1556,7 @@ Thousands of backfill photos waited in Needs you for choices whose answer the ow
 | Nothing deleted | No rule calls a remover; the folders and Immich are compared before and after in the tests |
 | Held by | `tests/test_backfill_standing_rules.py` (each rule on a new photo and on rows an earlier version left, decision and event recorded, sent, nothing deleted, idempotent; the cases not decided still need you: an expired export, several or no accounts, a second account found under the write lock, a refusal not about the name, a Live Photo half, a name with no suffix, another hold, an undone choice; the backlog's query count is flat). Tests of the manual choices run with the rules held off (`tests/standing_rules.py`) |
 
-## Assistants can start jobs, behind a Settings switch (#PR, 2026-12-14)
+## Assistants can start jobs, behind a Settings switch (#807, 2026-12-14)
 
 The first of two pull requests for `docs/superpowers/specs/2026-12-14-connector-batch-decisions-design.md` (the second adds group decisions on the Exceptions page). The owner approved that design on 2026-12-14 and decided its two open points the same day, relayed by the coordinating session and paraphrased here: connections can read and write, so a connection approved before this change acts once the switch is on, with no second approval; and an assistant may start any scheduled job that deletes no files, never cleanup or third copies.
 

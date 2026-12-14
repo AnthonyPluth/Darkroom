@@ -1,6 +1,6 @@
 # Assistants: the Settings section and the approval page (awaiting sign-off)
 
-**Status: awaiting the owner's sign-off (#795, #799, and the switch added in #PR).** These are new screens built against the existing Settings design language and the sign-in pages' style; nothing here is signed off. The images in `images/` are `make verify`'s own, from the `settings` and `assistant-consent` flows on the demo data, at phone (440) and desktop (1280) width.
+**Status: awaiting the owner's sign-off (#795, #799, and the switch added in #807).** These are new screens built against the existing Settings design language and the sign-in pages' style; nothing here is signed off. The images in `images/` are `make verify`'s own, from the `settings` and `assistant-consent` flows on the demo data, at phone (440) and desktop (1280) width.
 
 | Screen | Phone | Desktop |
 | --- | --- | --- |
