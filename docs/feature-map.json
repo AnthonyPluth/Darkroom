@@ -224,10 +224,12 @@
       "tests": [
         "tests/api_world.py",
         "tests/test_busy_api.py",
+        "tests/test_db.py",
         "tests/test_every_route.py",
         "tests/test_immich_controls_api.py",
         "tests/test_people_api.py",
         "tests/test_pixels_api.py",
+        "tests/test_request_timing.py",
         "tests/test_secretbox.py",
         "tests/test_static.py",
         "tests/test_stored_settings.py",
@@ -244,10 +246,12 @@
       "tests": [
         "tests/api_world.py",
         "tests/test_busy_api.py",
+        "tests/test_db.py",
         "tests/test_every_route.py",
         "tests/test_immich_controls_api.py",
         "tests/test_people_api.py",
         "tests/test_pixels_api.py",
+        "tests/test_request_timing.py",
         "tests/test_secretbox.py",
         "tests/test_static.py",
         "tests/test_stored_settings.py",
@@ -262,6 +266,7 @@
         "frontend/src/forms/PersonForm.svelte"
       ],
       "tests": [
+        "tests/test_db.py",
         "tests/test_every_route.py"
       ]
     },
@@ -273,6 +278,7 @@
         "frontend/src/people/FamilyEditor.svelte"
       ],
       "tests": [
+        "tests/test_db.py",
         "tests/test_every_route.py"
       ]
     },
@@ -652,7 +658,8 @@
         "tests/test_download_api.py",
         "tests/test_every_route.py",
         "tests/test_exports_api.py",
-        "tests/test_imports_api.py"
+        "tests/test_imports_api.py",
+        "tests/test_request_timing.py"
       ]
     },
     {
@@ -673,7 +680,8 @@
       "frontend": [],
       "tests": [
         "tests/test_every_route.py",
-        "tests/test_imports_api.py"
+        "tests/test_imports_api.py",
+        "tests/test_request_timing.py"
       ]
     },
     {

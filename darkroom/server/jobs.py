@@ -77,7 +77,8 @@ class Scheduler:
         began = time.monotonic()
         ended = False
         try:
-            job.run(now)
+            with db.lock_holder(f"job {job.name}"):
+                job.run(now)
             ended = True
         except OperationalError as error:
             if not db.is_busy(error):

@@ -31,6 +31,14 @@ class SchedulerTests(unittest.TestCase):
         scheduler.wait()
         self.assertEqual(runs, [0, 600])
 
+    def test_a_running_job_is_named_as_the_write_lock_holder(self):
+        scheduler = jobs.Scheduler()
+        seen = []
+        scheduler.every("pixels.tend", 600, lambda now: seen.append(db.holder()), now=0)
+        scheduler.run_due(0)
+        scheduler.wait()
+        self.assertEqual(seen, ["job pixels.tend"])
+
     def test_first_after_delays_the_first_run(self):
         scheduler = jobs.Scheduler()
         scheduler.every("a", 600, lambda now: None, first_after=100, now=0)
