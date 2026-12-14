@@ -11,7 +11,7 @@ from darkroom.storage.models import (Alert, Event, Export, ImmichAsset, ManagedB
                                      ManagedImportIntent, ManagedImportReceipt, MediaItem)
 from tests.import_world import NOW
 from tests.test_backfill import NO_PAUSE, OWNER, BackfillWorld, live_only, single_photo
-from tests.test_backfill_actions import PHOTO, immich_writes, row_of
+from tests.test_backfill_actions import PHOTO, row_of
 from tests.test_backfill_live_choices import drained, one_half_each
 from tests.test_managed_hold_apply import HANDSET_CLOCK, HANDSET_GOOGLE_TAKEN, HELD_BEFORE_GOOGLE_WON
 
