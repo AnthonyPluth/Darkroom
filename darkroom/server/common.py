@@ -45,10 +45,6 @@ class Principal:
     scopes: frozenset[str] = frozenset()
 
 
-class StartRefused(Exception):
-    pass
-
-
 @dataclass(frozen=True)
 class Request:
     method: str
@@ -67,7 +63,6 @@ class Request:
     tick: Callable[[], Mapping[str, object]] | None = None
     backfill: Callable[[Collection[int], Collection[int]], None] | None = None
     jobs: Callable[[], list[dict[str, object]]] | None = None
-    start_job: Callable[[str], bool] | None = None
 
 
 @dataclass(frozen=True)

@@ -167,8 +167,7 @@ CAN_READ = ("Darkroom's own logs, as the Logs page shows them",
             "Each person's last Immich reconcile and backfill progress",
             "How many exceptions there are of each kind",
             "The settings, with every key and password shown only as set or not set")
-CAN_START = ("Run all now and Check exports now, as their buttons in Darkroom do",
-             "The Immich check, as its minute run does")
+CAN_START = ("Run all now and Check exports now, as their buttons in Darkroom do, except that Run all now leaves the Immich backfill to its next hourly run",)
 CANNOT = ("See any photo, thumbnail, file name, caption, face or place",
           "See API keys, tokens, passwords or sign-in sessions",
           "Leave a photo out of Immich, delete anything or change a setting")
