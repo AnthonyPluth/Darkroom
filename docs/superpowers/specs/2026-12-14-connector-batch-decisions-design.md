@@ -106,7 +106,7 @@ Split, Accept the parts, New Live Photo and Send the half alone also decide a ph
 
 ### Jobs
 
-The owner's decision of 2026-12-14: any scheduled job that deletes no files. That is Run all now and Check exports now, which the app has buttons for, The Immich check, the reconcile and the Pixel tend were taken off the list (2026-12-14 and 2026-12-15), because they remove files or wake the reconcile; Run all now does not hand the backfill to the batch for the same reason. A test holds the list, and fails if a job that deletes files is added to it. Cleanup and third copies are never on it.
+The owner's decision of 2026-12-14: any scheduled job that deletes no files. That is Run all now and Check exports now, which the app has buttons for. The Immich check, the reconcile and the Pixel tend were taken off the list (2026-12-14 and 2026-12-15), because they remove files or wake the reconcile; Run all now does not hand the backfill to the batch for the same reason. A test holds the list, and fails if a job that deletes files is added to it. Cleanup and third copies are never on it.
 
 ### Failure paths
 

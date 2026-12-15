@@ -1609,3 +1609,4 @@ The first of two pull requests for `docs/superpowers/specs/2026-12-14-connector-
 **For the owner to decide:**
 
 - (a) The design: the switch in Settings, Assistants and the new wording of that section and the approval page. Not signed off yet.
+- (b) What an assistant's Run all now does with backfill photos. As built, the run-now job runs each one itself, one at a time and straight away, as it did before #801, so that an assistant can't wake the reconcile; this was the author's choice, not the owner's. The other way is to leave those photos to the person's next scheduled backfill batch without waking it. Not decided yet.
