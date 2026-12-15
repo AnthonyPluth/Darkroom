@@ -51,16 +51,17 @@ def modules_under(package: str) -> list[str]:
     return names
 
 
-@unittest.skipIf(on_postgres(), "imports need no database, so the SQLite run covers them")
 class ImportOrder(unittest.TestCase):
     def import_each_alone(self, package: str) -> None:
         done = subprocess.run([sys.executable, "-c", CHILD, *modules_under(package)], cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT)},
                               capture_output=True, text=True, timeout=600)
         self.assertEqual(done.returncode, 0, "modules that fail to import first in a fresh interpreter:\n" + done.stdout + done.stderr)
 
+    @unittest.skipIf(on_postgres(), "imports need no database, so the SQLite run covers them")
     def test_every_darkroom_module_imports_alone(self) -> None:
         self.import_each_alone("darkroom")
 
+    @unittest.skipIf(on_postgres(), "imports need no database, so the SQLite run covers them")
     def test_every_test_module_imports_alone(self) -> None:
         self.import_each_alone("tests")
 
