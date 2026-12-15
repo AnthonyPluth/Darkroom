@@ -15,7 +15,7 @@ from tests.privacy import no_leaks
 from tests.shared import own_database, settings_from
 from tests.import_world import NOW
 from tests.test_backfill import NO_PAUSE, BackfillWorld
-from tests.test_managed_ingest import KEY, SECRET
+from tests.test_managed_ingest import KEY, OWNER, SECRET
 from tests.test_part_ingest import Crash
 
 FULL = backfill.BATCH
@@ -641,6 +641,17 @@ class VerificationTests(unittest.TestCase):
                 self.assertEqual(len(lines), 1)
                 self.assertEqual({name: value for name, value in lines[0].items() if name != "person"}, dict(causes))
                 self.assertTrue(all(isinstance(value, int) for value in lines[0].values()))
+
+    def test_a_refused_400_names_immichs_reason_from_a_fixed_set(self):
+        world = self.world()
+        world.fake.state.quotas[OWNER] = 1
+        with no_leaks(self, KEY, SECRET, world.fake.url, "IMG_5001", "Quota has been"):
+            summary, lines = self.causes_logged(world)
+        self.assertEqual((summary.sent, summary.failed, summary.causes), (0, 3, Counter(refused_http_400_quota=3)))
+        self.assertEqual([{name: value for name, value in line.items() if name != "person"} for line in lines], [{"refused_http_400_quota": 3}])
+        world.fake.state.quotas.clear()
+        summary, lines = self.causes_logged(world)
+        self.assertEqual((summary.sent, summary.causes, lines), (3, Counter(), []))
 
     def test_a_retry_that_still_fails_names_the_cause_where_it_used_to_say_only_failed(self):
         world = self.world()
