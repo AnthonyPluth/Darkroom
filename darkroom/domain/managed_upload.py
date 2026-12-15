@@ -40,7 +40,9 @@ class Report:
 
 
 def cause_of(prefix: str, error: immich.ImmichFailed) -> str:
-    return f"{prefix}_http_{error.status}" if isinstance(error.status, int) and not isinstance(error.status, bool) else prefix
+    if not isinstance(error.status, int) or isinstance(error.status, bool):
+        return prefix
+    return f"{prefix}_http_{error.status}" if error.detail is None else f"{prefix}_http_{error.status}_{error.detail}"
 
 
 class Moved(Exception):
