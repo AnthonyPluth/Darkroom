@@ -4,6 +4,8 @@ import sys
 import unittest
 from pathlib import Path
 
+from tests.shared import on_postgres
+
 ROOT = Path(__file__).resolve().parent.parent
 
 CHILD = """
@@ -49,6 +51,7 @@ def modules_under(package: str) -> list[str]:
     return names
 
 
+@unittest.skipIf(on_postgres(), "imports need no database, so the SQLite run covers them")
 class ImportOrder(unittest.TestCase):
     def import_each_alone(self, package: str) -> None:
         done = subprocess.run([sys.executable, "-c", CHILD, *modules_under(package)], cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT)},
