@@ -82,6 +82,10 @@ OWNER_RETRY_PIXELS: Final = "retry_pixels"
 MOVES_COPIES: Final = ("pixel_refused", "no_source_account")
 EXPIRED: Final = "expired"
 CHUNK: Final = 1024 * 1024
+MOTION_CLIP: Final = pairing.MOTION_CLIP_SUFFIX
+ISO_MEDIA_HEAD: Final = 12
+ISO_MEDIA_BOX: Final = b"ftyp"
+AS_MP4: Final = ".mp4"
 LIVE_SECONDS: Final = 1.0
 MOVED: Final = "moved"
 IMPORTED: Final = "imported"
@@ -361,6 +365,15 @@ def safe_name(name: str) -> str | None:
     cleaned = "".join("_" if UNSAFE.match(char) or not char.isprintable() else char for char in stem)[:STEM_LIMIT].strip()
     found = f"{cleaned or STAND_IN}.{suffix}"
     return found if managed_ingest.nameable(found) else None
+
+
+def sendable_name(name: str, handle: BinaryIO) -> str:
+    if PurePosixPath(name).suffix.lower() != MOTION_CLIP:
+        return name
+    handle.seek(0)
+    head = handle.read(ISO_MEDIA_HEAD)
+    handle.seek(0)
+    return f"{name}{AS_MP4}" if len(head) == ISO_MEDIA_HEAD and head[4:8] == ISO_MEDIA_BOX else name
 
 
 def record(opened: Session, person: Person, item_id: int, reason: str | None, now: float, version_id: int | None, receipt_id: int | None) -> bool:
@@ -870,7 +883,7 @@ class Backfill:
                     self.opened.commit()
             except managed_compound.Refused:
                 return MOVED
-            return self.drive_pair(intent, pair, items, frozen, handles, names)
+            return self.drive_pair(intent, pair, items, frozen, handles, [sendable_name(name, handle) for name, handle in zip(names, handles, strict=True)])
 
     def takeout_pair(self, pair: backfill_live.Pair, items: tuple[MediaItem, MediaItem], frozen: bool) -> None:
         self.handled.update(pair.items)
@@ -1416,7 +1429,7 @@ class Backfill:
                 handle.seek(0)
                 return immich.UploadSource(handle, item.bytes, item.sha1)
             unsent = managed_upload.fresh(self.opened, receipt_id).asset_id is None
-            report = managed_metadata.complete_receipt(self.opened, self.reader, managed_metadata.Resource(receipt_id, original, name), self.now,
+            report = managed_metadata.complete_receipt(self.opened, self.reader, managed_metadata.Resource(receipt_id, original, sendable_name(name, handle)), self.now,
                                                        self.tools.pause, polls=1, last=False)
             after = managed_upload.fresh(self.opened, receipt_id)
             if unsent and after.asset_id is not None:
