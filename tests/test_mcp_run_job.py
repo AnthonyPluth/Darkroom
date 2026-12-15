@@ -121,6 +121,17 @@ class StartTests(RunJobCase):
         self.assertEqual(self.started.woken, 1)
         self.assertEqual(self.logged()[0].fields, {"job": "run_all_now", "connection": 7, "person": "jo-example"})
 
+    def test_run_all_now_wakes_only_the_run_now_job_of_a_real_scheduler(self):
+        scheduler = jobs.Scheduler()
+        for name in ("exceptions.run_now", jobs.RECONCILE_JOB, jobs.THIRD_COPIES_JOB, jobs.PIXEL_TEND_JOB):
+            scheduler.every(name, 3600.0, lambda at: None, now=0.0, first_after=3600.0)
+        self.started.wake, self.started.backfill = scheduler.wake, scheduler.backfill_now
+        with mock.patch.object(mcp.exceptions, "ask_all", return_value=([11, 12], {self.person_id}, {12})):
+            self.found("run_job", {"job": "run_all_now"})
+        self.assertEqual({name: job.wake_pending for name, job in scheduler.jobs.items()},
+                         {"exceptions.run_now": True, jobs.RECONCILE_JOB: False, jobs.THIRD_COPIES_JOB: False, jobs.PIXEL_TEND_JOB: False})
+        self.assertFalse(scheduler.batch_asked(self.person_id))
+
     def test_run_all_now_asks_for_the_runs_but_never_hands_the_backfill_to_the_batch_that_wakes_the_reconcile(self):
         with mock.patch.object(mcp.exceptions, "ask_all", return_value=([11, 12], {self.person_id}, {12})) as asked:
             found = self.found("run_job", {"job": "run_all_now"})
