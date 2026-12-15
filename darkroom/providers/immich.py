@@ -146,6 +146,20 @@ class SizeNotReported(ImmichFailed):
     pass
 
 
+class NotOwner(ImmichFailed):
+    pass
+
+
+QUOTA_ABSENT = "not_reported"
+
+
+@dataclass(frozen=True)
+class Account:
+    version: str | None
+    quota_bytes: int | str | None
+    used_bytes: int | None
+
+
 class NotCustody(ImmichFailed):
     def __init__(self, message: str, kind: str = "unavailable") -> None:
         super().__init__(message)
@@ -225,6 +239,10 @@ def denial_of(error: urllib.error.HTTPError) -> bytes:
         return b""
     finally:
         error.close()
+
+
+def byte_count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 def refusal_of(raw: bytes) -> str:
@@ -978,6 +996,16 @@ class ManagedReader:
         if (not isinstance(permissions, list) or not all(isinstance(p, str) for p in permissions)
                 or frozenset(permissions) not in accepted):
             raise ImmichFailed(refusal)
+
+    def account(self) -> Account:
+        identity = self.client.call("GET", "/api/users/me", key=self.key)
+        if not isinstance(identity, dict) or identity.get("id") != self.owner_id:
+            raise NotOwner("the Immich key does not belong to the expected person")
+        about = self.client.call("GET", "/api/server/about", key=self.key)
+        version = about.get("version") if isinstance(about, dict) else None
+        quota, used = identity.get("quotaSizeInBytes", QUOTA_ABSENT), identity.get("quotaUsageInBytes")
+        limit: int | str | None = quota if quota is None or (isinstance(quota, int) and byte_count(quota)) else QUOTA_ABSENT
+        return Account(version if isinstance(version, str) else None, limit, used if isinstance(used, int) and byte_count(used) else None)
 
     @guarded
     def custody(self, asset_id: str) -> dict[str, Any]:

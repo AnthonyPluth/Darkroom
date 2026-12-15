@@ -164,6 +164,25 @@ class AreaToolTests(ToolCase):
         exceptions = self.found("exceptions")
         self.assertEqual(set(exceptions), {"total", "by_state", "groups"})
 
+    def test_immich_gives_each_persons_newest_backfill_diagnostics_as_counts(self):
+        jo, sam = self.person("Jo Example"), self.person("Sam Example")
+        with no_leaks(self, FILE_CANARY, PERSON_KEY_CANARY, IMMICH_ADMIN_CANARY, replies=self.replies):
+            self.keeper.keep(1.0, "backfill pending causes", {"person": jo["id"], "refused_http_400": 9})
+            self.keeper.keep(2.0, "backfill pending causes", {"person": jo["id"], "refused_http_400_quota": 4})
+            self.keeper.keep(3.0, "backfill pending by kind", {"person": jo["id"], "refused_http_400_quota__video_mp": 4})
+            self.keeper.keep(4.0, "backfill immich account", {"person": jo["id"], "read": "ok", "version": "v1.135.3", "quota": "limited",
+                                                              "quota_bytes": 10, "used_bytes": 10, "free_bytes": 0, "over_quota": True})
+            self.keeper.keep(5.0, "backfill pending age", {"person": sam["id"], "items": 2, "oldest_hours": 50, "under_3d": 2})
+            self.keeper.keep(6.0, "backfill immich account", {"person": sam["id"], "read": "failed_http_403"})
+            people = {person["person_id"]: person["backfill_diagnostics"] for person in self.found("immich")["people"]}
+        self.assertEqual(people[jo["id"]]["causes"], {"at": "1970-01-01T00:00:02Z", "refused_http_400_quota": 4})
+        self.assertEqual(people[jo["id"]]["by_kind"], {"at": "1970-01-01T00:00:03Z", "refused_http_400_quota__video_mp": 4})
+        self.assertEqual(people[jo["id"]]["immich_account"]["over_quota"], True)
+        self.assertEqual((people[jo["id"]]["by_size"], people[jo["id"]]["bytes_by_cause"], people[jo["id"]]["pending_age"]), (None, None, None))
+        self.assertEqual(people[sam["id"]]["pending_age"], {"at": "1970-01-01T00:00:05Z", "items": 2, "oldest_hours": 50, "under_3d": 2})
+        self.assertEqual(people[sam["id"]]["immich_account"], {"at": "1970-01-01T00:00:06Z", "read": "failed_http_403"})
+        self.assertEqual(set(people[sam["id"]]), set(mcp.BACKFILL_DIAGNOSTICS.values()))
+
     def test_an_unknown_tool_is_a_tool_error(self):
         result, text = self.tool("delete_everything")
         self.assertTrue(result["isError"])
