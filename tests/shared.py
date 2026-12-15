@@ -92,7 +92,7 @@ def own_database_url(test: unittest.TestCase) -> str:
         return f"sqlite:///{Path(folder.name) / 'test.db'}"
     ensure_blank_database(server)
     name = f"darkroom_test_{uuid.uuid4().hex}"
-    create_database(server, name, BLANK_DATABASE, " STRATEGY WAL_LOG")
+    create_database(server, name, BLANK_DATABASE, " STRATEGY FILE_COPY")
     test.addCleanup(drop_database, server, name)
     return url_of(server, name)
 
@@ -129,7 +129,7 @@ def database_template(keep: Callable[[Callable[[], object]], object], engine: En
             source.close()
         return DatabaseTemplate(None, str(target))
     name = f"darkroom_template_{uuid.uuid4().hex}"
-    create_database(server, name, str(engine.url.database), " STRATEGY WAL_LOG")
+    create_database(server, name, str(engine.url.database), " STRATEGY FILE_COPY")
     keep(lambda: drop_database(server, name))
     return DatabaseTemplate(server, name)
 
@@ -162,7 +162,7 @@ def own_database_from(test: unittest.TestCase, template: DatabaseTemplate) -> En
         url = f"sqlite:///{target}"
     else:
         name = f"darkroom_test_{uuid.uuid4().hex}"
-        create_database(template.server, name, template.location, " STRATEGY WAL_LOG")
+        create_database(template.server, name, template.location, " STRATEGY FILE_COPY")
         test.addCleanup(drop_database, template.server, name)
         url = url_of(template.server, name)
     engine = db.make_engine(url)
