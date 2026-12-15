@@ -1,6 +1,7 @@
 import dataclasses
 import hashlib
 import itertools
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,9 +26,12 @@ from tests.test_pixel_folder import transport_references
 NOW = 1_700_000_000.0
 OWNER = "11111111-1111-4111-8111-111111111111"
 KEY = "pixel-source-person-key-canary"
+AL_OWNER = "22222222-2222-4222-8222-222222222222"
+AL_KEY = "pixel-source-al-key-canary"
 ADMIN_KEY = "pixel-source-admin-key-canary"
 CANARY = "IMG_name_canary"
 SECRET = "pixel-source-secret"
+FILE_CREATED = 1677752430.0
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -67,16 +71,18 @@ class PixelImmichSourceTests(unittest.TestCase):
         self.opened.flush()
         return account.id, pixel.id
 
-    def managed(self, origins: tuple[tuple[str, int | None], ...] = (), state: str = "bytes_verified", on_disk: bool = False) -> tuple[MediaItem, int, str]:
+    def managed(self, origins: tuple[tuple[str, int | None], ...] = (), state: str = "bytes_verified", on_disk: bool = False,
+                who: tuple[int, str, str] | None = None) -> tuple[MediaItem, int, str]:
+        person_id, owner, slug = who or (self.jo, OWNER, "jo")
         number = next(self.counter)
         data = f"generated managed original {number}".encode()
         asset_id = f"aaaaaaaa-aaaa-4aaa-8aaa-{number:012d}"
-        self.assets[asset_id] = self.fake.add_asset(FakeAsset(asset_id, OWNER, data, name=f"{CANARY}_{number}.HEIC"))
-        item = MediaItem(person_id=self.jo, source="phone", path=f"jo/originals/2024/{CANARY}_{number}.HEIC", sha1=sha1(data), bytes=len(data), indexed_at=1.0)
+        self.assets[asset_id] = self.fake.add_asset(FakeAsset(asset_id, owner, data, name=f"{CANARY}_{number}.HEIC"))
+        item = MediaItem(person_id=person_id, source="phone", path=f"{slug}/originals/2024/{CANARY}_{number}.HEIC", sha1=sha1(data), bytes=len(data), indexed_at=1.0)
         if on_disk:
             (self.root / item.path).parent.mkdir(parents=True, exist_ok=True)
             (self.root / item.path).write_bytes(data)
-        version = ManagedAssetVersion(person_id=self.jo, owner_id=OWNER, asset_id=asset_id, sha1=sha1(data), bytes=len(data), kind="IMAGE", state=state,
+        version = ManagedAssetVersion(person_id=person_id, owner_id=owner, asset_id=asset_id, sha1=sha1(data), bytes=len(data), kind="IMAGE", state=state,
                                       metadata_snapshot="{}", seen_at=1.0, bytes_verified_at=1.0 if state == "bytes_verified" else None)
         self.opened.add_all([item, version])
         self.opened.flush()
@@ -136,6 +142,204 @@ class PixelImmichSourceTests(unittest.TestCase):
         self.opened.add(decision)
         self.opened.commit()
         return decision.id
+
+    def test_a_managed_copy_carries_the_photos_capture_time_and_is_reset_after_a_change(self):
+        item, version_id, _ = self.managed()
+        taken = NOW - 400 * 86400.0
+        item.captured_utc = taken
+        self.opened.commit()
+        self.queue(item, version_id)
+        self.assertEqual(self.tend().placed, 1)
+        copy = self.copy_path(self.jo_pixel, item)
+        self.assertEqual((copy.stat().st_mtime, copy.stat().st_atime), (taken, taken))
+        os.utime(copy, (NOW, NOW))
+        tended = self.tend(at=NOW + 10)
+        self.assertEqual((tended.restamped, tended.changed), (1, {self.jo_pixel}))
+        self.assertEqual(copy.stat().st_mtime, taken)
+        self.assertFalse((self.root / "jo").exists())
+
+    def catalogued_without_a_clock(self, who: tuple[int, str, str] | None = None) -> tuple[MediaItem, int, str]:
+        item, version_id, asset_id = self.managed(who=who)
+        self.assets[asset_id].file_created_at = "2023-03-02T10:20:30.000Z"
+        slug = "jo" if who is None else who[2]
+        item.path, item.captured_utc, item.mtime, item.immich_taken_utc = f"{slug}/immich-catalogue/{asset_id}.png", None, None, None
+        self.opened.commit()
+        return item, version_id, asset_id
+
+    def placed_path(self, item: MediaItem, slug: str = "jo") -> Path:
+        copy = self.copy(self.jo_pixel, item)
+        assert copy is not None and copy.name is not None
+        return self.root / "_pixels" / str(self.jo_pixel) / slug / copy.name
+
+    def al_on_jos_pixel(self) -> tuple[int, str, str]:
+        al = add_person(self.opened, "al")
+        self.opened.get(Person, al).immich_user_id = AL_OWNER
+        self.opened.add(PixelPerson(pixel_id=self.jo_pixel, person_id=al))
+        self.opened.commit()
+        self.fake.state.people.append(FakePerson("al", AL_OWNER, "lib-al", AL_KEY))
+        client = immich.Client(self.fake.url, ADMIN_KEY, timeout=5)
+        keys = {OWNER: KEY, AL_OWNER: AL_KEY}
+        self.readers = lambda person: immich.ManagedReader(client, keys[str(person.immich_user_id)], str(person.immich_user_id))
+        return al, AL_OWNER, "al"
+
+    def placed_needing_immich(self, catalogued: list[tuple[MediaItem, int, str]]) -> list[Path]:
+        for item, version_id, _ in catalogued:
+            self.queue(item, version_id)
+        self.assertEqual(self.tend().placed, len(catalogued))
+        self.opened.execute(update(MediaItem).where(MediaItem.id.in_([item.id for item, _, _ in catalogued])).values(immich_taken_utc=None))
+        self.opened.commit()
+        placed = [self.placed_path(item, item.path.split("/")[0]) for item, _, _ in catalogued]
+        for path in placed:
+            os.utime(path, (NOW, NOW))
+        return placed
+
+    def restamped_with(self, failing: str, failure: immich.ImmichFailed, count: int) -> tuple[pixel_folder.Tended, list[str]]:
+        real = immich.ManagedReader.get_asset
+        asked: list[str] = []
+
+        def failing_at_once(reader: immich.ManagedReader, asset_id: str) -> immich.Asset:
+            asked.append(asset_id)
+            if asset_id == failing:
+                raise failure
+            return real(reader, asset_id)
+
+        first = NOW + 3600 * ((-int(NOW // 3600)) % count)
+        with mock.patch.object(immich.ManagedReader, "get_asset", autospec=True, side_effect=failing_at_once), \
+                mock.patch.object(pixel_folder, "clock", return_value=0.0):
+            return self.tend(at=first), asked
+
+    def test_a_managed_copy_of_a_photo_with_no_clock_carries_immichs_file_time_and_asks_immich_once(self):
+        item, version_id, _ = self.catalogued_without_a_clock()
+        self.queue(item, version_id)
+        self.assertEqual(self.tend().placed, 1)
+        copy = self.placed_path(item)
+        self.assertEqual((copy.stat().st_mtime, copy.stat().st_atime), (FILE_CREATED, FILE_CREATED))
+        self.opened.refresh(item)
+        self.assertEqual(item.immich_taken_utc, FILE_CREATED)
+        os.utime(copy, (NOW, NOW))
+        with mock.patch.object(immich.ManagedReader, "get_asset", side_effect=AssertionError("asked Immich again")):
+            tended = self.tend(at=NOW + 10)
+        self.assertEqual((tended.restamped, tended.unstamped, tended.changed), (1, 0, {self.jo_pixel}))
+        self.assertEqual(copy.stat().st_mtime, FILE_CREATED)
+
+    def test_a_copy_placed_before_immichs_time_was_recorded_is_reset_to_it(self):
+        item, version_id, _ = self.catalogued_without_a_clock()
+        self.queue(item, version_id)
+        with mock.patch.object(pixel_folder, "capture_time", return_value=None), mock.patch.object(pixel_folder, "asked_immich", return_value=None):
+            self.assertEqual(self.tend().placed, 1)
+        copy = self.placed_path(item)
+        self.assertNotEqual(copy.stat().st_mtime, FILE_CREATED)
+        tended = self.tend(at=NOW + 10)
+        self.assertEqual((tended.restamped, tended.unstamped), (1, 0))
+        self.assertEqual(copy.stat().st_mtime, FILE_CREATED)
+        self.opened.refresh(item)
+        self.assertEqual(item.immich_taken_utc, FILE_CREATED)
+        self.assertEqual(self.tend(at=NOW + 20).restamped, 0)
+
+    def test_a_recorded_but_unusable_immich_time_is_never_asked_again_and_leaves_the_copys_time(self):
+        item, version_id, _ = self.catalogued_without_a_clock()
+        item.immich_taken_utc = NOW + 3600
+        self.opened.commit()
+        self.queue(item, version_id)
+        with mock.patch.object(pixel_folder, "asked_immich", side_effect=AssertionError("asked Immich for its time")):
+            self.assertEqual(self.tend().placed, 1)
+        copy = self.placed_path(item)
+        os.utime(copy, (NOW - 5, NOW - 5))
+        with mock.patch.object(immich.ManagedReader, "get_asset", side_effect=AssertionError("asked Immich")):
+            tended = self.tend(at=NOW + 10)
+        self.assertEqual((tended.restamped, tended.unstamped, tended.restamp_left), (0, 0, 0))
+        self.assertEqual(copy.stat().st_mtime, NOW - 5)
+        self.opened.refresh(item)
+        self.assertEqual(item.immich_taken_utc, NOW + 3600)
+
+    def test_a_photo_immich_gives_no_time_is_asked_about_once(self):
+        item, version_id, asset_id = self.catalogued_without_a_clock()
+        self.assets[asset_id].file_created_at = ""
+        self.queue(item, version_id)
+        self.assertEqual(self.tend().placed, 1)
+        self.opened.refresh(item)
+        self.assertEqual(item.immich_taken_utc, pixel_folder.IMMICH_TIME_ABSENT)
+        copy = self.placed_path(item)
+        os.utime(copy, (NOW - 5, NOW - 5))
+        with mock.patch.object(immich.ManagedReader, "get_asset", side_effect=AssertionError("asked Immich again")):
+            tended = self.tend(at=NOW + 10)
+        self.assertEqual((tended.restamped, tended.unstamped), (0, 0))
+        self.assertEqual(copy.stat().st_mtime, NOW - 5)
+
+    def test_an_unreachable_immich_ask_does_not_starve_the_copies_after_it(self):
+        asking = [self.catalogued_without_a_clock() for _ in range(3)]
+        dated, dated_version, _ = self.managed()
+        dated.captured_utc = NOW - 400 * 86400.0
+        self.opened.commit()
+        for item, version_id, _ in [*asking, (dated, dated_version, "")]:
+            self.queue(item, version_id)
+        self.assertEqual(self.tend().placed, 4)
+        self.opened.execute(update(MediaItem).where(MediaItem.id.in_([item.id for item, _, _ in asking])).values(immich_taken_utc=None))
+        self.opened.commit()
+        copies = [self.placed_path(item) for item, _, _ in asking]
+        for path in [*copies, self.placed_path(dated)]:
+            os.utime(path, (NOW, NOW))
+        stuck = asking[0][2]
+        real = immich.ManagedReader.get_asset
+        asked: list[str] = []
+        elapsed = [0.0]
+
+        def timing_out(reader: immich.ManagedReader, asset_id: str) -> immich.Asset:
+            asked.append(asset_id)
+            if asset_id == stuck:
+                elapsed[0] += pixel_folder.RESTAMP_SECONDS
+                raise immich.Unavailable("Immich could not be reached (TimeoutError)")
+            return real(reader, asset_id)
+
+        first = NOW + 3600 * ((-int(NOW // 3600)) % 3)
+        with mock.patch.object(immich.ManagedReader, "get_asset", autospec=True, side_effect=timing_out), \
+                mock.patch.object(pixel_folder, "clock", side_effect=lambda: elapsed[0]):
+            tended = self.tend(at=first)
+            self.assertEqual((tended.restamped, tended.unstamped, tended.restamp_left), (1, 1, 2))
+            self.assertEqual(asked, [stuck])
+            self.assertEqual(self.placed_path(dated).stat().st_mtime, NOW - 400 * 86400.0)
+            elapsed[0] = 0.0
+            later = self.tend(at=first + 3600)
+        self.assertEqual((later.restamped, later.unstamped, later.restamp_left), (2, 1, 0))
+        self.assertEqual([path.stat().st_mtime for path in copies], [NOW, FILE_CREATED, FILE_CREATED])
+
+    def test_a_failed_immich_read_skips_that_persons_later_asks_while_another_persons_are_still_asked(self):
+        al = self.al_on_jos_pixel()
+        catalogued = [self.catalogued_without_a_clock(), self.catalogued_without_a_clock(al), self.catalogued_without_a_clock(), self.catalogued_without_a_clock()]
+        copies = self.placed_needing_immich(catalogued)
+        stuck, als = catalogued[0][2], catalogued[1][2]
+        tended, asked = self.restamped_with(stuck, immich.Unavailable("Immich could not be reached (ConnectionRefusedError)"), len(catalogued))
+        self.assertEqual(asked, [stuck, als])
+        self.assertEqual((tended.restamped, tended.unstamped, tended.restamp_left), (1, 1, 2))
+        self.assertEqual([path.stat().st_mtime for path in copies], [NOW, FILE_CREATED, NOW, NOW])
+
+    def refused_first_keeps_asking(self, failure: immich.ImmichFailed) -> None:
+        catalogued = [self.catalogued_without_a_clock() for _ in range(3)]
+        copies = self.placed_needing_immich(catalogued)
+        assets = [asset_id for _, _, asset_id in catalogued]
+        tended, asked = self.restamped_with(assets[0], failure, len(catalogued))
+        self.assertEqual(asked, assets)
+        self.assertEqual((tended.restamped, tended.unstamped, tended.restamp_left), (2, 1, 0))
+        self.assertEqual([path.stat().st_mtime for path in copies], [NOW, FILE_CREATED, FILE_CREATED])
+
+    def test_a_photo_immich_no_longer_shows_the_person_does_not_skip_their_later_asks(self):
+        self.refused_first_keeps_asking(immich.NotVisible("the asset is not the person's"))
+
+    def test_a_photo_in_immichs_trash_does_not_skip_the_persons_later_asks(self):
+        self.refused_first_keeps_asking(immich.NotCustody("the asset is in Immich's trash", "trashed"))
+
+    def test_a_copy_whose_immich_original_is_gone_is_neither_placed_nor_reset(self):
+        item, version_id, asset_id = self.catalogued_without_a_clock()
+        self.queue(item, version_id)
+        self.assertEqual(self.tend().placed, 1)
+        copy = self.placed_path(item)
+        self.opened.execute(update(MediaItem).where(MediaItem.id == item.id).values(immich_taken_utc=None))
+        self.opened.commit()
+        os.utime(copy, (NOW, NOW))
+        self.assets[asset_id].trashed = True
+        tended = self.tend(at=NOW + 10)
+        self.assertEqual((tended.restamped, tended.unstamped), (0, 1))
+        self.assertEqual(copy.stat().st_mtime, NOW)
 
     def test_a_managed_copy_is_placed_from_the_verified_immich_original_with_reads_only(self):
         item, version_id, asset_id = self.managed()

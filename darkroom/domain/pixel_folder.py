@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
+import time
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Final, Literal
 
 from sqlalchemy import ColumnElement, and_, case, func, literal, or_, select
 from sqlalchemy import update as sql_update
@@ -29,6 +30,9 @@ HOLD_REASONS: dict[str, str] = {
     "source_changed": "the Immich original holds other bytes than the copy",
 }
 HELD_ALERT_SECONDS = 24 * 3600.0
+RESTAMP_SECONDS: Final = 300.0
+RESTAMP_TURN_SECONDS: Final = 3600.0
+IMMICH_TIME_ABSENT: Final = 0.0
 
 
 class NotInOriginals(ValueError):
@@ -44,10 +48,13 @@ class Tended:
     failed: int = 0
     refused: int = 0
     blocked: int = 0
+    restamped: int = 0
+    unstamped: int = 0
+    restamp_left: int = 0
     changed: set[int] = field(default_factory=set)
 
     def add(self, other: Tended) -> None:
-        for name in ("placed", "pruned", "skipped", "deferred", "failed", "refused", "blocked"):
+        for name in ("placed", "pruned", "skipped", "deferred", "failed", "refused", "blocked", "restamped", "unstamped", "restamp_left"):
             setattr(self, name, getattr(self, name) + getattr(other, name))
         self.changed |= other.changed
 
@@ -308,18 +315,41 @@ def placing(row: PixelCopy) -> tuple[object, ...]:
     return row.state, row.sha1, row.bytes, row.requeued, row.placed_at, row.name, row.person_id
 
 
-def place_managed(opened: Session, photos: Photos, readers: Readers, row: PixelCopy, pixel: Pixel, person: Person, item_path: str, now: float) -> Placed:
+def capture_time(captured_utc: float | None, immich_taken_utc: float | None, now: float) -> float | None:
+    return paths.copy_time(captured_utc, now) or paths.copy_time(immich_taken_utc, now)
+
+
+def asks_immich(captured_utc: float | None, immich_taken_utc: float | None, now: float) -> bool:
+    return immich_taken_utc is None and paths.copy_time(captured_utc, now) is None
+
+
+def asked_immich(opened: Session, reader: immich.ManagedReader, item_id: int, asset_id: str, now: float) -> float | None:
+    taken = reader.get_asset(asset_id).taken
+    db.write_lock(opened)
+    item = opened.get(MediaItem, item_id, populate_existing=True)
+    if item is not None and item.immich_taken_utc is None:
+        item.immich_taken_utc = IMMICH_TIME_ABSENT if taken is None else taken
+    opened.commit()
+    return paths.copy_time(taken, now)
+
+
+def place_managed(opened: Session, photos: Photos, readers: Readers, row: PixelCopy, pixel: Pixel, person: Person, item: MediaItem, now: float) -> Placed:
     source = pixel_source.carried(opened, row, pixel, now)
     if source is None:
         held(opened, row, now, "source_unrecorded")
         opened.commit()
         return "held"
-    copy_id, pixel_id, slug, expected = row.id, pixel.id, person.slug, placing(row)
-    name = row.name or pixel_source.copy_name(photos, slug, item_path, source.asset_id)
+    copy_id, pixel_id, slug, expected, item_id = row.id, pixel.id, person.slug, placing(row), item.id
+    taken = capture_time(item.captured_utc, item.immich_taken_utc, now)
+    asking = asks_immich(item.captured_utc, item.immich_taken_utc, now)
+    name = row.name or pixel_source.copy_name(photos, slug, item.path, source.asset_id)
     asset_id, sha1, size = source.asset_id, source.sha1, source.bytes
     opened.commit()
     try:
-        chunks = readers(person).original_chunks(asset_id, sha1)
+        reader = readers(person)
+        if asking:
+            taken = asked_immich(opened, reader, item_id, asset_id, now)
+        chunks = reader.original_chunks(asset_id, sha1)
         with paths.staged_pixel_copy(photos, chunks, sha1, size, now) as staged:
             lock_copy(opened, copy_id)
             current = opened.get(Pixel, pixel_id, populate_existing=True)
@@ -329,7 +359,7 @@ def place_managed(opened: Session, photos: Photos, readers: Readers, row: PixelC
                 opened.commit()
                 return "moved"
             try:
-                found.name = paths.publish_pixel_copy(photos, pixel_id, slug, name, staged, sha1, size)
+                found.name = paths.publish_pixel_copy(photos, pixel_id, slug, name, staged, sha1, size, taken)
             except (paths.OutsideRoot, paths.NotAPixelCopy, OSError):
                 return fail(opened, copy_id, now)
     except (immich.NotCustody, immich.NotVisible):
@@ -393,14 +423,14 @@ def fill(opened: Session, photos: Photos, pixel: Pixel, cap_bytes: int, now: flo
             opened.commit()
             continue
         if managed:
-            outcome = place_managed(opened, photos, readers, row, current, person, item.path, now)
+            outcome = place_managed(opened, photos, readers, row, current, person, item, now)
             tended.placed += outcome == "placed"
             tended.blocked += outcome == "held"
             tended.failed += outcome == "failed"
             used += row.bytes if outcome == "placed" and not again else 0
             continue
         try:
-            row.name = paths.place_pixel_copy(photos, pixel_id, person.slug, item.path, row.sha1, now)
+            row.name = paths.place_pixel_copy(photos, pixel_id, person.slug, item.path, row.sha1, now, capture_time(item.captured_utc, item.immich_taken_utc, now))
             if again and not paths.pixel_copy_intact(photos, pixel_id, person.slug, row.name, row.sha1, row.bytes):
                 raise paths.NotAPixelCopy("the copy read back is not the one Darkroom recorded")
         except (paths.OutsideRoot, paths.NotAPixelCopy, OSError):
@@ -459,17 +489,75 @@ def prune(opened: Session, photos: Photos, pixel: Pixel, now: float) -> Tended:
     return tended
 
 
+def clock() -> float:
+    return time.monotonic()
+
+
+def in_turn[T](rows: Sequence[T], asks: Callable[[T], bool], now: float) -> list[T]:
+    known = [row for row in rows if not asks(row)]
+    asking = [row for row in rows if asks(row)]
+    turn = int(now // RESTAMP_TURN_SECONDS) % len(asking) if asking else 0
+    return known + asking[turn:] + asking[:turn]
+
+
+def restamp(opened: Session, photos: Photos, pixel_ids: Collection[int], now: float, readers: Readers) -> Tended:
+    tended = Tended()
+    deadline = clock() + RESTAMP_SECONDS
+    rows = opened.execute(
+        select(PixelCopy.id, PixelCopy.pixel_id, PixelCopy.item_id, PixelCopy.name, PixelCopy.sha1, PixelCopy.bytes, Person,
+               MediaItem.captured_utc, MediaItem.immich_taken_utc)
+        .join(Person, Person.id == PixelCopy.person_id).join(MediaItem, MediaItem.id == PixelCopy.item_id)
+        .where(PixelCopy.pixel_id.in_(pixel_ids), PixelCopy.state == "placed", PixelCopy.name.is_not(None), MediaItem.person_id == PixelCopy.person_id)
+        .order_by(PixelCopy.pixel_id, PixelCopy.id)
+    ).all()
+    opened.commit()
+    unreachable: set[int] = set()
+    ordered = in_turn(rows, lambda row: asks_immich(row[7], row[8], now), now)
+    for index, (copy_id, pixel_id, item_id, name, sha1, size, person, captured_utc, immich_taken_utc) in enumerate(ordered):
+        if clock() >= deadline:
+            tended.restamp_left += len(ordered) - index
+            break
+        asking = asks_immich(captured_utc, immich_taken_utc, now)
+        if asking and person.id in unreachable:
+            tended.restamp_left += 1
+            continue
+        stamp = capture_time(captured_utc, immich_taken_utc, now)
+        try:
+            if asking:
+                source = pixel_source.latest(opened, copy_id)
+                asset_id = None if source is None else source.asset_id
+                opened.commit()
+                stamp = None if asset_id is None else asked_immich(opened, readers(person), item_id, asset_id, now)
+            if stamp is not None and name is not None and paths.restamp_pixel_copy(photos, pixel_id, person.slug, name, sha1, size, stamp):
+                tended.restamped += 1
+                tended.changed.add(pixel_id)
+        except (immich.NotVisible, immich.NotCustody):
+            opened.rollback()
+            tended.unstamped += 1
+        except immich.ImmichFailed:
+            opened.rollback()
+            unreachable.add(person.id)
+            tended.unstamped += 1
+        except (paths.OutsideRoot, paths.NotAPixelCopy, OSError):
+            opened.rollback()
+            tended.unstamped += 1
+    return tended
+
+
 def tend(opened: Session, photos: Photos, cap_bytes: int, now: float, readers: Readers, pixels: Collection[int]) -> Tended:
     tended = Tended()
+    tending: list[int] = []
     for pixel in opened.execute(select(Pixel).order_by(Pixel.id)).scalars().all():
         pixel_id = pixel.id
         if pixel_id not in pixels:
             continue
+        tending.append(pixel_id)
         done = prune(opened, photos, pixel, now)
         done.add(fill(opened, photos, pixel, cap_bytes, now, readers))
         if done.placed or done.pruned:
             done.changed.add(pixel_id)
         tended.add(done)
+    tended.add(restamp(opened, photos, tending, now, readers))
     return tended
 
 
