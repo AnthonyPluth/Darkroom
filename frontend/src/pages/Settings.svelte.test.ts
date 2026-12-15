@@ -109,7 +109,7 @@ describe("the Settings page", () => {
     await userEvent.click(within(section).getByRole("button", { name: "Turn on: Let assistants run jobs" }));
     await within(section).findByRole("button", { name: "Turn off: Let assistants run jobs" });
     expect(within(section).getByText("On")).toBeInTheDocument();
-    expect(within(section).getByText(/can then start Run all now, Check exports now, the Immich check, the Immich reconcile and the Pixel tend/)).toBeInTheDocument();
+    expect(within(section).getByText(/can then start Run all now, Check exports now and the Immich check/)).toBeInTheDocument();
     expect(within(section).getByRole("status")).toHaveTextContent("Saved.");
     await userEvent.click(within(section).getByRole("button", { name: "Turn off: Let assistants run jobs" }));
     await within(section).findByRole("button", { name: "Turn on: Let assistants run jobs" });

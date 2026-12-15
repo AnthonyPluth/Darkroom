@@ -7,7 +7,7 @@ export const ASSISTANTS_INTRO =
 export const ACT_TITLE = "Let assistants run jobs";
 
 export const ACT_SENTENCE =
-  "A connected assistant can then start Run all now, Check exports now, the Immich check, the Immich reconcile and the Pixel tend, as the member who approved it. It can never leave a photo out of Immich, delete anything or change a setting. Each job it starts is in the Logs.";
+  "A connected assistant can then start Run all now, Check exports now and the Immich check, as the member who approved it. It can never leave a photo out of Immich, delete anything or change a setting. Each job it starts is in the Logs.";
 
 export const ACT_OFF = "Assistants can only read. They can never leave a photo out of Immich, delete anything or change a setting.";
 

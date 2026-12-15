@@ -40,6 +40,7 @@ class Registered:
     own_thread: bool = False
     worker: threading.Thread | None = None
     started: float | None = None
+    asked: float | None = None
     noted: float | None = None
     describe: Describe | None = None
     reported: bool = False
@@ -193,8 +194,9 @@ class Scheduler:
         with self.timing:
             if job.wake_pending or (job.worker is not None and job.worker.is_alive()):
                 raise StartRefused(f"{name} is already running or about to start; read jobs for how it goes.")
-            if job.started is not None and at - job.started < RESTART_SECONDS:
-                raise StartRefused(f"{name} started {round(at - job.started)} seconds ago; wait at least {round(RESTART_SECONDS)} seconds between starts.")
+            if job.asked is not None and at - job.asked < RESTART_SECONDS:
+                raise StartRefused(f"{name} was started from here {round(at - job.asked)} seconds ago; wait at least {round(RESTART_SECONDS)} seconds between starts.")
+            job.asked = at
             job.wake_pending = True
         self.waking.set()
         return True

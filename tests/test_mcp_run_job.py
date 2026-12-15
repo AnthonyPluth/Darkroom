@@ -239,8 +239,18 @@ class StartNowTests(unittest.TestCase):
         scheduler.run_due(202.0)
         scheduler.wait()
         with self.assertRaises(StartRefused):
-            scheduler.start_now("a.tick", 202.0 + jobs.RESTART_SECONDS - 1)
-        self.assertTrue(scheduler.start_now("a.tick", 202.0 + jobs.RESTART_SECONDS))
+            scheduler.start_now("a.tick", 200.0 + jobs.RESTART_SECONDS - 1)
+        self.assertTrue(scheduler.start_now("a.tick", 200.0 + jobs.RESTART_SECONDS))
+
+    def test_scheduled_runs_do_not_restart_the_wait_between_starts_from_here(self):
+        ran = []
+        scheduler = jobs.Scheduler()
+        scheduler.every("a.tick", 60.0, ran.append, now=0.0, first_after=60.0)
+        scheduler.start_now("a.tick", 10.0)
+        for at in (60.0, 120.0, 180.0, 240.0, 300.0, 360.0):
+            scheduler.run_due(at)
+            scheduler.wait()
+        self.assertTrue(scheduler.start_now("a.tick", 10.0 + jobs.RESTART_SECONDS))
 
     def test_a_refused_start_reaches_the_assistant_as_nothing_started(self):
         refusal = StartRefused("a.tick started 5 seconds ago")
