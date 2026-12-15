@@ -4,6 +4,8 @@ import sys
 import unittest
 from pathlib import Path
 
+from tests.shared import on_postgres
+
 ROOT = Path(__file__).resolve().parent.parent
 
 CHILD = """
@@ -55,9 +57,11 @@ class ImportOrder(unittest.TestCase):
                               capture_output=True, text=True, timeout=600)
         self.assertEqual(done.returncode, 0, "modules that fail to import first in a fresh interpreter:\n" + done.stdout + done.stderr)
 
+    @unittest.skipIf(on_postgres(), "imports need no database, so the SQLite run covers them")
     def test_every_darkroom_module_imports_alone(self) -> None:
         self.import_each_alone("darkroom")
 
+    @unittest.skipIf(on_postgres(), "imports need no database, so the SQLite run covers them")
     def test_every_test_module_imports_alone(self) -> None:
         self.import_each_alone("tests")
 

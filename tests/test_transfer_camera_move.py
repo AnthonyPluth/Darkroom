@@ -15,6 +15,16 @@ from tests import test_transfer_cameras as cameras
 from tests.test_transfer_start import NO_PAUSE, NOW, UNHURRIED, StartCase, Statements
 
 SMALL = 2
+READ_SECONDS = 0.04
+CHUNK = transfer_camera_move.CHUNK
+PAGE = transfer_cameras.CAMERA_PAGE
+SCALED_CHUNK = 2
+SCALED_PAGE = 40
+SCALED_READ_SECONDS = READ_SECONDS * CHUNK / SCALED_CHUNK
+
+
+def scaled(photos):
+    return photos * SCALED_PAGE // PAGE
 
 
 class Crash(BaseException):
@@ -372,7 +382,13 @@ class ListingWhileListedTests(MoveCase):
 
 
 class SchedulerCadenceTests(MoveCase):
-    def listed(self, photos):
+    def listed(self, full_size):
+        photos = scaled(full_size)
+        self.assertEqual((photos * PAGE, SCALED_PAGE // SCALED_CHUNK, SCALED_CHUNK * SCALED_READ_SECONDS), (full_size * SCALED_PAGE, PAGE // CHUNK, CHUNK * READ_SECONDS))
+        for target, value, size in ((transfer_camera_move, "CHUNK", SCALED_CHUNK), (transfer_cameras, "CAMERA_PAGE", SCALED_PAGE), (transfer_cameras, "PAGE", SCALED_PAGE)):
+            patch = mock.patch.object(target, value, size)
+            patch.start()
+            self.addCleanup(patch.stop)
         data = cameras.jpeg(size=(40, 30))
         for number in range(1, photos + 1):
             self.fake.add_asset(cameras.FakeAsset(cameras.asset_id(number), cameras.OWNER, data, f"IMG_{number}.JPG",
@@ -385,7 +401,7 @@ class SchedulerCadenceTests(MoveCase):
         real = transfer_view.start
 
         def reading(*args, **kwargs):
-            spent[0] += 0.04 * len(args[4])
+            spent[0] += SCALED_READ_SECONDS * len(args[4])
             return real(*args, **kwargs)
 
         scheduler = jobs.build(self.settings, self.engine)
@@ -402,16 +418,17 @@ class SchedulerCadenceTests(MoveCase):
 
     def test_a_six_thousand_photo_listing_completes_in_minutes_of_scheduled_time_through_the_scheduler(self):
         move, seconds = self.listed(6000)
-        self.assertEqual((move["state"], move["found"]), ("done", 6000))
+        self.assertEqual((move["state"], move["found"]), ("done", scaled(6000)))
         self.assertLessEqual(seconds, 600.0)
         self.assertLessEqual(jobs.SCHEDULER_POLL_SECONDS, 5.0)
 
     def test_a_camera_of_over_ten_thousand_photos_is_listed_in_full_with_one_item_per_photo(self):
         move, seconds = self.listed(10500)
-        self.assertEqual((move["state"], move["found"]), ("done", 10500))
+        self.assertEqual((move["state"], move["found"]), ("done", scaled(10500)))
+        self.assertGreater(scaled(10500), transfer_cameras.MOST_WALKED_PAGES * SCALED_PAGE)
         self.assertLessEqual(seconds, 1200.0)
         with db.session(self.engine) as opened:
-            self.assertEqual(opened.execute(select(func.count(), func.count(TransferItem.source_asset_id.distinct())).select_from(TransferItem)).one(), (10500, 10500))
+            self.assertEqual(opened.execute(select(func.count(), func.count(TransferItem.source_asset_id.distinct())).select_from(TransferItem)).one(), (scaled(10500), scaled(10500)))
 
 
 class ChunkCrashTests(MoveCase):
