@@ -45,6 +45,8 @@ JOBS = {
     "run_all_now": "Run all now on the Exceptions page: every photo Darkroom is on runs again; the run-now job runs each backfill photo itself, one at a time and straight away, never as the person's backfill batch, and wakes no other job",
     "check_exports_now": "Check exports now on the Exports page: asks Google for each connected account's export status",
 }
+BACKFILL_DIAGNOSTICS = {"backfill pending causes": "causes", "backfill pending by kind": "by_kind", "backfill pending by size": "by_size",
+                        "backfill pending bytes": "bytes_by_cause", "backfill pending age": "pending_age", "backfill immich account": "immich_account"}
 NEVER = ("cleanup", "third_copies", "immich.check", "immich.reconcile", "pixels.tend")
 INSTRUCTIONS = (
     "A Darkroom photo service, used as the member who connected you. You can read its kept logs, its scheduled jobs, each Pixel's queue and "
@@ -196,10 +198,20 @@ def read_syncthing(request: Request, args: dict[str, Any]) -> Any:
         return diagnostics.syncthing_state(opened, now())
 
 
+def backfill_diagnostics_of(lines: list[kept_log.Line] | None, person_id: object) -> dict[str, object]:
+    found: dict[str, object] = {}
+    for event, name in BACKFILL_DIAGNOSTICS.items():
+        line = None if lines is None else next((line for line in lines if line.event == event and line.fields.get("person") == person_id), None)
+        found[name] = None if line is None else {"at": diagnostics.when(line.time), **{key: value for key, value in line.fields.items() if key != "person"}}
+    return found
+
+
 def read_immich(request: Request, args: dict[str, Any]) -> Any:
     with db.session(engine_of(request)) as opened:
         people = diagnostics.immich_people(opened)
     lines = all_lines(request)
+    for person in people:
+        person["backfill_diagnostics"] = backfill_diagnostics_of(lines, person["person_id"])
     return {"immich_configured": bool(request.settings.immich_url), "people": people, "reconcile": job_named(request, "immich.reconcile", lines),
             "minute_check": job_named(request, "immich.check", lines),
             "last_change_seen": newest(lines, lambda line: line.event == RESULT_EVENTS["immich.check"])}
@@ -309,7 +321,9 @@ TOOLS: list[dict[str, Any]] = [
      "waiting.",
      "inputSchema": schema(), "run": read_syncthing},
     {"name": "immich", "description": "Per person: whether an Immich key is saved, the import state, how far the reconcile has read, the last reconcile "
-     "(time and counts) and last failure, and backfill progress (mapped, left, exceptions by reason, last run); plus the reconcile job, the minute check "
+     "(time and counts) and last failure, and backfill progress (mapped, left, exceptions by reason, last run); its newest backfill diagnostics "
+     "(photos left pending by cause, by cause and file kind, by cause and size, their bytes, how long they have been pending, and the person's Immich "
+     "quota, usage and server version, or the fixed class of why that read failed); plus the reconcile job, the minute check "
      "and when it last saw a change.",
      "inputSchema": schema(), "run": read_immich},
     {"name": "exceptions", "description": "How many photos are on the Exceptions page, by kind, type, state (needs_you or on_it) and source. Counts only.",
