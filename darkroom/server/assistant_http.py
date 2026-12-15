@@ -232,7 +232,7 @@ def authorize_page(request: Request) -> Response:
         consent = oauth.start_consent(opened, {**asked.params(), "sub": user.sub}, moment)
     target = urllib.parse.urlsplit(asked.redirect_uri)
     body = consent_page(asked.client_name or "this assistant", target, consent, who_of(user))
-    headers = {"Content-Security-Policy": consent_csp(target), "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer"}
+    headers = {"Content-Security-Policy": consent_csp(target), "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin"}
     return Response(200, body, "text/html; charset=utf-8", headers, (cookie(request.settings, CONSENT_COOKIE, consent, int(oauth.CONSENT_TTL), CONSENT_PATH),))
 
 
