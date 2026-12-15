@@ -1,5 +1,6 @@
 import hashlib
 import inspect
+import io
 import json
 import unittest
 import uuid
@@ -1359,7 +1360,7 @@ class LivePairSameShotTests(unittest.TestCase):
 class MotionPhotoTests(unittest.TestCase):
     def world(self, build=None):
         world = BackfillWorld.ran(self, build or motion_same, 1)[0]
-        names = (MOTION_STILL, MOTION_VIDEO) if build in (None, motion_same) else (MP4_STILL, MP4_VIDEO)
+        names = (MOTION_STILL, MOTION_VIDEO) if build in (None, motion_same, motion_mp_differs) else (MP4_STILL, MP4_VIDEO)
         return world, world.google_only_item(names[0]), world.google_only_item(names[1])
 
     def row(self, world, item):
@@ -1427,6 +1428,68 @@ class MotionPhotoTests(unittest.TestCase):
         summary = world.backfill(tools=backfill.Tools(motion=lambda path: None, pause=lambda seconds: None))
         self.assertEqual((summary.mapped, summary.covered, world.report(), len(world.uploads())), (2, 0, {}, 2))
         self.assertEqual({self.row(world, item).motion for item in (still, video)}, {backfill.NOT_EXTRACTED})
+
+    def test_a_motion_clip_named_mp_whose_still_holds_other_video_goes_to_immich_as_mp4_with_its_bytes_and_its_file_keeps_its_name(self):
+        world, still, video = self.world(motion_mp_differs)
+        before = world.library()
+        with no_leaks(self, KEY, SECRET, "PXL_20190704", world.fake.url):
+            summary = world.backfill()
+        self.assertEqual((summary.mapped, summary.covered, dict(summary.causes), world.report(), len(world.uploads()), world.library()),
+                         (2, 0, {}, {}, 2, before))
+        by_name = {asset.name: asset for asset in world.fake.state.assets}
+        self.assertEqual(set(by_name), {MOTION_STILL, f"{MOTION_VIDEO}.mp4"})
+        clip = by_name[f"{MOTION_VIDEO}.mp4"]
+        self.assertEqual((clip.kind, sha1(clip.data), len(clip.data)), ("VIDEO", video.sha1, video.bytes))
+        self.assertEqual(sha1(by_name[MOTION_STILL].data), still.sha1)
+        for item in (still, video):
+            row = self.row(world, item)
+            self.assertEqual((row.outcome, row.reason, row.motion), ("mapped", None, backfill.DIFFERS))
+        self.assertEqual(world.opened.get(ManagedAssetVersion, self.row(world, video).version_id).asset_id, clip.id)
+        self.assertTrue((world.root / video.path).is_file())
+        self.assertEqual(self.left(world), 0)
+
+    def test_a_motion_clip_left_pending_by_an_earlier_version_is_sent_as_mp4_on_the_next_run_without_anyone_acting(self):
+        world, _still, video = self.world(motion_mp_differs)
+        with mock.patch.object(backfill, "sendable_name", lambda name, handle: name):
+            summary = world.backfill()
+        self.assertEqual((summary.mapped, dict(summary.causes)), (1, {"refused_http_400_unsupported_type": 1}))
+        self.assertEqual((world.report(), self.row(world, video).reason), ({"pending": [MOTION_VIDEO]}, "pending"))
+        self.assertEqual(world.count(ManagedImportReceipt), 2)
+        summary = world.backfill(at=NOW + 3700)
+        self.assertEqual((summary.mapped, dict(summary.causes), world.report()), (1, {}, {}))
+        self.assertEqual(sorted(asset.name for asset in world.fake.state.assets), sorted([MOTION_STILL, f"{MOTION_VIDEO}.mp4"]))
+        self.assertEqual((self.row(world, video).outcome, world.count(ManagedImportReceipt)), ("mapped", 2))
+
+    def test_a_lone_motion_clip_named_mp_goes_to_immich_as_mp4(self):
+        world = BackfillWorld.ran(self, lone_motion_clip, 1)[0]
+        video = world.google_only_item(LONE_CLIP)
+        before = world.library()
+        summary = world.backfill()
+        self.assertEqual((summary.mapped, world.report(), world.library()), (1, {}, before))
+        asset, = world.fake.state.assets
+        self.assertEqual((asset.name, asset.kind, sha1(asset.data)), (f"{LONE_CLIP}.mp4", "VIDEO", video.sha1))
+
+    def test_a_live_photo_whose_video_is_named_mp_goes_to_immich_linked_with_the_video_as_mp4(self):
+        world = BackfillWorld.ran(self, live_mp, 1)[0]
+        still, video = world.google_only_item(LIVE_MP_STILL), world.google_only_item(LIVE_MP_VIDEO)
+        summary = world.backfill()
+        self.assertEqual((summary.mapped, world.report(), world.count(ManagedCompound)), (2, {}, 1))
+        by_name = {asset.name: asset for asset in world.fake.state.assets}
+        self.assertEqual(set(by_name), {LIVE_MP_STILL, f"{LIVE_MP_VIDEO}.mp4"})
+        clip = by_name[f"{LIVE_MP_VIDEO}.mp4"]
+        self.assertEqual((by_name[LIVE_MP_STILL].live_video_id, sha1(clip.data), sha1(by_name[LIVE_MP_STILL].data)), (clip.id, video.sha1, still.sha1))
+
+    def test_only_a_motion_clip_named_mp_that_holds_iso_media_is_sent_under_an_mp4_name(self):
+        iso = b"\0\0\0\x18ftypisom" + b"\0" * 20
+        cases = (("PXL_1.MP", iso, "PXL_1.MP.mp4"), ("PXL_1.mp", iso, "PXL_1.mp.mp4"), ("PXL_1.MP", b"RIFF\0\0\0\0AVI " + b"\0" * 20, "PXL_1.MP"),
+                 ("PXL_1.MP", b"\0\0\0\x18fty", "PXL_1.MP"), ("PXL_1.MP", b"", "PXL_1.MP"), ("PXL_1.MP4", iso, "PXL_1.MP4"), ("PXL_1.MP.jpg", iso, "PXL_1.MP.jpg"),
+                 ("PXL_1.mv", iso, "PXL_1.mv"))
+        for name, data, sent in cases:
+            with self.subTest(name=name, data=data[:12]):
+                handle = io.BytesIO(data)
+                handle.seek(len(data))
+                self.assertEqual(backfill.sendable_name(name, handle), sent)
+                self.assertEqual(handle.tell(), 0 if PurePosixPath(name).suffix.lower() == ".mp" else len(data))
 
     def test_a_separate_video_recorded_again_with_other_bytes_after_it_was_compared_is_not_covered(self):
         world, still, video = self.world()
@@ -1644,6 +1707,22 @@ def motion_same_mp4(builder):
 
 def motion_differs(builder):
     motion_photo(builder, False, (MP4_STILL, MP4_VIDEO))
+
+
+def motion_mp_differs(builder):
+    motion_photo(builder, False)
+
+
+LONE_CLIP = "PXL_20190707_111500321.MP"
+LIVE_MP_STILL, LIVE_MP_VIDEO = "PXL_20190706_090000789.MP.jpg", "PXL_20190706_090000789.MP"
+
+
+def lone_motion_clip(builder):
+    builder.video(LONE_CLIP)
+
+
+def live_mp(builder):
+    builder.live_photo("PXL_20190706_090000789.MP", still_extension=".jpg", video_extension="")
 
 
 def single_photo(builder):
