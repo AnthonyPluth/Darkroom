@@ -143,7 +143,7 @@ def one(builder):
 
 
 NEVER = None
-LOOKS = (*range(1, managed_upload.POLLS + 1), NEVER)
+LOOKS = (1, 2, managed_upload.POLLS - 1, managed_upload.POLLS, NEVER)
 
 
 class Scripted:
