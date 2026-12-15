@@ -657,7 +657,7 @@ class VerificationTests(unittest.TestCase):
         with mock.patch.object(backfill.monitoring, "log", wraps=backfill.monitoring.log) as logged:
             summary = world.backfill(tools=Pauses().tools())
         return summary, {call.args[0]: {name: value for name, value in call.kwargs.items() if name != "person"}
-                         for call in logged.call_args_list if call.args and call.args[0].startswith("backfill pending ") or call.args == ("backfill immich account",)}
+                         for call in logged.call_args_list if (call.args and call.args[0].startswith("backfill pending ")) or call.args == ("backfill immich account",)}
 
     def test_a_refused_batch_logs_its_photos_by_kind_size_bytes_and_the_persons_quota(self):
         world = self.world()

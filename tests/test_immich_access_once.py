@@ -82,6 +82,7 @@ EVERY_METHOD = {
     "verify_stored": lambda reader: reader.verify_stored(ASSET, SHA1, len(DATA)),
     "original_chunks": lambda reader: list(reader.original_chunks(ASSET, SHA1)),
     "is_administrator": lambda reader: reader.is_administrator(),
+    "account": lambda reader: reader.account(),
 }
 EVERY_EXCEPTION = (immich.ImmichFailed("failed"), immich.Unavailable("down"), immich.NotCustody("not custody", "other_bytes"), immich.NotVisible("hidden", 400),
                    immich.ChecksumMismatch("mismatch"), immich.SizeNotReported("no size"), immich.NotPermitted("no", 403), immich.NotMissing("present"),

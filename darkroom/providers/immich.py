@@ -997,6 +997,7 @@ class ManagedReader:
                 or frozenset(permissions) not in accepted):
             raise ImmichFailed(refusal)
 
+    @guarded
     def account(self) -> Account:
         identity = self.client.call("GET", "/api/users/me", key=self.key)
         if not isinstance(identity, dict) or identity.get("id") != self.owner_id:
