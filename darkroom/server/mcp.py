@@ -42,7 +42,7 @@ NO_PERSON = ("This connection can't start jobs: Darkroom can't match the member 
              "signed in as a member who is a person in People.")
 NO_SUCH_JOB = "job is one of {jobs}."
 JOBS = {
-    "run_all_now": "Run all now on the Exceptions page: every photo Darkroom is on runs again, and each person's backfill batch is woken",
+    "run_all_now": "Run all now on the Exceptions page: every photo Darkroom is on runs again; the run-now job runs each backfill photo itself, one at a time and straight away, never as the person's backfill batch, and wakes no other job",
     "check_exports_now": "Check exports now on the Exports page: asks Google for each connected account's export status",
 }
 NEVER = ("cleanup", "third_copies", "immich.check", "immich.reconcile", "pixels.tend")
