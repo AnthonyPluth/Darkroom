@@ -316,6 +316,7 @@
         "tests/test_assistant_connector.py",
         "tests/test_every_route.py",
         "tests/test_logs_api.py",
+        "tests/test_mcp_run_job.py",
         "tests/test_settings_page.py"
       ]
     },
@@ -330,6 +331,7 @@
         "tests/test_assistant_connector.py",
         "tests/test_every_route.py",
         "tests/test_logs_api.py",
+        "tests/test_mcp_run_job.py",
         "tests/test_settings_page.py"
       ]
     },
@@ -659,6 +661,7 @@
         "tests/test_every_route.py",
         "tests/test_exports_api.py",
         "tests/test_imports_api.py",
+        "tests/test_mcp_run_job.py",
         "tests/test_request_timing.py"
       ]
     },
@@ -670,7 +673,8 @@
         "frontend/src/pages/Exports.svelte"
       ],
       "tests": [
-        "tests/test_exports_api.py"
+        "tests/test_exports_api.py",
+        "tests/test_mcp_run_job.py"
       ]
     },
     {
@@ -863,7 +867,8 @@
         "tests/test_exceptions_detail.py",
         "tests/test_exceptions_list.py",
         "tests/test_exceptions_run.py",
-        "tests/test_exceptions_thumbs.py"
+        "tests/test_exceptions_thumbs.py",
+        "tests/test_mcp_run_job.py"
       ]
     },
     {
@@ -875,7 +880,8 @@
       ],
       "tests": [
         "tests/test_every_route.py",
-        "tests/test_exceptions_run.py"
+        "tests/test_exceptions_run.py",
+        "tests/test_mcp_run_job.py"
       ]
     },
     {
@@ -1385,6 +1391,7 @@
       "tests": [
         "tests/test_assistant_connector.py",
         "tests/test_every_route.py",
+        "tests/test_mcp_run_job.py",
         "tests/test_mcp_tools.py",
         "tests/test_migrations.py"
       ]
@@ -1397,6 +1404,7 @@
       "tests": [
         "tests/test_assistant_connector.py",
         "tests/test_every_route.py",
+        "tests/test_mcp_run_job.py",
         "tests/test_mcp_tools.py",
         "tests/test_migrations.py"
       ]

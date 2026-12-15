@@ -7,6 +7,7 @@ import secrets
 import urllib.parse
 from darkroom import monitoring, validate
 from darkroom.server import assistant_oauth as oauth
+from darkroom.domain import review
 from darkroom.server import mcp
 from darkroom.server.auth import bearer_of, cleared, cookie, cookies_of, now
 from darkroom.server.common import CSP, PAGE_STYLE, Html, Principal, Request, Response, engine_of, header, joined, json_response, markup, page, redirect
@@ -166,9 +167,10 @@ CAN_READ = ("Darkroom's own logs, as the Logs page shows them",
             "Each person's last Immich reconcile and backfill progress",
             "How many exceptions there are of each kind",
             "The settings, with every key and password shown only as set or not set")
+CAN_START = ("Run all now and Check exports now, as their buttons in Darkroom do, except that Run all now runs backfill photos one at a time, never as the hourly batch",)
 CANNOT = ("See any photo, thumbnail, file name, caption, face or place",
           "See API keys, tokens, passwords or sign-in sessions",
-          "Change, start or delete anything")
+          "Leave a photo out of Immich, delete anything or change a setting")
 
 
 def who_of(user: Principal) -> str:
@@ -177,11 +179,18 @@ def who_of(user: Principal) -> str:
     return user.email or user.name or user.sub
 
 
-ASKS_AS = "{name} asks to read Darkroom's diagnostics as you, <b>{who}</b>, so it can work out what's wrong without you passing it logs."
-ASKS_WITHOUT_SIGN_IN = "{name} asks to read Darkroom's diagnostics. This Darkroom runs without sign-in, so anyone who can open it can approve assistants."
+ASKS_AS = ("{name} asks to use Darkroom as you, <b>{who}</b>: to read its diagnostics so it can work out what's wrong without you passing it logs, "
+           "and to start jobs once Let assistants run jobs is on.")
+ASKS_AS_NO_PERSON = ("{name} asks to read Darkroom's diagnostics as you, <b>{who}</b>, so it can work out what's wrong without you passing it logs. "
+                     "No person in People has your email, so it can't start jobs.")
+ASKS_WITHOUT_SIGN_IN = ("{name} asks to read Darkroom's diagnostics. This Darkroom runs without sign-in, so anyone who can open it can approve assistants, "
+                        "and an assistant can't start jobs here.")
+SWITCH_STATE = {True: "it's on now", False: "it's off now"}
+START_BOX = """<div class="box"><b>With Let assistants run jobs on under Settings, Assistants ({state}), it can also start</b><ul>{start}</ul></div>
+"""
 CONSENT_BODY = """<p class="lead">{asker}</p>
 <div class="box"><b>It can read</b><ul>{can}</ul></div>
-<div class="box"><b>It can't</b><ul>{cannot}</ul></div>
+{start}<div class="box"><b>It can't</b><ul>{cannot}</ul></div>
 <p class="muted">It stops working when you can no longer sign in to Darkroom, after 30 days in which you haven't been signed in, or when it's disconnected under Settings, Assistants. Approving sends you back to <b>{where}</b>{local}.</p>
 <form method="post" action="/oauth/authorize">
 <input type="hidden" name="consent" value="{token}">
@@ -194,14 +203,21 @@ def items(lines: tuple[str, ...]) -> Html:
     return joined([markup("<li>{line}</li>", line=line) for line in lines])
 
 
-def consent_body(name: str, target: urllib.parse.SplitResult, token: str, who: str) -> Html:
-    asker = markup(ASKS_AS, name=name, who=who) if who else markup(ASKS_WITHOUT_SIGN_IN, name=name)
-    return markup(CONSENT_BODY, asker=asker, can=items(CAN_READ), cannot=items(CANNOT), where=target.netloc,
+def asker_of(name: str, who: str, can_act: bool) -> Html:
+    if not who:
+        return markup(ASKS_WITHOUT_SIGN_IN, name=name)
+    return markup(ASKS_AS if can_act else ASKS_AS_NO_PERSON, name=name, who=who)
+
+
+def consent_body(name: str, target: urllib.parse.SplitResult, token: str, who: str, can_act: bool = False, switched_on: bool = False) -> Html:
+    asker = asker_of(name, who, can_act)
+    start = markup(START_BOX, state=SWITCH_STATE[switched_on], start=items(CAN_START)) if who and can_act else Html("")
+    return markup(CONSENT_BODY, asker=asker, can=items(CAN_READ), start=start, cannot=items(CANNOT), where=target.netloc,
                   local=" (this computer)" if target.scheme == "http" else "", token=token)
 
 
-def consent_page(name: str, target: urllib.parse.SplitResult, token: str, who: str) -> bytes:
-    return markup(CONSENT_PAGE, style=Html(CONSENT_STYLE), name=name, body=consent_body(name, target, token, who)).encode()
+def consent_page(name: str, target: urllib.parse.SplitResult, token: str, who: str, can_act: bool = False, switched_on: bool = False) -> bytes:
+    return markup(CONSENT_PAGE, style=Html(CONSENT_STYLE), name=name, body=consent_body(name, target, token, who, can_act, switched_on)).encode()
 
 
 def back_to(target: urllib.parse.SplitResult) -> str:
@@ -230,8 +246,10 @@ def authorize_page(request: Request) -> Response:
         except oauth.RedirectError as error:
             return page(400, CANT_CONNECT, f"{error.description} Try connecting again from the assistant.")
         consent = oauth.start_consent(opened, {**asked.params(), "sub": user.sub}, moment)
+        switched_on = mcp.switched_on(opened)
+        can_act = review.person_of_session(opened, user.sub, user.email) is not None
     target = urllib.parse.urlsplit(asked.redirect_uri)
-    body = consent_page(asked.client_name or "this assistant", target, consent, who_of(user))
+    body = consent_page(asked.client_name or "this assistant", target, consent, who_of(user), can_act, switched_on)
     headers = {"Content-Security-Policy": consent_csp(target), "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin"}
     return Response(200, body, "text/html; charset=utf-8", headers, (cookie(request.settings, CONSENT_COOKIE, consent, int(oauth.CONSENT_TTL), CONSENT_PATH),))
 
@@ -259,7 +277,7 @@ def authorize_answer(request: Request) -> Response:
         if client is None or not oauth.redirect_matches(json.loads(client.redirect_uris), params.get("redirect_uri")):
             return page(400, CANT_CONNECT, oauth.UNKNOWN_APP, cookies=clear)
         if decision == "allow":
-            code = oauth.approve(opened, params, frozenset({oauth.READ}), user.sub, user.email, moment)
+            code = oauth.approve(opened, params, frozenset({oauth.SCOPE}), user.sub, user.email, moment)
             back: dict[str, str | None] = {"code": code}
         elif decision == "deny":
             back = {"error": "access_denied", "error_description": "The person using Darkroom said no."}

@@ -1,13 +1,19 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { AssistantConnection, Assistants } from "$lib/api-types";
-  import { ASSISTANTS_INTRO, assistantName, CONNECT_STEPS, connectionLine, disconnectMessage, NO_CONNECTIONS } from "$lib/assistants";
+  import { ACT_OFF, ACT_SENTENCE, ACT_TITLE, ASSISTANTS_INTRO, assistantName, CONNECT_STEPS, connectionLine, disconnectMessage, NO_CONNECTIONS } from "$lib/assistants";
   import { apiCall } from "$lib/contract";
   import { nowSeconds } from "$lib/format";
   import { Loader } from "$lib/loader.svelte";
   import { copyText } from "../setup/wizard";
+  import FormError from "../forms/FormError.svelte";
+  import Chip from "./Chip.svelte";
   import Confirm from "./Confirm.svelte";
   import LoadFailed from "./LoadFailed.svelte";
+
+  type Acting = { on: boolean; busy: boolean; saved: boolean; error: string; turn: (on: boolean) => void };
+
+  let { acting }: { acting: Acting } = $props();
 
   const loader = new Loader<Assistants>((signal) => apiCall<"GET /api/assistants">("/api/assistants", { failed: "Couldn't load the assistant connections", signal }));
   let ending = $state<AssistantConnection | null>(null);
@@ -33,6 +39,15 @@
   <div class="flex flex-col gap-1">
     <h2 class="text-md font-semibold">Assistants</h2>
     <p class="text-sm text-ink-muted">{ASSISTANTS_INTRO}</p>
+  </div>
+  <div class="flex flex-col gap-2">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <span class="flex flex-wrap items-center gap-3"><b class="font-semibold">{ACT_TITLE}</b><Chip tone={acting.on ? "warn" : "neutral"} label={acting.on ? "On" : "Off"} /></span>
+      <button type="button" class="btn" disabled={acting.busy} aria-label="{acting.on ? 'Turn off' : 'Turn on'}: {ACT_TITLE}" onclick={() => acting.turn(!acting.on)}>{acting.on ? "Turn off" : "Turn on"}</button>
+    </div>
+    <p class="text-sm text-ink-muted">{acting.on ? ACT_SENTENCE : ACT_OFF}</p>
+    {#if acting.saved}<p role="status" class="text-sm text-ok">Saved.</p>{/if}
+    <FormError message={acting.error} />
   </div>
   {#if loader.current.kind === "loading"}
     <p role="status" class="text-ink-muted">Loading...</p>

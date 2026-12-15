@@ -20,10 +20,12 @@ const view: SettingsView = {
     { kind: "syncthing_down", title: "Syncthing not answering", on: true },
     { kind: "pixel_held", title: "Pixel folder held", on: false },
   ],
+  assistants_act: { on: false, default: false },
 };
 
 function applied(body: SettingsBody): SettingsView {
   const after = structuredClone(view);
+  if (body.assistants_act !== undefined) after.assistants_act.on = body.assistants_act;
   for (const name of ["import_stall_minutes", "pixel_folder_cap_gb"] as const) {
     const value = body[name];
     if (value !== undefined) after[name].value = value;
@@ -96,6 +98,29 @@ describe("the Settings page", () => {
     await userEvent.click(screen.getByRole("button", { name: "Turn on: Pixel folder held" }));
     await screen.findByRole("button", { name: "Turn off: Pixel folder held" });
     expect(server.sent("POST /api/settings").map((c) => c.body)).toEqual([{ alerts_off: ["syncthing_down", "pixel_held"] }, { alerts_off: ["syncthing_down"] }]);
+  });
+
+  it("lets assistants run jobs, says what they can then do and never do, and turns it off again", async () => {
+    const server = show();
+    const section = await screen.findByRole("region", { name: "Assistants" });
+    expect(within(section).getByText("Let assistants run jobs")).toBeInTheDocument();
+    expect(within(section).getByText("Off")).toBeInTheDocument();
+    expect(within(section).getByText(/Assistants can only read\. They can never leave a photo out of Immich, delete anything or change a setting\./)).toBeInTheDocument();
+    await userEvent.click(within(section).getByRole("button", { name: "Turn on: Let assistants run jobs" }));
+    await within(section).findByRole("button", { name: "Turn off: Let assistants run jobs" });
+    expect(within(section).getByText("On")).toBeInTheDocument();
+    expect(within(section).getByText(/can then start Run all now and Check exports now/)).toBeInTheDocument();
+    expect(within(section).getByRole("status")).toHaveTextContent("Saved.");
+    await userEvent.click(within(section).getByRole("button", { name: "Turn off: Let assistants run jobs" }));
+    await within(section).findByRole("button", { name: "Turn on: Let assistants run jobs" });
+    expect(server.sent("POST /api/settings").map((c) => c.body)).toEqual([{ assistants_act: true }, { assistants_act: false }]);
+  });
+
+  it("shows why the assistants switch was not saved", async () => {
+    show({ "POST /api/settings": reply(400, { error: "assistants_act must be true or false" }) });
+    const section = await screen.findByRole("region", { name: "Assistants" });
+    await userEvent.click(within(section).getByRole("button", { name: "Turn on: Let assistants run jobs" }));
+    expect(await within(section).findByRole("alert")).toHaveTextContent("assistants_act must be true or false");
   });
 
   it("offers a retry when the settings cannot be loaded", async () => {

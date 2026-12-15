@@ -17,7 +17,7 @@ const connected: Assistants = {
 function show(routes: Record<string, unknown>) {
   const server = serve(routes);
   vi.stubGlobal("fetch", server.mock);
-  render(AssistantsSection);
+  render(AssistantsSection, { acting: { on: false, busy: false, saved: false, error: "", turn: () => undefined } });
   return server;
 }
 

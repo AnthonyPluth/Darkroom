@@ -52,7 +52,7 @@ def python_files() -> list[Path]:
 def variables_read() -> set[str]:
     named = {first or second for path in python_files() for first, second in READS.findall(path.read_text())}
     indirect = {*config.REMOVED_ALERT_VARIABLES, *config.REMOVED_BROWSER_VARIABLES, *config.REMOVED_WORKER_VARIABLES, *config.REMOVED_THIRD_COPY_VARIABLES, *(entry.variable for entry in config.STORABLE),
-                *(tunable.variable for tunable in config.TUNABLES)}
+                *(tunable.variable for tunable in config.TUNABLES if tunable.variable)}
     return named | indirect
 
 
@@ -76,9 +76,17 @@ class EnvironmentAllowlistTests(unittest.TestCase):
     def test_the_init_hands_the_app_every_variable_it_may_still_carry_over(self):
         from darkroom_init import plan
 
-        self.assertEqual({tunable.variable for tunable in config.TUNABLES} - set(plan.APP_SETTINGS), set())
+        self.assertEqual({tunable.variable for tunable in config.TUNABLES if tunable.variable} - set(plan.APP_SETTINGS), set())
         self.assertEqual(set(config.REMOVED_WORKER_VARIABLES) - set(plan.REMOVED_SETTINGS), set())
         self.assertEqual(set(config.REMOVED_THIRD_COPY_VARIABLES) - set(plan.APP_SETTINGS), set())
+
+
+    def test_a_setting_only_the_settings_page_holds_reads_no_variable(self):
+        only_stored = [tunable for tunable in config.TUNABLES if tunable.variable is None]
+        self.assertEqual([tunable.name for tunable in only_stored], ["assistants_act"])
+        with mock.patch.dict(os.environ, {"DARKROOM_ASSISTANTS_ACT": "1", "ASSISTANTS_ACT": "1"}, clear=True):
+            self.assertEqual(config.tunables_in_environment(os.environ), {})
+            self.assertFalse(config.load().assistants_act)
 
 
 class ConfigTests(unittest.TestCase):

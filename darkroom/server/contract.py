@@ -1175,6 +1175,11 @@ class ReassignBody(TypedDict):
 SwitchableAlert = Literal["syncthing_down", "syncthing_settings_failed", "syncthing_version", "share_check_failed", "pixel_held"]
 
 
+class SwitchSetting(TypedDict):
+    on: bool
+    default: bool
+
+
 class NumberSetting(TypedDict):
     value: int
     default: int
@@ -1192,12 +1197,14 @@ class SettingsView(TypedDict):
     import_stall_minutes: NumberSetting
     pixel_folder_cap_gb: NumberSetting
     alerts: list[AlertSetting]
+    assistants_act: SwitchSetting
 
 
 class SettingsBody(TypedDict):
     import_stall_minutes: NotRequired[int]
     pixel_folder_cap_gb: NotRequired[int]
     alerts_off: NotRequired[list[SwitchableAlert]]
+    assistants_act: NotRequired[bool]
 
 
 class SetupSetting(TypedDict):

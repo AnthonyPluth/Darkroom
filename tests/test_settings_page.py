@@ -18,8 +18,8 @@ from tests.api_world import ApiCase
 from tests.privacy import no_leaks
 from tests.shared import own_database, settings_from
 
-VARIABLES = {"import_stall_minutes": "DARKROOM_IMPORT_STALL_MINUTES", "alerts_off": "DARKROOM_ALERTS_OFF", "pixel_folder_cap_gb": "PIXEL_FOLDER_CAP_GB"}
-DEFAULTS = {"import_stall_minutes": 30, "alerts_off": (), "pixel_folder_cap_gb": 50}
+VARIABLES = {"import_stall_minutes": "DARKROOM_IMPORT_STALL_MINUTES", "alerts_off": "DARKROOM_ALERTS_OFF", "pixel_folder_cap_gb": "PIXEL_FOLDER_CAP_GB", "assistants_act": None}
+DEFAULTS = {"import_stall_minutes": 30, "alerts_off": (), "pixel_folder_cap_gb": 50, "assistants_act": False}
 RETIRED = {"third_copy_removal": "DARKROOM_THIRD_COPY_REMOVAL", "third_copy_min_age_days": "DARKROOM_THIRD_COPY_MIN_AGE_DAYS",
            "third_copy_per_run": "DARKROOM_THIRD_COPY_PER_RUN"}
 ENV_CANARY = "settings-env-canary-0123456789"
@@ -83,10 +83,11 @@ class NoLongerFromTheEnvironmentTests(unittest.TestCase):
 
     def test_a_stored_value_is_what_darkroom_uses_and_an_unreadable_one_is_the_default(self):
         engine = own_database(self)
-        stored(engine, import_stall_minutes="10", alerts_off="pixel_held", pixel_folder_cap_gb="7")
+        stored(engine, import_stall_minutes="10", alerts_off="pixel_held", pixel_folder_cap_gb="7", assistants_act="1")
         found = stored_settings.effective(settings_from(), engine).settings
-        self.assertEqual({name: getattr(found, name) for name in DEFAULTS}, {"import_stall_minutes": 10, "alerts_off": ("pixel_held",), "pixel_folder_cap_gb": 7})
-        stored(engine, import_stall_minutes="", alerts_off="nope", pixel_folder_cap_gb="0")
+        self.assertEqual({name: getattr(found, name) for name in DEFAULTS},
+                         {"import_stall_minutes": 10, "alerts_off": ("pixel_held",), "pixel_folder_cap_gb": 7, "assistants_act": True})
+        stored(engine, import_stall_minutes="", alerts_off="nope", pixel_folder_cap_gb="0", assistants_act="on")
         found = stored_settings.effective(settings_from(), engine).settings
         self.assertEqual({name: getattr(found, name) for name in DEFAULTS}, DEFAULTS)
 
@@ -95,7 +96,7 @@ class NoLongerFromTheEnvironmentTests(unittest.TestCase):
             settings = settings_from(DARKROOM_PHOTOS_ROOT=folder, DARKROOM_DATA_DIR=folder, PIXEL_FOLDER_CAP_GB="0", DARKROOM_IMPORT_STALL_MINUTES="1",
                                      DARKROOM_THIRD_COPY_MIN_AGE_DAYS="x", DARKROOM_ALERTS_OFF="nope")
         said = " ".join(config.problems(settings) + config.refuses_to_start(settings))
-        for variable in (*VARIABLES.values(), *RETIRED.values()):
+        for variable in (*filter(None, VARIABLES.values()), *RETIRED.values()):
             self.assertNotIn(variable, said)
 
 
@@ -232,6 +233,18 @@ class SettingsApiTests(ApiCase):
         self.assertEqual(reply["pixel_folder_cap_gb"], {"value": 50, "default": 50, "least": 1, "most": None})
         self.assertEqual([alert["kind"] for alert in reply["alerts"]], list(config.SWITCHABLE_ALERTS))
         self.assertTrue(all(alert["on"] and alert["title"] for alert in reply["alerts"]))
+        self.assertEqual(reply["assistants_act"], {"on": False, "default": False})
+
+    def test_letting_assistants_run_jobs_is_stored_and_recorded_and_turns_off_again(self):
+        status, reply = self.call("POST", "/api/settings", {"assistants_act": True})
+        self.assertEqual((status, reply["assistants_act"]["on"]), (200, True))
+        self.assertEqual(stored_rows(self.engine), {"assistants_act": "1"})
+        status, reply = self.call("POST", "/api/settings", {"assistants_act": False})
+        self.assertEqual((status, reply["assistants_act"]["on"]), (200, False))
+        self.assertEqual(setting_events(self.engine), [("assistants_act", "off → on"), ("assistants_act", "on → off")])
+        for body in ({"assistants_act": 1}, {"assistants_act": "on"}, {"assistants_act": None}):
+            with self.subTest(body=body):
+                self.assertEqual(self.call("POST", "/api/settings", body)[0], 400)
 
     def test_a_change_is_stored_shown_and_recorded_with_who_and_old_and_new(self):
         status, reply = self.call("POST", "/api/settings", {"import_stall_minutes": 45, "pixel_folder_cap_gb": 60, "alerts_off": ["pixel_held"]})
