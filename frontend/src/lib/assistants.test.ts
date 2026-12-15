@@ -15,6 +15,6 @@ describe("assistant connections", () => {
     expect(connectionLine(connection({ last_used: 3600 * 2 }), 3600 * 3)).toBe("Approved by jo@example.test 3 hours ago, last used 1 hour ago");
   });
   it("says what disconnecting does", () => {
-    expect(disconnectMessage(connection())).toContain("Claude will no longer be able to read");
+    expect(disconnectMessage(connection())).toContain("Claude will no longer be able to read Darkroom's diagnostics or start jobs");
   });
 });

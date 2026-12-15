@@ -212,10 +212,11 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(mcp.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": 3}}, self.request)["error"]["code"], -32602)
         self.assertIsNone(mcp.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}, self.request))
 
-    def test_every_tool_is_read_only_and_takes_no_unexpected_arguments(self):
+    def test_every_tool_but_run_job_is_read_only_and_none_takes_unexpected_arguments(self):
         for tool in mcp.listed_tools():
             with self.subTest(tool=tool["name"]):
-                self.assertEqual(tool["annotations"], {"readOnlyHint": True, "openWorldHint": False})
+                self.assertEqual(tool["annotations"]["readOnlyHint"], tool["name"] != "run_job")
+                self.assertFalse(tool["annotations"]["openWorldHint"])
                 self.assertFalse(tool["inputSchema"]["additionalProperties"])
 
     def test_a_long_reply_is_cut(self):

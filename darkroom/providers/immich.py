@@ -362,6 +362,7 @@ class Asset:
     live_video_id: str | None
     trashed: bool
     offline: bool
+    taken: float | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -408,7 +409,14 @@ def asset_of(entry: object) -> Asset:
     library, video, name = entry.get("libraryId"), entry.get("livePhotoVideoId"), entry.get("originalFileName")
     return Asset(entry["id"], entry["ownerId"], library if isinstance(library, str) else None, sha1_of_checksum(entry["checksum"]),
                  name if isinstance(name, str) else "", entry["type"], str(entry.get("visibility") or "timeline"),
-                 video if isinstance(video, str) and video else None, entry.get("isTrashed") is True, entry.get("isOffline") is True)
+                 video if isinstance(video, str) and video else None, entry.get("isTrashed") is True, entry.get("isOffline") is True,
+                 taken_of(entry))
+
+
+def taken_of(entry: dict[str, Any]) -> float | None:
+    info = entry.get("exifInfo")
+    taken = instant_of(info.get("dateTimeOriginal") if isinstance(info, dict) else None) or instant_of(entry.get("fileCreatedAt"))
+    return None if taken is None else taken.timestamp()
 
 
 @dataclass(frozen=True)

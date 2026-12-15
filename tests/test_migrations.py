@@ -2,6 +2,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from alembic import command
 from alembic.autogenerate import compare_metadata
@@ -13,7 +14,7 @@ from sqlalchemy.exc import DataError, IntegrityError
 from darkroom.storage import db
 from darkroom.storage.schema import metadata
 from tests.managed_pixel_fixtures import seed_pixel_source_parents
-from tests.shared import on_postgres, own_database_url
+from tests.shared import Scaffold, database_template, on_postgres, own_database_from, own_database_url
 
 
 def snapshot(connection, tables, order=""):
@@ -34,6 +35,17 @@ def revisions_in_order(config):
     return [script.revision for script in reversed(list(ScriptDirectory.from_config(config).walk_revisions("base", "head")))]
 
 
+def each_revision(engine):
+    config = db.alembic_config(engine)
+    scripts = ScriptDirectory.from_config(config)
+    with mock.patch.object(ScriptDirectory, "from_config", lambda given: scripts):
+        for revision in revisions_in_order(config):
+            with engine.begin() as connection:
+                config.attributes["connection"] = connection
+                command.upgrade(config, revision)
+            yield revision
+
+
 class MigrationTests(unittest.TestCase):
     snapshots = None
     snapshot_folder = None
@@ -44,12 +56,8 @@ class MigrationTests(unittest.TestCase):
         cls.addClassCleanup(cls.snapshot_folder.cleanup)
         path = Path(cls.snapshot_folder.name) / "chain.db"
         engine = unsynced_engine(path)
-        config = db.alembic_config(engine)
         cls.snapshots = {}
-        for revision in revisions_in_order(config):
-            with engine.begin() as connection:
-                config.attributes["connection"] = connection
-                command.upgrade(config, revision)
+        for revision in each_revision(engine):
             snapshot = Path(cls.snapshot_folder.name) / f"{revision}.db"
             with engine.connect() as connection:
                 raw = connection.connection.driver_connection
@@ -57,6 +65,7 @@ class MigrationTests(unittest.TestCase):
                 raw.backup(copy)
                 copy.close()
             cls.snapshots[revision] = snapshot
+            cls.head = revision
         engine.dispose()
 
     def setUp(self):
@@ -81,7 +90,7 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(set(inspect(self.engine).get_table_names()) - {"alembic_version"}, set(metadata.tables))
 
     def test_every_name_the_migrations_and_models_give_fits_postgresqls_63_characters(self):
-        db.migrate(self.engine)
+        self.start_at(self.head)
         found = inspect(self.engine)
         names = set(found.get_table_names())
         for table in found.get_table_names():
@@ -93,7 +102,7 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(sorted(name for name in names if len(name) > 63), [])
 
     def test_0001_baseline_can_be_undone(self):
-        db.migrate(self.engine)
+        self.start_at(self.head)
         config = db.alembic_config(self.engine)
         with self.engine.begin() as connection:
             config.attributes["connection"] = connection
@@ -442,11 +451,10 @@ class MigrationTests(unittest.TestCase):
         db.migrate(self.engine)
 
     def test_0034_per_part_ingest_keeps_an_export_in_flight_untouched_adds_an_empty_ledger_and_can_be_undone(self):
+        self.start_at("0033")
         config = db.alembic_config(self.engine)
         big = 5 * 1024**3
         with self.engine.begin() as connection:
-            config.attributes["connection"] = connection
-            command.upgrade(config, "0033")
             connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
             connection.exec_driver_sql("INSERT INTO google_accounts (id, email, default_person_id, created) VALUES (1, 'a@x.test', 1, 1.0)")
             connection.exec_driver_sql("INSERT INTO exports (id, account_id, kind, google_id, created_at, ready_at, expires_at, part_count, status, inbox_dir, download_tries, owner_person_id) "
@@ -518,12 +526,11 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
 
     def test_0037_sidecar_offset_time_source_is_allowed_keeps_media_items_and_can_be_undone(self):
+        self.start_at("0036")
         config = db.alembic_config(self.engine)
         insert = ("INSERT INTO media_items (person_id, source, path, sha1, bytes, captured_utc, offset_minutes, time_source, indexed_at) "
                   "VALUES (1, 'takeout', :path, 'ab', 7, 1.5, -240, :source, 1.0)")
         with self.engine.begin() as connection:
-            config.attributes["connection"] = connection
-            command.upgrade(config, "0036")
             connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
             connection.execute(text(insert), {"path": "jo/google-only/a.jpg", "source": "sidecar"})
             connection.execute(text(insert), {"path": "jo/google-only/v.mp4", "source": "quicktime_utc"})
@@ -815,7 +822,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0062")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0090")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0091")
             for table, _, point, _ in columns:
                 self.assertIsNone(connection.exec_driver_sql(f"SELECT {point} FROM {table}").scalar_one())
             config.attributes["connection"] = connection
@@ -862,7 +869,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0063")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0090")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0091")
             config.attributes["connection"] = connection
             command.downgrade(config, "0063")
             self.assertEqual(connection.exec_driver_sql("SELECT status, hold_path FROM review_items").one(), ("pending", "_inbox/jo/review/export-1/a.jpg"))
@@ -1791,6 +1798,27 @@ class MigrationTests(unittest.TestCase):
         with self.engine.begin() as connection:
             self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
 
+    def test_0091_media_items_gain_an_empty_immich_time_and_keep_their_rows_both_ways(self):
+        self.start_at("0090")
+        config = db.alembic_config(self.engine)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
+            connection.exec_driver_sql("INSERT INTO media_items (id, person_id, source, path, sha1, bytes, mtime, captured_utc, indexed_at) "
+                                       f"VALUES (1, 1, 'phone', 'jo/originals/a.jpg', '{'a' * 40}', 5, 2.0, 3.0, 1.0)")
+            before = snapshot(connection, ("people", "media_items"), " ORDER BY id")
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(connection.exec_driver_sql("SELECT mtime, captured_utc, immich_taken_utc FROM media_items").one(), (2.0, 3.0, None))
+            connection.exec_driver_sql("UPDATE media_items SET immich_taken_utc = 4.0")
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0090")
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+        self.assertNotIn("immich_taken_utc", {column["name"] for column in inspect(self.engine).get_columns("media_items")})
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+
     def test_0054_retention_attestations_hold_one_active_record_of_each_kind_in_its_shape_and_keep_them_on_undo(self):
         self.start_at("0051")
         config = db.alembic_config(self.engine)
@@ -1935,13 +1963,12 @@ class MigrationTests(unittest.TestCase):
         db.migrate(self.engine)
 
     def test_0055_managed_compounds_rewrites_schema_one_manifests_leaves_unknown_ones_and_can_be_undone(self):
+        self.start_at("0054")
         config = db.alembic_config(self.engine)
         old_takeout = '{"compound": "single", "resource": "takeout_entry", "schema": 1}'
         old_items = '{"schema": 1, "resource": "media_item", "compound": "single"}'
         manifests = {1: old_takeout, 2: old_items, 3: ' { } ', 4: '{"compound": "single", "resource": "other", "schema": 1}', 5: 'not json'}
         with self.engine.begin() as connection:
-            config.attributes["connection"] = connection
-            command.upgrade(config, "0054")
             connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
             connection.exec_driver_sql("INSERT INTO google_accounts (id, email, default_person_id, created) VALUES (1, 'a@x.test', 1, 1.0)")
             connection.exec_driver_sql("INSERT INTO exports (id, account_id, kind) VALUES (1, 1, 'manual')")
@@ -2298,7 +2325,7 @@ class MigrationTests(unittest.TestCase):
         db.migrate(self.engine)
 
     def test_migrating_twice_changes_nothing(self):
-        db.migrate(self.engine)
+        self.start_at(self.head)
         db.migrate(self.engine)
         self.assertIn("people", inspect(self.engine).get_table_names())
 
@@ -2449,6 +2476,7 @@ class MigrationTests(unittest.TestCase):
             return connection.exec_driver_sql("SELECT seq FROM sqlite_sequence WHERE name = 'pixels'").scalars().all()
 
     def test_0022_pixel_ids_never_reused_on_a_database_with_no_pixels_keeps_one_sequence_row(self):
+        self.start_at("0021")
         db.migrate(self.engine)
         self.assertEqual(self.pixels_sequence(), [0])
 
@@ -2542,6 +2570,7 @@ class MigrationTests(unittest.TestCase):
             connection.exec_driver_sql("INSERT INTO auth_pending (state, nonce, verifier, kind, device_name, created) VALUES ('d3', 'n', 'v', 'device', 'iPhone', 1.0)")
 
     def test_0025_drop_iphone_tables_upgrades_an_empty_database(self):
+        self.start_at("0024")
         db.migrate(self.engine)
         self.assertFalse({"devices", "phone_assets", "phone_resources"} & set(inspect(self.engine).get_table_names()))
 
@@ -2801,13 +2830,17 @@ if on_postgres():
     class PostgresMigrationTests(MigrationTests):
         @classmethod
         def setUpClass(cls):
-            pass
+            chain = Scaffold()
+            cls.addClassCleanup(chain.doCleanups)
+            engine = db.make_engine(own_database_url(chain))
+            cls.templates = {}
+            for revision in each_revision(engine):
+                cls.templates[revision] = database_template(cls.addClassCleanup, engine)
+                cls.head = revision
+            engine.dispose()
 
         def start_at(self, revision):
-            config = db.alembic_config(self.engine)
-            with self.engine.begin() as connection:
-                config.attributes["connection"] = connection
-                command.upgrade(config, revision)
+            self.engine = own_database_from(self, self.templates[revision])
 
         def setUp(self):
             self.engine = db.make_engine(own_database_url(self))
@@ -2864,7 +2897,7 @@ if on_postgres():
                 self.assertEqual(connection.exec_driver_sql("SELECT id FROM pixels").scalar_one(), 8)
 
         def test_byte_counts_above_two_gibibytes_fit_after_migrating(self):
-            db.migrate(self.engine)
+            self.start_at(self.head)
             big = 5 * 1024**3
             with self.engine.begin() as connection:
                 connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")

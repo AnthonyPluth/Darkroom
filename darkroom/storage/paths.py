@@ -1045,7 +1045,18 @@ def existing_copy(name: str, folder: int, sha1: str, original: os.stat_result, i
         os.close(fd)
 
 
-def place_pixel_copy(photos: Photos, pixel_id: int, person: str, relative: str, sha1: str, now: float) -> str:
+def copy_time(taken: float | None, now: float) -> float | None:
+    if taken is None or isinstance(taken, bool) or not 0 < taken <= now:
+        return None
+    return float(taken)
+
+
+def stamp_copy(fd: int, stamp: float | None) -> None:
+    if stamp is not None and stamp > 0:
+        os.utime(fd, (stamp, stamp))
+
+
+def place_pixel_copy(photos: Photos, pixel_id: int, person: str, relative: str, sha1: str, now: float, taken: float | None = None) -> str:
     original = photos.original(person, relative)
     if original.is_symlink() or not original.is_file():
         raise NotAPixelCopy("the original is not a file")
@@ -1069,6 +1080,7 @@ def place_pixel_copy(photos: Photos, pixel_id: int, person: str, relative: str, 
                 copy_fd(source, staged)
                 if fd_sha1(staged) != sha1:
                     raise NotAPixelCopy("the original no longer has the SHA-1 Darkroom recorded")
+                stamp_copy(staged, copy_time(taken, now))
                 if found is False:
                     publish_staged(temp, incoming.fd, leaf, destination.fd)
                 else:
@@ -1117,7 +1129,7 @@ def staged_pixel_copy(photos: Photos, chunks: Iterable[bytes], sha1: str, size: 
                 os.unlink(temp, dir_fd=incoming.fd)
 
 
-def publish_pixel_copy(photos: Photos, pixel_id: int, person: str, name: str, staged: str, sha1: str, size: int) -> str:
+def publish_pixel_copy(photos: Photos, pixel_id: int, person: str, name: str, staged: str, sha1: str, size: int, taken: float | None = None) -> str:
     if not STAGED_COPY.match(staged):
         raise NotAPixelCopy("not a staged Pixel copy")
     photos.pixel_copy(pixel_id, person, name)
@@ -1134,6 +1146,7 @@ def publish_pixel_copy(photos: Photos, pixel_id: int, person: str, name: str, st
             existing = existing_copy(leaf, destination.fd, sha1, found, incoming.fd)
             if existing is True:
                 return name
+            stamp_copy(source, taken)
             if existing is False:
                 publish_staged(staged, incoming.fd, leaf, destination.fd)
             else:
@@ -1224,6 +1237,35 @@ def pixel_copy_identity(photos: Photos, pixel_id: int, person: str, name: str) -
         except FileNotFoundError:
             return None
         return found if stat.S_ISREG(found.st_mode) else None
+
+
+STAMP_TOLERANCE_SECONDS = 1.0
+
+
+def restamp_pixel_copy(photos: Photos, pixel_id: int, person: str, name: str, sha1: str, size: int, stamp: float) -> bool:
+    photos.pixel_copy(pixel_id, person, name)
+    *folders, leaf = name.split("/")
+    try:
+        pinned = PinnedFolders(photos, [PIXELS, str(pixel_id), photos.person_part(person), *folders], create=False)
+    except FileNotFoundError:
+        return False
+    with pinned:
+        try:
+            copy = open_no_follow(leaf, pinned.fd, os.O_RDONLY | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return False
+        try:
+            found = os.fstat(copy)
+            if not stat.S_ISREG(found.st_mode) or found.st_nlink != 1 or found.st_size != size:
+                raise NotAPixelCopy("the file at the copy's name is not the Pixel copy Darkroom placed")
+            if abs(found.st_mtime - stamp) < STAMP_TOLERANCE_SECONDS:
+                return False
+            if fd_sha1(copy) != sha1 or not still_at(leaf, pinned.fd, found):
+                raise NotAPixelCopy("the file at the copy's name is not the Pixel copy Darkroom placed")
+            stamp_copy(copy, stamp)
+            return True
+        finally:
+            os.close(copy)
 
 
 PIXEL_CONTROL_ENTRIES = frozenset({".stignore", ".stfolder"})

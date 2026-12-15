@@ -168,6 +168,7 @@ class Settings:
     syncthing_key: str = field(default="", repr=False)
     alerts_off: tuple[str, ...] = ()
     build: Build = Build()
+    assistants_act: bool = False
 
 
 SECRET_KEY_FILE = "secret-key"
@@ -536,14 +537,14 @@ def import_stall_minutes(settings: Settings) -> int:
     return min(max(settings.import_stall_minutes, IMPORT_STALL_LEAST), IMPORT_STALL_MOST)
 
 
-TunableKind = Literal["number", "kinds"]
-TunableValue = int | tuple[str, ...]
+TunableKind = Literal["switch", "number", "kinds"]
+TunableValue = bool | int | tuple[str, ...]
 
 
 @dataclass(frozen=True)
 class Tunable:
     name: str
-    variable: str
+    variable: str | None
     kind: TunableKind
     least: int = 0
     most: int | None = None
@@ -553,6 +554,7 @@ TUNABLES = (
     Tunable("import_stall_minutes", "DARKROOM_IMPORT_STALL_MINUTES", "number", IMPORT_STALL_LEAST, IMPORT_STALL_MOST),
     Tunable("alerts_off", "DARKROOM_ALERTS_OFF", "kinds"),
     Tunable("pixel_folder_cap_gb", "PIXEL_FOLDER_CAP_GB", "number", PIXEL_FOLDER_CAP_LEAST),
+    Tunable("assistants_act", None, "switch"),
 )
 
 
@@ -572,6 +574,8 @@ def tunable_value(tunable: Tunable, raw: str | None) -> TunableValue | None:
     if raw is None:
         return None
     text = raw.strip()
+    if tunable.kind == "switch":
+        return {"1": True, "0": False}.get(text)
     if tunable.kind == "kinds":
         kinds = comma_list(text)
         return switched_off(kinds) if all(kind in SWITCHABLE_ALERTS for kind in kinds) and len(set(kinds)) == len(kinds) else None
@@ -583,16 +587,22 @@ def tunable_value(tunable: Tunable, raw: str | None) -> TunableValue | None:
 def tunable_text(value: TunableValue) -> str:
     if isinstance(value, tuple):
         return ",".join(switched_off(value))
+    if isinstance(value, bool):
+        return "1" if value else "0"
     return str(value)
 
 
 def tunable_shown(value: TunableValue) -> str:
     if isinstance(value, tuple):
         return ", ".join(value) if value else "none"
+    if isinstance(value, bool):
+        return "on" if value else "off"
     return str(value)
 
 
 def tunable_rule(tunable: Tunable) -> str:
+    if tunable.kind == "switch":
+        return "1 or 0"
     if tunable.kind == "kinds":
         return f"a comma-separated list of {', '.join(SWITCHABLE_ALERTS)}"
     return f"a whole number from {tunable.least} to {tunable.most}" if tunable.most is not None else f"a whole number, at least {tunable.least}"
@@ -618,7 +628,7 @@ def pending_tunable_note(tunable: Tunable, value: TunableValue) -> str:
 
 
 def tunables_in_environment(given: Mapping[str, str]) -> dict[Tunable, str]:
-    return {tunable: given.get(tunable.variable, "").strip() for tunable in TUNABLES if given.get(tunable.variable, "").strip()}
+    return {tunable: given.get(tunable.variable, "").strip() for tunable in TUNABLES if tunable.variable and given.get(tunable.variable, "").strip()}
 
 
 REMOVED_THIRD_COPY_VARIABLES = ("DARKROOM_THIRD_COPY_REMOVAL", "DARKROOM_THIRD_COPY_MIN_AGE_DAYS", "DARKROOM_THIRD_COPY_PER_RUN")

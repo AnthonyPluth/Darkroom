@@ -11,7 +11,7 @@ from unittest import mock
 from sqlalchemy import select, update
 
 from darkroom import oidc
-from darkroom.server import assistant_http, assistant_oauth, auth, routes
+from darkroom.server import assistant_http, assistant_oauth, auth, mcp, routes
 from darkroom.server import common
 from darkroom.server.api import assistants as assistants_api
 from darkroom.server.common import Principal
@@ -122,18 +122,20 @@ class MetadataTests(ConnectorCase):
 
 
 class FlowTests(ConnectorCase):
-    def test_an_approved_assistant_reads_diagnostics_and_nothing_else(self):
+    def test_an_approved_assistant_reads_diagnostics_and_starts_nothing_while_the_switch_is_off(self):
         _, issued = self.tokens()
-        self.assertEqual((issued["token_type"], issued["scope"], issued["expires_in"]), ("Bearer", "read", 3600))
+        self.assertEqual((issued["token_type"], issued["scope"], issued["expires_in"]), ("Bearer", "assistant", 3600))
         status, _, reply = self.rpc(issued["access_token"], {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})
         self.assertEqual(status, 200)
         self.assertEqual(reply["result"]["protocolVersion"], "2025-06-18")
-        self.assertIn("read-only", reply["result"]["instructions"])
+        self.assertIn("never leave a photo out of Immich, delete anything or change a setting", reply["result"]["instructions"])
         status, _, reply = self.rpc(issued["access_token"], {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         tools = reply["result"]["tools"]
-        self.assertEqual([tool["name"] for tool in tools], ["jobs", "logs", "pixels", "syncthing", "immich", "exceptions", "settings"])
-        self.assertTrue(all(tool["annotations"]["readOnlyHint"] for tool in tools))
-        for tool in tools:
+        self.assertEqual([tool["name"] for tool in tools], ["jobs", "logs", "pixels", "syncthing", "immich", "exceptions", "settings", "run_job"])
+        self.assertTrue(all(tool["annotations"]["readOnlyHint"] for tool in tools[:-1]))
+        result = self.call_tool(issued["access_token"], "run_job", {"job": "pixels.tend"})
+        self.assertEqual((result["isError"], result["content"][0]["text"]), (True, mcp.SWITCH_OFF))
+        for tool in tools[:-1]:
             with self.subTest(tool=tool["name"]):
                 result = self.call_tool(issued["access_token"], tool["name"])
                 self.assertNotIn("isError", result)
@@ -255,10 +257,72 @@ class FlowTests(ConnectorCase):
         text = body.decode()
         self.assertIn("Connect Claude &lt;b&gt;?", text)
         self.assertIn("runs without sign-in", text)
+        self.assertIn("can't start jobs here", text)
         for line in (*assistant_http.CAN_READ, *assistant_http.CANNOT):
             self.assertIn(line.replace("'", "&#x27;"), text)
+        self.assertIn("Leave a photo out of Immich, delete anything or change a setting", text)
+        for line in assistant_http.CAN_START:
+            self.assertNotIn(line, text)
         self.assertIn("form-action 'self' https://claude.ai", headers["Content-Security-Policy"])
         self.assertIn("Path=/oauth", headers["Set-Cookie"])
+
+
+class ConsentAsAPersonTests(ConnectorCase):
+    def consent_as(self, email, person=True, verified=True):
+        if person:
+            self.person("Jo Example", email="jo@example.test")
+        with db.session(self.engine, writing=True) as opened:
+            opened.add(User(sub="sub-jo", email=email, email_verified=verified, last_seen=1.0))
+        with mock.patch.object(auth, "LOCAL_OWNER", Principal("session", "sub-jo", email, None, ())):
+            return self.consent(self.register())[2].decode()
+
+    def test_a_person_is_told_what_it_can_start_once_the_switch_is_on_and_whether_it_is(self):
+        text = self.consent_as("jo@example.test")
+        self.assertIn("and to start jobs once Let assistants run jobs is on", text)
+        self.assertIn("With Let assistants run jobs on under Settings, Assistants (it&#x27;s off now), it can also start", text)
+        for line in assistant_http.CAN_START:
+            self.assertIn(line, text)
+        self.call("POST", "/api/settings", {"assistants_act": True})
+        with mock.patch.object(auth, "LOCAL_OWNER", Principal("session", "sub-jo", "jo@example.test", None, ())):
+            text = self.consent(self.register())[2].decode()
+        self.assertIn("(it&#x27;s on now)", text)
+
+    def assert_reads_only(self, text):
+        self.assertIn("No person in People has your email, so it can't start jobs.", text)
+        self.assertNotIn("it can also start", text)
+
+    def test_a_member_whose_email_is_no_persons_is_told_it_cannot_start_jobs(self):
+        self.assert_reads_only(self.consent_as("sam@example.test"))
+
+    def test_a_member_whose_email_is_not_verified_is_told_it_cannot_start_jobs(self):
+        self.assert_reads_only(self.consent_as("jo@example.test", verified=False))
+
+    def test_a_member_when_no_person_exists_is_told_it_cannot_start_jobs(self):
+        self.assert_reads_only(self.consent_as("jo@example.test", person=False))
+
+
+class ScopeTests(ConnectorCase):
+    def test_the_scope_is_assistant_and_the_old_read_scope_is_still_accepted(self):
+        self.assertEqual(assistant_oauth.SCOPES, ("assistant",))
+        for asked in ("read", "assistant", "read assistant", ""):
+            with self.subTest(asked=asked):
+                self.assertEqual(assistant_oauth.parse_scope(asked), frozenset({"assistant"}))
+        with self.assertRaises(assistant_oauth.OAuthError):
+            assistant_oauth.parse_scope("write")
+        client_id = self.register()
+        token, _, _ = self.consent(client_id, scope="read")
+        self.assertEqual(self.answer(token)[0], 303)
+
+    def test_a_connection_approved_with_the_old_scope_refreshes_as_assistant_without_a_second_approval(self):
+        client_id, issued = self.tokens()
+        with db.session(self.engine, writing=True) as opened:
+            opened.execute(update(OAuthGrant).values(scope="read"))
+        status, _, body = self.form("/oauth/token", {"grant_type": "refresh_token", "refresh_token": issued["refresh_token"], "client_id": client_id,
+                                                     "scope": "read"})
+        self.assertEqual(status, 200, body)
+        fresh = json.loads(body)
+        self.assertEqual(fresh["scope"], "assistant")
+        self.assertNotIn("isError", self.call_tool(fresh["access_token"], "jobs"))
 
 
 class EscapingTests(ConnectorCase):
@@ -293,7 +357,7 @@ class EscapingTests(ConnectorCase):
         self.assertIn("base-uri 'none'", csp)
         self.assertIn("default-src 'self'", csp)
         self.assertEqual((headers["X-Frame-Options"], headers["Cache-Control"], headers["Referrer-Policy"], headers["X-Content-Type-Options"]),
-                         ("DENY", "no-store", "no-referrer", "nosniff"))
+                         ("DENY", "no-store", "same-origin", "nosniff"))
 
     def test_error_pages_escape_and_never_echo_what_the_assistant_sent(self):
         client_id = self.register(name=self.HOSTILE_NAME)

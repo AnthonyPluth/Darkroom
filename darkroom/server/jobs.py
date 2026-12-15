@@ -601,6 +601,8 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
         scan_changed(scheduler, settings, tended.changed)
         monitoring.log("pixel folders tended", placed=tended.placed, pruned=tended.pruned, skipped=tended.skipped, deferred=tended.deferred,
                        failed=tended.failed, refused=tended.refused, held=held)
+        if tended.restamped or tended.unstamped or tended.restamp_left:
+            monitoring.log("pixel copies given their capture time", restamped=tended.restamped, refused=tended.unstamped, left=tended.restamp_left)
         if tended.blocked:
             monitoring.log("pixel copies held for their Immich source", held=tended.blocked)
 

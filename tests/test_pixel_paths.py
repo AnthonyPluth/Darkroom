@@ -1,6 +1,7 @@
 import contextlib
 import errno
 import hashlib
+import itertools
 import os
 import stat
 import tempfile
@@ -628,6 +629,140 @@ class PixelFolderPathTests(unittest.TestCase):
         with mock.patch.object(paths.os, "listdir", side_effect=OSError(errno.EIO, "input/output error")):
             self.assertEqual(paths.pixel_folder_entries(self.photos, 1), [()])
 
+
+TAKEN = 1_765_700_000.0
+
+
+class PixelCopyTimeTests(unittest.TestCase):
+    assert_kept_unchanged = PixelFolderPathTests.assert_kept_unchanged
+    no_links = PixelFolderPathTests.no_links
+
+    def setUp(self):
+        PixelFolderPathTests.setUp(self)
+        self.original = self.root / "jo/originals/2024/IMG_0001.HEIC"
+        self.written_at = self.original.stat().st_mtime_ns
+        self.now = time.time()
+
+    def assert_originals_untouched(self):
+        self.assert_kept_unchanged()
+        self.assertEqual(self.original.stat().st_mtime_ns, self.written_at)
+
+    def placed(self, taken: float | None) -> Path:
+        name = paths.place_pixel_copy(self.photos, 1, "jo", "jo/originals/2024/IMG_0001.HEIC", sha1(self.data), self.now, taken)
+        return self.root / "_pixels/1/jo" / name
+
+    def test_a_new_copy_carries_the_capture_time_as_its_modified_and_access_time(self):
+        for link_fails in (False, True):
+            with self.subTest(link_fails=link_fails):
+                with self.no_links() if link_fails else contextlib.nullcontext():
+                    copy = self.placed(TAKEN)
+                self.assertEqual((copy.stat().st_mtime, copy.stat().st_atime), (TAKEN, TAKEN))
+                self.assertEqual(copy.read_bytes(), self.data)
+                copy.unlink()
+        self.assert_originals_untouched()
+
+    def test_without_a_capture_time_the_copy_keeps_the_time_it_was_written_and_never_the_originals(self):
+        os.utime(self.original, (TAKEN - 50, TAKEN - 50))
+        self.written_at = self.original.stat().st_mtime_ns
+        before = time.time()
+        self.assertGreaterEqual(self.placed(None).stat().st_mtime, before - 1)
+        self.assert_originals_untouched()
+
+    def test_a_capture_time_in_the_future_is_never_used(self):
+        os.utime(self.original, (TAKEN - 50, TAKEN - 50))
+        self.written_at = self.original.stat().st_mtime_ns
+        before = time.time()
+        self.assertGreaterEqual(self.placed(self.now + 3600).stat().st_mtime, before - 1)
+        self.placed(None).unlink()
+        os.utime(self.original, (self.now + 7200, self.now + 7200))
+        self.written_at = self.original.stat().st_mtime_ns
+        for taken in (self.now + 3600, None, 0.0, -5.0):
+            with self.subTest(taken=taken):
+                before = time.time()
+                copy = self.placed(taken)
+                self.assertGreaterEqual(copy.stat().st_mtime, before - 1)
+                self.assertLessEqual(copy.stat().st_mtime, self.now + 60)
+                copy.unlink()
+        self.assert_originals_untouched()
+
+    def test_a_copy_already_in_place_is_not_restamped_by_placing(self):
+        copy = self.placed(None)
+        os.utime(copy, (TAKEN - 99, TAKEN - 99))
+        self.placed(TAKEN)
+        self.assertEqual(copy.stat().st_mtime, TAKEN - 99)
+
+    def test_a_managed_copy_is_published_with_the_capture_time(self):
+        data = b"generated managed bytes"
+        with paths.staged_pixel_copy(self.photos, [data], sha1(data), len(data), self.now) as staged:
+            name = paths.publish_pixel_copy(self.photos, 1, "jo", "managed/a.jpg", staged, sha1(data), len(data), TAKEN)
+        self.assertEqual((self.root / "_pixels/1/jo" / name).stat().st_mtime, TAKEN)
+        with paths.staged_pixel_copy(self.photos, [data], sha1(data), len(data), self.now) as staged:
+            before = time.time()
+            name = paths.publish_pixel_copy(self.photos, 1, "jo", "managed/b.jpg", staged, sha1(data), len(data))
+        self.assertGreaterEqual((self.root / "_pixels/1/jo" / name).stat().st_mtime, before - 1)
+        self.assertEqual(list(self.photos.pixel_incoming().iterdir()), [])
+
+    def restamp(self, name: str = "2024/IMG_0001.HEIC", data: bytes | None = None, pixel_id: int = 1, person: str = "jo") -> bool:
+        data = self.data if data is None else data
+        return paths.restamp_pixel_copy(self.photos, pixel_id, person, name, sha1(data), len(data), TAKEN)
+
+    def test_a_copy_in_the_folder_is_restamped_once_and_its_bytes_are_kept(self):
+        copy = self.placed(None)
+        self.assertNotEqual(copy.stat().st_mtime, TAKEN)
+        self.assertTrue(self.restamp())
+        self.assertEqual((copy.stat().st_mtime, copy.stat().st_atime), (TAKEN, TAKEN))
+        self.assertEqual(copy.read_bytes(), self.data)
+        self.assertEqual(stat.S_IMODE(copy.stat().st_mode), 0o644)
+        with mock.patch.object(paths, "fd_sha1", side_effect=AssertionError("hashed again")):
+            self.assertFalse(self.restamp())
+        self.assertFalse(self.restamp(name="2024/missing.HEIC"))
+        self.assertFalse(self.restamp(pixel_id=2))
+        self.assert_originals_untouched()
+
+    def test_a_restamp_refuses_anything_but_the_copy_darkroom_placed(self):
+        copy = self.root / "_pixels/1/jo/2024/IMG_0001.HEIC"
+        copy.parent.mkdir(parents=True)
+        cases = {
+            "a link to the original": lambda: copy.symlink_to(self.original),
+            "a hard link to the original": lambda: os.link(self.original, copy),
+            "other bytes of the same size": lambda: copy.write_bytes(b"x" * len(self.data)),
+            "another size": lambda: copy.write_bytes(self.data + b"!"),
+            "a folder": lambda: copy.mkdir(),
+        }
+        for checked_by_name, (case, make) in itertools.product((True, False), cases.items()):
+            with self.subTest(case=case, checked_by_name=checked_by_name):
+                make()
+                try:
+                    before = copy.lstat().st_mtime_ns
+                    with self.unchecked_names(checked_by_name), self.assertRaises((paths.NotAPixelCopy, paths.OutsideRoot)):
+                        self.restamp()
+                    self.assertEqual(copy.lstat().st_mtime_ns, before)
+                finally:
+                    copy.rmdir() if copy.is_dir() and not copy.is_symlink() else copy.unlink()
+        self.assert_originals_untouched()
+
+    def unchecked_names(self, checked: bool):
+        return contextlib.nullcontext() if checked else mock.patch.object(self.photos, "pixel_copy")
+
+    def test_a_restamp_never_follows_a_linked_pixel_or_person_folder_to_the_originals(self):
+        pixels = self.root / "_pixels"
+        pixels.mkdir()
+        for checked_by_name in (True, False):
+            with self.subTest(checked_by_name=checked_by_name):
+                (pixels / "1").symlink_to(self.root / "jo")
+                with self.unchecked_names(checked_by_name), self.assertRaises((paths.NotAPixelCopy, paths.OutsideRoot)):
+                    self.restamp(name="originals/2024/IMG_0001.HEIC", person="jo")
+                (pixels / "1").unlink()
+                (pixels / "1").mkdir()
+                (pixels / "1" / "jo").symlink_to(self.root / "jo/originals")
+                with self.unchecked_names(checked_by_name), self.assertRaises((paths.NotAPixelCopy, paths.OutsideRoot)):
+                    self.restamp()
+                (pixels / "1" / "jo").unlink()
+                (pixels / "1").rmdir()
+        for bad in ("../../jo/originals/2024/IMG_0001.HEIC", "/etc/passwd"):
+            with self.subTest(name=bad), self.assertRaises(paths.OutsideRoot):
+                self.restamp(name=bad)
+        self.assert_originals_untouched()
 
 if __name__ == "__main__":
     unittest.main()
