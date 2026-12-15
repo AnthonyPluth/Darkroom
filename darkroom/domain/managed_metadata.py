@@ -490,7 +490,7 @@ def complete_receipt(opened: Session, reader: immich.ManagedReader, resource: Re
     try:
         uploaded = managed_upload.upload_receipt(opened, reader, row.id, body, now, expected_metadata=row.expected_metadata, pause=pause, polls=polls)
     except (immich.ImmichFailed, OSError):
-        return Report("pending", "the upload could not be built from the source")
+        return Report("pending", "the upload could not be built from the source", "body_failed")
     if uploaded.outcome != "verified":
         return uploaded
     return verify_metadata(opened, reader, row.id, intended, now, pause, live_video_id, polls, last)

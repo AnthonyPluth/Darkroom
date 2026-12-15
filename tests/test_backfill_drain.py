@@ -623,6 +623,47 @@ class VerificationTests(unittest.TestCase):
                 self.assertEqual({row.asset_id for row in rows}, {None})
                 self.assertEqual(len(world.fake.state.assets), 0)
 
+    def causes_logged(self, world, tools=None):
+        with mock.patch.object(backfill.monitoring, "log", wraps=backfill.monitoring.log) as logged:
+            summary = world.backfill(tools=tools or Pauses().tools())
+        lines = [call.kwargs for call in logged.call_args_list if call.args == ("backfill pending causes",)]
+        return summary, lines
+
+    def test_each_batch_logs_why_its_photos_stayed_pending_by_cause(self):
+        cases = ((413, Counter(refused_http_413=3)), (403, Counter(refused_http_403=3)), (500, Counter(uncertain_http_500=3)))
+        for status, causes in cases:
+            with self.subTest(status=status):
+                world = self.world()
+                world.fake.state.intercept = lambda method, path, slug, status=status: status if (method, path) == ("POST", "/api/assets") else None
+                with no_leaks(self, KEY, SECRET, world.fake.url):
+                    summary, lines = self.causes_logged(world)
+                self.assertEqual((summary.sent, summary.failed, summary.causes), (0, 3, causes))
+                self.assertEqual(len(lines), 1)
+                self.assertEqual({name: value for name, value in lines[0].items() if name != "person"}, dict(causes))
+                self.assertTrue(all(isinstance(value, int) for value in lines[0].values()))
+
+    def test_a_retry_that_still_fails_names_the_cause_where_it_used_to_say_only_failed(self):
+        world = self.world()
+        world.fake.state.intercept = lambda method, path, slug: 403 if (method, path) == ("POST", "/api/assets") else None
+        self.causes_logged(world)
+        world.fake.state.intercept = lambda method, path, slug: 503 if (method, path) == ("POST", "/api/assets") else None
+        summary, lines = self.causes_logged(world)
+        self.assertEqual((summary.sent, summary.failed, summary.causes), (0, 3, Counter(uncertain_http_503=3)))
+        self.assertEqual(len(lines), 1)
+
+    def test_a_checksum_recheck_that_fails_is_its_own_cause(self):
+        world = self.world()
+        world.fake.state.intercept = lambda method, path, slug: 403 if (method, path) == ("POST", "/api/assets") else None
+        self.causes_logged(world)
+        world.fake.state.intercept = lambda method, path, slug: 502 if (method, path) == ("POST", "/api/assets/bulk-upload-check") else None
+        summary, _lines = self.causes_logged(world)
+        self.assertEqual((summary.sent, summary.causes), (0, Counter(recheck_failed_http_502=3)))
+
+    def test_a_batch_that_sends_everything_logs_no_causes(self):
+        world = self.world()
+        summary, lines = self.causes_logged(world)
+        self.assertEqual((summary.sent, summary.causes, lines), (3, Counter(), []))
+
     def test_revisited_items_alone_make_the_drain_stop_after_one_batch(self):
         world = BackfillWorld(self)
         jo = world.jo()

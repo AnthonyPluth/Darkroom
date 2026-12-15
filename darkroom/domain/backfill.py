@@ -157,6 +157,7 @@ class Summary:
     declined: int = 0
     covered: int = 0
     exceptions: Counter[str] = field(default_factory=Counter)
+    causes: Counter[str] = field(default_factory=Counter)
     left_before: int = 0
     left_after: int = 0
     unfinished: bool = False
@@ -167,6 +168,7 @@ class Summary:
         self.handled, self.sent, self.unverified = self.handled + other.handled, self.sent + other.sent, self.unverified + other.unverified
         self.failed, self.cleared, self.declined = self.failed + other.failed, self.cleared + other.cleared, self.declined + other.declined
         self.exceptions.update(other.exceptions)
+        self.causes.update(other.causes)
 
 
 @dataclass(frozen=True)
@@ -472,6 +474,7 @@ class Backfill:
         self.borrowed: dict[int, str] = {}
         self.unpaired: set[int] = set()
         self.chosen: dict[int, backfill_live.Pair] = {}
+        self.stalled: dict[int, str] = {}
         self.base, self.began = now, tools.clock()
 
     def mapped(self, item: MediaItem, version: ManagedAssetVersion, reason: str | None, receipt_id: int | None, queue: bool) -> None:
@@ -1372,7 +1375,12 @@ class Backfill:
         else:
             self.report.exceptions[reason] += 1
 
+    def stall(self, item: MediaItem, cause: str) -> tuple[str, None]:
+        self.stalled[item.id] = cause
+        return "pending", None
+
     def sent(self, item: MediaItem, intent: ManagedImportIntent, name: str) -> tuple[str | int, Report | None]:
+        self.stalled.pop(item.id, None)
         known = self.opened.execute(receipt_query(intent, item)).scalar_one_or_none()
         if known is not None:
             row = managed_upload.fresh(self.opened, known)
@@ -1387,7 +1395,7 @@ class Backfill:
             except (ValueError, FileNotFoundError, NotADirectoryError, IsADirectoryError):
                 return "missing", None
             except OSError:
-                return "pending", None
+                return self.stall(item, "file_read")
             if not same:
                 return "changed", None
             try:
@@ -1395,13 +1403,13 @@ class Backfill:
             except Moved:
                 return MOVED, None
             except (exiftool.Missing, exiftool.Unreadable, OSError):
-                return "pending", None
+                return self.stall(item, "receipt_read")
             if receipt_id is None:
                 return "unreadable", None
             if not self.still_sendable(item, receipt_id):
                 return MOVED, None
             if not self.map_exact_duplicate(receipt_id):
-                return "pending", None
+                return self.stall(item, "duplicate_check")
             def original() -> immich.UploadSource:
                 handle.seek(0)
                 return immich.UploadSource(handle, item.bytes, item.sha1)
@@ -1413,6 +1421,8 @@ class Backfill:
                 self.report.sent += 1
             elif unsent and after.state == "outcome_unknown":
                 self.report.failed += 1
+            if report.outcome == "pending":
+                self.stalled[item.id] = report.cause or "waiting"
             return receipt_id, report
 
     def map_exact_duplicate(self, receipt_id: int) -> bool:
@@ -1624,6 +1634,7 @@ class Backfill:
         self.report.left_after = self.left()
         self.report.cleared = max(remaining - self.report.left_after, 0)
         self.report.handled, self.report.unverified = len(waiting), len(self.awaiting)
+        self.report.causes = Counter(self.stalled.values())
         return self.report
 
 
@@ -2087,6 +2098,8 @@ def run_held(opened: Session, settings: config.Settings, photos: Photos, person:
     monitoring.log("backfill batch", person=person.id, items=report.handled, mapped=report.mapped, sent=report.sent, failed=report.failed, unverified=report.unverified,
                    declined=report.declined,
                    seconds=round(time.monotonic() - started), left_before=report.left_before, left_after=report.left_after)
+    if report.causes:
+        monitoring.log("backfill pending causes", person=person.id, **dict(sorted(report.causes.items())))
     if report.exceptions:
         monitoring.log("backfill exceptions", person=person.id, **{reason: count for reason, count in sorted(report.exceptions.items()) if reason in REASONS})
     return report
