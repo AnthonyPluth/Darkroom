@@ -246,6 +246,8 @@ class Run:
             if item is None or report.failed or item.sha1 != asset.sha1:
                 raise CopyMismatch("the copy in originals could not be checked against the Immich asset")
             item = self.merged(asset, item)
+            if item.immich_taken_utc is None:
+                item.immich_taken_utc = asset.taken
             stored.append((item, destination is not None))
         return stored
 

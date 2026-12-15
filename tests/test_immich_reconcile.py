@@ -79,6 +79,12 @@ class StoreTests(ReconcileCase):
         self.assertEqual({row.status for row in self.rows().values()}, {"stored"})
         self.assertIn(confirmed.id, self.rows())
 
+    def test_a_stored_original_records_immichs_time_for_the_photo(self):
+        asset = self.photo(file_created_at="2024-05-06T07:08:09.000Z")
+        self.run_it()
+        item = self.world.opened.execute(select(MediaItem).where(MediaItem.sha1 == sha1(asset.data))).scalar_one()
+        self.assertEqual(item.immich_taken_utc, 1714979289.0)
+
     def test_a_second_run_changes_nothing_and_rewrites_no_original(self):
         self.photo()
         self.run_it(queue=reconcile.PixelFolderQueue())
@@ -546,6 +552,16 @@ class ProviderTests(unittest.TestCase):
         for bad in ("", "a/b", "a?b"):
             with self.assertRaises(immich.ImmichFailed):
                 immich.asset_path(bad)
+
+    def test_an_assets_time_is_its_date_time_original_before_its_file_time(self):
+        entry = FakeAsset(id="t1", owner_id="u-jo", data=b"x").json()
+        entry |= {"fileCreatedAt": "2023-03-02T10:20:30.000Z", "exifInfo": {"dateTimeOriginal": "2021-06-01T08:00:00.000+02:00"}}
+        self.assertEqual(immich.asset_of(entry).taken, 1622527200.0)
+        for bad in ("2021-06-01 08:00", "not a time", None, 7):
+            self.assertEqual(immich.asset_of(entry | {"exifInfo": {"dateTimeOriginal": bad}}).taken, 1677752430.0)
+        self.assertEqual(immich.asset_of(entry | {"exifInfo": None}).taken, 1677752430.0)
+        self.assertIsNone(immich.asset_of({key: value for key, value in entry.items() if key not in ("fileCreatedAt", "exifInfo")}).taken)
+        self.assertIsNone(immich.asset_of(entry | {"fileCreatedAt": "", "exifInfo": {"dateTimeOriginal": None}}).taken)
 
     def test_search_and_metadata_replies_are_checked(self):
         client = immich.Client("http://127.0.0.1:1", "k")

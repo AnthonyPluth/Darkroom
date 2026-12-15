@@ -357,7 +357,7 @@ class EscapingTests(ConnectorCase):
         self.assertIn("base-uri 'none'", csp)
         self.assertIn("default-src 'self'", csp)
         self.assertEqual((headers["X-Frame-Options"], headers["Cache-Control"], headers["Referrer-Policy"], headers["X-Content-Type-Options"]),
-                         ("DENY", "no-store", "no-referrer", "nosniff"))
+                         ("DENY", "no-store", "same-origin", "nosniff"))
 
     def test_error_pages_escape_and_never_echo_what_the_assistant_sent(self):
         client_id = self.register(name=self.HOSTILE_NAME)

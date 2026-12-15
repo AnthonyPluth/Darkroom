@@ -724,6 +724,7 @@ class MediaItem(Base):
     phash: Mapped[str | None] = mapped_column(String)
     dhash: Mapped[str | None] = mapped_column(String)
     captured_utc: Mapped[float | None] = mapped_column(Float)
+    immich_taken_utc: Mapped[float | None] = mapped_column(Float)
     captured_local: Mapped[str | None] = mapped_column(String)
     offset_minutes: Mapped[int | None] = mapped_column(Integer)
     time_source: Mapped[str] = mapped_column(String, nullable=False, default="unknown", server_default="unknown")
