@@ -1450,7 +1450,7 @@ class MotionPhotoTests(unittest.TestCase):
 
     def test_a_motion_clip_left_pending_by_an_earlier_version_is_sent_as_mp4_on_the_next_run_without_anyone_acting(self):
         world, _still, video = self.world(motion_mp_differs)
-        with mock.patch.object(backfill, "sendable_name", lambda name, handle: name):
+        with mock.patch.object(managed_metadata, "sendable_name", lambda name, handle: name):
             summary = world.backfill()
         self.assertEqual((summary.mapped, dict(summary.causes)), (1, {"refused_http_400_unsupported_type": 1}))
         self.assertEqual((world.report(), self.row(world, video).reason), ({"pending": [MOTION_VIDEO]}, "pending"))
@@ -1488,7 +1488,7 @@ class MotionPhotoTests(unittest.TestCase):
             with self.subTest(name=name, data=data[:12]):
                 handle = io.BytesIO(data)
                 handle.seek(len(data))
-                self.assertEqual(backfill.sendable_name(name, handle), sent)
+                self.assertEqual(managed_metadata.sendable_name(name, handle), sent)
                 self.assertEqual(handle.tell(), 0 if PurePosixPath(name).suffix.lower() == ".mp" else len(data))
 
     def test_a_separate_video_recorded_again_with_other_bytes_after_it_was_compared_is_not_covered(self):
