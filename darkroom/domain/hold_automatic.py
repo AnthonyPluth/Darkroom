@@ -13,11 +13,11 @@ from darkroom.storage.models import Event, ManagedHoldResolution, ManagedImportR
 HOLD: Final = "not_enriched"
 SETTLED_LATE: Final = "not_settled"
 HOLDS: Final = (HOLD, SETTLED_LATE)
-TIME_ONLY: Final = frozenset({"capture_time", "offset"})
 DECISIONS: Final = ("accept", "record_offset")
 RECORDED_EVENT: Final = "managed_hold_auto_recorded"
 RECORDED_TEXT: Final = "Immich already had this photo, so its copy was accepted as it is and what it lacks was kept for enrichment, without the owner"
-SETTLED_TEXT: Final = "Immich showed another capture time than Google's for a day, so its copy was accepted as it is and Google's time was kept for enrichment, without the owner"
+SETTLED_TEXT: Final = ("Immich showed another capture time or description than Google's for a day, so its copy was accepted as it is "
+                       "and Google's values were kept for enrichment, without the owner")
 
 
 def decision_of(facts: dict[str, object] | None, hold: str | None = HOLD) -> tuple[str, int | None] | None:
@@ -25,7 +25,7 @@ def decision_of(facts: dict[str, object] | None, hold: str | None = HOLD) -> tup
     if facts is None or not isinstance(differs, list) or not differs or not set(differs) <= hold_resolutions.ENRICHABLE:
         return None
     if hold == SETTLED_LATE:
-        return ("accept", None) if set(differs) <= TIME_ONLY else None
+        return ("accept", None) if set(differs) <= hold_resolutions.SETTLED_ACCEPTED else None
     if hold != HOLD:
         return None
     offset = facts.get("intended_offset")
