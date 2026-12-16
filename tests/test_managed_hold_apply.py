@@ -11,18 +11,20 @@ from sqlalchemy import select, update
 from darkroom.domain import backfill, backfill_live, hold_automatic, hold_resolutions, holds, managed_ingest, managed_metadata, managed_upload, review, xmp
 from darkroom.domain.ingest import finish_export
 from darkroom.storage import db
-from darkroom.storage.models import (Event, ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution, ManagedImportIntent,
+from darkroom.storage.models import (DedupeDecision, Event, ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution, ManagedImportIntent,
                                      ManagedImportReceipt, ManagedSameShotHold, ReviewItem, TakeoutEntry)
 from tests.fakes.immich import FakeAsset
 from tests.fixtures import media as fixtures
 from tests.standing_rules import asking
+from tests.takeout_fixtures import GOOGLE_PHOTOS
 from tests.import_world import DAY, NOW
 from tests.privacy import no_leaks
 from tests.test_backfill import MOMENT, BackfillWorld
-from tests.test_managed_ingest import ALLOWED, GRANTS, KEY, OWNER, SECRET, ManagedWorld
+from tests.test_managed_ingest import ALLOWED, GRANTS, KEY, OWNER, PHOTOS, SECRET, ManagedWorld, single
 
 
 NAME = "IMG_6201.JPG"
+MP_CLIP = "PXL_20190709_101500321.MP"
 WALL = "2020-02-03T15:04:05"
 OFFSET = -30
 
@@ -303,6 +305,32 @@ class PreUploadResolutionTests(unittest.TestCase):
         with mock.patch.object(managed_ingest.time, "sleep"):
             self.tick(world, NOW + 300)
         self.assertEqual(world.opened.get(ManagedImportReceipt, receipt_id).send_attempts, 1)
+
+    def test_a_held_clip_named_mp_is_sent_as_mp4_once_its_hold_is_resolved_and_its_copy_keeps_its_name(self):
+        world = ManagedWorld(self)
+        export = world.run_managed(single("IMG_5021.JPG"), parts=1)
+        data, hold = fixtures.TINY_VIDEO.read_bytes(), world.root / f"_inbox/jo/review/export-1/{MP_CLIP}"
+        hold.parent.mkdir(parents=True, exist_ok=True)
+        hold.write_bytes(data)
+        decision = DedupeDecision(export_id=export.id, account_id=world.account, source_path=f"{GOOGLE_PHOTOS}/{PHOTOS}{MP_CLIP}", person_id=world.ids["jo"], tier=4,
+                                  reason="made-up near duplicate", decided_by="auto", decided_at=NOW)
+        world.opened.add(decision)
+        world.opened.flush()
+        kept = ReviewItem(decision_id=decision.id, hold_path=str(hold.relative_to(world.root)), hold_sha1=hashlib.sha1(data, usedforsecurity=False).hexdigest())
+        world.opened.add(kept)
+        world.opened.commit()
+        review.resolve(world.opened, world.photos, kept.id, "keep_both", NOW + 5, review.FileEffects())
+        receipt = world.opened.scalars(select(ManagedImportReceipt).where(ManagedImportReceipt.resource_key == f"review:{kept.id}")).one()
+        held = managed_metadata.intend({}, xmp.GoogleMetadata.of(None), "VIDEO")
+        receipt.metadata_hold, receipt.expected_metadata, receipt.updated_at = held.hold, managed_metadata.snapshot(held), NOW + 5
+        world.opened.commit()
+        receipt_id = receipt.id
+        resolution_id = self.resolve(world, receipt_id)
+        with no_leaks(self, MP_CLIP, KEY, SECRET, world.fake.url), mock.patch.object(managed_ingest.time, "sleep"):
+            self.tick(world)
+        self.assertEqual((world.opened.get(ManagedHoldResolution, resolution_id).state, world.opened.get(ManagedImportReceipt, receipt_id).state), ("applied", "committed"))
+        self.assertEqual([(asset.name, asset.kind, asset.data) for asset in world.fake.state.assets if asset.data == data], [(f"{MP_CLIP}.mp4", "VIDEO", data)])
+        self.assertEqual(hold.read_bytes(), data)
 
     def test_a_quicktime_instant_keeps_its_utc_value_when_the_owner_supplies_an_offset(self):
         tags = {"QuickTime:CreateDate": "2021:11:01 19:18:17"}
