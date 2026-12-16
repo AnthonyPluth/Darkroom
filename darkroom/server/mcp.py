@@ -329,7 +329,10 @@ TOOLS: list[dict[str, Any]] = [
      "inputSchema": schema(), "run": read_immich},
     {"name": "exceptions", "description": "How many photos are on the Exceptions page, by kind, type, state (needs_you or on_it) and source, "
      "and the open Metadata still differs holds counted by which details differ (capture time, offset, place, description), with the capture-time gap "
-     "and the offset shift in buckets. Counts only.",
+     "and the offset shift in buckets, and split by whether the metadata Darkroom sent (google_has_place, google_has_description: Google's, or the file's "
+     "own where Google had none) had a place and a description, null when that record can't be read. Immich's side isn't recorded, only inferable: "
+     "a place difference where Darkroom sent a place means Immich shows none or another one, and where it sent none, that Immich shows one. "
+     "Counts only.",
      "inputSchema": schema(), "run": read_exceptions},
     {"name": "settings", "description": "The Settings page's values and Darkroom's configuration. Keys, secrets and email addresses show only whether "
      "they are set.",

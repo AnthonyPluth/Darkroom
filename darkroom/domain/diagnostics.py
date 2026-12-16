@@ -35,6 +35,7 @@ def exception_counts(opened: Session) -> dict[str, object]:
 
 
 DIFFERENCES: Final = ("capture_time", "offset", "place", "description")
+TRISTATE: Final = (True, False, None)
 TIME_GAPS: Final = ((60.0, "under_1_minute"), (3600.0, "under_1_hour"), (86400.0, "under_1_day"))
 
 
@@ -75,18 +76,28 @@ def difference_names(facts: dict[str, object]) -> list[str]:
     return sorted({name if name in DIFFERENCES else "other" for name in differs})
 
 
+def sent_has(intended: managed_metadata.Intended | None) -> tuple[bool | None, bool | None]:
+    if intended is None:
+        return None, None
+    return intended.latitude is not None and intended.longitude is not None, managed_metadata.normalized(intended.description) is not None
+
+
 def hold_differences(opened: Session) -> list[dict[str, object]]:
     items = exceptions.everything()
-    found = opened.scalars(select(ManagedImportReceipt.hold_facts)
+    found = opened.execute(select(ManagedImportReceipt.hold_facts, ManagedImportReceipt.expected_metadata)
                            .join(items, and_(items.c.id == ManagedImportReceipt.id, items.c.kind == "hold"))
                            .where(items.c.type == managed_ingest.NOT_SETTLED, items.c.state == "needs_you")).all()
-    counts: dict[tuple[str, str, str], int] = {}
-    for raw in found:
+    counts: dict[tuple[str, str, str, int, int], int] = {}
+    for raw, expected in found:
         facts = holds.facts_of(raw) or {}
         names = difference_names(facts)
-        key = ("+".join(names) or "none_recorded", gap_bucket(facts) if "capture_time" in names else "", offset_bucket(facts) if "offset" in names else "")
+        place, description = sent_has(managed_metadata.intended_of(expected))
+        key = ("+".join(names) or "none_recorded", gap_bucket(facts) if "capture_time" in names else "", offset_bucket(facts) if "offset" in names else "",
+               TRISTATE.index(place), TRISTATE.index(description))
         counts[key] = counts.get(key, 0) + 1
-    return [{"differs": differs, "time_gap": gap or None, "offset_shift": shift or None, "count": number} for (differs, gap, shift), number in sorted(counts.items())]
+    return [{"differs": differs, "time_gap": gap or None, "offset_shift": shift or None, "google_has_place": TRISTATE[place],
+             "google_has_description": TRISTATE[description], "count": number}
+            for (differs, gap, shift, place, description), number in sorted(counts.items())]
 
 
 def pixel_summaries(opened: Session, now: float) -> list[dict[str, object]]:
