@@ -1740,7 +1740,7 @@ def outside_batch(opened: Session, person: Person) -> dict[str, int]:
         return {}
     exports = {item.export_id for _reason, item in outside if item.export_id is not None}
     status = dict(opened.execute(select(Export.id, Export.status).where(Export.id.in_(exports))).tuples().all()) if exports else {}
-    causes = Counter(f"{reason}{backfill_diagnostics.SEPARATOR}{outside_cause(opened, person, item, status.get(item.export_id))}" for reason, item in outside)
+    causes = Counter(f"{reason}{backfill_diagnostics.SEPARATOR}{outside_cause(opened, person, item, None if item.export_id is None else status.get(item.export_id))}" for reason, item in outside)
     return {"items": len(outside), **dict(sorted(causes.items()))}
 
 
