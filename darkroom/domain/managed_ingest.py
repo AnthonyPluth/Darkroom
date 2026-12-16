@@ -200,7 +200,7 @@ class Uploads:
         with contextlib.ExitStack() as handles:
             def original() -> immich.UploadSource:
                 return immich.UploadSource(handles.enter_context(paths.open_inbox_file(self.photos, source)), size, sha1)
-            report = yield from managed_metadata.receipt_steps(self.opened, self.reader, managed_metadata.Resource(receipt_id, original, Path(item.name).name),
+            report = yield from managed_metadata.receipt_steps(self.opened, self.reader, managed_metadata.Resource(receipt_id, original, Path(item.name).name, motion_clip_as_mp4=True),
                                                                self.now)
         if report.outcome == "verified":
             report = managed_metadata.commit_compound(self.opened, self.reader, self.intent.id, resource_key(item.root), self.now)
@@ -235,7 +235,7 @@ class Uploads:
             def resource(receipt_id: int, item: Item) -> managed_metadata.Resource:
                 def original() -> immich.UploadSource:
                     return immich.UploadSource(handles.enter_context(paths.open_inbox_file(self.photos, sources[item.root.id])), item.root.bytes, str(item.root.sha1))
-                return managed_metadata.Resource(receipt_id, original, Path(item.name).name)
+                return managed_metadata.Resource(receipt_id, original, Path(item.name).name, motion_clip_as_mp4=True)
             yield from self.frozen_steps(pair.key, resource(still_id, still), resource(video_id, video))
 
     def sending_motion(self, still: Item, video: Item, sources: dict[int, Path], tags: dict[int, dict[str, object] | None]) -> managed_metadata.Job:
@@ -508,7 +508,7 @@ def send_one(opened: Session, settings: config.Settings, photos: Photos, receipt
     with contextlib.ExitStack() as handles:
         def original() -> immich.UploadSource:
             return immich.UploadSource(handles.enter_context(paths.open_inbox_file(photos, hold)), row.expected_bytes, row.source_sha1)
-        report = managed_metadata.complete_receipt(opened, reader, managed_metadata.Resource(row.id, original, name), now, time.sleep)
+        report = managed_metadata.complete_receipt(opened, reader, managed_metadata.Resource(row.id, original, name, motion_clip_as_mp4=True), now, time.sleep)
     if report.outcome == "verified":
         report = managed_metadata.commit_compound(opened, reader, intent.id, row.compound_key, now)
     row = managed_upload.fresh(opened, row.id)
@@ -589,7 +589,7 @@ def send_kept_compound(opened: Session, settings: config.Settings, photos: Photo
                         original.seek(0)
                         return immich.UploadSource(original, part.expected_bytes, part.source_sha1)
 
-                    resources.append(managed_metadata.Resource(frozen.receipts[part.resource_key], source, Path(entry.name).name))
+                    resources.append(managed_metadata.Resource(frozen.receipts[part.resource_key], source, Path(entry.name).name, motion_clip_as_mp4=True))
                 reader = reader_of(settings, person, intent, client)
                 reader.check_access()
                 uploads = Uploads(opened, photos, export, intent, reader, now)

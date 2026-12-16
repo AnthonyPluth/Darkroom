@@ -15,7 +15,8 @@ from darkroom.storage.models import (DedupeDecision, Export, ManagedCompound, Ma
 from tests.fakes.immich import FakeAsset, extract
 from tests.import_world import NOW
 from tests.privacy import no_leaks
-from tests.test_backfill import MOTION_STILL, MOTION_VIDEO, MP4_STILL, MP4_VIDEO, motion_differs, motion_same, motion_same_mp4
+from tests.test_backfill import (LIVE_MP_STILL, LIVE_MP_VIDEO, LONE_CLIP, MOTION_STILL, MOTION_VIDEO, MP4_STILL, MP4_VIDEO, live_mp, lone_motion_clip, motion_differs,
+                                 motion_mp_differs, motion_same, motion_same_mp4)
 from tests.test_managed_ingest import ALLOWED, KEY, OWNER, PHOTOS, SECRET, ManagedWorld
 from tests.test_part_ingest import Crash, short
 
@@ -69,16 +70,16 @@ class LiveWorld(ManagedWorld):
 
 
 class KeepBothTests(unittest.TestCase):
-    def reviewed(self, world, still, video):
+    def reviewed(self, world, still, video, build=live, video_suffix=".MOV"):
         decide = dedupe.decide
 
         def chosen(index, item, settings):
             result = decide(index, item, settings)
-            tier = video if result.source_path.endswith(".MOV") else still
+            tier = video if result.source_path.endswith(video_suffix) else still
             return dataclasses.replace(result, tier=tier, action={1: "skip", 4: "review", 5: "google_only"}[tier])
 
         with mock.patch.object(dedupe, "decide", chosen):
-            export = world.run_live()
+            export = world.run_live(build)
         self.assertEqual(world.status(export), ("imported", "done"))
         self.assertEqual((world.receipts(), world.uploads()), ({}, 0))
         reviews = world.opened.execute(select(ReviewItem, DedupeDecision.source_path).join(DedupeDecision)).all()
@@ -112,6 +113,22 @@ class KeepBothTests(unittest.TestCase):
                 self.assertEqual([f"{m} {p}" for m, p in world.fake.requests() if not ALLOWED.fullmatch(f"{m} {p}")], [])
                 self.assertEqual(world.google_only(), set())
                 self.assertEqual((world.fake.downloads(), world.fake.bytes_served()), ([], 0))
+
+    def test_keep_both_on_a_live_photo_whose_video_is_named_mp_sends_the_video_as_mp4_linked_to_its_still(self):
+        world = LiveWorld(self)
+        reviews = self.reviewed(world, 4, 5, live_mp, ".MP")
+        self.assertEqual(set(reviews), {LIVE_MP_STILL})
+        before = world.files()
+        self.keep(world, reviews[LIVE_MP_STILL])
+        self.tick(world)
+        self.tick(world, NOW + 3)
+        committed = ("committed", "created", None)
+        self.assertEqual(world.receipts(), {LIVE_MP_STILL: committed, LIVE_MP_VIDEO: committed})
+        still, clip = world.asset_named(LIVE_MP_STILL), world.asset_named(f"{LIVE_MP_VIDEO}.mp4")
+        self.assertEqual((still.live_video_id, clip.kind, clip.visibility), (clip.id, "VIDEO", "hidden"))
+        self.assertEqual(sorted(asset.name for asset in world.fake.state.assets), sorted([LIVE_MP_STILL, f"{LIVE_MP_VIDEO}.mp4"]))
+        after = world.files()
+        self.assertEqual({key: after.get(key) for key in before}, before)
 
     def test_two_reviewed_halves_wait_for_both_and_a_failed_transaction_keeps_the_second_pending(self):
         world = LiveWorld(self)
@@ -222,6 +239,21 @@ class FinishTests(unittest.TestCase):
         self.assertEqual(world.google_only(), set())
         self.assertIsNone(world.alert("managed:held:1"))
         self.assertIsNone(world.alert("managed:pending:1"))
+
+    def test_a_takeout_live_photo_whose_video_is_named_mp_goes_to_immich_linked_with_the_video_as_mp4(self):
+        world, export = LiveWorld.prepared(self, "ingested", live_mp, 1)
+        before = world.files()
+        with no_leaks(self, KEY, SECRET, "PXL_20190706", world.fake.url), mock.patch.object(managed_ingest.time, "sleep"):
+            world.finish(export)
+        committed = ("committed", "created", None)
+        self.assertEqual((world.status(export), world.receipts()), (("imported", "done"), {LIVE_MP_STILL: committed, LIVE_MP_VIDEO: committed}))
+        self.assertEqual(world.members(), {LIVE_MP_STILL: "live_still", LIVE_MP_VIDEO: "live_video"})
+        still, clip = world.asset_named(LIVE_MP_STILL), world.asset_named(f"{LIVE_MP_VIDEO}.mp4")
+        self.assertEqual((still.live_video_id, clip.kind, clip.visibility), (clip.id, "VIDEO", "hidden"))
+        self.assertEqual((sha1(clip.data), sha1(still.data)), (world.entry(f"{PHOTOS}{LIVE_MP_VIDEO}").sha1, world.entry(f"{PHOTOS}{LIVE_MP_STILL}").sha1))
+        self.assertEqual(world.google_only(), set())
+        after = world.files()
+        self.assertEqual({key: after.get(key) for key in before}, before)
 
     def test_a_video_with_no_sidecar_of_its_own_is_sent_with_the_stills_place_and_a_borrowed_sidecar_never_corrects_it(self):
         world = LiveWorld(self)
@@ -685,6 +717,38 @@ class MotionPhotoTests(unittest.TestCase):
         self.assertEqual((sha1(still.data), sha1(video.data)), (self.entry(world, MP4_STILL).sha1, self.entry(world, MP4_VIDEO).sha1))
         self.assertIsNone(world.alert("managed:held:1"))
         self.assertEqual(self.unsent(world), 0)
+        self.kept(world, before)
+
+    def test_a_still_whose_own_video_differs_sends_its_separate_clip_named_mp_alone_as_mp4_and_the_inbox_keeps_its_name(self):
+        world, export, before = self.prepared(motion_mp_differs)
+        with no_leaks(self, KEY, SECRET, "PXL_20190704", world.fake.url):
+            self.settle(world, export)
+        committed = ("committed", "created", None)
+        self.assertEqual((world.status(export), world.receipts(), world.uploads(), self.covers(world)),
+                         (("imported", "done"), {MOTION_STILL: committed, MOTION_VIDEO: committed}, 2, []))
+        self.assertEqual(sorted(asset.name for asset in world.fake.state.assets), sorted([MOTION_STILL, f"{MOTION_VIDEO}.mp4"]))
+        clip = world.asset_named(f"{MOTION_VIDEO}.mp4")
+        self.assertEqual((clip.kind, sha1(clip.data), clip.visibility), ("VIDEO", self.entry(world, MOTION_VIDEO).sha1, "timeline"))
+        self.assertIsNone(world.alert("managed:pending:1"))
+        self.kept(world, before)
+
+    def test_a_lone_clip_named_mp_goes_to_immich_as_mp4(self):
+        world, export, before = self.prepared(lone_motion_clip)
+        self.settle(world, export)
+        self.assertEqual((world.status(export), world.receipts()), (("imported", "done"), {LONE_CLIP: ("committed", "created", None)}))
+        asset, = world.fake.state.assets
+        self.assertEqual((asset.name, asset.kind, sha1(asset.data)), (f"{LONE_CLIP}.mp4", "VIDEO", self.entry(world, LONE_CLIP).sha1))
+        self.kept(world, before)
+
+    def test_a_clip_named_mp_refused_by_an_earlier_version_is_sent_as_mp4_on_the_next_tick_without_anyone_acting(self):
+        world, export, before = self.prepared(lone_motion_clip)
+        with mock.patch.object(managed_metadata, "sendable_name", lambda name, handle: name):
+            self.settle(world, export)
+        self.assertEqual((world.status(export), world.fake.state.assets, world.uploads()), (("downloading", "placed"), [], 1))
+        self.assertNotEqual(world.receipts()[LONE_CLIP][0], "committed")
+        self.settle(world, export, at=NOW + 10)
+        self.assertEqual((world.status(export), world.receipts()), (("imported", "done"), {LONE_CLIP: ("committed", "created", None)}))
+        self.assertEqual([asset.name for asset in world.fake.state.assets], [f"{LONE_CLIP}.mp4"])
         self.kept(world, before)
 
     def test_no_video_read_out_of_the_still_uploads_both_halves_alone(self):

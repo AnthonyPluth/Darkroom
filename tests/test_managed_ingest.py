@@ -387,6 +387,27 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(world.receipts()[f"review:{held.id}"], ("committed", "created", None))
         self.assertEqual([asset.kind for asset in world.fake.state.assets if asset.name == "VID_7001.MP4"], ["VIDEO"])
 
+    def test_keep_both_on_a_standalone_clip_named_mp_uploads_it_as_mp4_and_its_hold_keeps_its_name(self):
+        world = ManagedWorld(self)
+        export = world.run_managed(single("IMG_5021.JPG"), parts=1)
+        data, hold = media_fixtures.TINY_VIDEO.read_bytes(), world.root / "_inbox/jo/review/export-1/PXL_20190708_101500321.MP"
+        hold.parent.mkdir(parents=True, exist_ok=True)
+        hold.write_bytes(data)
+        decision = DedupeDecision(export_id=export.id, account_id=world.account, source_path=f"{GOOGLE_PHOTOS}/{PHOTOS}PXL_20190708_101500321.MP",
+                                  person_id=world.ids["jo"], tier=4, reason="made-up near duplicate", decided_by="auto", decided_at=NOW)
+        world.opened.add(decision)
+        world.opened.flush()
+        held = ReviewItem(decision_id=decision.id, hold_path=str(hold.relative_to(world.root)), hold_sha1=hashlib.sha1(data, usedforsecurity=False).hexdigest(),
+                          sidecar_json=json.dumps({"photoTakenTime": {"timestamp": "1500000000"}, "geoData": {"latitude": 45.4, "longitude": 12.3}}))
+        world.opened.add(held)
+        world.opened.commit()
+        review.resolve(world.opened, world.photos, held.id, "keep_both", NOW + 5, review.FileEffects())
+        world.opened.commit()
+        finish_export.finish_ready(world.opened, world.settings, NOW + 10, world.tools)
+        self.assertEqual(world.receipts()[f"review:{held.id}"], ("committed", "created", None))
+        self.assertEqual([(asset.kind, asset.data) for asset in world.fake.state.assets if asset.name == "PXL_20190708_101500321.MP.mp4"], [("VIDEO", data)])
+        self.assertEqual(hold.read_bytes(), data)
+
     def test_keep_both_on_a_live_photo_half_leaves_the_pair_pending_in_review(self):
         world = ManagedWorld.ran(self)[0]
         held = world.opened.execute(select(ReviewItem)).scalar_one()
