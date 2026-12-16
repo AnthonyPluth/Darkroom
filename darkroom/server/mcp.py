@@ -326,7 +326,9 @@ TOOLS: list[dict[str, Any]] = [
      "quota, usage and server version, or the fixed class of why that read failed); plus the reconcile job, the minute check "
      "and when it last saw a change.",
      "inputSchema": schema(), "run": read_immich},
-    {"name": "exceptions", "description": "How many photos are on the Exceptions page, by kind, type, state (needs_you or on_it) and source. Counts only.",
+    {"name": "exceptions", "description": "How many photos are on the Exceptions page, by kind, type, state (needs_you or on_it) and source, "
+     "and the open Metadata still differs holds counted by which details differ (capture time, offset, place, description), with the capture-time gap "
+     "and the offset shift in buckets. Counts only.",
      "inputSchema": schema(), "run": read_exceptions},
     {"name": "settings", "description": "The Settings page's values and Darkroom's configuration. Keys, secrets and email addresses show only whether "
      "they are set.",
