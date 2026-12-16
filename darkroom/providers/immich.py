@@ -32,6 +32,11 @@ CHECK_TIMEOUT = 5.0
 CHECK_LIMIT = 4096
 USER_AGENT = "Darkroom"
 NOT_READABLE = "Not found or no asset.read access"
+UPLOAD_REFUSALS = {"Quota has been exceeded!": "quota", "File is empty": "empty_file", "Not found or no asset.update permission": "live_video",
+                   "Not found or no asset.update access": "live_video"}
+UNSUPPORTED_TYPE = "Unsupported file type "
+UPLOAD_FIELDS = frozenset({"assetData", "sidecarData", "fileCreatedAt", "fileModifiedAt", "filename", "livePhotoVideoId", "deviceAssetId", "deviceId",
+                           "duration", "isFavorite", "visibility", "metadata"})
 AddressCheck = Literal["answered", "no_answer", "not_immich", "tls_failed"]
 MANAGED_READ_PERMISSIONS = frozenset({"user.read", "server.about", "asset.read", "asset.download"})
 MANAGED_IMPORT_PERMISSIONS = MANAGED_READ_PERMISSIONS | {"asset.upload"}
@@ -115,9 +120,10 @@ def is_canonical_id(value: object) -> bool:
 
 
 class ImmichFailed(RuntimeError):
-    def __init__(self, message: str, status: int | None = None) -> None:
+    def __init__(self, message: str, status: int | None = None, detail: str | None = None) -> None:
         super().__init__(message)
         self.status = status
+        self.detail = detail
 
 
 class NotConfigured(ImmichFailed):
@@ -138,6 +144,20 @@ class NotVisible(ImmichFailed):
 
 class SizeNotReported(ImmichFailed):
     pass
+
+
+class NotOwner(ImmichFailed):
+    pass
+
+
+QUOTA_ABSENT = "not_reported"
+
+
+@dataclass(frozen=True)
+class Account:
+    version: str | None
+    quota_bytes: int | str | None
+    used_bytes: int | None
 
 
 class NotCustody(ImmichFailed):
@@ -219,6 +239,26 @@ def denial_of(error: urllib.error.HTTPError) -> bytes:
         return b""
     finally:
         error.close()
+
+
+def byte_count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def refusal_of(raw: bytes) -> str:
+    if not raw or len(raw) > CHECK_LIMIT:
+        return "unread"
+    try:
+        found = json.loads(raw)
+    except ValueError:
+        return "unread"
+    message = found.get("message") if isinstance(found, dict) else None
+    if isinstance(message, str):
+        return "unsupported_type" if message.startswith(UNSUPPORTED_TYPE) else UPLOAD_REFUSALS.get(message, "other")
+    if isinstance(message, list) and message and all(isinstance(line, str) for line in message):
+        named = sorted({line.partition(" ")[0].partition(".")[0] for line in message} & UPLOAD_FIELDS)
+        return f"invalid_{named[0]}" if len(named) == 1 else "invalid_fields"
+    return "other"
 
 
 @dataclass(frozen=True)
@@ -710,10 +750,11 @@ class Client:
             with self.open("POST", UPLOAD_PATH, self.person_key(key), importing=True, upload=body) as response:
                 status, raw = response.status, response.read(CHECK_LIMIT + 1)
         except urllib.error.HTTPError as error:
+            detail = refusal_of(denial_of(error)) if error.code == 400 else None
             error.close()
             if error.code >= 500:
                 raise UploadUncertain(f"Immich answered {error.code}", error.code) from None
-            raise ImmichFailed(f"Immich refused the upload ({error.code})", error.code) from None
+            raise ImmichFailed(f"Immich refused the upload ({error.code})", error.code, detail) from None
         except tls.Refused as error:
             raise UploadUncertain(str(error)) from None
         except tls.CONNECTION_PROBLEMS as error:
@@ -955,6 +996,17 @@ class ManagedReader:
         if (not isinstance(permissions, list) or not all(isinstance(p, str) for p in permissions)
                 or frozenset(permissions) not in accepted):
             raise ImmichFailed(refusal)
+
+    @guarded
+    def account(self) -> Account:
+        identity = self.client.call("GET", "/api/users/me", key=self.key)
+        if not isinstance(identity, dict) or identity.get("id") != self.owner_id:
+            raise NotOwner("the Immich key does not belong to the expected person")
+        about = self.client.call("GET", "/api/server/about", key=self.key)
+        version = about.get("version") if isinstance(about, dict) else None
+        quota, used = identity.get("quotaSizeInBytes", QUOTA_ABSENT), identity.get("quotaUsageInBytes")
+        limit: int | str | None = quota if quota is None or (isinstance(quota, int) and byte_count(quota)) else QUOTA_ABSENT
+        return Account(version if isinstance(version, str) else None, limit, used if isinstance(used, int) and byte_count(used) else None)
 
     @guarded
     def custody(self, asset_id: str) -> dict[str, Any]:

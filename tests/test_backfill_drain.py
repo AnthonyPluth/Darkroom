@@ -15,7 +15,7 @@ from tests.privacy import no_leaks
 from tests.shared import own_database, settings_from
 from tests.import_world import NOW
 from tests.test_backfill import NO_PAUSE, BackfillWorld
-from tests.test_managed_ingest import KEY, SECRET
+from tests.test_managed_ingest import KEY, OWNER, SECRET
 from tests.test_part_ingest import Crash
 
 FULL = backfill.BATCH
@@ -622,6 +622,119 @@ class VerificationTests(unittest.TestCase):
                 rows = world.opened.execute(select(ManagedImportReceipt)).scalars().all()
                 self.assertEqual({row.asset_id for row in rows}, {None})
                 self.assertEqual(len(world.fake.state.assets), 0)
+
+    def causes_logged(self, world, tools=None):
+        with mock.patch.object(backfill.monitoring, "log", wraps=backfill.monitoring.log) as logged:
+            summary = world.backfill(tools=tools or Pauses().tools())
+        lines = [call.kwargs for call in logged.call_args_list if call.args == ("backfill pending causes",)]
+        return summary, lines
+
+    def test_each_batch_logs_why_its_photos_stayed_pending_by_cause(self):
+        cases = ((413, Counter(refused_http_413=3)), (403, Counter(refused_http_403=3)), (500, Counter(uncertain_http_500=3)))
+        for status, causes in cases:
+            with self.subTest(status=status):
+                world = self.world()
+                world.fake.state.intercept = lambda method, path, slug, status=status: status if (method, path) == ("POST", "/api/assets") else None
+                with no_leaks(self, KEY, SECRET, world.fake.url):
+                    summary, lines = self.causes_logged(world)
+                self.assertEqual((summary.sent, summary.failed, summary.causes), (0, 3, causes))
+                self.assertEqual(len(lines), 1)
+                self.assertEqual({name: value for name, value in lines[0].items() if name != "person"}, dict(causes))
+                self.assertTrue(all(isinstance(value, int) for value in lines[0].values()))
+
+    def test_a_refused_400_names_immichs_reason_from_a_fixed_set(self):
+        world = self.world()
+        world.fake.state.quotas[OWNER] = 1
+        with no_leaks(self, KEY, SECRET, world.fake.url, "IMG_5001", "Quota has been"):
+            summary, lines = self.causes_logged(world)
+        self.assertEqual((summary.sent, summary.failed, summary.causes), (0, 3, Counter(refused_http_400_quota=3)))
+        self.assertEqual([{name: value for name, value in line.items() if name != "person"} for line in lines], [{"refused_http_400_quota": 3}])
+        world.fake.state.quotas.clear()
+        summary, lines = self.causes_logged(world)
+        self.assertEqual((summary.sent, summary.causes, lines), (3, Counter(), []))
+
+    def diagnostics_logged(self, world):
+        with mock.patch.object(backfill.monitoring, "log", wraps=backfill.monitoring.log) as logged:
+            summary = world.backfill(tools=Pauses().tools())
+        return summary, {call.args[0]: {name: value for name, value in call.kwargs.items() if name != "person"}
+                         for call in logged.call_args_list if (call.args and call.args[0].startswith("backfill pending ")) or call.args == ("backfill immich account",)}
+
+    def test_a_refused_batch_logs_its_photos_by_kind_size_bytes_and_the_persons_quota(self):
+        world = self.world()
+        world.fake.state.quotas[OWNER] = 1
+        with no_leaks(self, KEY, SECRET, world.fake.url, "IMG_5001", "Quota has been"):
+            summary, lines = self.diagnostics_logged(world)
+        stalled = list(summary.stalled.values())
+        cause = "refused_http_400_quota"
+        self.assertEqual({one.cause for one in stalled}, {cause})
+        self.assertEqual(lines["backfill pending by kind"], {f"{cause}__photo_jpeg": 3})
+        self.assertEqual(sum(lines["backfill pending by size"].values()), 3)
+        self.assertTrue(all(name.startswith(f"{cause}__under_") for name in lines["backfill pending by size"]))
+        self.assertEqual(lines["backfill pending bytes"], {cause: sum(one.bytes for one in stalled)})
+        self.assertEqual(lines["backfill immich account"], {"read": "ok", "version": world.fake.state.version, "pending_bytes": sum(one.bytes for one in stalled),
+                                                           "used_bytes": 0, "quota": "limited", "quota_bytes": 1, "free_bytes": 1, "over_quota": False})
+        self.assertEqual(lines["backfill pending age"]["items"], 3)
+        for line in lines.values():
+            self.assertTrue(all(isinstance(value, int | str | bool) for value in line.values()))
+
+    def test_the_quota_read_failing_is_logged_as_a_fixed_class_and_changes_nothing(self):
+        world = self.world()
+        sent = []
+
+        def intercept(method, path, slug):
+            if (method, path) == ("POST", "/api/assets"):
+                sent.append(path)
+                return 400
+            return 503 if sent and (method, path) == ("GET", "/api/users/me") else None
+        world.fake.state.intercept = intercept
+        summary, lines = self.diagnostics_logged(world)
+        self.assertEqual((summary.sent, len(summary.stalled)), (0, 3))
+        self.assertEqual(lines["backfill immich account"], {"read": "failed_http_503"})
+        world.opened.expire_all()
+        self.assertEqual({row.reason for row in world.opened.execute(select(ManagedBackfillItem)).scalars()}, {"pending"})
+
+    def test_the_pending_age_counts_how_long_photos_have_stayed_pending_and_how_many_were_tried_again(self):
+        world = self.world()
+        world.fake.state.intercept = lambda method, path, slug: 400 if (method, path) == ("POST", "/api/assets") else None
+        self.diagnostics_logged(world)
+        rows = world.opened.execute(select(ManagedBackfillItem).order_by(ManagedBackfillItem.id)).scalars().all()
+        at = NOW + 100
+        for row, (age, checked) in zip(rows, ((10 * 86400.0, 3600.0), (2 * 3600.0, 0.0), (30.0, 0.0)), strict=True):
+            row.since, row.checked_at = at - age, at - age + checked
+        world.opened.commit()
+        found = backfill.backfill_diagnostics.pending_ages(world.opened, world.jo().id, at)
+        self.assertEqual(found, {"items": 3, "checked_again": 1, "oldest_hours": 240, "7d_or_more": 1, "under_6h": 1, "under_1h": 1})
+        self.assertEqual(backfill.backfill_diagnostics.pending_ages(world.opened, world.jo().id + 99, at), {})
+        _summary, lines = self.diagnostics_logged(world)
+        self.assertEqual(lines["backfill pending age"]["7d_or_more"], 1)
+
+    def test_a_batch_with_nothing_pending_reads_no_quota(self):
+        world = self.world()
+        summary, lines = self.diagnostics_logged(world)
+        self.assertEqual((summary.sent, lines), (3, {}))
+        self.assertNotIn(("GET", "/api/server/about"), world.fake.requests())
+
+    def test_a_retry_that_still_fails_names_the_cause_where_it_used_to_say_only_failed(self):
+        world = self.world()
+        world.fake.state.intercept = lambda method, path, slug: 403 if (method, path) == ("POST", "/api/assets") else None
+        self.causes_logged(world)
+        world.fake.state.intercept = lambda method, path, slug: 503 if (method, path) == ("POST", "/api/assets") else None
+        summary, lines = self.causes_logged(world)
+        self.assertEqual((summary.sent, summary.failed, summary.causes), (0, 3, Counter(uncertain_http_503=3)))
+        self.assertEqual(len(lines), 1)
+
+    def test_a_checksum_recheck_that_fails_is_its_own_cause(self):
+        world = self.world()
+        world.fake.state.intercept = lambda method, path, slug: 403 if (method, path) == ("POST", "/api/assets") else None
+        self.causes_logged(world)
+        world.fake.state.intercept = lambda method, path, slug: 502 if (method, path) == ("POST", "/api/assets/bulk-upload-check") else None
+        summary, _lines = self.causes_logged(world)
+        self.assertEqual((summary.sent, summary.causes), (0, Counter(recheck_failed_http_502=3)))
+
+    def test_a_batch_that_sends_everything_logs_no_causes(self):
+        world = self.world()
+        summary, lines = self.causes_logged(world)
+        self.assertEqual((summary.sent, summary.causes, lines), (3, Counter(), []))
 
     def test_revisited_items_alone_make_the_drain_stop_after_one_batch(self):
         world = BackfillWorld(self)

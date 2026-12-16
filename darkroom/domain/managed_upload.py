@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from sqlalchemy import ColumnElement, exists, or_, update
@@ -36,6 +36,13 @@ Pause = Callable[[float], None]
 class Report:
     outcome: Outcome
     reason: str
+    cause: str | None = field(default=None, compare=False)
+
+
+def cause_of(prefix: str, error: immich.ImmichFailed) -> str:
+    if not isinstance(error.status, int) or isinstance(error.status, bool):
+        return prefix
+    return f"{prefix}_http_{error.status}" if error.detail is None else f"{prefix}_http_{error.status}_{error.detail}"
 
 
 class Moved(Exception):
@@ -150,7 +157,7 @@ def read_back(opened: Session, reader: immich.ManagedReader, row: ManagedImportR
 
 
 def send(opened: Session, reader: immich.ManagedReader, row: ManagedImportReceipt, body: Body, now: float, pause: Pause = time.sleep,
-         polls: int = POLLS) -> Report | None:
+         polls: int = POLLS, uncertain: list[str] | None = None) -> Report | None:
     upload = body()
     if (upload.original.sha1, upload.original.size) != (row.source_sha1, row.expected_bytes):
         return Report("pending", "the upload body is not this receipt's source")
@@ -158,13 +165,17 @@ def send(opened: Session, reader: immich.ManagedReader, row: ManagedImportReceip
     try:
         result = reader.upload(upload, lambda: claimed.append(claim(opened, row, now)))
     except Moved:
+        if uncertain is not None:
+            uncertain.append("claim_moved")
         return None
-    except immich.UploadUncertain:
+    except immich.UploadUncertain as error:
         release(opened, row, claimed, now)
+        if uncertain is not None:
+            uncertain.append(cause_of("uncertain", error))
         return None
-    except immich.ImmichFailed:
+    except immich.ImmichFailed as error:
         release(opened, row, claimed, now)
-        return Report("pending", "the upload was refused or could not be sent")
+        return Report("pending", "the upload was refused or could not be sent", cause_of("refused", error))
     return returned(opened, reader, fresh(opened, row.id), result.asset_id, result.status, now, pause, polls)
 
 
@@ -175,7 +186,8 @@ def upload_receipt(opened: Session, reader: immich.ManagedReader, receipt_id: in
     owner = None if intent is None else intent.owner_id
     opened.commit()
     if reader.access != "import" or owner is None or reader.owner_id != owner:
-        return Report("pending", "the Immich key is not this import's owner")
+        return Report("pending", "the Immich key is not this import's owner", "key_not_owner")
+    uncertain: list[str] = []
     for _ in range(MAX_SENDS):
         if expected_metadata is not None and expected_metadata != row.expected_metadata:
             return Report("pending", "the receipt's intended metadata changed")
@@ -186,19 +198,19 @@ def upload_receipt(opened: Session, reader: immich.ManagedReader, receipt_id: in
         if row.state == "returned":
             return read_back(opened, reader, row, now, pause, polls)
         if in_flight(row, now):
-            return Report("pending", "another upload attempt for this receipt is in flight")
+            return Report("pending", "another upload attempt for this receipt is in flight", "in_flight")
         if row.state == "outcome_unknown":
             try:
                 found = recovered(reader, row)
-            except immich.ImmichFailed:
-                return Report("pending", "the uncertain upload could not be checked by checksum")
+            except immich.ImmichFailed as error:
+                return Report("pending", "the uncertain upload could not be checked by checksum", cause_of("recheck_failed", error))
             if found is not None:
                 return returned(opened, reader, row, found, "duplicate", now, pause, polls)
-        report = send(opened, reader, row, body, now, pause, polls)
+        report = send(opened, reader, row, body, now, pause, polls, uncertain)
         if report is not None:
             return report
         row = fresh(opened, receipt_id)
-    return Report("pending", "the upload's outcome stayed unknown")
+    return Report("pending", "the upload's outcome stayed unknown", uncertain[-1] if uncertain else "uncertain")
 
 
 def explained(match: immich.BulkMatch | None, row: ManagedImportReceipt) -> bool:

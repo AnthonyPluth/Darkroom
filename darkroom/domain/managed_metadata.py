@@ -10,7 +10,8 @@ from collections import Counter
 from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta, timezone
-from typing import Any, Final, Literal
+from pathlib import PurePosixPath
+from typing import Any, BinaryIO, Final, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import select, update
@@ -19,6 +20,7 @@ from sqlalchemy.orm import Session
 from darkroom import dates
 from darkroom.domain import managed_manifest, managed_upload, media, xmp
 from darkroom.domain.ingest import metadata as ingest_metadata
+from darkroom.domain.ingest import pairing
 from darkroom.domain.managed_upload import Report
 from darkroom.providers import immich
 from darkroom.storage import db
@@ -36,6 +38,10 @@ FILE_OR_GOOGLE_SOURCES = (None, "media", "sidecar", "sidecar_offset")
 SOURCES = (*FILE_OR_GOOGLE_SOURCES, "owner", "google", "original", "file_utc", "filename")
 FILE_UTC: Final = "file_utc"
 FILENAME: Final = "filename"
+MOTION_CLIP: Final = pairing.MOTION_CLIP_SUFFIX
+ISO_MEDIA_HEAD: Final = 12
+ISO_MEDIA_BOX: Final = b"ftyp"
+AS_MP4: Final = ".mp4"
 PIXEL_NAME = re.compile(r"PXL_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})(\d{3})(?:[.~(-].*)?", re.DOTALL)
 NAMED_HOLDS = ("no_instant", "unknown_offset")
 FILE_UTC_OFFSET = 0
@@ -89,6 +95,16 @@ class Resource:
     receipt_id: int
     original: Callable[[], immich.UploadSource] = field(repr=False)
     filename: str = field(repr=False)
+    motion_clip_as_mp4: bool = False
+
+
+def sendable_name(name: str, handle: BinaryIO) -> str:
+    if PurePosixPath(name).suffix.lower() != MOTION_CLIP:
+        return name
+    handle.seek(0)
+    head = handle.read(ISO_MEDIA_HEAD)
+    handle.seek(0)
+    return f"{name}{AS_MP4}" if len(head) == ISO_MEDIA_HEAD and head[4:8] == ISO_MEDIA_BOX else name
 
 
 @dataclass(frozen=True)
@@ -486,11 +502,13 @@ def complete_receipt(opened: Session, reader: immich.ManagedReader, resource: Re
         return Report("pending", "the intended capture time cannot be sent")
 
     def body() -> immich.MultipartUpload:
-        return immich.MultipartUpload(resource.original(), resource.filename, taken, taken, sidecar_source(intended), live_video_id)
+        source = resource.original()
+        name = sendable_name(resource.filename, source.reader) if resource.motion_clip_as_mp4 else resource.filename
+        return immich.MultipartUpload(source, name, taken, taken, sidecar_source(intended), live_video_id)
     try:
         uploaded = managed_upload.upload_receipt(opened, reader, row.id, body, now, expected_metadata=row.expected_metadata, pause=pause, polls=polls)
     except (immich.ImmichFailed, OSError):
-        return Report("pending", "the upload could not be built from the source")
+        return Report("pending", "the upload could not be built from the source", "body_failed")
     if uploaded.outcome != "verified":
         return uploaded
     return verify_metadata(opened, reader, row.id, intended, now, pause, live_video_id, polls, last)

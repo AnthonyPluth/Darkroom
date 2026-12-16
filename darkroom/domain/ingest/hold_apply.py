@@ -107,7 +107,7 @@ def send(opened: Session, reader: immich.ManagedReader, source: Source, receipt:
 
     if holds.source_of(receipt.resource_key) == "backfill" or source.item is not None:
         backfilled(opened, source, receipt, intent)
-    report = managed_metadata.complete_receipt(opened, reader, managed_metadata.Resource(receipt.id, original, source.filename), now, time.sleep,
+    report = managed_metadata.complete_receipt(opened, reader, managed_metadata.Resource(receipt.id, original, source.filename, motion_clip_as_mp4=True), now, time.sleep,
                                                polls=polls[0], last=polls[1])
     if report.outcome == "verified":
         report = managed_metadata.commit_compound(opened, reader, intent.id, receipt.compound_key, now, on_commit=on_commit)

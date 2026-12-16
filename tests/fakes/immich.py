@@ -18,7 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from PIL import ExifTags, Image
 
@@ -26,6 +26,12 @@ HOST = "127.0.0.1"
 MODES = ("ok", "down", "slow", "401", "500")
 VERSION = "v1.130.0"
 SLOW_SECONDS = 2.0
+UPLOADABLE = frozenset({
+    ".3fr", ".3gp", ".3gpp", ".ari", ".arw", ".avi", ".avif", ".bmp", ".cap", ".cin", ".cr2", ".cr3", ".crw", ".dcr", ".dng", ".erf", ".fff", ".flv", ".gif",
+    ".heic", ".heif", ".hif", ".iiq", ".insp", ".insv", ".jfif", ".jp2", ".jpe", ".jpeg", ".jpg", ".jxl", ".k25", ".kdc", ".m2t", ".m2ts", ".m4v", ".mkv",
+    ".mov", ".mp4", ".mpe", ".mpeg", ".mpg", ".mpo", ".mrw", ".mts", ".mxf", ".nef", ".nrw", ".orf", ".ori", ".pef", ".png", ".psd", ".raf", ".raw",
+    ".rw2", ".rwl", ".sr2", ".srf", ".srw", ".svg", ".tif", ".tiff", ".ts", ".vob", ".webm", ".webp", ".wmv", ".x3f",
+})
 NOT_READABLE = {"message": "Not found or no asset.read access", "error": "Bad Request", "statusCode": 400}
 
 
@@ -444,6 +450,10 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
             data, sidecar = fields.get("assetData"), fields.get("sidecarData")
             if not data or not fields.get("fileCreatedAt"):
                 self.reply(400, {"message": "assetData and fileCreatedAt are required"})
+                return
+            sent_as = next((part.get_filename() or "" for part in message.iter_parts() if part.get_param("name", header="content-disposition") == "assetData"), "")
+            if PurePosixPath(sent_as).suffix.lower() not in UPLOADABLE:
+                self.reply(400, {"message": f"Unsupported file type {sent_as}", "error": "Bad Request", "statusCode": 400})
                 return
             checksum = base64.b64encode(hashlib.sha1(data, usedforsecurity=False).digest()).decode()
             with state.lock:

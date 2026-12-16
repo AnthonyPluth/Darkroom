@@ -3,12 +3,12 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Final
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from darkroom import monitoring
-from darkroom.domain import exceptions, managed_backfill_command, managed_switch, pixels, transport_status
-from darkroom.storage.models import Event, Person, PixelTransport
+from darkroom.domain import exceptions, holds, managed_backfill_command, managed_ingest, managed_metadata, managed_switch, pixels, transport_status
+from darkroom.storage.models import Event, ManagedImportReceipt, Person, PixelTransport
 
 RECONCILE_EVENTS: Final = ("immich_reconciled", "immich_reconcile_failed")
 LONGEST_DETAIL: Final = 300
@@ -31,7 +31,62 @@ def exception_counts(opened: Session) -> dict[str, object]:
     totals: dict[str, int] = {}
     for group in groups:
         totals[str(group["state"])] = totals.get(str(group["state"]), 0) + int(str(group["count"]))
-    return {"total": sum(totals.values()), "by_state": totals, "groups": groups}
+    return {"total": sum(totals.values()), "by_state": totals, "groups": groups, "not_settled_differences": hold_differences(opened)}
+
+
+DIFFERENCES: Final = ("capture_time", "offset", "place", "description")
+TIME_GAPS: Final = ((60.0, "under_1_minute"), (3600.0, "under_1_hour"), (86400.0, "under_1_day"))
+
+
+def gap_bucket(facts: dict[str, object]) -> str:
+    shown, wanted = facts.get("immich_taken"), facts.get("intended_taken")
+    if shown is None:
+        return "none_in_immich"
+    if wanted is None:
+        return "none_intended"
+    seen = managed_metadata.instant_of(shown) if isinstance(shown, str) else None
+    meant = managed_metadata.instant_of(wanted) if isinstance(wanted, str) else None
+    if seen is None or meant is None:
+        return "unreadable"
+    gap = abs(seen - meant)
+    return next((name for limit, name in TIME_GAPS if gap < limit), "1_day_or_more")
+
+
+def whole_minutes(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def offset_bucket(facts: dict[str, object]) -> str:
+    shown, wanted = facts.get("immich_offset"), facts.get("intended_offset")
+    if shown is None:
+        return "none_in_immich"
+    if wanted is None:
+        return "none_intended"
+    seen, meant = whole_minutes(shown), whole_minutes(wanted)
+    if seen is None or meant is None:
+        return "unreadable"
+    return f"{(seen - meant) / 60:+g}_hours"
+
+
+def difference_names(facts: dict[str, object]) -> list[str]:
+    differs = facts.get("differs")
+    if not isinstance(differs, list):
+        return []
+    return sorted({name if name in DIFFERENCES else "other" for name in differs})
+
+
+def hold_differences(opened: Session) -> list[dict[str, object]]:
+    items = exceptions.everything()
+    found = opened.scalars(select(ManagedImportReceipt.hold_facts)
+                           .join(items, and_(items.c.id == ManagedImportReceipt.id, items.c.kind == "hold"))
+                           .where(items.c.type == managed_ingest.NOT_SETTLED, items.c.state == "needs_you")).all()
+    counts: dict[tuple[str, str, str], int] = {}
+    for raw in found:
+        facts = holds.facts_of(raw) or {}
+        names = difference_names(facts)
+        key = ("+".join(names) or "none_recorded", gap_bucket(facts) if "capture_time" in names else "", offset_bucket(facts) if "offset" in names else "")
+        counts[key] = counts.get(key, 0) + 1
+    return [{"differs": differs, "time_gap": gap or None, "offset_shift": shift or None, "count": number} for (differs, gap, shift), number in sorted(counts.items())]
 
 
 def pixel_summaries(opened: Session, now: float) -> list[dict[str, object]]:

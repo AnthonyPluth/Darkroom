@@ -304,3 +304,73 @@ class ManagedUploadTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RefusalTests(unittest.TestCase):
+    def test_each_known_message_has_a_fixed_class(self):
+        cases = {
+            b'{"message": "Quota has been exceeded!", "error": "Bad Request", "statusCode": 400}': "quota",
+            b'{"message": "File is empty"}': "empty_file",
+            b'{"message": "Not found or no asset.update permission"}': "live_video",
+            b'{"message": "Not found or no asset.update access"}': "live_video",
+            b'{"message": "Unsupported file type generated-name-canary.mp"}': "unsupported_type",
+            b'{"message": ["fileCreatedAt must be a Date instance"]}': "invalid_fileCreatedAt",
+            b'{"message": ["metadata.0.key must be a string"]}': "invalid_metadata",
+            b'{"message": ["deviceAssetId should not be empty", "deviceId should not be empty"]}': "invalid_fields",
+            b'{"message": ["generated-name-canary must be a string"]}': "invalid_fields",
+            b'{"message": "generated-name-canary is not allowed"}': "other",
+            b'{"message": 7}': "other",
+            b'[]': "other",
+            b"not json": "unread",
+            b"": "unread",
+            b'{"message": "' + b"x" * immich.CHECK_LIMIT + b'"}': "unread",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw[:60]):
+                self.assertEqual(immich.refusal_of(raw), expected)
+
+    def test_a_class_never_carries_the_message_text(self):
+        allowed = set(immich.UPLOAD_REFUSALS.values()) | {"unsupported_type", "invalid_fields", "other", "unread"} | {f"invalid_{name}" for name in immich.UPLOAD_FIELDS}
+        for raw in (b'{"message": "Unsupported file type IMG_canary.mp"}', b'{"message": ["IMG_canary must be a string"]}', b'{"message": "IMG_canary"}'):
+            with self.subTest(raw=raw):
+                found = immich.refusal_of(raw)
+                self.assertIn(found, allowed)
+                self.assertNotIn("canary", found)
+
+
+class UploadRefusalTests(unittest.TestCase):
+    def setUp(self):
+        self.fake = FakeImmich([FakePerson("jo", OWNER, "lib-jo", PERSON_KEY)], ADMIN_KEY).start()
+        self.addCleanup(self.fake.stop)
+        self.fake.state.version, self.fake.state.permissions = "v3.4.1", GRANTS
+        self.client = immich.Client(self.fake.url, ADMIN_KEY, timeout=5)
+
+    def refused(self, name):
+        body = immich.MultipartUpload(immich.UploadSource(io.BytesIO(DATA), len(DATA), sha1(DATA)), name, TAKEN, TAKEN)
+        with no_leaks(self, PERSON_KEY, ADMIN_KEY, name.rpartition(".")[0]), self.assertRaises(immich.ImmichFailed) as raised:
+            self.client.upload(PERSON_KEY, body)
+        return raised.exception
+
+    def test_a_kind_of_file_immich_does_not_take_is_refused_as_unsupported_type(self):
+        for name in ("generated-motion-canary.MP", "generated-clip-canary.mv", "generated-phone-canary.3g2"):
+            with self.subTest(name=name):
+                error = self.refused(name)
+                self.assertNotIsInstance(error, immich.UploadUncertain)
+                self.assertEqual((error.status, error.detail), (400, "unsupported_type"))
+                self.assertNotIn("canary", str(error))
+        self.assertEqual(self.fake.state.assets, [])
+
+    def test_a_quota_refusal_is_its_own_class(self):
+        self.fake.state.quotas[OWNER] = 1
+        error = self.refused(FILENAME)
+        self.assertEqual((error.status, error.detail), (400, "quota"))
+
+    def test_other_refusals_carry_no_class(self):
+        self.fake.state.intercept = lambda method, path, slug: 413 if (method, path) == UPLOAD else None
+        error = self.refused(FILENAME)
+        self.assertEqual((error.status, error.detail), (413, None))
+
+    def test_the_cause_names_the_class_only_for_a_400(self):
+        self.assertEqual(managed_upload.cause_of("refused", immich.ImmichFailed("x", 400, "quota")), "refused_http_400_quota")
+        self.assertEqual(managed_upload.cause_of("refused", immich.ImmichFailed("x", 413)), "refused_http_413")
+        self.assertEqual(managed_upload.cause_of("refused", immich.ImmichFailed("x")), "refused")

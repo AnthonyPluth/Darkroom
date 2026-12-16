@@ -191,6 +191,8 @@ class EveryScheduledJobTests(ToolCase):
         self.assertEqual(listed["run_job"]["annotations"], {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
         self.assertEqual(listed["run_job"]["inputSchema"]["properties"]["job"]["enum"], JOBS_AN_ASSISTANT_MAY_START)
         self.assertEqual(listed["run_job"]["inputSchema"]["required"], ["job"])
+        self.assertIn("runs each backfill photo itself, one at a time and straight away, never as the person's backfill batch", listed["run_job"]["description"])
+        self.assertNotIn("batch is woken", listed["run_job"]["description"])
         for name, tool in listed.items():
             if name != "run_job":
                 self.assertEqual(tool["annotations"], {"readOnlyHint": True, "openWorldHint": False})
