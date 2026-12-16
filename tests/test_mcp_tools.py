@@ -8,7 +8,7 @@ from darkroom.domain import people
 from darkroom.server import jobs, mcp
 from darkroom.server.common import Request
 from darkroom.storage import db, kept_log
-from darkroom.storage.models import Event, Person
+from darkroom.storage.models import Event, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, Person
 from tests.api_world import SECRET_KEY, ApiCase
 from tests.privacy import no_leaks
 from tests.shared import settings_from
@@ -21,6 +21,9 @@ EMAIL_CANARY = "alerts-canary@example.test"
 FILE_CANARY = "IMG_CANARY_20240101_0123.HEIC"
 FOLDER_CANARY = "holiday-canary-folder"
 CAPTION_TOKEN_CANARY = "bearer-token-canary-0123456789abcdef"
+HELD_CAPTION_CANARY = "held-caption-canary-made-up"
+HELD_ASSET_CANARY = "44444444-canary-4444-8444-444444444444"
+HELD_TIME_CANARY = "2011-11-11T11:11:11+05:00"
 
 
 def snapshot():
@@ -162,7 +165,44 @@ class AreaToolTests(ToolCase):
         self.assertEqual((jo["key_saved"], jo["last_reconcile"]), (False, {"time": "1970-01-01T00:00:05Z", "outcome": "reconciled", "detail": "matched 3, new 1"}))
         self.assertEqual(immich["minute_check"]["last_run"], "running")
         exceptions = self.found("exceptions")
-        self.assertEqual(set(exceptions), {"total", "by_state", "groups"})
+        self.assertEqual(set(exceptions), {"total", "by_state", "groups", "not_settled_differences"})
+        self.assertEqual(exceptions["not_settled_differences"], [])
+
+    def held(self, opened, number, hold, facts, raw=None):
+        opened.add(ManagedImportReceipt(id=number, intent_id=1, resource_key=f"backfill:media-item:{number}", compound_key=f"backfill:media-item:{number}",
+                                        source_sha1="a" * 40, expected_bytes=5, expected_metadata=json.dumps({"description": HELD_CAPTION_CANARY}),
+                                        state="bytes_verified", asset_id=HELD_ASSET_CANARY, upload_outcome="created", verified_sha1="a" * 40, verified_bytes=5,
+                                        bytes_verified_at=3.0, metadata_hold=hold, hold_facts=raw if raw is not None else json.dumps(facts), updated_at=float(number)))
+
+    def test_exceptions_count_the_open_not_settled_holds_by_what_differs_and_by_how_much_without_naming_a_photo(self):
+        person = self.person("Jo Example")
+        time_and_offset = {"differs": ["capture_time", "offset"], "immich_taken": "2019-07-04T12:30:15+00:00", "immich_offset": 0,
+                           "intended_taken": "2019-07-04T14:30:15+02:00", "intended_offset": 120}
+        half_an_hour_off = time_and_offset | {"immich_taken": "2019-07-04T13:00:15+00:00"}
+        place = {"differs": ["place"], "immich_taken": "2019-07-04T12:30:15+00:00", "immich_offset": 0, "intended_taken": HELD_TIME_CANARY, "intended_offset": 0}
+        with db.session(self.engine, writing=True) as opened:
+            opened.add(ManagedImportIntent(id=1, person_id=person["id"], export_id=None, kind="backfill", owner_id="11111111-1111-4111-8111-111111111111",
+                                           resource_manifest="{}", created_at=1.0))
+            opened.flush()
+            for number, facts in enumerate((time_and_offset, time_and_offset, half_an_hour_off, place, place, place | {"differs": ["description", "place"]},
+                                            {"differs": ["description", HELD_CAPTION_CANARY]}), start=1):
+                self.held(opened, number, "not_settled", facts)
+            self.held(opened, 8, "not_settled", None, raw="not json")
+            self.held(opened, 9, "not_enriched", time_and_offset)
+            self.held(opened, 10, "not_settled", place)
+            opened.flush()
+            opened.add(ManagedHoldResolution(receipt_id=10, hold="not_settled", action="accept", decided_at=4.0, state="recorded"))
+        with no_leaks(self, HELD_CAPTION_CANARY, HELD_ASSET_CANARY, HELD_TIME_CANARY, "2019-07-04", replies=self.replies):
+            exceptions = self.found("exceptions")
+        self.assertEqual(exceptions["not_settled_differences"], [
+            {"differs": "capture_time+offset", "time_gap": "under_1_hour", "offset_shift": "-2_hours", "count": 1},
+            {"differs": "capture_time+offset", "time_gap": "under_1_minute", "offset_shift": "-2_hours", "count": 2},
+            {"differs": "description+other", "time_gap": None, "offset_shift": None, "count": 1},
+            {"differs": "description+place", "time_gap": None, "offset_shift": None, "count": 1},
+            {"differs": "none_recorded", "time_gap": None, "offset_shift": None, "count": 1},
+            {"differs": "place", "time_gap": None, "offset_shift": None, "count": 2}])
+        held = {(group["type"], group["state"]): group["count"] for group in exceptions["groups"]}
+        self.assertEqual(held[("not_settled", "needs_you")], sum(group["count"] for group in exceptions["not_settled_differences"]))
 
     def test_immich_gives_each_persons_newest_backfill_diagnostics_as_counts(self):
         jo, sam = self.person("Jo Example"), self.person("Sam Example")
