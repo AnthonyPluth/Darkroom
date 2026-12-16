@@ -10,7 +10,7 @@ from sqlalchemy import select, update
 from darkroom.domain import backfill, immich_reconcile, managed_metadata, managed_upload, run_requests
 from darkroom.providers import immich
 from darkroom.server import jobs
-from darkroom.storage.models import ManagedAssetVersion, ManagedBackfillItem, ManagedImportReceipt, MediaItem
+from darkroom.storage.models import Export, ManagedAssetVersion, ManagedBackfillItem, ManagedImportReceipt, MediaItem
 from tests.privacy import no_leaks
 from tests.shared import own_database, settings_from
 from tests.import_world import NOW
@@ -707,6 +707,35 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(backfill.backfill_diagnostics.pending_ages(world.opened, world.jo().id + 99, at), {})
         _summary, lines = self.diagnostics_logged(world)
         self.assertEqual(lines["backfill pending age"]["7d_or_more"], 1)
+
+    def test_photos_darkroom_says_it_is_on_that_the_batch_no_longer_selects_are_counted_by_why(self):
+        world = self.world()
+        world.fake.state.intercept = lambda method, path, slug: 400 if (method, path) == ("POST", "/api/assets") else None
+        _summary, lines = self.diagnostics_logged(world)
+        self.assertNotIn("backfill pending outside the batch", lines)
+        rows = world.opened.execute(select(ManagedBackfillItem).order_by(ManagedBackfillItem.id)).scalars().all()
+        unknown, moved, waiting = (world.opened.get(MediaItem, row.item_id) for row in rows)
+        unknown.sha1 = backfill.UNKNOWN_SHA1
+        moved.path = moved.path.replace("/google-only/", "/elsewhere/")
+        world.opened.get(Export, waiting.export_id).status = "importing"
+        world.opened.commit()
+        checked = {row.id: row.checked_at for row in rows}
+        with no_leaks(self, "IMG_5001", "IMG_5002", "IMG_5003", "elsewhere"):
+            summary, lines = self.diagnostics_logged(world)
+        self.assertEqual(lines["backfill pending outside the batch"],
+                         {"items": 3, "pending__export_importing": 1, "pending__outside_folders": 1, "pending__unknown_contents": 1})
+        self.assertEqual((summary.handled, summary.left_after), (0, 0))
+        world.opened.expire_all()
+        self.assertEqual({row.id: row.checked_at for row in world.opened.execute(select(ManagedBackfillItem)).scalars()}, checked)
+
+    def test_the_outside_causes_name_another_person_and_a_photo_moved_to_another_person(self):
+        world = self.world()
+        jo = world.jo()
+        item = SimpleNamespace(person_id=jo.id, sha1="1" * 40, source="takeout", path=f"{jo.slug}/google-only/x.jpg")
+        self.assertEqual(backfill.outside_cause(world.opened, jo, SimpleNamespace(**{**vars(item), "person_id": jo.id + 99}), None), "other_person")
+        self.assertEqual(backfill.outside_cause(world.opened, jo, item, "failed"), "other")
+        with mock.patch.object(backfill.transfer_ledger, "transferred", return_value=True):
+            self.assertEqual(backfill.outside_cause(world.opened, jo, item, "imported"), "transferred")
 
     def test_a_batch_with_nothing_pending_reads_no_quota(self):
         world = self.world()
