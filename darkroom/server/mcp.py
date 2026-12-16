@@ -46,7 +46,8 @@ JOBS = {
     "check_exports_now": "Check exports now on the Exports page: asks Google for each connected account's export status",
 }
 BACKFILL_DIAGNOSTICS = {"backfill pending causes": "causes", "backfill pending by kind": "by_kind", "backfill pending by size": "by_size",
-                        "backfill pending bytes": "bytes_by_cause", "backfill pending age": "pending_age", "backfill immich account": "immich_account"}
+                        "backfill pending bytes": "bytes_by_cause", "backfill pending age": "pending_age", "backfill pending outside the batch": "outside_batch",
+                        "backfill immich account": "immich_account"}
 NEVER = ("cleanup", "third_copies", "immich.check", "immich.reconcile", "pixels.tend")
 INSTRUCTIONS = (
     "A Darkroom photo service, used as the member who connected you. You can read its kept logs, its scheduled jobs, each Pixel's queue and "
@@ -322,8 +323,8 @@ TOOLS: list[dict[str, Any]] = [
      "inputSchema": schema(), "run": read_syncthing},
     {"name": "immich", "description": "Per person: whether an Immich key is saved, the import state, how far the reconcile has read, the last reconcile "
      "(time and counts) and last failure, and backfill progress (mapped, left, exceptions by reason, last run); its newest backfill diagnostics "
-     "(photos left pending by cause, by cause and file kind, by cause and size, their bytes, how long they have been pending, and the person's Immich "
-     "quota, usage and server version, or the fixed class of why that read failed); plus the reconcile job, the minute check "
+     "(photos left pending by cause, by cause and file kind, by cause and size, their bytes, how long they have been pending, how many photos Darkroom says it is on "
+     "that the batch no longer selects, by reason and by why, and the person's Immich quota, usage and server version, or the fixed class of why that read failed); plus the reconcile job, the minute check "
      "and when it last saw a change.",
      "inputSchema": schema(), "run": read_immich},
     {"name": "exceptions", "description": "How many photos are on the Exceptions page, by kind, type, state (needs_you or on_it) and source. Counts only.",

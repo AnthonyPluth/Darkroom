@@ -26,7 +26,7 @@ from darkroom.providers import exiftool, immich
 from darkroom.storage import db, paths
 from darkroom.storage.models import (HOLD_ACTIONS, DedupeDecision, Export, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillDecision,
                                      ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution, ManagedImportIntent,
-                                     ManagedImportReceipt, ManagedPixelSource, ManagedSameShotHold, MediaItem, Person, PixelCopy, RunRequest, TakeoutEntry, known_contents, made_for)
+                                     ManagedImportReceipt, ManagedPixelSource, ManagedSameShotHold, MediaItem, Person, PixelCopy, RunRequest, TakeoutEntry, UNKNOWN_SHA1, known_contents, made_for)
 from darkroom.storage.paths import Photos
 
 ON: Final = "on"
@@ -1712,6 +1712,38 @@ def left_to_do(person: Person, again: int | None = None) -> tuple[ColumnElement[
     return MediaItem.person_id == person.id, known_contents(), or_(immich_originals(person), google_only(person)), unsettled, finished, transfer_ledger.not_transferred(person.id, MediaItem.sha1)
 
 
+def outside_cause(opened: Session, person: Person, item: MediaItem, status: str | None) -> str:
+    in_folders = ((item.source == "takeout" and item.path.startswith(f"{person.slug}/google-only/"))
+                  or (item.source == "phone" and item.path.startswith(f"{person.slug}/originals/{IMMICH_FOLDER}/")))
+    if item.person_id != person.id:
+        return "other_person"
+    if item.sha1 == UNKNOWN_SHA1:
+        return "unknown_contents"
+    if not in_folders:
+        return "outside_folders"
+    if status is not None and status not in (IMPORTED, *ENDED):
+        return f"export_{status}"
+    if transfer_ledger.transferred(opened, person.id, item.sha1):
+        return "transferred"
+    return "other"
+
+
+def outside_batch(opened: Session, person: Person) -> dict[str, int]:
+    row = ManagedBackfillItem
+    found = opened.execute(select(row.reason, MediaItem).join(MediaItem, MediaItem.id == row.item_id)
+                           .where(row.person_id == person.id, row.reason.is_not(None), retried()).order_by(MediaItem.id)).tuples().all()
+    if not found:
+        return {}
+    selectable = set(opened.scalars(select(MediaItem.id).where(*left_to_do(person))))
+    outside = [(str(reason), item) for reason, item in found if item.id not in selectable]
+    if not outside:
+        return {}
+    exports = {item.export_id for _reason, item in outside if item.export_id is not None}
+    status = dict(opened.execute(select(Export.id, Export.status).where(Export.id.in_(exports))).tuples().all()) if exports else {}
+    causes = Counter(f"{reason}{backfill_diagnostics.SEPARATOR}{outside_cause(opened, person, item, status.get(item.export_id))}" for reason, item in outside)
+    return {"items": len(outside), **dict(sorted(causes.items()))}
+
+
 def google_only(person: Person) -> ColumnElement[bool]:
     return and_(MediaItem.source == "takeout", MediaItem.path.startswith(f"{person.slug}/google-only/"))
 
@@ -2123,6 +2155,8 @@ def run_held(opened: Session, settings: config.Settings, photos: Photos, person:
         monitoring.log("backfill immich account", person=person.id, **backfill_diagnostics.account_fields(reader, sum(pending_bytes.values())))
     if ages := backfill_diagnostics.pending_ages(opened, person.id, now):
         monitoring.log("backfill pending age", person=person.id, **ages)
+    if outside := outside_batch(opened, person):
+        monitoring.log("backfill pending outside the batch", person=person.id, **outside)
     if report.exceptions:
         monitoring.log("backfill exceptions", person=person.id, **{reason: count for reason, count in sorted(report.exceptions.items()) if reason in REASONS})
     return report
