@@ -55,8 +55,10 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PATH=/app/.venv/bin:$PATH \
 # Name libzstd1 so apt upgrades the base image's copy to Debian's patched 1.5.7+dfsg-1+deb13u1 or later (CVE-2026-124851).
 # Name the OpenSSL packages so apt upgrades the base image's copies to Debian's patched 3.5.10-1~deb13u1 or later
 # (CVE-2026-107494 and CVE-2026-124709).
+# Name login.defs and passwd so apt upgrades the base image's shadow-utils copies to Debian's patched 1:4.17.5-0+deb13u1 or
+# later (CVE-2026-150246).
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libimage-exiftool-perl libheif1 zlib1g libzstd1 \
+    && apt-get install -y --no-install-recommends libimage-exiftool-perl libheif1 zlib1g libzstd1 login.defs passwd \
        openssl libssl3t64 openssl-provider-legacy \
        libgssapi-krb5-2 libk5crypto3 libkrb5-3 libkrb5support0 \
        xvfb x11-utils x11vnc novnc websockify tini libatomic1 \

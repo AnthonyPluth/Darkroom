@@ -125,6 +125,20 @@ class TrivyIgnoreListTests(unittest.TestCase):
         paths = review[review.index("      second-review-paths: |\n"):].split("\n    secrets:", 1)[0]
         self.assertIn("\n        .trivyignore.yaml\n", paths)
 
+    def test_every_entry_is_named_in_security_md_and_quotes_the_owner_in_the_header(self):
+        text = LIST.read_text()
+        header = "\n".join(line for line in text.splitlines() if line.startswith("#"))
+        security = (ROOT / "SECURITY.md").read_text()
+        accepted = security[security.index("Accepted now:"):security.index("## Reporting a problem")]
+        quotes = re.findall(r'^#   "[^"]+"$', header, re.MULTILINE)
+        self.assertTrue(quotes)
+        for entry in check(text, datetime.date(2026, 12, 16)):
+            with self.subTest(entry["id"]):
+                self.assertIn(entry["id"], accepted)
+                blocks = [block for block in header.split("\n#\n") if entry["id"] in block]
+                self.assertTrue(blocks)
+                self.assertTrue(any(re.search(r'^#   "[^"]+"$', block, re.MULTILINE) for block in blocks))
+
     def test_a_well_formed_entry_passes(self):
         self.assertEqual(len(check(GOOD, datetime.date(2026, 11, 16))), 1)
 
