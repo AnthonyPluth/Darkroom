@@ -13,8 +13,10 @@
 #   "Owner acceptance: I accept CVE-2026-97054 in the pinned Syncthing v2.1.7 binary until a Syncthing release built with Go 1.27.4 or later is pinned, expiry 2027-02-14, subject to the reachability analysis in this PR."
 # Scope: this one CVE, this one path, until a Syncthing release built with Go 1.27.4 or later is pinned or the entry expires, whichever comes first.
 #
-# CVE-2026-97044, CVE-2026-97047, CVE-2026-97048, CVE-2026-97049 and CVE-2026-97053: the owner's acceptance is recorded on #823, https://github.com/AnthonyPluth/Darkroom/pull/823#issuecomment-7778197129, paraphrased
-# there from the owner's card answer of 2026-12-16 (accept all five).
+# CVE-2026-97044, CVE-2026-97047, CVE-2026-97048, CVE-2026-97049 and CVE-2026-97053: the owner's acceptance is recorded on #823,
+# https://github.com/AnthonyPluth/Darkroom/pull/823#issuecomment-7778544207, posted from the owner's account on the pull request that adds
+# these five entries (2026-12-16), in the owner's words:
+#   "I accept these changes"
 # Scope: each CVE, this one path, until a Syncthing release built with x/net 0.64.0 and Go 1.27.5 or later is pinned or the entry expires, whichever comes first.
 vulnerabilities:
   - id: CVE-2026-78661
@@ -37,7 +39,7 @@ vulnerabilities:
     purls:
       - pkg:golang/golang.org/x/net
       - pkg:golang/stdlib
-    statement: "Accepted by the owner on #823 (issuecomment-7778197129) until a Syncthing release built with golang.org/x/net 0.64.0 and Go 1.27.5 or later is pinned (v2.2.0 embeds Go 1.27.4 and x/net 0.62.0, so it does not fix this): the oversized Unicode hostname to ASCII conversion is reached only through a hostname an HTTP or proxy client dials, and Syncthing dials none with the outbound HTTP features off; the GUI/REST server is put only on a private 0600 Unix socket by darkroom_init/syncthing.py, the 22000 TCP and QUIC listeners carry Syncthing's own sync protocol, not HTTP, and global discovery, relays, NAT traversal, crash and usage reporting and automatic upgrades are off, so its outbound HTTP clients are unused."
+    statement: "Accepted by the owner on #823 (issuecomment-7778544207) until a Syncthing release built with golang.org/x/net 0.64.0 and Go 1.27.5 or later is pinned (v2.2.0 embeds Go 1.27.4 and x/net 0.62.0, so it does not fix this): the oversized Unicode hostname to ASCII conversion is reached only through a hostname an HTTP or proxy client dials, and Syncthing's outbound HTTP clients are unused; local discovery is on (21027 UDP, darkroom/domain/transport.py), so a LAN peer's announcement makes Syncthing dial addresses that peer chose, but those dials are Syncthing's own sync-protocol connections over TCP or QUIC, not an HTTP or proxy client, and darkroom sets no proxy for Syncthing; the GUI/REST server is put only on a private 0600 Unix socket by darkroom_init/syncthing.py, the 22000 TCP and QUIC listeners carry Syncthing's own sync protocol, not HTTP, and global discovery, relays, NAT traversal, crash and usage reporting and automatic upgrades are off, so its outbound HTTP clients are unused."
     expired_at: 2027-02-14
   - id: CVE-2026-97047
     paths:
@@ -45,26 +47,26 @@ vulnerabilities:
     purls:
       - pkg:golang/golang.org/x/net
       - pkg:golang/stdlib
-    statement: "Accepted by the owner on #823 (issuecomment-7778197129) until a Syncthing release built with golang.org/x/net 0.64.0 and Go 1.27.5 or later is pinned (v2.2.0 embeds Go 1.27.4 and x/net 0.62.0, so it does not fix this): the flaw needs a malicious backend returning very many trailers to an HTTP client or reverse proxy, and Syncthing's outbound HTTP clients are unused; the GUI/REST server is put only on a private 0600 Unix socket by darkroom_init/syncthing.py, the 22000 TCP and QUIC listeners carry Syncthing's own sync protocol, not HTTP, and global discovery, relays, NAT traversal, crash and usage reporting and automatic upgrades are off, so its outbound HTTP clients are unused."
+    statement: "Accepted by the owner on #823 (issuecomment-7778544207) until a Syncthing release built with golang.org/x/net 0.64.0 and Go 1.27.5 or later is pinned (v2.2.0 embeds Go 1.27.4 and x/net 0.62.0, so it does not fix this): the flaw needs a malicious backend returning very many trailers to an HTTP client or reverse proxy, and Syncthing's outbound HTTP clients are unused; the GUI/REST server is put only on a private 0600 Unix socket by darkroom_init/syncthing.py, the 22000 TCP and QUIC listeners carry Syncthing's own sync protocol, not HTTP, and global discovery, relays, NAT traversal, crash and usage reporting and automatic upgrades are off, so its outbound HTTP clients are unused."
     expired_at: 2027-02-14
   - id: CVE-2026-97048
     paths:
       - usr/local/bin/syncthing
     purls:
       - pkg:golang/stdlib
-    statement: "Accepted by the owner on #823 (issuecomment-7778197129) until a Syncthing release built with golang.org/x/net 0.64.0 and Go 1.27.5 or later is pinned (v2.2.0 embeds Go 1.27.4 and x/net 0.62.0, so it does not fix this): a crafted Content-Type or Content-Disposition header must reach a multipart or media-type parser, and the only HTTP server taking request headers is the GUI on the private socket; the GUI/REST server is put only on a private 0600 Unix socket by darkroom_init/syncthing.py, the 22000 TCP and QUIC listeners carry Syncthing's own sync protocol, not HTTP, and global discovery, relays, NAT traversal, crash and usage reporting and automatic upgrades are off, so its outbound HTTP clients are unused."
+    statement: "Accepted by the owner on #823 (issuecomment-7778544207) until a Syncthing release built with golang.org/x/net 0.64.0 and Go 1.27.5 or later is pinned (v2.2.0 embeds Go 1.27.4 and x/net 0.62.0, so it does not fix this): a crafted Content-Type or Content-Disposition header must reach a multipart or media-type parser, and Syncthing's HTTP servers are the GUI on the private socket, a temporary database-migration page on the GUI address and a profiler only STPROFILER starts, which the init never sets; the GUI/REST server is put only on a private 0600 Unix socket by darkroom_init/syncthing.py, the 22000 TCP and QUIC listeners carry Syncthing's own sync protocol, not HTTP, and global discovery, relays, NAT traversal, crash and usage reporting and automatic upgrades are off, so its outbound HTTP clients are unused."
     expired_at: 2027-02-14
   - id: CVE-2026-97049
     paths:
       - usr/local/bin/syncthing
     purls:
       - pkg:golang/stdlib
-    statement: "Accepted by the owner on #823 (issuecomment-7778197129) until a Syncthing release built with golang.org/x/net 0.64.0 and Go 1.27.5 or later is pinned (v2.2.0 embeds Go 1.27.4 and x/net 0.62.0, so it does not fix this): a Content-Disposition header with a small field or file name must reach a multipart reader, and the only HTTP server taking request headers is the GUI on the private socket; the GUI/REST server is put only on a private 0600 Unix socket by darkroom_init/syncthing.py, the 22000 TCP and QUIC listeners carry Syncthing's own sync protocol, not HTTP, and global discovery, relays, NAT traversal, crash and usage reporting and automatic upgrades are off, so its outbound HTTP clients are unused."
+    statement: "Accepted by the owner on #823 (issuecomment-7778544207) until a Syncthing release built with golang.org/x/net 0.64.0 and Go 1.27.5 or later is pinned (v2.2.0 embeds Go 1.27.4 and x/net 0.62.0, so it does not fix this): a Content-Disposition header with a small field or file name must reach a multipart reader, and Syncthing's HTTP servers are the GUI on the private socket, a temporary database-migration page on the GUI address and a profiler only STPROFILER starts, which the init never sets; the GUI/REST server is put only on a private 0600 Unix socket by darkroom_init/syncthing.py, the 22000 TCP and QUIC listeners carry Syncthing's own sync protocol, not HTTP, and global discovery, relays, NAT traversal, crash and usage reporting and automatic upgrades are off, so its outbound HTTP clients are unused."
     expired_at: 2027-02-14
   - id: CVE-2026-97053
     paths:
       - usr/local/bin/syncthing
     purls:
       - pkg:golang/stdlib
-    statement: "Accepted by the owner on #823 (issuecomment-7778197129) until a Syncthing release built with golang.org/x/net 0.64.0 and Go 1.27.5 or later is pinned (v2.2.0 embeds Go 1.27.4 and x/net 0.62.0, so it does not fix this): it needs an HTTPS proxy in the path of an outbound HTTPS request, and Syncthing's outbound HTTP clients are unused; the GUI/REST server is put only on a private 0600 Unix socket by darkroom_init/syncthing.py, the 22000 TCP and QUIC listeners carry Syncthing's own sync protocol, not HTTP, and global discovery, relays, NAT traversal, crash and usage reporting and automatic upgrades are off, so its outbound HTTP clients are unused."
+    statement: "Accepted by the owner on #823 (issuecomment-7778544207) until a Syncthing release built with golang.org/x/net 0.64.0 and Go 1.27.5 or later is pinned (v2.2.0 embeds Go 1.27.4 and x/net 0.62.0, so it does not fix this): it needs an HTTPS proxy in the path of an outbound HTTPS request, and Syncthing's outbound HTTP clients are unused; the GUI/REST server is put only on a private 0600 Unix socket by darkroom_init/syncthing.py, the 22000 TCP and QUIC listeners carry Syncthing's own sync protocol, not HTTP, and global discovery, relays, NAT traversal, crash and usage reporting and automatic upgrades are off, so its outbound HTTP clients are unused."
     expired_at: 2027-02-14
