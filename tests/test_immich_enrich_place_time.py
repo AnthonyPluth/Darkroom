@@ -41,16 +41,6 @@ class PlaceAndTimeTests(unittest.TestCase):
     def puts(self):
         return [path for method, path in self.fake.requests() if method == "PUT"]
 
-    def created_at(self, value):
-        real = immich.Client.call
-
-        def answer(client, method, path, *args, **kwargs):
-            found = real(client, method, path, *args, **kwargs)
-            if method == "GET" and path == f"/api/assets/{ASSET}" and isinstance(found, dict):
-                found["fileCreatedAt"] = value
-            return found
-        return mock.patch.object(immich.Client, "call", answer)
-
     def refused(self, body, pattern="."):
         self.fake.state.requests.clear()
         before = dict(self.asset.exif)
@@ -92,34 +82,34 @@ class PlaceAndTimeTests(unittest.TestCase):
         self.assertEqual(self.fake.updates(), [(ASSET, {"dateTimeOriginal": TAKEN})])
         self.assertEqual((self.asset.exif["dateTimeOriginal"], self.asset.exif["timeZone"]), (utc_text(TAKEN), "UTC+02:00"))
 
-    def test_immichs_file_time_fallback_counts_as_missing(self):
-        self.asset.exif["dateTimeOriginal"] = "2026-01-01T00:00:00.000Z"
-        for created in ("2026-01-01T00:00:00.000Z", "2026-01-01T00:00:01.000Z", "2025-12-31T23:59:59.000Z"):
-            self.asset.exif.update(dateTimeOriginal="2026-01-01T00:00:00.000Z", timeZone=None)
-            self.fake.state.updates.clear()
-            with self.subTest(created=created), self.created_at(created):
-                self.fill({"dateTimeOriginal": TAKEN})
-                self.assertEqual(self.fake.updates(), [(ASSET, {"dateTimeOriginal": TAKEN})])
+    def test_an_unedited_camera_date_with_no_offset_is_never_overwritten(self):
+        self.asset.exif.update(dateTimeOriginal="2019-07-04T09:00:00.000Z", timeZone=None)
+        self.assertEqual(self.asset.json()["fileCreatedAt"], self.asset.exif["dateTimeOriginal"])
+        self.refused({"dateTimeOriginal": TAKEN}, "already shows another capture time")
+        self.assertEqual((self.fake.updates(), self.sent), ([], []))
+
+    def test_a_shown_time_equal_to_the_file_time_is_refused_until_e4_runs(self):
+        for shown in ("2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.500Z"):
+            self.asset.exif.update(dateTimeOriginal=shown, timeZone=None)
+            with self.subTest(shown=shown):
+                self.refused({"dateTimeOriginal": TAKEN}, "already shows another capture time")
+        self.assertEqual((self.fake.updates(), self.sent), ([], []))
 
     def test_a_wall_clock_with_no_offset_gets_only_its_offset(self):
         for taken in ("2019-07-04T12:30:15+02:00", "2019-07-04T12:30:15-12:00", "2019-07-04T12:30:15+14:00", "2019-07-04T12:30:15-00:30",
                       "2019-07-04T12:30:15+05:45", "2019-07-04T12:30:15+00:00"):
             self.asset.exif.update(dateTimeOriginal="2019-07-04T12:30:15.000Z", timeZone=None)
             self.fake.state.updates.clear()
-            with self.subTest(taken=taken), self.created_at("2026-01-01T00:00:00.000Z"):
+            with self.subTest(taken=taken):
                 self.fill({"dateTimeOriginal": taken})
                 self.assertEqual(self.fake.updates(), [(ASSET, {"dateTimeOriginal": taken})])
                 self.assertEqual(self.asset.exif["dateTimeOriginal"], utc_text(taken))
 
-    def test_a_time_someone_may_have_entered_is_left_as_it_is(self):
-        self.asset.exif.update(dateTimeOriginal="2019-07-04T09:00:00.000Z", timeZone=None)
-        for created in ("2026-01-01T00:00:00.000Z", "2019-07-04T09:00:01.500Z", None, "not a time", "2019-07-04T09:00:00"):
-            with self.subTest(created=created), self.created_at(created):
-                self.refused({"dateTimeOriginal": TAKEN}, "may have been entered")
-        with self.created_at("2026-01-01T00:00:00.000Z"):
-            self.refused({"dateTimeOriginal": "2019-07-04T12:30:16+02:00"}, "may have been entered")
-            self.asset.exif["dateTimeOriginal"] = "2019-07-04T12:30:15.250Z"
-            self.refused({"dateTimeOriginal": "2019-07-04T12:30:15+02:00"}, "may have been entered")
+    def test_a_time_with_another_wall_clock_is_left_as_it_is(self):
+        self.asset.exif.update(dateTimeOriginal="2019-07-04T12:30:15.000Z", timeZone=None)
+        self.refused({"dateTimeOriginal": "2019-07-04T12:30:16+02:00"}, "already shows another capture time")
+        self.asset.exif["dateTimeOriginal"] = "2019-07-04T12:30:15.250Z"
+        self.refused({"dateTimeOriginal": "2019-07-04T12:30:15+02:00"}, "already shows another capture time")
         self.assertEqual(self.fake.updates(), [])
 
     def test_a_time_with_its_offset_is_never_overwritten(self):

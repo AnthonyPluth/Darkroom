@@ -50,7 +50,6 @@ ENRICH_BODY_FIELDS = frozenset({"description", "latitude", "longitude", "dateTim
 ENRICH_DATE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-](\d{2}):(\d{2})")
 ENRICH_WESTMOST_MINUTES = -12 * 60
 ENRICH_EASTMOST_MINUTES = 14 * 60
-FALLBACK_SECONDS = 1.0
 type EnrichValue = str | float
 ALL_REFUSAL = "the Immich key must list exactly the all permission for enrichment"
 MANAGED_GRANTS: dict[str, tuple[tuple[frozenset[str], ...], str]] = {
@@ -1276,10 +1275,10 @@ def require_missing(found: dict[str, Any], sent: dict[str, EnrichValue]) -> None
         if not no_place(info["latitude"], info["longitude"]):
             raise NotMissing("the asset already has a place")
     if "dateTimeOriginal" in sent:
-        require_date_missing(found, info, taken_to_fill(sent["dateTimeOriginal"]))
+        require_date_missing(info, taken_to_fill(sent["dateTimeOriginal"]))
 
 
-def require_date_missing(found: dict[str, Any], info: dict[str, Any], taken: datetime) -> None:
+def require_date_missing(info: dict[str, Any], taken: datetime) -> None:
     if "dateTimeOriginal" not in info or "timeZone" not in info:
         raise NotMissing("Immich has not said whether the asset has a capture time")
     if info["timeZone"] is not None:
@@ -1289,12 +1288,9 @@ def require_date_missing(found: dict[str, Any], info: dict[str, Any], taken: dat
     shown = instant_shown(info["dateTimeOriginal"])
     if shown is None:
         raise NotMissing("Immich's capture time for the asset could not be read")
-    created = instant_shown(found.get("fileCreatedAt"))
-    if created is not None and abs((shown - created).total_seconds()) <= FALLBACK_SECONDS:
-        return
     if shown.astimezone(UTC).replace(tzinfo=None) == taken.replace(tzinfo=None):
         return
-    raise NotMissing("the asset's capture time may have been entered by someone, so it is left as it is")
+    raise NotMissing("the asset already shows another capture time, so it is left as it is")
 
 
 @dataclass(frozen=True)
