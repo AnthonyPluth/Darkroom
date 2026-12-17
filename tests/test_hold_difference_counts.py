@@ -1,6 +1,6 @@
 import unittest
 
-from darkroom.domain import diagnostics
+from darkroom.domain import diagnostics, managed_metadata
 
 
 class HoldDifferenceBucketTests(unittest.TestCase):
@@ -34,3 +34,11 @@ class HoldDifferenceBucketTests(unittest.TestCase):
                                (["kind", "other_thing"], ["other"]), ([], []), ("offset", []), (None, [])):
             with self.subTest(differs):
                 self.assertEqual(diagnostics.difference_names({"differs": differs}), names)
+
+    def test_what_darkroom_sent_is_read_as_whether_it_had_a_place_and_a_description(self):
+        def intended(latitude, longitude, description):
+            return managed_metadata.Intended("single", "IMAGE", 1.0, 0, "sidecar", latitude, longitude, None, description, None, (), None)
+        for found, expected in ((intended(1.5, 2.5, "made up"), (True, True)), (intended(0.0, 0.0, None), (True, False)),
+                                (intended(None, None, " \n "), (False, False)), (intended(None, None, "made up"), (False, True)), (None, (None, None))):
+            with self.subTest(expected):
+                self.assertEqual(diagnostics.sent_has(found), expected)
