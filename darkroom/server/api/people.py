@@ -106,6 +106,8 @@ def update_person(request: Annotated[Request, contract.PersonPatchBody]) -> Anno
         return error_response(str(error), 400)
     except people.NoSuchPerson:
         return error_response(NO_PERSON, 404)
+    except people.LockedWhileOn as error:
+        return error_response(str(error), 409)
     except secretbox.Unreadable:
         return error_response(NO_SECRET, 503)
     return json_response({"person": reply})

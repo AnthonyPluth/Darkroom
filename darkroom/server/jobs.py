@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring, oidc
 from darkroom.config import Settings
-from darkroom.domain import alert_push, alerts, backfill, browser_jobs, downloads, events, exports, immich_reconcile, immich_watch, index, managed_switch, managed_switch_command, pixel_check, pixel_folder, renewal, retention_gate, run_requests, share_check, syncthing_version, third_copies, transfer_camera_move, transfer_engine, transfer_library, transport, transport_status
+from darkroom.domain import alert_push, alerts, backfill, browser_jobs, downloads, enrich_gate, events, exports, immich_reconcile, immich_watch, index, managed_switch, managed_switch_command, pixel_check, pixel_folder, renewal, retention_gate, run_requests, share_check, syncthing_version, third_copies, transfer_camera_move, transfer_engine, transfer_library, transport, transport_status
 from darkroom.domain.ingest import cleanup, finish_export, heartbeat, part_free, part_ingest, run, run_now, tick_steps
 from darkroom.providers import immich, resend, syncthing
 from darkroom.providers.push_note import Pusher
@@ -286,6 +286,14 @@ def recheck_sessions(settings: Settings, engine: Engine, at: float) -> oidc.Rech
     return summary
 
 
+def sweep_enrichment_keys(settings: Settings, engine: Engine, at: float) -> int:
+    with db.session(engine) as opened:
+        ended = enrich_gate.sweep_keys(opened, settings, at)
+    if ended:
+        monitoring.log("enrichment keys ended", ended=ended)
+    return ended
+
+
 def push_alerts(settings: Settings, engine: Engine, pusher: Pusher | None, at: float) -> int:
     with db.session(engine) as opened:
         pushed = alert_push.deliver_due(opened, settings, pusher, at)
@@ -428,7 +436,11 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
             alerts.tick(opened, current, at)
 
     def tick_sessions(at: float) -> None:
-        recheck_sessions(live(), engine, at)
+        current = live()
+        try:
+            recheck_sessions(current, engine, at)
+        finally:
+            sweep_enrichment_keys(current, engine, at)
 
     def index_originals(at: float) -> None:
         photos = Photos(settings.photos_root)

@@ -293,5 +293,7 @@ def open_source(settings: config.Settings, person: Person) -> Source:
         return ImmichSource(immich.ManagedReader(client, key, person.immich_user_id, access="browse"), person.id, thumb_cache_of(settings.data_dir))
     except immich.NotConfigured:
         raise NotReady("no_immich", NO_IMMICH) from None
+    except immich_reconcile.NotReady:
+        raise NotReady("no_key", NO_KEY) from None
     except immich.ImmichFailed as failure:
         raise NotReady("no_key", str(failure)) from None
