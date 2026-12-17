@@ -156,10 +156,9 @@ class EnrichTests(unittest.TestCase):
         self.assertIsNone(self.asset.exif["description"])
         self.assertIsNone(immich.ManagedReader(self.client, PERSON_KEY, OWNER, form="all").extracted(ASSET)[1].description)
 
-    def test_a_body_with_anything_but_one_description_is_refused_before_any_request(self):
+    def test_a_body_with_a_blank_description_or_any_other_field_is_refused_before_any_request(self):
         bodies = ({}, {"description": None}, {"description": ""}, {"description": " \n"}, {"description": 5}, {"description": "a\x00b"},
-                  {"description": TEXT, "isFavorite": True}, {"description": TEXT, "latitude": 1.0, "longitude": 2.0},
-                  {"dateTimeOriginal": "2020-01-01T00:00:00+00:00"}, {"latitude": 1.0, "longitude": 2.0}, {"rating": 5},
+                  {"description": TEXT, "isFavorite": True}, {"description": TEXT, "latitude": 1.0}, {"rating": 5},
                   {"visibility": "locked"}, {"livePhotoVideoId": OTHER}, {"Description": TEXT}, None, [], TEXT)
         for body in bodies:
             with self.subTest(body=body), self.assertRaises(immich.ImmichFailed):
@@ -290,7 +289,7 @@ class EnrichTests(unittest.TestCase):
         with self.assertRaises(immich.ImmichFailed):
             importer.check_access()
 
-    def test_the_client_refuses_any_body_but_one_description_and_any_verb_but_put_when_enriching(self):
+    def test_the_client_refuses_any_unchecked_body_and_any_verb_but_put_when_enriching(self):
         for body in ({"isFavorite": True}, {"rating": 5}, {"description": TEXT, "rating": 5}, {}, None, {"description": " "}):
             with self.subTest(body=body), self.assertRaises(immich.ImmichFailed):
                 self.client.update_asset(PERSON_KEY, ASSET, body)

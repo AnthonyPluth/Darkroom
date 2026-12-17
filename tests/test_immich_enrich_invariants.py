@@ -11,7 +11,7 @@ ROOT = Path(immich.__file__).resolve().parents[2]
 PROVIDER = Path(immich.__file__).resolve()
 ONLY = {PROVIDER, ROOT / "darkroom" / "domain" / "managed_enrich.py"}
 WATCHED = {"EnrichReader", "update_asset", "enriching", "description_to_fill", "NotMissing", "NotPermitted", "ALL_PERMISSIONS", "ALL_REFUSAL",
-           "ENRICH_BODY_FIELDS"}
+           "ENRICH_BODY_FIELDS", "enrichment_body", "require_missing", "require_date_missing", "taken_to_fill", "degrees_to_fill"}
 FILE_OR_DELETE_CALLS = {"unlink", "remove", "rmtree", "rename", "replace", "write_bytes", "write_text", "mkdir", "move", "copy", "copyfile",
                         "upload", "bulk_check", "delete", "trash", "rescan_library", "open", "chmod", "symlink", "link", "makedirs"}
 OWNER = "11111111-1111-4111-8111-111111111111"
@@ -82,14 +82,14 @@ class EnrichInvariants(unittest.TestCase):
     def test_enrichment_uses_one_changing_route_besides_the_import_routes(self):
         for method, _ in immich.IMPORT_ROUTES | immich.READ_ROUTES:
             self.assertNotEqual(method, "PUT")
-        self.assertEqual(immich.ENRICH_BODY_FIELDS, {"description"})
+        self.assertEqual(immich.ENRICH_BODY_FIELDS, {"description", "latitude", "longitude", "dateTimeOriginal"})
 
     def test_the_enrich_reader_calls_nothing_that_deletes_uploads_or_writes_a_file(self):
         tree = ast.parse(PROVIDER.read_text())
         enrich = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "EnrichReader")
         called = {node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "") for node in ast.walk(enrich) if isinstance(node, ast.Call)}
         self.assertEqual(called & FILE_OR_DELETE_CALLS, set())
-        self.assertLessEqual(called, {"check_access", "update_asset", "_read_custody", "description_to_fill", "is_canonical_id", "get", "isinstance",
+        self.assertLessEqual(called, {"check_access", "update_asset", "_read_custody", "enrichment_body", "require_missing", "is_canonical_id", "get", "isinstance",
                                       "strip", "ManagedReader", "sending", "NotMissing", "ImmichFailed", "NotPermitted", "__setattr__", "NotCustody", "field", "dataclass", "guard"})
 
     def test_a_fill_requests_only_reads_and_one_put_and_leaves_every_folder_untouched(self):
