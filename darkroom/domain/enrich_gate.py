@@ -110,6 +110,8 @@ def end_key(opened: Session, settings: config.Settings, person: Person, reason: 
 def ending_of(opened: Session, settings: config.Settings, person: Person, now: float) -> str | None:
     if sign_in_refusal(opened, settings, person, now, person.immich_key_set_at) is not None:
         return SIGN_IN_ENDED
+    if not settings.secret_key:
+        return None
     try:
         secretbox.unseal(person.immich_api_key_sealed or "", settings.secret_key)
     except secretbox.Unreadable:

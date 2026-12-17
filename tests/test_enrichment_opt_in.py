@@ -163,6 +163,13 @@ class SignInTests(World):
         self.assertEqual(self.sweep(), 1)
         self.assert_ended("key_unreadable")
 
+    def test_a_missing_secret_key_ends_nothing(self):
+        self.user()
+        self.opted_in()
+        self.settings = settings_from(**{name: value for name, value in self.values.items() if name != "DARKROOM_SECRET_KEY"})
+        self.assertEqual(self.sweep(), 0)
+        self.assertEqual(self.person().managed_enrichment, "on")
+
     def test_nobody_in_the_all_form_is_one_query_and_ends_nothing(self):
         self.assertEqual(self.sweep(), 0)
         self.assertEqual(self.alerts(), [])
