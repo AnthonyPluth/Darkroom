@@ -939,9 +939,9 @@ rules:
 
   - id: darkroom-immich-update-one-caller
     message: >-
-      An existing Immich asset's description is changed only by darkroom/domain/managed_enrich.py through
-      EnrichReader.fill, which checks the person's key, the asset and that the field is empty first
-      (docs/design/existing-asset-enrichment.md, sections 5.2 and 10; #653). Nothing else calls fill or builds an
+      An existing Immich asset's description, place or capture time is filled only by darkroom/domain/managed_enrich.py
+      through EnrichReader.fill, which checks the person's key, the asset and that every field it sends is missing first
+      (docs/design/existing-asset-enrichment.md, sections 5.2 and 10; #653; docs/DECISIONS.md, 2026-12-17). Nothing else calls fill or builds an
       EnrichReader, and nothing outside the provider asks for the all form of a ManagedReader.
     severity: ERROR
     languages: [python]
@@ -989,7 +989,7 @@ rules:
               class EnrichReader:
                 ...
           - pattern-not-inside: |
-              def update_asset(self, key: str, asset_id: str, body: dict[str, str]) -> None:
+              def update_asset(self, key: str, asset_id: str, body: dict[str, EnrichValue]) -> None:
                 ...
           - pattern-not-inside: |
               def open(self, method: str, path: str, key: str, body: object | None = None, *, importing: bool = False,

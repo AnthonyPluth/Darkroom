@@ -14,7 +14,7 @@ class Client:
         with self.open(method, path, key, body, importing=importing, enriching=enriching) as response:
             return response
 
-    def update_asset(self, key: str, asset_id: str, body: dict[str, str]) -> None:
+    def update_asset(self, key: str, asset_id: str, body: dict[str, EnrichValue]) -> None:
         # ok: darkroom-immich-update-behind-check-access
         self.call("PUT", asset_id, key=key, body=body, enriching=True)
 
