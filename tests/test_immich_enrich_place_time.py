@@ -16,7 +16,7 @@ ADMIN_KEY = "enrich-place-time-admin-key"
 DATA = b"generated place and time original bytes"
 SHA1 = hashlib.sha1(DATA, usedforsecurity=False).hexdigest()
 TAKEN = "2019-07-04T12:30:15+02:00"
-PLACE = {"latitude": 48.8566101, "longitude": 2.3514992}
+PLACE = {"latitude": 12.3456789, "longitude": 98.7654321}
 EMPTY = {"dateTimeOriginal": None, "timeZone": None, "latitude": None, "longitude": None, "description": None}
 
 
@@ -217,13 +217,13 @@ class PlaceAndTimeTests(unittest.TestCase):
     def test_nothing_private_escapes_a_refusal(self):
         replies = []
         canary_time = "2019-07-04T12:30:15+02:00"
-        with no_leaks(self, PERSON_KEY, ADMIN_KEY, canary_time, "48.8566101", replies=replies):
+        with no_leaks(self, PERSON_KEY, ADMIN_KEY, canary_time, "12.3456789", replies=replies):
             replies.extend([repr(self.reader).encode(), repr(self.client).encode()])
-            for body in ({"latitude": 48.8566101}, {"dateTimeOriginal": canary_time[:-6]}, {"dateTimeOriginal": canary_time, "rating": 5}):
+            for body in ({"latitude": 12.3456789}, {"dateTimeOriginal": canary_time[:-6]}, {"dateTimeOriginal": canary_time, "rating": 5}):
                 with self.assertRaises(immich.ImmichFailed) as caught:
                     self.fill(body)
                 replies.append(str(caught.exception).encode())
-            self.asset.exif.update(latitude=48.8566101, longitude=2.0, timeZone="UTC+02:00", dateTimeOriginal="2019-07-04T10:30:15.000Z")
+            self.asset.exif.update(latitude=12.3456789, longitude=2.0, timeZone="UTC+02:00", dateTimeOriginal="2019-07-04T10:30:15.000Z")
             for body in (dict(PLACE), {"dateTimeOriginal": canary_time}):
                 with self.assertRaises(immich.NotMissing) as caught:
                     self.fill(body)
