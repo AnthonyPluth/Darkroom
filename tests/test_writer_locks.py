@@ -13,6 +13,14 @@ from darkroom.storage.models import Export, GoogleAccount, Person
 from tests.shared import add_person, own_database, settings_from
 
 
+def is_held(path: Path) -> bool:
+    try:
+        with locks.exclusive(path):
+            return False
+    except locks.Held:
+        return True
+
+
 class Recorder:
     def __init__(self):
         self.events = []
@@ -44,13 +52,13 @@ class LockWorld(unittest.TestCase):
     def hold(self, people=None, accounts=(1, 2)):
         with contextlib.ExitStack() as stack:
             writer_locks.hold(stack, self.opened, self.settings, self.people if people is None else people, accounts)
-            return [path.name for path in sorted((self.settings.data_dir / "locks").glob("*.lock")) if locks.is_held(path)]
+            return [path.name for path in sorted((self.settings.data_dir / "locks").glob("*.lock")) if is_held(path)]
 
     def held_after_refusal(self, path):
         with locks.exclusive(path):
             with self.assertRaises(writer_locks.Busy):
                 self.hold()
-            return [found.name for found in sorted((self.settings.data_dir / "locks").glob("*.lock")) if locks.is_held(found)]
+            return [found.name for found in sorted((self.settings.data_dir / "locks").glob("*.lock")) if is_held(found)]
 
 
 def writer_session(test):
@@ -96,7 +104,7 @@ class RefusalTests(LockWorld):
     def test_holds_every_lock_while_the_stack_is_open(self):
         with contextlib.ExitStack() as stack:
             writer_locks.hold(stack, self.opened, self.settings, self.people[:1], [1])
-            names = sorted(path.name for path in (self.settings.data_dir / "locks").glob("*.lock") if locks.is_held(path))
+            names = sorted(path.name for path in (self.settings.data_dir / "locks").glob("*.lock") if is_held(path))
         self.assertEqual(names, ["immich-reconcile-ann.lock", "import-account-1.lock", "legacy-import-ann.lock"])
 
     def test_each_kind_of_lock_held_elsewhere_refuses_and_releases_what_was_taken(self):

@@ -11,6 +11,7 @@ from sqlalchemy import event
 from darkroom.domain import managed_ingest, managed_metadata, managed_upload
 from darkroom.providers import immich
 from darkroom.storage.models import ManagedImportReceipt
+from tests import shared
 from tests.fakes import immich as fake_immich
 from tests.test_managed_ingest import ManagedWorld
 from tests.test_managed_live_photo import LiveWorld, live
@@ -184,13 +185,17 @@ def per_photo(script):
 
 class SamePerPhotoOutcomeTests(unittest.TestCase):
     def outcome(self, world_class, build, size_on, metadata_on, mismatched, reference):
-        world, export = world_class.prepared(self, "ingested", build, 1)
-        script = Scripted(size_on, metadata_on, mismatched)
-        with contextlib.ExitStack() as patched:
-            for each in (*script.patches(), *(per_photo(script) if reference else ())):
-                patched.enter_context(each)
-            world.finish(export)
-        return world.status(export), world.receipts(), len(script.paused), world.fake.requests().count(("POST", "/api/assets"))
+        case = shared.Scaffold()
+        try:
+            world, export = world_class.prepared(case, "ingested", build, 1)
+            script = Scripted(size_on, metadata_on, mismatched)
+            with contextlib.ExitStack() as patched:
+                for each in (*script.patches(), *(per_photo(script) if reference else ())):
+                    patched.enter_context(each)
+                world.finish(export)
+            return world.status(export), world.receipts(), len(script.paused), world.fake.requests().count(("POST", "/api/assets"))
+        finally:
+            case.doCleanups()
 
     def compare(self, world_class, build):
         for size_on, metadata_on, mismatched in itertools.product(LOOKS, LOOKS, (False, True)):

@@ -14,7 +14,7 @@ from darkroom.storage import db
 from darkroom.storage.models import DedupeDecision, Export, GoogleAccount, ImmichAsset, IndexSkip, MediaItem, Person, Pixel, PixelCopy, PixelPerson
 from darkroom.storage.paths import Photos
 from tests.fixtures import media as fixtures
-from tests.shared import add_person, own_database
+from tests.shared import add_person, counts_by_person, own_database
 
 
 def listing(root):
@@ -506,7 +506,7 @@ class PoisonFileTests(unittest.TestCase):
             self.assertNotIn(old_phash, [shot.phash for shot in loaded.phone])
             item = opened.get(MediaItem, old_id)
             self.assertEqual((item.sha1, item.phash, item.dhash, item.captured_utc, item.mtime), (index.UNKNOWN_SHA1, None, None, None, None))
-            self.assertEqual(index.counts_by_person(opened), [("jo", person.name, 0)])
+            self.assertEqual(counts_by_person(opened), [("jo", person.name, 0)])
         fixtures.save_jpeg(fixtures.scene(2), photo)
         report = self.run_index(now=300.0)
         self.assertEqual((report.changed, report.skipped), (1, 0))

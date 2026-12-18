@@ -216,11 +216,12 @@ class ReleaseTests(unittest.TestCase):
 
         def mismatch_while_extracting(world, receipt_id):
             world.fake.state.extraction_delay = 600
-            self.tick(world, NOW + 50)
-            asset = world.fake.state.assets[0]
-            asset.ready_at = 0.0
-            asset.exif = asset.exif | {"dateTimeOriginal": "2016-04-24T12:01:08Z", "timeZone": None}
-            self.tick(world, NOW + 60)
+            with mock.patch.object(hold_apply.time, "sleep"):
+                self.tick(world, NOW + 50)
+                asset = world.fake.state.assets[0]
+                asset.ready_at = 0.0
+                asset.exif = asset.exif | {"dateTimeOriginal": "2016-04-24T12:01:08Z", "timeZone": None}
+                self.tick(world, NOW + 60)
             self.assertEqual(self.receipt(world, receipt_id).metadata_hold, "mismatch")
             asset.exif |= {"dateTimeOriginal": "2016-04-24T17:01:08.000Z", "timeZone": "UTC-05:00"}
 

@@ -104,6 +104,7 @@ def end_key(opened: Session, settings: config.Settings, person: Person, reason: 
     opened.flush()
     cancel_planned(opened, person.id, reason, now)
     events.record(opened, now, KEY_ENDED, person.slug, reason)
+    alerts.close(opened, f"enrich:paused:{person.id}", now)
     if had_key:
         events.record(opened, now, "immich_key_removed", person.slug)
     wording = alerts.Wording(alerts.TITLES[ALERT_KIND], f"Darkroom erased {person.name}'s Immich key because {ENDINGS.get(reason, 'it ended')}. {STOPPED}")

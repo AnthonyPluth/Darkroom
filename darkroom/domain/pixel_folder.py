@@ -378,6 +378,60 @@ def place_managed(opened: Session, photos: Photos, readers: Readers, row: PixelC
     return "placed"
 
 
+def still_original(opened: Session, copy_id: int, pixel_id: int, expected: tuple[object, ...], item_id: int, item_path: str) -> PixelCopy | None:
+    pixel = opened.get(Pixel, pixel_id, populate_existing=True)
+    found = opened.get(PixelCopy, copy_id, populate_existing=True)
+    if found is None or pixel is None or placing(found) != expected or found.item_id != item_id or pixel_source.converted(opened, copy_id):
+        return None
+    item, person = opened.get(MediaItem, item_id, populate_existing=True), opened.get(Person, found.person_id, populate_existing=True)
+    if item is None or person is None or item.person_id != found.person_id or item.sha1 != found.sha1 or item.path != item_path:
+        return None
+    if opened.get(PixelPerson, (pixel_id, found.person_id), populate_existing=True) is None:
+        return None
+    if found.placed_at is None and not found.always_send and withheld(opened, pixel, found):
+        return None
+    return found
+
+
+def original_failed(opened: Session, copy_id: int, expected: tuple[object, ...], now: float) -> Placed:
+    lock_copy(opened, copy_id)
+    row = opened.get(PixelCopy, copy_id, populate_existing=True)
+    if row is not None and placing(row) == expected:
+        still_pending(opened, row, now)
+    opened.commit()
+    return "failed"
+
+
+def place_original(opened: Session, photos: Photos, row: PixelCopy, pixel: Pixel, person: Person, item: MediaItem, now: float) -> Placed:
+    copy_id, pixel_id, slug, expected, item_id, item_path = row.id, pixel.id, person.slug, placing(row), item.id, item.path
+    sha1, again = row.sha1, row.placed_at is not None
+    taken = capture_time(item.captured_utc, item.immich_taken_utc, now)
+    opened.commit()
+    try:
+        name = paths.pixel_copy_name(photos, slug, item_path)
+        with paths.staged_original_copy(photos, slug, item_path, sha1, now) as (staged, original):
+            lock_copy(opened, copy_id)
+            found = still_original(opened, copy_id, pixel_id, expected, item_id, item_path)
+            if found is None:
+                opened.commit()
+                return "moved"
+            try:
+                found.name = paths.publish_pixel_copy(photos, pixel_id, slug, name, staged, sha1, original.st_size, taken, original)
+                if again and not paths.pixel_copy_intact(photos, pixel_id, slug, found.name, sha1, found.bytes):
+                    raise paths.NotAPixelCopy("the copy read back is not the one Darkroom recorded")
+            except (paths.OutsideRoot, paths.NotAPixelCopy, OSError):
+                still_pending(opened, found, now)
+                opened.commit()
+                return "failed"
+    except (paths.OutsideRoot, paths.NotAPixelCopy, OSError):
+        return original_failed(opened, copy_id, expected, now)
+    if again:
+        events.record(opened, now, "pixel_copy_replaced", f"pixel {pixel_id}", f"copy {copy_id}")
+    found.state, found.placed_at, found.pruned_at = "placed", found.placed_at if again else now, None
+    opened.commit()
+    return "placed"
+
+
 def fill(opened: Session, photos: Photos, pixel: Pixel, cap_bytes: int, now: float, readers: Readers) -> Tended:
     tended = Tended()
     pixel_id = pixel.id
@@ -429,21 +483,10 @@ def fill(opened: Session, photos: Photos, pixel: Pixel, cap_bytes: int, now: flo
             tended.failed += outcome == "failed"
             used += row.bytes if outcome == "placed" and not again else 0
             continue
-        try:
-            row.name = paths.place_pixel_copy(photos, pixel_id, person.slug, item.path, row.sha1, now, capture_time(item.captured_utc, item.immich_taken_utc, now))
-            if again and not paths.pixel_copy_intact(photos, pixel_id, person.slug, row.name, row.sha1, row.bytes):
-                raise paths.NotAPixelCopy("the copy read back is not the one Darkroom recorded")
-        except (paths.OutsideRoot, paths.NotAPixelCopy, OSError):
-            tended.failed += 1
-            still_pending(opened, row, now)
-            opened.commit()
-            continue
-        if again:
-            events.record(opened, now, "pixel_copy_replaced", f"pixel {pixel_id}", f"copy {row.id}")
-        row.state, row.placed_at, row.pruned_at = "placed", row.placed_at if again else now, None
-        used += 0 if again else row.bytes
-        tended.placed += 1
-        opened.commit()
+        outcome = place_original(opened, photos, row, current, person, item, now)
+        tended.placed += outcome == "placed"
+        tended.failed += outcome == "failed"
+        used += row.bytes if outcome == "placed" and not again else 0
     return tended
 
 

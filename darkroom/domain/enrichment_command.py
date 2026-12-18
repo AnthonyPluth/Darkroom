@@ -23,7 +23,9 @@ ALREADY_ON: Final = "Enrichment was already on for this person; nothing was chan
 ALREADY_OFF: Final = "Enrichment was already off for this person; nothing was changed, and their Immich key was left as it was."
 ON_NOTE: Final = ("This key is now this person's one Immich key for everything Darkroom does in Immich. It does not expire: Darkroom erases it when they can "
                   "no longer sign in or when enrichment is turned off, and Darkroom cannot revoke it in Immich, so revoke it there when it should no longer work.")
-NOTHING_YET: Final = managed_enrich.SENDS_NOTHING
+WHAT_IT_SENDS: Final = managed_enrich.WHAT_IT_SENDS
+NOT_PAUSED: Final = "Enrichment was not paused for this person; nothing was changed."
+RESUMED: Final = "Darkroom will fill this person's Immich photos again on its next run."
 OFF_NOTE: Final = "Darkroom erased this person's Immich key. " + enrich_gate.STOPPED
 
 
@@ -75,7 +77,7 @@ def turn_on(opened: Session, settings: config.Settings, person: Person, key: str
         return refusal(person.slug, f"{enrich_gate.REFUSALS[found]}; nothing was changed")
     enrich_gate.opt_in(opened, settings, person, sealed, now, COMMAND_LINE)
     opened.commit()
-    return Result(True, (f"{person.slug}: enrichment on", ON_NOTE, NOTHING_YET))
+    return Result(True, (f"{person.slug}: enrichment on", ON_NOTE, WHAT_IT_SENDS))
 
 
 def turn_off(opened: Session, settings: config.Settings, person: Person, now: float) -> Result:
@@ -86,6 +88,12 @@ def turn_off(opened: Session, settings: config.Settings, person: Person, now: fl
     enrich_gate.opt_out(opened, settings, person, now, COMMAND_LINE)
     opened.commit()
     return Result(True, (f"{person.slug}: enrichment off", OFF_NOTE))
+
+
+def turn_back_on(opened: Session, person: Person, now: float) -> Result:
+    if not managed_enrich.resume(opened, person, now):
+        return Result(True, (NOT_PAUSED,))
+    return Result(True, (f"{person.slug}: enrichment resumed", RESUMED))
 
 
 def status_lines(opened: Session) -> tuple[str, ...]:

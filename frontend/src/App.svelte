@@ -4,7 +4,6 @@
   import { session, watchSignOut } from "$lib/session.svelte";
   import Shell from "./Shell.svelte";
   import SignedOut from "./SignedOut.svelte";
-  import Setup from "./setup/Setup.svelte";
   import Unreachable from "./Unreachable.svelte";
 
   const setupPage = onSetupPage(router.path);
@@ -18,7 +17,9 @@
 </script>
 
 {#if setupPage}
-  <Setup />
+  {#await import("./setup/Setup.svelte") then { default: Setup }}
+    <Setup />
+  {/await}
 {:else if session.current.kind === "loading"}
   <p role="status" class="p-4 text-ink-muted">Loading...</p>
 {:else if session.current.kind === "signed-out"}

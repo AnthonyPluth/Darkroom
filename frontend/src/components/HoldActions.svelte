@@ -1,8 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import type { HoldFacts, HoldResolution, HoldResolveBody } from "$lib/api-types";
-  import { ApiError } from "$lib/api";
-  import { act } from "$lib/act";
+  import { act, staleMessage } from "$lib/act";
   import { apiCall } from "$lib/contract";
   import { actionLabels, formLabels, isFormAction, knownOffset, offsetDefaults, offsetMinutes, resolutionText, tomorrowDate, type FormAction, type HoldAction, type HoldShape } from "$lib/holds";
   import FormError from "../forms/FormError.svelte";
@@ -49,7 +48,7 @@
   }
 
   function failed(reason: string, failure: unknown): void {
-    error = failure instanceof ApiError && [404, 409].includes(failure.status) ? `${reason} Reload the page to see where it is now.` : reason;
+    error = staleMessage(reason, failure);
   }
 
   async function record(body: HoldResolveBody): Promise<void> {
