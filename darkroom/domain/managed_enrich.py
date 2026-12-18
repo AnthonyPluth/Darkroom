@@ -40,6 +40,7 @@ RETRY_SECONDS: Final = 300.0
 READ_BACK_POLLS: Final = 3
 READ_BACK_SECONDS: Final = 2.0
 BREAKER: Final = 3
+KEY_STATUSES: Final = (401, 403)
 PLANNED: Final = "planned"
 OUTCOME_UNKNOWN: Final = "outcome_unknown"
 WRITTEN: Final = "written"
@@ -73,7 +74,7 @@ PAUSES: Final = {
     MISMATCH: "Immich did not show what Darkroom sent when it read the photo back",
     COLLATERAL: "something Darkroom did not send changed on a photo it filled",
     UNREAD: "Darkroom could not read a filled photo back from Immich",
-    KEY_REFUSED: "Immich refused the person's key for a fill",
+    KEY_REFUSED: "Immich refused the person's key",
     REPEATED: f"{BREAKER} fills in a row did not succeed",
 }
 CHECKED_ASSET: Final = ("ownerId", "libraryId", "type", "visibility", "livePhotoVideoId", "isTrashed", "isOffline", "isFavorite")
@@ -475,8 +476,8 @@ def plan_person(opened: Session, settings: config.Settings, person_id: int, clie
         report.reads += 1
         try:
             seen = look(reader, candidate, intended, plan)
-        except immich.ImmichFailed:
-            report.unreachable += 1
+        except immich.ImmichFailed as failed:
+            not_read(opened, settings, person_id, failed, now, report)
             return
         state = record(opened, person_id, candidate, plan, key, seen, now)
         if state == PLANNED:
@@ -592,6 +593,17 @@ def open_breaker(opened: Session, settings: config.Settings, person_id: int, rea
     return True
 
 
+def key_refused(failed: immich.ImmichFailed) -> bool:
+    return failed.status in KEY_STATUSES
+
+
+def not_read(opened: Session, settings: config.Settings, person_id: int, failed: immich.ImmichFailed, now: float, report: Report) -> None:
+    if key_refused(failed):
+        open_breaker(opened, settings, person_id, KEY_REFUSED, now, report)
+    else:
+        report.unreachable += 1
+
+
 def after_failure(opened: Session, settings: config.Settings, person_id: int, now: float, report: Report) -> None:
     row = ManagedEnrichment
     recent = list(opened.execute(select(row.state).where(row.person_id == person_id, row.send_attempts > 0, row.state.in_((VERIFIED, *ENDED_BADLY)))
@@ -663,6 +675,7 @@ def read_back(opened: Session, settings: config.Settings, row_id: int, reader: i
     outcome: str | None = None
     result: dict[str, Any] = {}
     after = None
+    unread = UNREAD
     for attempt in range(READ_BACK_POLLS):
         if attempt:
             pause(READ_BACK_SECONDS)
@@ -675,13 +688,16 @@ def read_back(opened: Session, settings: config.Settings, row_id: int, reader: i
             if failed.status == 404:
                 outcome, result = COLLATERAL, {"changed": ["unavailable"]}
                 break
+            if key_refused(failed):
+                unread = KEY_REFUSED
+                break
             continue
         outcome, result = judge(loaded, found)
         after = seen_of(found, sha1_shown(found) or "")
         if outcome != MISMATCH:
             break
     if outcome is None:
-        open_breaker(opened, settings, loaded.person_id, UNREAD, now, report)
+        open_breaker(opened, settings, loaded.person_id, unread, now, report)
         return
     finish(opened, settings, loaded, outcome, result, after, now, report)
 
@@ -700,6 +716,8 @@ def recover(opened: Session, settings: config.Settings, row_id: int, reader: imm
     except immich.ImmichFailed as failed:
         if failed.status == 404:
             conflict(opened, settings, loaded, {"changed": ["unavailable"]}, now, report)
+        elif key_refused(failed):
+            open_breaker(opened, settings, loaded.person_id, KEY_REFUSED, now, report)
         return
     codes = {name: code_of(name, loaded.plan[name], found) for name in loaded.written_fields}
     if codes and all(code == "matches" for code in codes.values()):
@@ -831,7 +849,7 @@ def refused_sent(opened: Session, settings: config.Settings, loaded: Row, status
     events.record(opened, now, REFUSED_EVENT, f"enrichment {loaded.id}", f"refused:{status}")
     opened.commit()
     report.failed += 1
-    if status in (401, 403):
+    if status in KEY_STATUSES:
         open_breaker(opened, settings, loaded.person_id, KEY_REFUSED, now, report)
     else:
         after_failure(opened, settings, loaded.person_id, now, report)
@@ -864,7 +882,7 @@ def send_one(opened: Session, settings: config.Settings, row_id: int, reader: im
         if failed.status == 404:
             close_planned(opened, loaded, REFUSED, {"row": "unavailable"}, now, report)
             return True
-        report.unreachable += 1
+        not_read(opened, settings, loaded.person_id, failed, now, report)
         return False
     refusal = refusal_of(found, loaded.sha1, loaded.kind)
     if refusal is not None:
@@ -905,7 +923,7 @@ def send_one(opened: Session, settings: config.Settings, row_id: int, reader: im
         return True
     except immich.ImmichFailed as failed:
         if not claimed:
-            report.unreachable += 1
+            not_read(opened, settings, loaded.person_id, failed, now, report)
             return False
         if failed.status is not None and 400 <= failed.status < 500:
             refused_sent(opened, settings, sent, failed.status, now, report)
@@ -952,8 +970,8 @@ def send_all(opened: Session, settings: config.Settings, client: immich.Client, 
             continue
         try:
             enricher.check_access()
-        except immich.ImmichFailed:
-            report.unreachable += 1
+        except immich.ImmichFailed as failed:
+            not_read(opened, settings, person_id, failed, now, report)
             continue
         for row_id in waiting:
             if tried >= budget:
