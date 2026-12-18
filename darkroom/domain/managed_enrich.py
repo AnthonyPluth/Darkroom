@@ -594,7 +594,7 @@ def open_breaker(opened: Session, settings: config.Settings, person_id: int, rea
 
 
 def key_refused(failed: immich.ImmichFailed) -> bool:
-    return failed.status in KEY_STATUSES or isinstance(failed, immich.KeyNotAccepted)
+    return failed.status in KEY_STATUSES or failed.not_accepted
 
 
 def not_read(opened: Session, settings: config.Settings, person_id: int, failed: immich.ImmichFailed, now: float, report: Report) -> None:

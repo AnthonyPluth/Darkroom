@@ -125,10 +125,11 @@ def is_canonical_id(value: object) -> bool:
 
 
 class ImmichFailed(RuntimeError):
-    def __init__(self, message: str, status: int | None = None, detail: str | None = None) -> None:
+    def __init__(self, message: str, status: int | None = None, detail: str | None = None, *, not_accepted: bool = False) -> None:
         super().__init__(message)
         self.status = status
         self.detail = detail
+        self.not_accepted = not_accepted
 
 
 class NotConfigured(ImmichFailed):
@@ -152,10 +153,6 @@ class SizeNotReported(ImmichFailed):
 
 
 class NotOwner(ImmichFailed):
-    pass
-
-
-class KeyNotAccepted(ImmichFailed):
     pass
 
 
@@ -991,7 +988,7 @@ class ManagedReader:
     def verify_access(self) -> None:
         identity = self.client.call("GET", "/api/users/me", key=self.key)
         if isinstance(identity, dict) and isinstance(identity.get("id"), str) and identity["id"] != self.owner_id:
-            raise KeyNotAccepted("the Immich key does not belong to the expected person")
+            raise ImmichFailed("the Immich key does not belong to the expected person", not_accepted=True)
         if not isinstance(identity, dict) or identity.get("id") != self.owner_id:
             raise ImmichFailed("the Immich key does not belong to the expected person")
         is_admin = identity.get("isAdmin")
@@ -1007,7 +1004,7 @@ class ManagedReader:
         if not isinstance(permissions, list) or not all(isinstance(p, str) for p in permissions):
             raise ImmichFailed(refusal)
         if frozenset(permissions) not in accepted:
-            raise KeyNotAccepted(refusal)
+            raise ImmichFailed(refusal, not_accepted=True)
 
     @guarded
     def account(self) -> Account:
