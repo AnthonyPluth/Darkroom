@@ -20,7 +20,9 @@ def job(name):
 
 
 def shard_count(name):
-    listed = re.search(r"\n      matrix:\n        shard: \[([0-9, ]+)\]\n", job(name))
+    steps = job(name)
+    assert steps.count("\n    strategy:\n") == 1, name
+    listed = re.search(r"\n    strategy:\n      fail-fast: false\n      matrix:\n        shard: \[([0-9, ]+)\]\n    steps:\n", steps)
     assert listed, name
     shards = [int(shard) for shard in listed.group(1).split(",")]
     assert shards == list(range(1, len(shards) + 1)), shards
