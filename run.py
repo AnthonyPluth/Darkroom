@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
+import getpass
 import json
 import os
 import sys
@@ -16,7 +17,7 @@ from sqlalchemy.orm import Session
 from darkroom import config, monitoring, oidc
 from darkroom.providers import exiftool, immich, resend
 from darkroom.dates import utc_now
-from darkroom.domain import app_settings, demo, immich_reconcile, index, legacy, managed_backfill_command, managed_parity_command, managed_switch, retention_gate, reupload_candidates, share_bind, share_check, third_copies, video_times
+from darkroom.domain import app_settings, demo, enrichment_command, immich_reconcile, index, legacy, managed_backfill_command, managed_parity_command, managed_switch, retention_gate, reupload_candidates, share_bind, share_check, third_copies, video_times
 from darkroom.domain.managed_switch_command import Result
 from darkroom.domain.ingest import run as ingest_run
 from darkroom.domain.ingest import unpack
@@ -352,6 +353,47 @@ def run_managed_backfill(slug: str | None, action: str | None) -> int:
                              lambda opened, settings, person, now: Result(True, tuple(managed_backfill_command.status_lines(opened, person, now))),
                              lambda opened, settings, person, now: managed_backfill_command.turn_on(opened, settings, person, now),
                              lambda opened, settings, person, now: managed_backfill_command.turn_off(opened, person, now))
+
+
+ENRICHMENT_USAGE = "enrichment needs on, off or status; on and off need --person, and on reads the person's Immich key from standard input"
+ENRICHMENT_NO_KEY = ("enrichment on reads the person's Immich key from standard input and never from an argument, for example: "
+                     "python run.py enrichment on --person jo < key.txt")
+
+
+def read_key() -> str:
+    if sys.stdin.isatty():
+        return getpass.getpass("Immich key: ").strip()
+    return sys.stdin.readline().strip()
+
+
+def run_enrichment(slug: str | None, action: str | None) -> int:
+    if action not in ("on", "off", "status") or (action != "status" and not slug):
+        print(ENRICHMENT_USAGE, file=sys.stderr)
+        return 1
+    key = read_key() if action == "on" else ""
+    if action == "on" and not key:
+        print(ENRICHMENT_NO_KEY, file=sys.stderr)
+        return 1
+    from_environment = config.load()
+    engine = db.make_engine(db.database_url(from_environment))
+    settings = with_stored(from_environment, engine)
+    if settings is None:
+        engine.dispose()
+        return 1
+    with db.session(engine) as opened:
+        now = utc_now().timestamp()
+        person = opened.query(Person).filter(Person.slug == slug).one_or_none() if slug else None
+        if slug and person is None:
+            done = Result(False, (f"no person called {slug}",))
+        elif action == "on" and person is not None:
+            done = enrichment_command.turn_on(opened, settings, person, key, now)
+        elif action == "off" and person is not None:
+            done = enrichment_command.turn_off(opened, settings, person, now)
+        else:
+            done = Result(True, enrichment_command.status_lines(opened))
+    engine.dispose()
+    print("\n".join(done.lines), file=sys.stdout if done.ok else sys.stderr)
+    return 0 if done.ok else 1
 
 
 def run_managed_parity(slug: str | None, after: str | None) -> int:
@@ -802,7 +844,7 @@ def serve() -> int:
     return 0
 
 
-COMMANDS = ("serve", "check-config", "migrate", "jobs", "index", "import-takeout", "import-legacy", "reconcile-immich", "reread-video-times", "legacy-report", "revoke-sessions", "demo", "seal-secret", "bind-share", "reopen-setup", "retention", "copy-browser-state", "managed-backfill", "managed-parity", "reupload-candidates", "third-copies")
+COMMANDS = ("serve", "check-config", "migrate", "jobs", "index", "import-takeout", "import-legacy", "reconcile-immich", "reread-video-times", "legacy-report", "revoke-sessions", "demo", "seal-secret", "bind-share", "reopen-setup", "retention", "copy-browser-state", "managed-backfill", "managed-parity", "reupload-candidates", "third-copies", "enrichment")
 NOT_KEPT = frozenset({"demo"})
 
 
@@ -866,6 +908,8 @@ def run_command(argv: list[str]) -> int:
         return run_import_legacy(args.person, args.dir)
     if args.command == "managed-backfill":
         return run_managed_backfill(args.person, args.name)
+    if args.command == "enrichment":
+        return run_enrichment(args.person, args.name)
     if args.command == "managed-parity":
         return run_managed_parity(args.person, args.after)
     if args.command == "reupload-candidates":

@@ -11,8 +11,8 @@ from typing import Protocol
 from sqlalchemy import exists, or_, select
 from sqlalchemy.orm import Session
 
-from darkroom import config, monitoring
-from darkroom.domain import alerts, events, index, legacy, media, pixel_folder, pixel_source, takeout_copies, transfer_ledger
+from darkroom import config, dates, monitoring
+from darkroom.domain import alerts, enrich_gate, events, index, legacy, media, pixel_folder, pixel_source, takeout_copies, transfer_ledger
 from darkroom.providers import exiftool, immich
 from darkroom.storage import db, locks, paths, secretbox
 from darkroom.storage.schema import metadata
@@ -99,9 +99,11 @@ def person_key(settings: config.Settings, person: Person) -> str:
     if not settings.secret_key:
         raise immich.ImmichFailed("Darkroom has no DARKROOM_SECRET_KEY, so it cannot read the Immich key")
     try:
-        return secretbox.unseal(person.immich_api_key_sealed, settings.secret_key)
+        return enrich_gate.usable_key(settings, person, dates.utc_now().timestamp()).key
     except secretbox.Unreadable:
         raise immich.ImmichFailed("the stored Immich key cannot be read with DARKROOM_SECRET_KEY") from None
+    except enrich_gate.KeyEnded as ended:
+        raise NotReady(str(ended)) from None
 
 
 def require_earlier_imports(opened: Session, person: Person) -> None:

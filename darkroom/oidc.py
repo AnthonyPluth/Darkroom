@@ -382,8 +382,16 @@ def remember_user(opened: Session, who: Identity, now: float) -> User:
         opened.add(user)
     user.email, user.email_verified, user.name = who.email, who.email_verified, who.name
     user.groups, user.last_seen = json.dumps(list(who.groups)), now
+    user.access_ended_at = None
     opened.flush()
     return user
+
+
+def access_ended(opened: Session, sub: str, now: float) -> None:
+    user = opened.get(User, sub)
+    if user is not None:
+        user.access_ended_at, user.access_refused_at = now, now
+        opened.flush()
 
 
 def seal_refresh_token(settings: Settings, refresh_token: object) -> str | None:
@@ -579,10 +587,12 @@ def apply_answer(opened: Session, settings: Settings, found: AuthSession, asked:
     if asked.kind == "unreachable":
         return "unreachable"
     if asked.kind == "not_allowed":
+        access_ended(opened, found.sub, now)
         end_sessions_of(opened, found.sub)
         end_grants_of(opened, found.sub, "user_removed", now)
         return "ended"
     if asked.kind == "refused":
+        access_ended(opened, found.sub, now)
         opened.delete(found)
         end_grants_of(opened, found.sub, "provider_refused", now)
         return "ended"
@@ -597,6 +607,7 @@ def apply_answer(opened: Session, settings: Settings, found: AuthSession, asked:
                                        groups_of(info), info.get("email_verified") is True), now)
         who = authorize(settings, info)
     except NotAllowed:
+        access_ended(opened, found.sub, now)
         end_sessions_of(opened, found.sub)
         end_grants_of(opened, found.sub, "user_removed", now)
         return "ended"

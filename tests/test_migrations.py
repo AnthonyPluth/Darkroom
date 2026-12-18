@@ -822,7 +822,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0062")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0091")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0093")
             for table, _, point, _ in columns:
                 self.assertIsNone(connection.exec_driver_sql(f"SELECT {point} FROM {table}").scalar_one())
             config.attributes["connection"] = connection
@@ -869,7 +869,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0063")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0091")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0093")
             config.attributes["connection"] = connection
             command.downgrade(config, "0063")
             self.assertEqual(connection.exec_driver_sql("SELECT status, hold_path FROM review_items").one(), ("pending", "_inbox/jo/review/export-1/a.jpg"))
@@ -1815,6 +1815,100 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0090")
             self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
         self.assertNotIn("immich_taken_utc", {column["name"] for column in inspect(self.engine).get_columns("media_items")})
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+
+    def test_0092_people_gain_the_enrichment_opt_in_and_key_lifecycle_and_users_the_sign_in_end_marks_both_ways(self):
+        self.start_at("0091")
+        config = db.alembic_config(self.engine)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created, immich_api_key_sealed) "
+                                       "VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0, 'sealed')")
+            connection.exec_driver_sql("INSERT INTO media_items (id, person_id, source, path, sha1, bytes, mtime, captured_utc, indexed_at) "
+                                       f"VALUES (1, 1, 'phone', 'jo/originals/a.jpg', '{'a' * 40}', 5, 2.0, 3.0, 1.0)")
+            connection.exec_driver_sql("INSERT INTO users (sub, email, email_verified, last_seen) VALUES ('s', 'jo@example.test', TRUE, 2.0)")
+            before = snapshot(connection, ("people", "media_items", "users"), " ORDER BY 1")
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(snapshot(connection, before, " ORDER BY 1"), before)
+            self.assertEqual(connection.exec_driver_sql("SELECT managed_enrichment, immich_key_form, immich_key_set_at, immich_key_ended_at, immich_key_ended_reason "
+                                                        "FROM people").one(), (None, None, None, None, None))
+            self.assertEqual(connection.exec_driver_sql("SELECT access_ended_at, access_refused_at FROM users").one(), (None, None))
+        refused = ("UPDATE people SET managed_enrichment = 'maybe', immich_key_form = 'all', immich_key_set_at = 1.0",
+                   "UPDATE people SET managed_enrichment = 'on'",
+                   "UPDATE people SET immich_key_form = 'all'",
+                   "UPDATE people SET managed_enrichment = 'on', immich_key_form = 'all', immich_key_set_at = 1.0, immich_api_key_sealed = NULL",
+                   "UPDATE people SET managed_enrichment = 'on', immich_key_form = 'all'",
+                   "UPDATE people SET immich_key_ended_at = 2.0, immich_key_ended_reason = 'opted_out'",
+                   "UPDATE people SET immich_key_ended_at = 2.0, immich_api_key_sealed = NULL",
+                   "UPDATE people SET immich_key_ended_at = 2.0, immich_key_ended_reason = 'forgot', immich_api_key_sealed = NULL")
+        for statement in refused:
+            with self.subTest(statement=statement), self.assertRaises((IntegrityError, DataError)), self.engine.begin() as connection:
+                connection.exec_driver_sql(statement)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("UPDATE people SET managed_enrichment = 'paused', immich_key_form = 'all', immich_key_set_at = 1.0")
+            connection.exec_driver_sql("UPDATE people SET managed_enrichment = NULL, immich_key_form = NULL, immich_api_key_sealed = NULL, "
+                                       "immich_key_ended_at = 2.0, immich_key_ended_reason = 'sign_in_ended'")
+        with self.assertRaisesRegex(RuntimeError, "abort downgrade"), self.engine.begin() as connection:
+            connection.exec_driver_sql("UPDATE people SET managed_enrichment = 'on', immich_key_form = 'all', immich_key_set_at = 3.0, immich_api_key_sealed = 'sealed', "
+                                       "immich_key_ended_at = NULL, immich_key_ended_reason = NULL")
+            config.attributes["connection"] = connection
+            with self.assertRaisesRegex(RuntimeError, "enrichment off"):
+                command.downgrade(config, "0091")
+            raise RuntimeError("abort downgrade")
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("UPDATE people SET immich_api_key_sealed = 'sealed', immich_key_ended_at = NULL, immich_key_ended_reason = NULL")
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0091")
+            self.assertEqual(snapshot(connection, before, " ORDER BY 1"), before)
+        self.assertNotIn("managed_enrichment", {column["name"] for column in inspect(self.engine).get_columns("people")})
+        self.assertNotIn("access_refused_at", {column["name"] for column in inspect(self.engine).get_columns("users")})
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+
+    def test_0093_enrichment_plans_hold_one_open_row_per_asset_version_and_one_kept_row_per_plan_and_are_kept_on_undo(self):
+        self.start_at("0092")
+        config = db.alembic_config(self.engine)
+        sha1 = "'" + "a" * 40 + "'"
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
+            connection.exec_driver_sql("INSERT INTO managed_import_intents (id, person_id, kind, owner_id, resource_manifest, created_at) "
+                                       "VALUES (1, 1, 'backfill', 'owner', '{}', 1.0)")
+            connection.exec_driver_sql("INSERT INTO managed_import_receipts (id, intent_id, resource_key, compound_key, source_sha1, expected_bytes, expected_metadata, "
+                                       f"updated_at) VALUES (1, 1, 'k', 'k', {sha1}, 1, '{{}}', 1.0)")
+            before = snapshot(connection, ("people", "managed_import_receipts"), " ORDER BY id")
+        db.migrate(self.engine)
+        row = ("INSERT INTO managed_enrichments (person_id, owner_id, asset_id, sha1, source_kind, receipt_id, source_key, hold, plan, plan_key, state, "
+               "planned_at, updated_at{extra}) VALUES (1, 'owner', 'asset', {sha1}, 'receipt', 1, 'k', 'not_settled', '{{\"place\": 1}}', '{key}', '{state}', 1.0, 1.0{value})")
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+            for state, key in (("cancelled", "a"), ("cancelled", "a"), ("planned", "a"), ("nothing_to_fill", "b")):
+                connection.exec_driver_sql(row.format(extra="", sha1=sha1, key=key * 64, state=state, value=""))
+            connection.exec_driver_sql("INSERT INTO managed_enrichment_receipts (enrichment_id, receipt_id, linked_at) VALUES (3, 1, 1.0)")
+        refused = (row.format(extra="", sha1=sha1, key="c" * 64, state="planned", value=""), row.format(extra="", sha1=sha1, key="a" * 64, state="refused", value=""),
+                   row.format(extra="", sha1=sha1, key="d" * 64, state="maybe", value=""), row.format(extra="", sha1=sha1, key="d" * 64, state="written", value=""),
+                   row.format(extra="", sha1="'short'", key="d" * 64, state="refused", value=""), row.format(extra="", sha1=sha1, key="d", state="refused", value=""),
+                   row.format(extra=", send_attempts", sha1=sha1, key="d" * 64, state="refused", value=", 4"),
+                   "INSERT INTO managed_enrichment_receipts (enrichment_id, receipt_id, linked_at) VALUES (3, 1, 2.0)",
+                   "INSERT INTO managed_enrichment_receipts (enrichment_id, receipt_id, linked_at) VALUES (99, 1, 2.0)",
+                   "DELETE FROM managed_import_receipts")
+        for statement in refused:
+            with self.subTest(statement=statement), self.assertRaises(IntegrityError), self.engine.begin() as connection:
+                connection.exec_driver_sql(statement)
+        with self.assertRaisesRegex(RuntimeError, "enrichment plans are kept"), self.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0092")
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("DELETE FROM managed_enrichment_receipts")
+            connection.exec_driver_sql("DELETE FROM managed_enrichments")
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0092")
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+        self.assertNotIn("managed_enrichments", inspect(self.engine).get_table_names())
         db.migrate(self.engine)
         with self.engine.begin() as connection:
             self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])

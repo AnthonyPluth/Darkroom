@@ -48,7 +48,7 @@ JOBS = {
 BACKFILL_DIAGNOSTICS = {"backfill pending causes": "causes", "backfill pending by kind": "by_kind", "backfill pending by size": "by_size",
                         "backfill pending bytes": "bytes_by_cause", "backfill pending age": "pending_age", "backfill pending outside the batch": "outside_batch",
                         "backfill immich account": "immich_account"}
-NEVER = ("cleanup", "third_copies", "immich.check", "immich.reconcile", "pixels.tend")
+NEVER = ("cleanup", "third_copies", "immich.check", "immich.reconcile", "pixels.tend", "enrichment")
 INSTRUCTIONS = (
     "A Darkroom photo service, used as the member who connected you. You can read its kept logs, its scheduled jobs, each Pixel's queue and "
     f"Syncthing connection, each person's Immich reconcile and backfill, the Exceptions counts and the settings. Once a member turns on {SWITCH} "

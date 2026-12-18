@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring, oidc
 from darkroom.config import Settings
-from darkroom.domain import alert_push, alerts, backfill, browser_jobs, downloads, events, exports, immich_reconcile, immich_watch, index, managed_switch, managed_switch_command, pixel_check, pixel_folder, renewal, retention_gate, run_requests, share_check, syncthing_version, third_copies, transfer_camera_move, transfer_engine, transfer_library, transport, transport_status
+from darkroom.domain import alert_push, alerts, backfill, browser_jobs, downloads, enrich_gate, events, exports, immich_reconcile, immich_watch, index, managed_enrich, managed_switch, managed_switch_command, pixel_check, pixel_folder, renewal, retention_gate, run_requests, share_check, syncthing_version, third_copies, transfer_camera_move, transfer_engine, transfer_library, transport, transport_status
 from darkroom.domain.ingest import cleanup, finish_export, heartbeat, part_free, part_ingest, run, run_now, tick_steps
 from darkroom.providers import immich, resend, syncthing
 from darkroom.providers.push_note import Pusher
@@ -244,6 +244,9 @@ THIRD_COPY_AGAIN_SECONDS = 60.0
 PIXEL_TEND_JOB = "pixels.tend"
 PIXEL_TEND_SECONDS = 3600.0
 RECONCILE_JOB = "immich.reconcile"
+ENRICH_JOB = "enrichment"
+ENRICH_SECONDS = 300.0
+ENRICH_FIRST_AFTER_SECONDS = 120.0
 IMMICH_RECONCILE_SECONDS = 3600.0
 IMMICH_CHECK_SECONDS = 60.0
 RECONCILE_AGAIN_SECONDS = 60.0
@@ -284,6 +287,27 @@ def recheck_sessions(settings: Settings, engine: Engine, at: float) -> oidc.Rech
     monitoring.log("sessions rechecked", checked=summary.checked, kept=summary.kept, ended=summary.ended, capped=summary.capped, unreachable=summary.unreachable,
                    postponed=summary.postponed)
     return summary
+
+
+def sweep_enrichment_keys(settings: Settings, engine: Engine, at: float) -> int:
+    with db.session(engine) as opened:
+        ended = enrich_gate.sweep_keys(opened, settings, at)
+    if ended:
+        monitoring.log("enrichment keys ended", ended=ended)
+    return ended
+
+
+def plan_enrichment(settings: Settings, engine: Engine, at: float) -> managed_enrich.Report:
+    try:
+        client: immich.Client | None = immich.Client.at(settings)
+    except immich.NotConfigured:
+        client = None
+    with db.session(engine) as opened:
+        report = managed_enrich.run(opened, settings, at, client)
+    if report.notable():
+        monitoring.log("enrichment planned", planned=report.planned, linked=report.linked, nothing_to_fill=report.nothing_to_fill, refused=report.refused,
+                       cancelled=report.cancelled, unreachable=report.unreachable)
+    return report
 
 
 def push_alerts(settings: Settings, engine: Engine, pusher: Pusher | None, at: float) -> int:
@@ -428,7 +452,11 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
             alerts.tick(opened, current, at)
 
     def tick_sessions(at: float) -> None:
-        recheck_sessions(live(), engine, at)
+        current = live()
+        try:
+            recheck_sessions(current, engine, at)
+        finally:
+            sweep_enrichment_keys(current, engine, at)
 
     def index_originals(at: float) -> None:
         photos = Photos(settings.photos_root)
@@ -649,6 +677,9 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
         monitoring.log("immich reconcile finished", people=len(done), stored=sum(report.stored for report in done.values()), backfilled=backfilled.mapped,
                        woken=woken)
 
+    def plan_enrichments(at: float) -> None:
+        plan_enrichment(live(), engine, at)
+
     watch = immich_watch.Watch()
     changes = immich_watch.Changes()
 
@@ -718,6 +749,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
     scheduler.daily_at("cleanup", CLEANUP_HOUR, clean_inbox, now=now)
     scheduler.every(THIRD_COPIES_JOB, THIRD_COPY_SECONDS, remove_third_copies, first_after=THIRD_COPY_AGAIN_SECONDS, now=now, own_thread=True)
     scheduler.every(RECONCILE_JOB, IMMICH_RECONCILE_SECONDS, reconcile_immich, now=now, own_thread=True, describe=reconciling.fields)
+    scheduler.every(ENRICH_JOB, ENRICH_SECONDS, plan_enrichments, first_after=ENRICH_FIRST_AFTER_SECONDS, now=now, own_thread=True)
     scheduler.every("immich.check", IMMICH_CHECK_SECONDS, check_immich, first_after=IMMICH_CHECK_SECONDS, now=now)
     scheduler.every("transfers.tick", TRANSFER_TICK_SECONDS, tick_transfers, now=now, own_thread=True)
     scheduler.every("transfers.camera_moves", CAMERA_MOVE_TICK_SECONDS, tick_camera_moves, now=now, own_thread=True)

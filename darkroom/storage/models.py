@@ -17,9 +17,21 @@ def one_of(column: str, values: tuple[str, ...], name: str) -> CheckConstraint:
     return CheckConstraint(f"{column} IN ({', '.join(repr(v) for v in values)})", name=name)
 
 
+PEOPLE_ENRICHMENT_KEY = ("(managed_enrichment IS NULL AND immich_key_form IS NULL) OR "
+                         "(managed_enrichment IS NOT NULL AND immich_key_form = 'all' AND immich_api_key_sealed IS NOT NULL AND immich_key_set_at IS NOT NULL)")
+PEOPLE_KEY_ENDED = ("(immich_key_ended_at IS NULL AND immich_key_ended_reason IS NULL) OR "
+                    "(immich_key_ended_at IS NOT NULL AND immich_key_ended_reason IS NOT NULL AND immich_api_key_sealed IS NULL)")
+
+
 class Person(Base):
     __tablename__ = "people"
-    __table_args__ = (one_of("managed_imports", ("pausing", "on", "stopped"), "ck_people_managed_imports"),)
+    __table_args__ = (one_of("managed_imports", ("pausing", "on", "stopped"), "ck_people_managed_imports"),
+                      one_of("managed_enrichment", ("on", "paused"), "ck_people_managed_enrichment"),
+                      one_of("immich_key_form", ("all",), "ck_people_immich_key_form"),
+                      one_of("immich_key_ended_reason", ("removed", "opted_out", "sign_in_ended", "owner_changed", "refused", "key_unreadable"),
+                             "ck_people_immich_key_ended_reason"),
+                      CheckConstraint(PEOPLE_ENRICHMENT_KEY, name="ck_people_enrichment_key"),
+                      CheckConstraint(PEOPLE_KEY_ENDED, name="ck_people_immich_key_ended"))
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String, nullable=False)
     slug: Mapped[str] = mapped_column(String, nullable=False, unique=True)
@@ -37,6 +49,12 @@ class Person(Base):
     managed_switch_waiting: Mapped[str | None] = mapped_column(String)
     managed_backfill: Mapped[str | None] = mapped_column(String)
     managed_backfill_skip_gps: Mapped[bool | None] = mapped_column(Boolean)
+    managed_enrichment: Mapped[str | None] = mapped_column(String)
+    immich_key_form: Mapped[str | None] = mapped_column(String)
+    immich_key_set_at: Mapped[float | None] = mapped_column(Float)
+    immich_key_verified_at: Mapped[float | None] = mapped_column(Float)
+    immich_key_ended_at: Mapped[float | None] = mapped_column(Float)
+    immich_key_ended_reason: Mapped[str | None] = mapped_column(String)
 
 
 class GoogleAccount(Base):
@@ -589,6 +607,66 @@ class ManagedEnrichmentGap(Base):
     filled_at: Mapped[float | None] = mapped_column(Float)
 
 
+ENRICHMENT_STATES = ("planned", "outcome_unknown", "written", "verified", "mismatch", "conflict", "nothing_to_fill", "refused", "cancelled")
+ENRICHMENT_HOLDS = ("not_enriched", "not_settled")
+ENRICHMENT_OPEN = "state IN ('planned', 'outcome_unknown', 'written')"
+ENRICHMENT_KEPT = "state != 'cancelled'"
+ENRICHMENT_SENT = ("outcome_unknown", "written", "verified", "mismatch", "conflict")
+ENRICHMENT_BASELINE = (f"state NOT IN ({', '.join(repr(state) for state in ENRICHMENT_SENT)}) OR "
+                       "(before_snapshot IS NOT NULL AND written_fields IS NOT NULL AND send_attempts > 0)")
+
+
+class ManagedEnrichment(Base):
+    __tablename__ = "managed_enrichments"
+    __table_args__ = (
+        one_of("state", ENRICHMENT_STATES, "ck_managed_enrichments_state"),
+        one_of("source_kind", ("receipt",), "ck_managed_enrichments_source_kind"),
+        one_of("hold", ENRICHMENT_HOLDS, "ck_managed_enrichments_hold"),
+        CheckConstraint("length(sha1) = 40 AND length(plan_key) = 64 AND length(asset_id) > 0 AND length(owner_id) > 0 AND length(plan) > 2",
+                        name="ck_managed_enrichments_identity"),
+        CheckConstraint("send_attempts >= 0 AND send_attempts <= 3", name="ck_managed_enrichments_attempts"),
+        CheckConstraint(ENRICHMENT_BASELINE, name="ck_managed_enrichments_baseline"),
+        Index("uq_managed_enrichments_open", "person_id", "owner_id", "asset_id", "sha1", unique=True,
+              sqlite_where=text(ENRICHMENT_OPEN), postgresql_where=text(ENRICHMENT_OPEN)),
+        Index("uq_managed_enrichments_plan", "person_id", "owner_id", "asset_id", "sha1", "plan_key", unique=True,
+              sqlite_where=text(ENRICHMENT_KEPT), postgresql_where=text(ENRICHMENT_KEPT)),
+        Index("ix_managed_enrichments_state", "state", "person_id"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    person_id: Mapped[int] = mapped_column(ForeignKey("people.id", ondelete="RESTRICT"), nullable=False)
+    owner_id: Mapped[str] = mapped_column(String, nullable=False)
+    asset_id: Mapped[str] = mapped_column(String, nullable=False)
+    sha1: Mapped[str] = mapped_column(String, nullable=False)
+    source_kind: Mapped[str] = mapped_column(String, nullable=False)
+    receipt_id: Mapped[int] = mapped_column(ForeignKey("managed_import_receipts.id", ondelete="RESTRICT"), nullable=False)
+    source_key: Mapped[str] = mapped_column(String, nullable=False)
+    hold: Mapped[str] = mapped_column(String, nullable=False)
+    plan: Mapped[str] = mapped_column(Text, nullable=False)
+    plan_key: Mapped[str] = mapped_column(String, nullable=False)
+    state: Mapped[str] = mapped_column(String, nullable=False)
+    seen_snapshot: Mapped[str | None] = mapped_column(Text)
+    before_snapshot: Mapped[str | None] = mapped_column(Text)
+    after_snapshot: Mapped[str | None] = mapped_column(Text)
+    written_fields: Mapped[str | None] = mapped_column(Text)
+    result: Mapped[str | None] = mapped_column(Text)
+    send_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    send_lease_until: Mapped[float | None] = mapped_column(Float)
+    retry_after: Mapped[float | None] = mapped_column(Float)
+    planned_at: Mapped[float] = mapped_column(Float, nullable=False)
+    written_at: Mapped[float | None] = mapped_column(Float)
+    verified_at: Mapped[float | None] = mapped_column(Float)
+    updated_at: Mapped[float] = mapped_column(Float, nullable=False)
+
+
+class ManagedEnrichmentReceipt(Base):
+    __tablename__ = "managed_enrichment_receipts"
+    __table_args__ = (Index("ix_managed_enrichment_receipts_receipt", "receipt_id"),)
+    enrichment_id: Mapped[int] = mapped_column(ForeignKey("managed_enrichments.id", ondelete="RESTRICT"), primary_key=True)
+    receipt_id: Mapped[int] = mapped_column(ForeignKey("managed_import_receipts.id", ondelete="RESTRICT"), primary_key=True)
+    linked_at: Mapped[float] = mapped_column(Float, nullable=False)
+    handed_back_at: Mapped[float | None] = mapped_column(Float)
+
+
 PART_INGEST_STATES = ("not_queued", "queued", "ingesting", "ingested", "refused", "failed")
 INGEST_REFUSALS = ("missing", "not_plain", "empty", "not_a_zip", "damaged", "symlink_entry", "outside", "file_and_folder", "device_entry", "unreadable_entry",
                    "name_too_long", "duplicate_name", "too_many_entries", "too_large", "zip_bomb", "sidecars_too_big", "size_lies", "listing_differs", "bytes_differ")
@@ -1133,6 +1211,8 @@ class User(Base):
     name: Mapped[str | None] = mapped_column(String)
     groups: Mapped[str | None] = mapped_column(Text)
     last_seen: Mapped[float | None] = mapped_column(Float)
+    access_ended_at: Mapped[float | None] = mapped_column(Float)
+    access_refused_at: Mapped[float | None] = mapped_column(Float)
 
 
 class AuthSession(Base):

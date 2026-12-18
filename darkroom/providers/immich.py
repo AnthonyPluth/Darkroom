@@ -46,7 +46,11 @@ COUNTING_REFUSAL = ("counting photos needs the Asset statistics permission on th
 ManagedAccess = Literal["read", "import", "read_or_import", "browse"]
 ManagedForm = Literal["scoped", "all"]
 ALL_PERMISSIONS = frozenset({"all"})
-ENRICH_BODY_FIELDS = frozenset({"description"})
+ENRICH_BODY_FIELDS = frozenset({"description", "latitude", "longitude", "dateTimeOriginal"})
+ENRICH_DATE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-](\d{2}):(\d{2})")
+ENRICH_WESTMOST_MINUTES = -12 * 60
+ENRICH_EASTMOST_MINUTES = 14 * 60
+type EnrichValue = str | float
 ALL_REFUSAL = "the Immich key must list exactly the all permission for enrichment"
 MANAGED_GRANTS: dict[str, tuple[tuple[frozenset[str], ...], str]] = {
     "read": ((MANAGED_READ_PERMISSIONS,), "managed Immich reads require only the approved read permissions"),
@@ -612,7 +616,7 @@ class Client:
         if enriching is True:
             if method != "PUT":
                 raise ImmichFailed("an enrichment only updates")
-            description_to_fill(body)
+            enrichment_body(body)
         host = urlsplit(self.url).hostname or ""
         headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
         if key:
@@ -657,7 +661,7 @@ class Client:
         except ValueError:
             raise ImmichFailed("Immich's answer was not JSON") from None
 
-    def update_asset(self, key: str, asset_id: str, body: dict[str, str]) -> None:
+    def update_asset(self, key: str, asset_id: str, body: dict[str, EnrichValue]) -> None:
         self.call("PUT", asset_path(asset_id), key=key, body=body, enriching=True)
 
     def trash_asset(self, key: str, asset_id: str) -> None:
@@ -1194,13 +1198,99 @@ def own_image(owner_id: str, nearby: Nearby) -> bool:
     return asset.owner_id == owner_id and asset.library_id is None and not asset.trashed and not asset.offline and asset.kind == "IMAGE"
 
 
-def description_to_fill(body: object) -> str:
-    if not isinstance(body, dict) or set(body) != ENRICH_BODY_FIELDS:
-        raise ImmichFailed("an enrichment sends only a description")
-    text = body["description"]
+def description_to_fill(text: object) -> str:
     if not isinstance(text, str) or not text.strip() or "\x00" in text:
         raise ImmichFailed("an enrichment sends only a description text")
     return text
+
+
+def degrees_to_fill(value: object, bound: float) -> float:
+    if not isinstance(value, int | float) or isinstance(value, bool) or not math.isfinite(value) or not -bound <= value <= bound:
+        raise ImmichFailed("an enrichment sends a place as two numbers in range")
+    return float(value)
+
+
+def taken_to_fill(text: object) -> datetime:
+    if not isinstance(text, str) or (found := ENRICH_DATE.fullmatch(text)) is None:
+        raise ImmichFailed("an enrichment sends a capture time only with its offset")
+    try:
+        taken = datetime.fromisoformat(text)
+    except ValueError:
+        raise ImmichFailed("an enrichment sends a capture time only with its offset") from None
+    offset = taken.utcoffset()
+    minutes = None if offset is None else int(offset.total_seconds() // 60)
+    if minutes is None or int(found.group(2)) >= 60 or not ENRICH_WESTMOST_MINUTES <= minutes <= ENRICH_EASTMOST_MINUTES:
+        raise ImmichFailed("an enrichment sends a capture time only with its offset")
+    return taken
+
+
+def enrichment_body(body: object) -> dict[str, EnrichValue]:
+    if not isinstance(body, dict) or not body or not set(body) <= ENRICH_BODY_FIELDS:
+        raise ImmichFailed("an enrichment sends only a description, a place or a capture time")
+    if ("latitude" in body) != ("longitude" in body):
+        raise ImmichFailed("an enrichment sends a place as a latitude and a longitude together")
+    sent: dict[str, EnrichValue] = {}
+    if "description" in body:
+        sent["description"] = description_to_fill(body["description"])
+    if "latitude" in body:
+        sent["latitude"], sent["longitude"] = degrees_to_fill(body["latitude"], 90.0), degrees_to_fill(body["longitude"], 180.0)
+        if sent["latitude"] == 0 and sent["longitude"] == 0:
+            raise ImmichFailed("an enrichment never sends the place 0, 0")
+    if "dateTimeOriginal" in body:
+        taken_to_fill(body["dateTimeOriginal"])
+        sent["dateTimeOriginal"] = body["dateTimeOriginal"]
+    return sent
+
+
+def instant_shown(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return moment if moment.tzinfo is not None else None
+
+
+def no_place(latitude: object, longitude: object) -> bool:
+    if latitude is None and longitude is None:
+        return True
+    numbers = all(isinstance(v, int | float) and not isinstance(v, bool) for v in (latitude, longitude))
+    return numbers and latitude == 0 and longitude == 0
+
+
+def require_missing(found: dict[str, Any], sent: dict[str, EnrichValue]) -> None:
+    info = found.get("exifInfo")
+    if not isinstance(info, dict):
+        raise NotMissing("Immich has not said which fields the asset has")
+    if "description" in sent:
+        if "description" not in info:
+            raise NotMissing("Immich has not said whether the asset has a description")
+        present = info["description"]
+        if present is not None and not (isinstance(present, str) and not present.strip()):
+            raise NotMissing("the asset already has a description")
+    if "latitude" in sent:
+        if "latitude" not in info or "longitude" not in info:
+            raise NotMissing("Immich has not said whether the asset has a place")
+        if not no_place(info["latitude"], info["longitude"]):
+            raise NotMissing("the asset already has a place")
+    if "dateTimeOriginal" in sent:
+        require_date_missing(info, taken_to_fill(sent["dateTimeOriginal"]))
+
+
+def require_date_missing(info: dict[str, Any], taken: datetime) -> None:
+    if "dateTimeOriginal" not in info or "timeZone" not in info:
+        raise NotMissing("Immich has not said whether the asset has a capture time")
+    if info["timeZone"] is not None:
+        raise NotMissing("the asset already has a capture time with its offset")
+    if info["dateTimeOriginal"] is None:
+        return
+    shown = instant_shown(info["dateTimeOriginal"])
+    if shown is None:
+        raise NotMissing("Immich's capture time for the asset could not be read")
+    if shown.astimezone(UTC).replace(tzinfo=None) == taken.replace(tzinfo=None):
+        return
+    raise NotMissing("the asset already shows another capture time, so it is left as it is")
 
 
 @dataclass(frozen=True)
@@ -1220,23 +1310,18 @@ class EnrichReader:
         self.reader.check_access()
 
     @guarded
-    def fill(self, asset_id: str, body: dict[str, str], sending: Callable[[], None]) -> None:
-        text = description_to_fill(body)
+    def fill(self, asset_id: str, body: dict[str, EnrichValue], sending: Callable[[], None]) -> None:
+        sent = enrichment_body(body)
         if not is_canonical_id(asset_id):
             raise ImmichFailed("not a managed asset id")
         self.check_access()
         found = self.reader._read_custody(asset_id)
         if "livePhotoVideoId" not in found or found["livePhotoVideoId"] is not None or found.get("visibility") != "timeline":
             raise NotCustody("the asset is part of a Live Photo or not on the timeline", "compound")
-        info = found.get("exifInfo")
-        if not isinstance(info, dict) or "description" not in info:
-            raise NotMissing("Immich has not said whether the asset has a description")
-        present = info["description"]
-        if present is not None and not (isinstance(present, str) and not present.strip()):
-            raise NotMissing("the asset already has a description")
+        require_missing(found, sent)
         sending()
         try:
-            self.client.update_asset(self.key, asset_id, {"description": text})
+            self.client.update_asset(self.key, asset_id, sent)
         except ImmichFailed as failure:
             if failure.status == 403:
                 raise NotPermitted("the Immich key may not change this asset", 403) from None

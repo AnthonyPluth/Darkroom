@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from darkroom import config
-from darkroom.domain import backfill, events, managed_switch, managed_switch_command
+from darkroom.domain import backfill, enrich_gate, events, managed_switch, managed_switch_command
 from darkroom.domain.managed_switch_command import Result
 from darkroom.providers import immich
 from darkroom.storage import db
@@ -111,6 +111,8 @@ def turn_on(opened: Session, settings: config.Settings, person: Person, now: flo
             break
         opened.rollback()
         probe = Person(slug=person.slug, immich_user_id=credentials[0], immich_api_key_sealed=credentials[1])
+        if not enrich_gate.may_use(opened, settings, person, now):
+            return Result(False, (f"{person.slug}: {enrich_gate.ENDED_TEXT}",))
         if not managed_switch.has_key(probe):
             return Result(False, (f"{person.slug}: {NO_KEY}",))
         refused = managed_switch_command.live_check(settings, probe, client)
