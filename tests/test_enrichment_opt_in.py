@@ -18,7 +18,7 @@ from darkroom.storage import db, secretbox
 from darkroom.storage.models import Alert, AuthSession, Event, Person, User
 from tests.fakes.immich import FakeImmich, FakePerson
 from tests.privacy import no_leaks
-from tests.shared import add_person, settings_from
+from tests.shared import add_person, migrated_data_dir, settings_from
 
 OWNER = "11111111-1111-4111-8111-111111111111"
 OTHER = "22222222-2222-4222-8222-222222222222"
@@ -46,8 +46,7 @@ class World(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, self.values, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
-        with contextlib.redirect_stderr(io.StringIO()):
-            run.migrate()
+        migrated_data_dir(self.root / "data")
         self.settings = config.load()
         self.engine = db.make_engine(db.database_url(self.settings))
         self.addCleanup(self.engine.dispose)

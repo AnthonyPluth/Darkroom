@@ -21,7 +21,7 @@ from tests.exiftool_memo import MEMO
 from tests.fixtures import media as fixtures
 from tests.import_world import tree
 from tests.privacy import no_leaks
-from tests.shared import add_person, own_database, settings_from
+from tests.shared import add_person, migrated_data_dir, own_database, settings_from
 
 NOW = 1_800_000_000.0
 NEW_YORK = (40.7, -74.0)
@@ -367,8 +367,7 @@ class CommandTests(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, values, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
-        with contextlib.redirect_stderr(io.StringIO()):
-            run.migrate()
+        migrated_data_dir(self.base / "data")
         self.engine = db.make_engine(db.database_url(config.load()))
         self.addCleanup(self.engine.dispose)
         (self.base / "photos").mkdir()

@@ -24,7 +24,7 @@ from darkroom.storage.models import (Event, ManagedEnrichment, ManagedEnrichment
                                      User)
 from tests.fakes.immich import FakeAsset, FakeImmich, FakePerson
 from tests.privacy import no_leaks
-from tests.shared import add_person
+from tests.shared import add_person, migrated_data_dir
 
 OWNER = "11111111-1111-4111-8111-111111111111"
 ASSET = "33333333-3333-4333-8333-333333333333"
@@ -200,8 +200,7 @@ class World(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, self.values, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
-        with contextlib.redirect_stderr(io.StringIO()):
-            run.migrate()
+        migrated_data_dir(root / "data")
         self.settings = config.load()
         self.engine = db.make_engine(db.database_url(self.settings))
         self.addCleanup(self.engine.dispose)

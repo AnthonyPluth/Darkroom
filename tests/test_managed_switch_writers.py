@@ -22,7 +22,7 @@ from darkroom.storage.models import Alert, DuplicateRemoval, Event, Export, Expo
 from tests.fakes.immich import FakeAsset
 from tests.import_world import NOW, tree
 from tests.privacy import no_leaks
-from tests.shared import add_person
+from tests.shared import add_person, migrated_data_dir
 from tests.test_immich_reconcile import ReconcileCase
 from tests.test_legacy import MOMENT, LegacyWorld, listing
 from tests.test_managed_ingest import KEY, SECRET, ManagedWorld
@@ -324,8 +324,7 @@ class CliTests(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, values, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
-        with contextlib.redirect_stderr(io.StringIO()):
-            run.migrate()
+        migrated_data_dir(self.base / "data")
         self.engine = db.make_engine(db.database_url(config.load()))
         self.addCleanup(self.engine.dispose)
         (self.base / "photos").mkdir()
