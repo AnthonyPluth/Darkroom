@@ -118,7 +118,7 @@ class PlanTests(unittest.TestCase):
         intended = managed_metadata.intend(WALL_CLOCK, GOOGLE, "IMAGE")
         plan = managed_enrich.plan_of(intended, "not_enriched")
         self.assertEqual(plan["offset"], {"taken": "2021-03-04T05:06:07+01:00", "from": "sidecar_offset"})
-        self.assertEqual(set(plan), {"description", "offset", "place"})
+        self.assertEqual(set(plan), {"offset", "place"})
 
     def test_offsets_at_the_edges_are_planned_with_whole_seconds(self):
         for offset, text in ((-720, "2021-03-03T16:06:07-12:00"), (-30, "2021-03-04T03:36:07-00:30"), (345, "2021-03-04T09:51:07+05:45"),
@@ -233,7 +233,10 @@ class World(unittest.TestCase):
 
     def run_once(self, at=NOW, client=True):
         with db.session(self.engine) as opened:
-            return managed_enrich.run(opened, self.settings, at, immich.Client.at(self.settings) if client else None)
+            report = managed_enrich.Report(cancelled=managed_enrich.settle(opened, at))
+            if client:
+                managed_enrich.plan_all(opened, self.settings, immich.Client.at(self.settings), at, report)
+            return report
 
     def rows(self):
         with db.session(self.engine) as opened:
@@ -289,8 +292,8 @@ class PlanningTests(World):
         receipt_id = self.receipt("not_enriched", "duplicate", managed_metadata.intend(WALL_CLOCK, GOOGLE, "IMAGE"))
         self.run_once()
         [(state, linked, plan, result)] = self.rows()
-        self.assertEqual((state, linked, set(plan)), ("planned", receipt_id, {"description", "offset", "place"}))
-        self.assertEqual(result["fields"], {"description": "missing", "offset": "missing", "place": "missing"})
+        self.assertEqual((state, linked, set(plan)), ("planned", receipt_id, {"offset", "place"}))
+        self.assertEqual(result["fields"], {"offset": "missing", "place": "missing"})
 
     def test_a_schema_one_duplicate_and_a_mismatch_are_not_planned_or_read(self):
         self.immich_asset()
@@ -468,8 +471,9 @@ class StatusTests(World):
         code, out = self.call("status")
         self.assertEqual(code, 0)
         self.assertIn("Enrichment plans: planned 1, outcome_unknown 0", out)
-        self.assertIn("Fields planned to fill: capture_time 1, description 0, offset 0, place 1", out)
-        self.assertIn(managed_enrich.SENDS_NOTHING, out)
+        self.assertIn("Fields planned to fill: capture_time 1, offset 0, place 1", out)
+        self.assertIn("Enrichment fills: planned 1, sent 0, verified 0, refused 0, failed 0, waiting for a read 0", out)
+        self.assertIn(managed_enrich.WHAT_IT_SENDS, out)
 
     def call(self, *args):
         out = io.StringIO()
@@ -482,18 +486,26 @@ class JobTests(World):
     def test_the_scheduled_job_plans_and_is_never_offered_to_an_assistant(self):
         scheduler = jobs.build(self.settings, self.engine, NOW)
         self.assertIn(jobs.ENRICH_JOB, scheduler.jobs)
+        self.fake.state.key_permissions = {KEY: ("all",)}
         self.immich_asset()
         self.receipt()
         with contextlib.redirect_stderr(io.StringIO()):
             report = jobs.plan_enrichment(self.settings, self.engine, NOW)
-        self.assertEqual(report.planned, 1)
-        self.assert_only_reads()
+        self.assertEqual((report.planned, report.sent, report.verified), (1, 1, 1))
+        self.assertEqual([asset_id for asset_id, _ in self.fake.updates()], [ASSET])
+
+
+PLANNING = ("plan_all", "plan_person", "look", "record", "link_to_kept", "candidates_of", "blocked", "settle", "decide", "code_of", "date_code", "plan_of",
+            "entry_of", "reader_of")
 
 
 class ReadsOnlyTests(unittest.TestCase):
     def test_the_planner_builds_no_enrich_reader_and_calls_nothing_that_writes_to_immich(self):
         tree = ast.parse(Path(managed_enrich.__file__).read_text())
-        names = {node.attr if isinstance(node, ast.Attribute) else node.id for node in ast.walk(tree) if isinstance(node, ast.Attribute | ast.Name)}
+        planning = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in PLANNING]
+        self.assertEqual(len(planning), len(PLANNING))
+        names = {node.attr if isinstance(node, ast.Attribute) else node.id for function in planning for node in ast.walk(function)
+                 if isinstance(node, ast.Attribute | ast.Name)}
         self.assertEqual(names & {"EnrichReader", "fill", "update_asset", "upload", "transfer_trash", "trash_asset", "open", "call", "enriching"}, set())
         readers = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "ManagedReader"]
         self.assertEqual(len(readers), 1)

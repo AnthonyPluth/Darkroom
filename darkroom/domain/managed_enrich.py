@@ -2,16 +2,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from collections import Counter
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, Final, Literal
 
-from sqlalchemy import ColumnElement, Select, and_, exists, func, or_, select
+from sqlalchemy import ColumnElement, Select, and_, exists, func, or_, select, update
 from sqlalchemy.orm import InstrumentedAttribute, Session
 
 from darkroom import config
-from darkroom.domain import enrich_gate, events, hold_states, managed_metadata, media, xmp
+from darkroom.domain import alerts, enrich_gate, events, hold_resolutions, hold_states, managed_metadata, media, run_requests, xmp
 from darkroom.providers import immich
 from darkroom.storage import db, secretbox
 from darkroom.storage.models import (ENRICHMENT_STATES, ManagedEnrichment, ManagedEnrichmentReceipt, ManagedHoldResolution, ManagedImportIntent,
@@ -22,25 +24,66 @@ Code = Literal["missing", "fallback", "matches", "differs", "ambiguous_date", "n
 NOT_ENRICHED: Final = "not_enriched"
 NOT_SETTLED: Final = "not_settled"
 HOLD_OUTCOMES: Final = {NOT_ENRICHED: "duplicate", NOT_SETTLED: "created"}
-ENRICH_FIELDS: Final = frozenset({"capture_time", "description", "offset", "place"})
+ENRICH_FIELDS: Final = frozenset({"capture_time", "offset", "place"})
 SETTLED_FIELDS: Final = ("capture_time", "place")
 PROVEN_OFFSET_SOURCES: Final = ("media", "sidecar", "sidecar_offset", "owner")
 TO_SEND: Final = ("missing", "fallback")
+SEND_FIELDS: Final = ENRICH_FIELDS
 READS_PER_RUN: Final = 20
 SAME_INSTANT_SECONDS: Final = managed_metadata.SAME_INSTANT_SECONDS
 SAME_PLACE_DEGREES: Final = managed_metadata.SAME_PLACE_DEGREES
+SENDS_PER_RUN: Final = 20
+MAX_SENDS: Final = 3
+LEASE_SECONDS: Final = 600.0
+BASELINE_FRESH_SECONDS: Final = 2.0
+RETRY_SECONDS: Final = 300.0
+READ_BACK_POLLS: Final = 3
+READ_BACK_SECONDS: Final = 2.0
+BREAKER: Final = 3
 PLANNED: Final = "planned"
+OUTCOME_UNKNOWN: Final = "outcome_unknown"
+WRITTEN: Final = "written"
+VERIFIED: Final = "verified"
+MISMATCH: Final = "mismatch"
+CONFLICT: Final = "conflict"
 CANCELLED: Final = "cancelled"
 NOTHING_TO_FILL: Final = "nothing_to_fill"
 REFUSED: Final = "refused"
+OPEN_STATES: Final = (PLANNED, OUTCOME_UNKNOWN, WRITTEN)
+ENDED_BADLY: Final = (MISMATCH, CONFLICT, REFUSED)
 PLANNED_EVENT: Final = "enrichment_planned"
 REFUSED_EVENT: Final = "enrichment_refused"
+WRITTEN_EVENT: Final = "enrichment_written"
+VERIFIED_EVENT: Final = "enrichment_verified"
+MISMATCH_EVENT: Final = "enrichment_mismatch"
+CONFLICT_EVENT: Final = "enrichment_conflict"
+HANDED_BACK_EVENT: Final = "enrichment_handed_back"
+PAUSED_EVENT: Final = "enrichment_paused"
+RESUMED_EVENT: Final = "enrichment_resumed"
+PAUSED_KIND: Final = "enrich_paused"
 NOT_AUTHORIZED: Final = "not_authorized"
 RECEIPT_CHANGED: Final = "receipt_changed"
+NOT_SENT_FIELD: Final = "not_sent_field"
+TOO_MANY_SENDS: Final = "too_many_sends"
+COLLATERAL: Final = "collateral"
+UNREAD: Final = "read_back_failed"
+KEY_REFUSED: Final = "key_refused"
+REPEATED: Final = "repeated_failures"
+PAUSES: Final = {
+    MISMATCH: "Immich did not show what Darkroom sent when it read the photo back",
+    COLLATERAL: "something Darkroom did not send changed on a photo it filled",
+    UNREAD: "Darkroom could not read a filled photo back from Immich",
+    KEY_REFUSED: "Immich refused the person's key for a fill",
+    REPEATED: f"{BREAKER} fills in a row did not succeed",
+}
+CHECKED_ASSET: Final = ("ownerId", "libraryId", "type", "visibility", "livePhotoVideoId", "isTrashed", "isOffline", "isFavorite")
+CHECKED_EXIF: Final = ("rating", "description")
+FIELD_EXIF: Final = {"capture_time": ("dateTimeOriginal", "timeZone"), "offset": ("dateTimeOriginal", "timeZone"), "place": ("latitude", "longitude")}
 SEEN_EXIF: Final = ("dateTimeOriginal", "timeZone", "latitude", "longitude", "description", "rating")
 SEEN_ASSET: Final = ("ownerId", "libraryId", "type", "visibility", "livePhotoVideoId", "isTrashed", "isOffline", "isFavorite", "localDateTime",
                      "fileCreatedAt", "updatedAt")
-SENDS_NOTHING: Final = "Darkroom plans what an opted-in person's Immich photos lack, but sends nothing to Immich yet: sending is a later part of the enrichment work."
+WHAT_IT_SENDS: Final = ("Darkroom fills only a capture time with its offset and a place that an opted-in person's Immich photo lacks, one photo at a time, "
+                        "never over a value Immich shows, and reads each photo back before its hold is checked again.")
 
 
 @dataclass
@@ -52,9 +95,37 @@ class Report:
     refused: int = 0
     unreachable: int = 0
     reads: int = 0
+    sent: int = 0
+    verified: int = 0
+    failed: int = 0
+    abandoned: int = 0
+    unknown: int = 0
+    recovered: int = 0
+    handed_back: int = 0
+    paused: int = 0
 
     def notable(self) -> bool:
-        return any((self.cancelled, self.planned, self.linked, self.nothing_to_fill, self.refused, self.unreachable))
+        return any((self.cancelled, self.planned, self.linked, self.nothing_to_fill, self.refused, self.unreachable, self.sent, self.verified, self.failed,
+                    self.abandoned, self.unknown, self.recovered, self.handed_back, self.paused))
+
+
+class NotSent(Exception):
+    def __init__(self, stale: bool) -> None:
+        super().__init__("the fill was not sent")
+        self.stale = stale
+
+
+@dataclass(frozen=True)
+class Row:
+    id: int
+    person_id: int
+    asset_id: str
+    sha1: str
+    plan: Plan
+    kind: str | None
+    written_fields: tuple[str, ...]
+    before: dict[str, Any] | None
+    send_attempts: int
 
 
 @dataclass(frozen=True)
@@ -187,16 +258,22 @@ def seen_of(found: dict[str, Any], sha1: str) -> str:
     return json.dumps({name: found[name] for name in SEEN_ASSET if name in found} | {"exif": exif, "sha1": sha1}, sort_keys=True)
 
 
-def refusal_of(found: dict[str, Any], candidate: Candidate, intended: managed_metadata.Intended) -> str | None:
+def sha1_shown(found: dict[str, Any]) -> str | None:
     try:
-        sha1 = immich.sha1_of_checksum(found.get("checksum"))
+        return immich.sha1_of_checksum(found.get("checksum"))
     except immich.ImmichFailed:
+        return None
+
+
+def refusal_of(found: dict[str, Any], sha1: str, kind: str) -> str | None:
+    shown = sha1_shown(found)
+    if shown is None:
         return "unusable"
-    if sha1 != candidate.sha1:
+    if shown != sha1:
         return "other_bytes"
     if "livePhotoVideoId" not in found or found["livePhotoVideoId"] is not None or found.get("visibility") != "timeline":
         return "compound"
-    return None if found.get("type") == intended.kind else "unusable"
+    return None if found.get("type") == kind else "unusable"
 
 
 def authorized(person: Person | None, owner_id: str) -> bool:
@@ -235,7 +312,15 @@ def kept_row(opened: Session, person: Person, candidate: Candidate, key: str) ->
 def open_row(opened: Session, person: Person, candidate: Candidate) -> bool:
     row = ManagedEnrichment
     return opened.execute(select(row.id).where(row.person_id == person.id, row.owner_id == person.immich_user_id, row.asset_id == candidate.asset_id,
-                                               row.sha1 == candidate.sha1, row.state.in_((PLANNED, "outcome_unknown", "written")))).first() is not None
+                                               row.sha1 == candidate.sha1, row.state.in_(OPEN_STATES))).first() is not None
+
+
+def blocked(opened: Session, person_id: int, candidate: Candidate) -> bool:
+    row = ManagedEnrichment
+    found = opened.execute(select(row.id).where(row.person_id == person_id, row.asset_id == candidate.asset_id, row.sha1 == candidate.sha1,
+                                                row.state.in_(OPEN_STATES)).limit(1)).first() is not None
+    opened.rollback()
+    return found
 
 
 def link(opened: Session, enrichment_id: int, receipt_id: int, now: float) -> None:
@@ -318,17 +403,36 @@ def candidates_of(opened: Session, person: Person) -> list[Candidate]:
             for row in opened.execute(query).scalars()]
 
 
-def reader_of(settings: config.Settings, person: Person, client: immich.Client, now: float) -> immich.ManagedReader | None:
-    if person.managed_enrichment != enrich_gate.ON or person.immich_key_form != enrich_gate.ALL_FORM or not immich.is_canonical_id(person.immich_user_id):
+def sending_to(person: Person) -> bool:
+    return person.managed_enrichment == enrich_gate.ON and person.immich_key_form == enrich_gate.ALL_FORM
+
+
+def key_of(settings: config.Settings, person: Person, now: float, sending: bool) -> enrich_gate.UsableKey | None:
+    if (sending and not sending_to(person)) or not immich.is_canonical_id(person.immich_user_id) or not person.immich_api_key_sealed:
         return None
     try:
         usable = enrich_gate.usable_key(settings, person, now)
     except (enrich_gate.KeyEnded, secretbox.Unreadable):
         return None
-    if usable.form != enrich_gate.ALL_FORM:
+    return None if sending and usable.form != enrich_gate.ALL_FORM else usable
+
+
+def reader_of(settings: config.Settings, person: Person, client: immich.Client, now: float, sending: bool = True) -> immich.ManagedReader | None:
+    usable = key_of(settings, person, now, sending)
+    if usable is None:
         return None
     try:
         return immich.ManagedReader(client, usable.key, str(person.immich_user_id), access="read")
+    except immich.ImmichFailed:
+        return None
+
+
+def enricher_of(settings: config.Settings, person: Person, client: immich.Client, now: float) -> immich.EnrichReader | None:
+    usable = key_of(settings, person, now, True)
+    if usable is None:
+        return None
+    try:
+        return immich.EnrichReader(client, usable.key, str(person.immich_user_id))
     except immich.ImmichFailed:
         return None
 
@@ -344,7 +448,7 @@ def look(reader: immich.ManagedReader, candidate: Candidate, intended: managed_m
         if failed.status == 404:
             return "", "unavailable"
         raise
-    refusal = refusal_of(found, candidate, intended)
+    refusal = refusal_of(found, candidate.sha1, intended.kind)
     return seen_of(found, candidate.sha1), refusal if refusal is not None else decide(plan, found)
 
 
@@ -365,6 +469,8 @@ def plan_person(opened: Session, settings: config.Settings, person_id: int, clie
         key = plan_key(plan)
         if link_to_kept(opened, person_id, candidate, key, now):
             report.linked += 1
+            continue
+        if blocked(opened, person_id, candidate):
             continue
         report.reads += 1
         try:
@@ -389,10 +495,13 @@ def plan_all(opened: Session, settings: config.Settings, client: immich.Client, 
         plan_person(opened, settings, person_id, client, now, budget, report)
 
 
-def run(opened: Session, settings: config.Settings, now: float, client: immich.Client | None) -> Report:
+def run(opened: Session, settings: config.Settings, now: float, client: immich.Client | None, pause: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic) -> Report:
     report = Report(cancelled=settle(opened, now))
     if client is not None:
+        finish_all(opened, settings, client, now, report, pause)
         plan_all(opened, settings, client, now, report)
+        send_all(opened, settings, client, now, report, pause, clock)
     return report
 
 
@@ -403,7 +512,465 @@ def status_lines(opened: Session) -> tuple[str, ...]:
     for raw in opened.execute(select(row.result).where(row.state == PLANNED)).scalars():
         found = json.loads(raw or "{}").get("fields", {})
         fields.update(name for name, code in found.items() if code in TO_SEND)
+    sent = opened.scalar(select(func.count(row.id)).where(row.send_attempts > 0)) or 0
     lines = ["Enrichment plans: " + ", ".join(f"{state} {states.get(state, 0)}" for state in ENRICHMENT_STATES)]
     lines.append("Fields planned to fill: " + ", ".join(f"{name} {fields.get(name, 0)}" for name in sorted(ENRICH_FIELDS)))
-    lines.append(SENDS_NOTHING)
+    lines.append(f"Enrichment fills: planned {states.get(PLANNED, 0)}, sent {sent}, verified {states.get(VERIFIED, 0)}, refused {states.get(REFUSED, 0)}, "
+                 f"failed {states.get(MISMATCH, 0) + states.get(CONFLICT, 0)}, waiting for a read {states.get(OUTCOME_UNKNOWN, 0) + states.get(WRITTEN, 0)}")
+    lines.append(WHAT_IT_SENDS)
     return tuple(lines)
+
+
+def paused_alert(person_id: int) -> str:
+    return f"enrich:paused:{person_id}"
+
+
+def row_of(opened: Session, row_id: int, *states: str) -> Row | None:
+    row = opened.get(ManagedEnrichment, row_id, populate_existing=True)
+    if row is None or row.state not in states:
+        return None
+    receipt = opened.get(ManagedImportReceipt, row.receipt_id)
+    intended = None if receipt is None else managed_metadata.intended_of(receipt.expected_metadata)
+    return Row(row.id, row.person_id, row.asset_id, row.sha1, json.loads(row.plan), None if intended is None else intended.kind,
+               tuple(json.loads(row.written_fields or "[]")), None if row.before_snapshot is None else json.loads(row.before_snapshot), row.send_attempts)
+
+
+def move(opened: Session, row_id: int, states: Sequence[str], now: float, **values: Any) -> bool:
+    db.write_lock(opened)
+    query = update(ManagedEnrichment).where(ManagedEnrichment.id == row_id, ManagedEnrichment.state.in_(tuple(states))).values(updated_at=now, **values)
+    return opened.connection().execute(query).rowcount == 1
+
+
+def body_of(fields: Sequence[str], plan: Plan) -> dict[str, immich.EnrichValue]:
+    body: dict[str, immich.EnrichValue] = {}
+    for name in fields:
+        if name not in SEND_FIELDS or name not in plan:
+            raise ValueError("only a planned capture time or place is sent")
+        entry = plan[name]
+        if name == "place":
+            body["latitude"], body["longitude"] = float(entry["latitude"]), float(entry["longitude"])
+        else:
+            body["dateTimeOriginal"] = str(entry["taken"])
+    return body
+
+
+def unchanged(fields: Sequence[str], before: dict[str, Any], found: dict[str, Any]) -> bool:
+    shown, was = found.get("exifInfo"), before.get("exif")
+    if not isinstance(shown, dict) or not isinstance(was, dict):
+        return False
+    return all(name in shown and name in was and shown[name] == was[name] for field_name in fields for name in FIELD_EXIF[field_name])
+
+
+def judge(loaded: Row, found: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    before = loaded.before or {}
+    seen = json.loads(seen_of(found, loaded.sha1))
+    changed = [name for name in CHECKED_ASSET if seen.get(name) != before.get(name)]
+    sent = {name for field_name in loaded.written_fields for name in FIELD_EXIF[field_name]}
+    shown, was = seen.get("exif") or {}, before.get("exif") or {}
+    changed += [name for name in (*CHECKED_EXIF, "dateTimeOriginal", "timeZone", "latitude", "longitude") if name not in sent and shown.get(name) != was.get(name)]
+    if sha1_shown(found) != loaded.sha1:
+        changed.append("checksum")
+    codes = {name: code_of(name, loaded.plan[name], found) for name in loaded.written_fields}
+    if changed:
+        return COLLATERAL, {"changed": sorted(changed), "fields": codes}
+    return (VERIFIED if all(code == "matches" for code in codes.values()) else MISMATCH), {"fields": codes}
+
+
+def open_breaker(opened: Session, settings: config.Settings, person_id: int, reason: str, now: float, report: Report) -> bool:
+    db.write_lock(opened)
+    person = opened.get(Person, person_id, populate_existing=True)
+    if person is None or person.managed_enrichment != enrich_gate.ON:
+        opened.rollback()
+        return False
+    person.managed_enrichment = enrich_gate.PAUSED
+    events.record(opened, now, PAUSED_EVENT, person.slug, reason)
+    wording = alerts.Wording(alerts.TITLES[PAUSED_KIND], f"Darkroom stopped filling {person.name}'s Immich photos because {PAUSES[reason]}. Nothing more is "
+                             f"sent for them until someone checks the photo in Immich and runs python run.py enrichment resume --person {person.slug}.")
+    alerts.open_alert(opened, settings, paused_alert(person.id), PAUSED_KIND, person.slug, wording, None, now, about=alerts.person(person.id))
+    opened.commit()
+    report.paused += 1
+    return True
+
+
+def after_failure(opened: Session, settings: config.Settings, person_id: int, now: float, report: Report) -> None:
+    row = ManagedEnrichment
+    recent = list(opened.execute(select(row.state).where(row.person_id == person_id, row.send_attempts > 0, row.state.in_((VERIFIED, *ENDED_BADLY)))
+                                 .order_by(row.updated_at.desc(), row.id.desc()).limit(BREAKER)).scalars())
+    opened.rollback()
+    if len(recent) == BREAKER and all(state in ENDED_BADLY for state in recent):
+        open_breaker(opened, settings, person_id, REPEATED, now, report)
+
+
+def handable(row: ManagedEnrichment) -> bool:
+    if row.state == VERIFIED:
+        return True
+    codes = json.loads(row.result or "{}").get("fields")
+    return row.state == NOTHING_TO_FILL and isinstance(codes, dict) and bool(codes) and all(code == "matches" for code in codes.values())
+
+
+def hand_back(opened: Session, row_id: int, now: float, report: Report) -> int:
+    db.write_lock(opened)
+    row = opened.get(ManagedEnrichment, row_id, populate_existing=True)
+    if row is None or not handable(row):
+        opened.rollback()
+        return 0
+    handed = 0
+    link_model = ManagedEnrichmentReceipt
+    for link_row in opened.execute(select(link_model).where(link_model.enrichment_id == row.id, link_model.handed_back_at.is_(None))
+                                   .order_by(link_model.receipt_id)).scalars().all():
+        receipt = opened.get(ManagedImportReceipt, link_row.receipt_id, populate_existing=True)
+        if (receipt is not None and receipt.state == "bytes_verified" and receipt.metadata_hold == row.hold and receipt.asset_id == row.asset_id
+                and receipt.verified_sha1 == row.sha1):
+            try:
+                hold_resolutions.chosen_without_a_person(opened, receipt.id, "recheck", now)
+            except (hold_resolutions.Refused, hold_resolutions.Conflict, hold_resolutions.NoSuchHold):
+                pass
+            else:
+                run_requests.queue(opened, run_requests.HOLD, receipt.id, None, now)
+                events.record(opened, now, HANDED_BACK_EVENT, f"receipt {receipt.id}", f"enrichment {row.id}")
+                handed += 1
+        link_row.handed_back_at = now
+    opened.commit()
+    report.handed_back += handed
+    return handed
+
+
+def finish(opened: Session, settings: config.Settings, loaded: Row, outcome: str, result: dict[str, Any], after: str | None, now: float, report: Report) -> None:
+    state = {VERIFIED: VERIFIED, MISMATCH: MISMATCH}.get(outcome, CONFLICT)
+    values: dict[str, Any] = {"state": state, "after_snapshot": after, "result": json.dumps({"row": outcome, **result}, sort_keys=True)}
+    if state == VERIFIED:
+        values["verified_at"] = now
+    if not move(opened, loaded.id, (WRITTEN,), now, **values):
+        opened.rollback()
+        return
+    kind = {VERIFIED: VERIFIED_EVENT, MISMATCH: MISMATCH_EVENT}.get(state, CONFLICT_EVENT)
+    events.record(opened, now, kind, f"enrichment {loaded.id}", ",".join(loaded.written_fields) if state != CONFLICT else outcome)
+    opened.commit()
+    if state == VERIFIED:
+        report.verified += 1
+        hand_back(opened, loaded.id, now, report)
+        return
+    report.failed += 1
+    open_breaker(opened, settings, loaded.person_id, MISMATCH if state == MISMATCH else COLLATERAL, now, report)
+
+
+def read_back(opened: Session, settings: config.Settings, row_id: int, reader: immich.ManagedReader, now: float, report: Report,
+              pause: Callable[[float], None]) -> None:
+    loaded = row_of(opened, row_id, WRITTEN)
+    opened.rollback()
+    if loaded is None:
+        return
+    outcome: str | None = None
+    result: dict[str, Any] = {}
+    after = None
+    for attempt in range(READ_BACK_POLLS):
+        if attempt:
+            pause(READ_BACK_SECONDS)
+        try:
+            found = reader.custody(loaded.asset_id)
+        except immich.NotCustody as refused:
+            outcome, result = COLLATERAL, {"changed": [refused.kind]}
+            break
+        except immich.ImmichFailed as failed:
+            if failed.status == 404:
+                outcome, result = COLLATERAL, {"changed": ["unavailable"]}
+                break
+            continue
+        outcome, result = judge(loaded, found)
+        after = seen_of(found, sha1_shown(found) or "")
+        if outcome != MISMATCH:
+            break
+    if outcome is None:
+        open_breaker(opened, settings, loaded.person_id, UNREAD, now, report)
+        return
+    finish(opened, settings, loaded, outcome, result, after, now, report)
+
+
+def recover(opened: Session, settings: config.Settings, row_id: int, reader: immich.ManagedReader, now: float, report: Report,
+            pause: Callable[[float], None]) -> None:
+    loaded = row_of(opened, row_id, OUTCOME_UNKNOWN)
+    opened.rollback()
+    if loaded is None or loaded.before is None:
+        return
+    try:
+        found = reader.custody(loaded.asset_id)
+    except immich.NotCustody as refused:
+        conflict(opened, settings, loaded, {"changed": [refused.kind]}, now, report)
+        return
+    except immich.ImmichFailed as failed:
+        if failed.status == 404:
+            conflict(opened, settings, loaded, {"changed": ["unavailable"]}, now, report)
+        return
+    codes = {name: code_of(name, loaded.plan[name], found) for name in loaded.written_fields}
+    if codes and all(code == "matches" for code in codes.values()):
+        if move(opened, loaded.id, (OUTCOME_UNKNOWN,), now, state=WRITTEN, written_at=now, send_lease_until=None):
+            events.record(opened, now, WRITTEN_EVENT, f"enrichment {loaded.id}", ",".join(loaded.written_fields))
+            opened.commit()
+            report.recovered += 1
+            read_back(opened, settings, loaded.id, reader, now, report, pause)
+        else:
+            opened.rollback()
+        return
+    if not unchanged(loaded.written_fields, loaded.before, found):
+        conflict(opened, settings, loaded, {"fields": codes}, now, report)
+        return
+    db.write_lock(opened)
+    person = opened.get(Person, loaded.person_id, populate_existing=True)
+    row = opened.get(ManagedEnrichment, loaded.id, populate_existing=True)
+    if person is None or row is None or not authorized(person, row.owner_id):
+        values: dict[str, Any] = {"state": CANCELLED, "result": json.dumps({"row": NOT_AUTHORIZED})}
+    elif loaded.send_attempts >= MAX_SENDS:
+        values = {"state": REFUSED, "result": json.dumps({"row": TOO_MANY_SENDS})}
+    else:
+        values = {"state": PLANNED, "before_snapshot": None, "written_fields": None, "retry_after": now}
+    if move(opened, loaded.id, (OUTCOME_UNKNOWN,), now, send_lease_until=None, **values):
+        opened.commit()
+        report.recovered += 1
+    else:
+        opened.rollback()
+
+
+def conflict(opened: Session, settings: config.Settings, loaded: Row, result: dict[str, Any], now: float, report: Report) -> None:
+    if not move(opened, loaded.id, (OUTCOME_UNKNOWN,), now, state=CONFLICT, send_lease_until=None, result=json.dumps({"row": CONFLICT, **result}, sort_keys=True)):
+        opened.rollback()
+        return
+    events.record(opened, now, CONFLICT_EVENT, f"enrichment {loaded.id}", CONFLICT)
+    opened.commit()
+    report.failed += 1
+    after_failure(opened, settings, loaded.person_id, now, report)
+
+
+def unfinished(opened: Session, now: float) -> list[tuple[int, int, str]]:
+    row, link_model = ManagedEnrichment, ManagedEnrichmentReceipt
+    unhanded = exists().where(link_model.enrichment_id == row.id, link_model.handed_back_at.is_(None))
+    lease_out = and_(row.state == OUTCOME_UNKNOWN, or_(row.send_lease_until.is_(None), row.send_lease_until <= now))
+    query = (select(row.id, row.person_id, row.state).where(or_(lease_out, row.state == WRITTEN, and_(row.state.in_((VERIFIED, NOTHING_TO_FILL)), unhanded)))
+             .order_by(row.person_id, row.id))
+    return [(row_id, person_id, state) for row_id, person_id, state in opened.execute(query).tuples()]
+
+
+def finish_all(opened: Session, settings: config.Settings, client: immich.Client, now: float, report: Report, pause: Callable[[float], None]) -> None:
+    found = unfinished(opened, now)
+    opened.rollback()
+    readers: dict[int, immich.ManagedReader | None] = {}
+    for row_id, person_id, state in found:
+        if state in (VERIFIED, NOTHING_TO_FILL):
+            row = opened.get(ManagedEnrichment, row_id, populate_existing=True)
+            due = row is not None and handable(row)
+            opened.rollback()
+            if due:
+                hand_back(opened, row_id, now, report)
+            continue
+        if person_id not in readers:
+            person = opened.get(Person, person_id, populate_existing=True)
+            readers[person_id] = None if person is None else reader_of(settings, person, client, now, sending=False)
+            opened.rollback()
+        reader = readers[person_id]
+        if reader is None:
+            continue
+        if state == WRITTEN:
+            read_back(opened, settings, row_id, reader, now, report, pause)
+        else:
+            recover(opened, settings, row_id, reader, now, report, pause)
+
+
+def claim(opened: Session, loaded: Row, before: str, fields: Sequence[str], now: float) -> bool:
+    db.write_lock(opened)
+    person = opened.get(Person, loaded.person_id, populate_existing=True)
+    row = opened.get(ManagedEnrichment, loaded.id, populate_existing=True)
+    if (person is None or row is None or not sending_to(person) or person.immich_user_id != row.owner_id
+            or not any(still_linked(opened, person, row, receipt_id) for receipt_id in linked_receipts(opened, row.id))):
+        opened.rollback()
+        return False
+    model = ManagedEnrichment
+    query = (update(model).where(model.id == loaded.id, model.state == PLANNED, model.send_attempts < MAX_SENDS,
+                                 or_(model.retry_after.is_(None), model.retry_after <= now))
+             .values(state=OUTCOME_UNKNOWN, send_attempts=model.send_attempts + 1, send_lease_until=now + LEASE_SECONDS, before_snapshot=before,
+                     written_fields=json.dumps(list(fields)), retry_after=None, updated_at=now))
+    if opened.connection().execute(query).rowcount != 1:
+        opened.rollback()
+        return False
+    opened.commit()
+    return True
+
+
+def unclaim(opened: Session, row_id: int, now: float) -> None:
+    model = ManagedEnrichment
+    if move(opened, row_id, (OUTCOME_UNKNOWN,), now, state=PLANNED, send_attempts=model.send_attempts - 1, send_lease_until=None, before_snapshot=None,
+            written_fields=None, retry_after=now + RETRY_SECONDS):
+        opened.commit()
+    else:
+        opened.rollback()
+
+
+def abandon(opened: Session, row_id: int, now: float) -> None:
+    if move(opened, row_id, (PLANNED,), now, retry_after=now + RETRY_SECONDS):
+        opened.commit()
+    else:
+        opened.rollback()
+
+
+def close_planned(opened: Session, loaded: Row, state: str, result: dict[str, Any], now: float, report: Report) -> None:
+    if not move(opened, loaded.id, (PLANNED,), now, state=state, result=json.dumps(result, sort_keys=True)):
+        opened.rollback()
+        return
+    if state == REFUSED:
+        events.record(opened, now, REFUSED_EVENT, f"enrichment {loaded.id}", str(result["row"]))
+        report.refused += 1
+    else:
+        report.nothing_to_fill += 1
+    opened.commit()
+    if state == NOTHING_TO_FILL:
+        hand_back(opened, loaded.id, now, report)
+
+
+def refused_sent(opened: Session, settings: config.Settings, loaded: Row, status: int, now: float, report: Report) -> None:
+    if not move(opened, loaded.id, (OUTCOME_UNKNOWN,), now, state=REFUSED, send_lease_until=None, result=json.dumps({"row": f"refused:{status}"})):
+        opened.rollback()
+        return
+    events.record(opened, now, REFUSED_EVENT, f"enrichment {loaded.id}", f"refused:{status}")
+    opened.commit()
+    report.failed += 1
+    if status in (401, 403):
+        open_breaker(opened, settings, loaded.person_id, KEY_REFUSED, now, report)
+    else:
+        after_failure(opened, settings, loaded.person_id, now, report)
+
+
+def written(opened: Session, loaded: Row, now: float) -> None:
+    if move(opened, loaded.id, (OUTCOME_UNKNOWN,), now, state=WRITTEN, written_at=now, send_lease_until=None):
+        events.record(opened, now, WRITTEN_EVENT, f"enrichment {loaded.id}", ",".join(loaded.written_fields))
+        opened.commit()
+    else:
+        opened.rollback()
+
+
+def send_one(opened: Session, settings: config.Settings, row_id: int, reader: immich.ManagedReader, enricher: immich.EnrichReader, now: float,
+             report: Report, pause: Callable[[float], None], clock: Callable[[], float]) -> bool:
+    loaded = row_of(opened, row_id, PLANNED)
+    opened.rollback()
+    if loaded is None:
+        return True
+    if loaded.kind is None:
+        close_planned(opened, loaded, REFUSED, {"row": "unusable"}, now, report)
+        return True
+    started = clock()
+    try:
+        found = reader.custody(loaded.asset_id)
+    except immich.NotCustody as refused:
+        close_planned(opened, loaded, REFUSED, {"row": refused.kind}, now, report)
+        return True
+    except immich.ImmichFailed as failed:
+        if failed.status == 404:
+            close_planned(opened, loaded, REFUSED, {"row": "unavailable"}, now, report)
+            return True
+        report.unreachable += 1
+        return False
+    refusal = refusal_of(found, loaded.sha1, loaded.kind)
+    if refusal is not None:
+        close_planned(opened, loaded, REFUSED, {"row": refusal}, now, report)
+        return True
+    codes = decide(loaded.plan, found)
+    sending = tuple(name for name, code in codes.items() if code in TO_SEND and name in SEND_FIELDS)
+    if not sending:
+        unsent = any(code in TO_SEND for code in codes.values())
+        close_planned(opened, loaded, REFUSED if unsent else NOTHING_TO_FILL, {"row": NOT_SENT_FIELD} if unsent else {"fields": codes}, now, report)
+        return True
+    sent = replace_fields(loaded, sending, json.loads(seen_of(found, loaded.sha1)))
+    claimed: list[bool] = []
+
+    def claiming() -> None:
+        if clock() - started > BASELINE_FRESH_SECONDS:
+            raise NotSent(stale=True)
+        if not claim(opened, loaded, json.dumps(sent.before, sort_keys=True), sending, now):
+            raise NotSent(stale=False)
+        claimed.append(True)
+        if clock() - started > BASELINE_FRESH_SECONDS:
+            unclaim(opened, loaded.id, now)
+            claimed.clear()
+            raise NotSent(stale=True)
+
+    try:
+        enricher.fill(loaded.asset_id, body_of(sending, loaded.plan), claiming, no_capture_tag=codes.get("capture_time") == "fallback")
+    except NotSent as unsent_now:
+        if unsent_now.stale:
+            abandon(opened, loaded.id, now)
+            report.abandoned += 1
+        return True
+    except immich.NotCustody as refused:
+        if not claimed:
+            close_planned(opened, loaded, REFUSED, {"row": refused.kind}, now, report)
+        return True
+    except immich.NotMissing:
+        return True
+    except immich.ImmichFailed as failed:
+        if not claimed:
+            report.unreachable += 1
+            return False
+        if failed.status is not None and 400 <= failed.status < 500:
+            refused_sent(opened, settings, sent, failed.status, now, report)
+            return still_sending(opened, loaded.person_id)
+        report.unknown += 1
+        return False
+    report.sent += 1
+    written(opened, sent, now)
+    read_back(opened, settings, loaded.id, reader, now, report, pause)
+    return still_sending(opened, loaded.person_id)
+
+
+def replace_fields(loaded: Row, fields: Sequence[str], before: dict[str, Any]) -> Row:
+    return Row(loaded.id, loaded.person_id, loaded.asset_id, loaded.sha1, loaded.plan, loaded.kind, tuple(fields), before, loaded.send_attempts + 1)
+
+
+def still_sending(opened: Session, person_id: int) -> bool:
+    person = opened.get(Person, person_id, populate_existing=True)
+    going = person is not None and sending_to(person)
+    opened.rollback()
+    return going
+
+
+def planned_rows(opened: Session, person_id: int, now: float) -> list[int]:
+    row = ManagedEnrichment
+    query = (select(row.id).where(row.person_id == person_id, row.state == PLANNED, row.send_attempts < MAX_SENDS,
+                                  or_(row.retry_after.is_(None), row.retry_after <= now)).order_by(row.id))
+    return list(opened.execute(query).scalars())
+
+
+def send_all(opened: Session, settings: config.Settings, client: immich.Client, now: float, report: Report, pause: Callable[[float], None],
+             clock: Callable[[], float], budget: int = SENDS_PER_RUN) -> None:
+    people = list(opened.execute(select(Person.id).where(Person.managed_enrichment == enrich_gate.ON, Person.immich_key_form == enrich_gate.ALL_FORM)
+                                 .order_by(Person.id)).scalars())
+    opened.rollback()
+    tried = 0
+    for person_id in people:
+        person = opened.get(Person, person_id, populate_existing=True)
+        reader = None if person is None else reader_of(settings, person, client, now)
+        enricher = None if person is None else enricher_of(settings, person, client, now)
+        waiting = planned_rows(opened, person_id, now)
+        opened.rollback()
+        if reader is None or enricher is None or not waiting:
+            continue
+        try:
+            enricher.check_access()
+        except immich.ImmichFailed:
+            report.unreachable += 1
+            continue
+        for row_id in waiting:
+            if tried >= budget:
+                return
+            tried += 1
+            if not send_one(opened, settings, row_id, reader, enricher, now, report, pause, clock):
+                break
+
+
+def resume(opened: Session, person: Person, now: float) -> bool:
+    db.write_lock(opened)
+    opened.refresh(person)
+    if person.managed_enrichment != enrich_gate.PAUSED or person.immich_key_form != enrich_gate.ALL_FORM:
+        opened.rollback()
+        return False
+    person.managed_enrichment = enrich_gate.ON
+    events.record(opened, now, RESUMED_EVENT, person.slug)
+    alerts.close(opened, paused_alert(person.id), now)
+    opened.commit()
+    return True

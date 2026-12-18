@@ -50,6 +50,7 @@ ENRICH_BODY_FIELDS = frozenset({"description", "latitude", "longitude", "dateTim
 ENRICH_DATE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-](\d{2}):(\d{2})")
 ENRICH_WESTMOST_MINUTES = -12 * 60
 ENRICH_EASTMOST_MINUTES = 14 * 60
+FALLBACK_SECONDS = 1.0
 type EnrichValue = str | float
 ALL_REFUSAL = "the Immich key must list exactly the all permission for enrichment"
 MANAGED_GRANTS: dict[str, tuple[tuple[frozenset[str], ...], str]] = {
@@ -1259,7 +1260,7 @@ def no_place(latitude: object, longitude: object) -> bool:
     return numbers and latitude == 0 and longitude == 0
 
 
-def require_missing(found: dict[str, Any], sent: dict[str, EnrichValue]) -> None:
+def require_missing(found: dict[str, Any], sent: dict[str, EnrichValue], fallback: datetime | None = None) -> None:
     info = found.get("exifInfo")
     if not isinstance(info, dict):
         raise NotMissing("Immich has not said which fields the asset has")
@@ -1275,10 +1276,10 @@ def require_missing(found: dict[str, Any], sent: dict[str, EnrichValue]) -> None
         if not no_place(info["latitude"], info["longitude"]):
             raise NotMissing("the asset already has a place")
     if "dateTimeOriginal" in sent:
-        require_date_missing(info, taken_to_fill(sent["dateTimeOriginal"]))
+        require_date_missing(info, taken_to_fill(sent["dateTimeOriginal"]), fallback)
 
 
-def require_date_missing(info: dict[str, Any], taken: datetime) -> None:
+def require_date_missing(info: dict[str, Any], taken: datetime, fallback: datetime | None = None) -> None:
     if "dateTimeOriginal" not in info or "timeZone" not in info:
         raise NotMissing("Immich has not said whether the asset has a capture time")
     if info["timeZone"] is not None:
@@ -1289,6 +1290,8 @@ def require_date_missing(info: dict[str, Any], taken: datetime) -> None:
     if shown is None:
         raise NotMissing("Immich's capture time for the asset could not be read")
     if shown.astimezone(UTC).replace(tzinfo=None) == taken.replace(tzinfo=None):
+        return
+    if fallback is not None and abs((shown - fallback).total_seconds()) < FALLBACK_SECONDS:
         return
     raise NotMissing("the asset already shows another capture time, so it is left as it is")
 
@@ -1310,15 +1313,17 @@ class EnrichReader:
         self.reader.check_access()
 
     @guarded
-    def fill(self, asset_id: str, body: dict[str, EnrichValue], sending: Callable[[], None]) -> None:
+    def fill(self, asset_id: str, body: dict[str, EnrichValue], sending: Callable[[], None], *, no_capture_tag: bool = False) -> None:
         sent = enrichment_body(body)
         if not is_canonical_id(asset_id):
             raise ImmichFailed("not a managed asset id")
+        if no_capture_tag is not True and no_capture_tag is not False:
+            raise ImmichFailed("whether the file has a capture tag must be stated as true or false")
         self.check_access()
         found = self.reader._read_custody(asset_id)
         if "livePhotoVideoId" not in found or found["livePhotoVideoId"] is not None or found.get("visibility") != "timeline":
             raise NotCustody("the asset is part of a Live Photo or not on the timeline", "compound")
-        require_missing(found, sent)
+        require_missing(found, sent, instant_shown(found.get("fileCreatedAt")) if no_capture_tag else None)
         sending()
         try:
             self.client.update_asset(self.key, asset_id, sent)
