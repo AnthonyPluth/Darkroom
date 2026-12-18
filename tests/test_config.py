@@ -385,18 +385,22 @@ class RemovedSyncthingSwitchTests(unittest.TestCase):
         import run
         from tests.privacy import no_leaks
 
-        with tempfile.TemporaryDirectory() as folder:
-            values = {"DARKROOM_PHOTOS_ROOT": folder, "DARKROOM_DATA_DIR": folder, "DARKROOM_SYNCTHING": SWITCH_CANARY}
-            with no_leaks(self, SWITCH_CANARY), contextlib.redirect_stderr(io.StringIO()) as err, mock.patch.dict(os.environ, values, clear=True), \
-                    mock.patch.object(run, "migrate", side_effect=SystemExit(7)) as migrate:
-                with self.assertRaises(SystemExit):
-                    run.main(["serve"])
-        migrate.assert_called_once()
-        lines = [line for line in err.getvalue().splitlines() if "DARKROOM_SYNCTHING" in line]
-        self.assertEqual(len(lines), 1, err.getvalue())
-        self.assertEqual(json.loads(lines[0]), {"event": config.SYNCTHING_SWITCH_IGNORED, "level": "warning"})
-        self.assertNotIn(SWITCH_CANARY, err.getvalue())
-
+        cases = (("DARKROOM_SYNCTHING", SWITCH_CANARY, config.SYNCTHING_SWITCH_IGNORED),
+                 ("DARKROOM_MANAGED_RELEASE_VERIFIED", MANAGED_CANARY, config.MANAGED_RELEASE_IGNORED),
+                 ("DARKROOM_PIXEL_IMMICH_SOURCE", PIXEL_CANARY, config.PIXEL_SOURCE_IGNORED))
+        for name, canary, event in cases:
+            with self.subTest(name=name):
+                with tempfile.TemporaryDirectory() as folder:
+                    values = {"DARKROOM_PHOTOS_ROOT": folder, "DARKROOM_DATA_DIR": folder, name: canary}
+                    with no_leaks(self, canary), contextlib.redirect_stderr(io.StringIO()) as err, mock.patch.dict(os.environ, values, clear=True), \
+                            mock.patch.object(run, "migrate", side_effect=SystemExit(7)) as migrate:
+                        with self.assertRaises(SystemExit):
+                            run.main(["serve"])
+                migrate.assert_called_once()
+                lines = [line for line in err.getvalue().splitlines() if name in line]
+                self.assertEqual(len(lines), 1, err.getvalue())
+                self.assertEqual(json.loads(lines[0]), {"event": event, "level": "warning"})
+                self.assertNotIn(canary, err.getvalue())
 
 MANAGED_CANARY = "a-release-value-canary-0123456789abcdef0123"
 
@@ -426,25 +430,6 @@ class RemovedManagedReleaseSwitchTests(unittest.TestCase):
                 code, out, err = check_config(self, given)
                 self.assertEqual(code, 0, err)
                 self.assertNotIn("DARKROOM_MANAGED_RELEASE_VERIFIED", err + out)
-
-    def test_serve_logs_the_warning_once_at_start_up_without_the_value_and_carries_on(self):
-        import contextlib
-        import io
-
-        import run
-        from tests.privacy import no_leaks
-
-        with tempfile.TemporaryDirectory() as folder:
-            values = {"DARKROOM_PHOTOS_ROOT": folder, "DARKROOM_DATA_DIR": folder, "DARKROOM_MANAGED_RELEASE_VERIFIED": MANAGED_CANARY}
-            with no_leaks(self, MANAGED_CANARY), contextlib.redirect_stderr(io.StringIO()) as err, mock.patch.dict(os.environ, values, clear=True), \
-                    mock.patch.object(run, "migrate", side_effect=SystemExit(7)) as migrate:
-                with self.assertRaises(SystemExit):
-                    run.main(["serve"])
-        migrate.assert_called_once()
-        lines = [line for line in err.getvalue().splitlines() if "DARKROOM_MANAGED_RELEASE_VERIFIED" in line]
-        self.assertEqual(len(lines), 1, err.getvalue())
-        self.assertEqual(json.loads(lines[0]), {"event": config.MANAGED_RELEASE_IGNORED, "level": "warning"})
-        self.assertNotIn(MANAGED_CANARY, err.getvalue())
 
 
 PIXEL_CANARY = "a-pixel-source-value-canary-0123456789abcdef"
@@ -484,25 +469,6 @@ class RemovedPixelSourceSwitchTests(unittest.TestCase):
                 code, out, err = check_config(self, given)
                 self.assertEqual(code, 0, err)
                 self.assertNotIn("DARKROOM_PIXEL_IMMICH_SOURCE", err + out)
-
-    def test_serve_logs_the_warning_once_at_start_up_without_the_value_and_carries_on(self):
-        import contextlib
-        import io
-
-        import run
-        from tests.privacy import no_leaks
-
-        with tempfile.TemporaryDirectory() as folder:
-            values = {"DARKROOM_PHOTOS_ROOT": folder, "DARKROOM_DATA_DIR": folder, "DARKROOM_PIXEL_IMMICH_SOURCE": PIXEL_CANARY}
-            with no_leaks(self, PIXEL_CANARY), contextlib.redirect_stderr(io.StringIO()) as err, mock.patch.dict(os.environ, values, clear=True), \
-                    mock.patch.object(run, "migrate", side_effect=SystemExit(7)) as migrate:
-                with self.assertRaises(SystemExit):
-                    run.main(["serve"])
-        migrate.assert_called_once()
-        lines = [line for line in err.getvalue().splitlines() if "DARKROOM_PIXEL_IMMICH_SOURCE" in line]
-        self.assertEqual(len(lines), 1, err.getvalue())
-        self.assertEqual(json.loads(lines[0]), {"event": config.PIXEL_SOURCE_IGNORED, "level": "warning"})
-        self.assertNotIn(PIXEL_CANARY, err.getvalue())
 
 
 if __name__ == "__main__":
