@@ -22,9 +22,9 @@ jobs:
   # Which jobs below a pull request's change can affect (tools/ci_changes.py, from the pull request's files). A pull
   # request that changes only documentation (docs/ and the top-level .md files, but not the generated docs/openapi.json,
   # docs/feature-map.json, docs/screenshots/ or the signed-off tokens in docs/design/web/, which checks compare) skips
-  # `python`, `python-postgres` and `web`, and runs `python-docs` instead: the test modules that read documentation.
-  # `generated`, `fleet-checks` and `semgrep-rules` always run. A push to main, a manual run, a change under .github/ or
-  # a list too long to read runs everything.
+  # `python`, `python-lint`, `python-postgres` and `web`, and runs `python-docs` instead: the test modules that read
+  # documentation. `generated`, `fleet-checks` and `semgrep-rules` always run. A push to main, a manual run, a change
+  # under .github/ or a list too long to read runs everything.
   changes:
     runs-on: ubuntu-latest   # hosted: small repository
     timeout-minutes: 5
@@ -83,6 +83,18 @@ jobs:
         run: |
           poetry run coverage json -q -o coverage.json
           tools/fleet coverage-floor coverage.json
+
+  # The Python linters, apart from the tests so that their failures report without waiting for the suite.
+  python-lint:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest   # hosted: small repository
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-python-poetry   # zizmor: ignore[self-repository] -- GitHub's documented form for a local action
       - name: Check dependencies for known vulnerabilities
         run: poetry run pip-audit
       - name: Lint (ruff)
@@ -208,9 +220,20 @@ jobs:
       - name: Install the web app's dependencies
         working-directory: frontend
         run: npm ci --no-audit --no-fund
+      - name: Cache the browser (the version is the locked @playwright/test's)
+        id: playwright-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9   # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('frontend/package-lock.json') }}
       - name: Install the browser (frontend/verify's tests drive Chromium; the version is the locked @playwright/test's)
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
         working-directory: frontend
         run: npx playwright install --with-deps chromium
+      - name: Install the browser's system packages (the browser itself came from the cache)
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        working-directory: frontend
+        run: npx playwright install-deps chromium
       - name: Type-check (svelte-check, tsc)
         working-directory: frontend
         run: npm run typecheck

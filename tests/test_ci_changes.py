@@ -187,7 +187,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("\n    if:", job(DOCKER, "build"))
 
     def test_the_test_suites_run_unless_the_change_is_only_documentation(self):
-        for name in ("python", "python-postgres", "web"):
+        for name in ("python", "python-lint", "python-postgres", "web"):
             with self.subTest(name):
                 self.assertIn("    needs: changes\n    if: needs.changes.outputs.code == 'true'\n", job(CI, name))
         self.assertIn("    needs: changes\n    if: needs.changes.outputs.docs_only == 'true'\n", job(CI, "python-docs"))
