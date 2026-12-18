@@ -15,6 +15,7 @@ SETTLED_LATE: Final = "not_settled"
 HOLDS: Final = (HOLD, SETTLED_LATE)
 DECISIONS: Final = ("accept", "record_offset")
 FILLING: Final = ("planned", "outcome_unknown", "written")
+KEPT_FOR: Final = ("on", "paused")
 RECORDED_EVENT: Final = "managed_hold_auto_recorded"
 RECORDED_TEXT: Final = "Immich already had this photo, so its copy was accepted as it is and what it lacks was kept for enrichment, without the owner"
 SETTLED_TEXT: Final = ("Immich showed another capture time or description than Google's for a day, so its copy was accepted as it is "
@@ -39,7 +40,7 @@ def decision_of(facts: dict[str, object] | None, hold: str | None = HOLD) -> tup
 def filling(receipt_id: ColumnElement[int] | InstrumentedAttribute[int]) -> Exists:
     link, row = ManagedEnrichmentReceipt, ManagedEnrichment
     return exists().where(link.receipt_id == receipt_id, link.enrichment_id == row.id, row.state.in_(FILLING), Person.id == row.person_id,
-                          Person.managed_enrichment == "on")
+                          Person.managed_enrichment.in_(KEPT_FOR))
 
 
 def due(opened: Session, only: int | None = None) -> list[int]:

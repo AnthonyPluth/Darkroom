@@ -1,6 +1,7 @@
 import ast
 import base64
 import contextlib
+import dataclasses
 import hashlib
 import io
 import json
@@ -11,16 +12,19 @@ from sqlalchemy import select
 
 import run
 from darkroom.domain import alerts, enrich_gate, enrichment_command, hold_automatic, hold_resolutions, managed_enrich, managed_metadata
+from darkroom.domain.ingest import hold_readback
 from darkroom.server import jobs
 from darkroom.providers import immich
 from darkroom.storage import db
-from darkroom.storage.models import Alert, ManagedEnrichment, ManagedEnrichmentReceipt, ManagedHoldResolution, ManagedImportReceipt, Person, RunRequest
+from darkroom.storage.models import Alert, ManagedEnrichment, ManagedEnrichmentReceipt, ManagedHoldResolution, ManagedImportReceipt, Person, RunRequest, User
 from tests.privacy import no_leaks
-from tests.test_managed_enrich_plan import ASSET, CANARY, DATA, DAY, EMPTY, KEY, NOW, OTHER_DATA, OTHER_SHA1, OWNER, SECOND, SHA1, VENICE, World, settled
+from tests.test_managed_enrich_plan import ASSET, CANARY, DATA, DAY, EMPTY, KEY, NOW, OTHER_DATA, OTHER_SHA1, OWNER, SECOND, SHA1, TAKEN, VENICE, World, settled
 
 TAKEN_TEXT = "2021-03-04T05:06:07+01:00"
 FILLED = {"dateTimeOriginal": TAKEN_TEXT, "latitude": VENICE[0], "longitude": VENICE[1]}
 THIRD = "66666666-6666-4666-8666-666666666666"
+EDGE_OFFSETS = ((-720, "2021-03-03T16:06:07-12:00"), (-30, "2021-03-04T03:36:07-00:30"), (345, "2021-03-04T09:51:07+05:45"),
+                (840, "2021-03-04T18:06:07+14:00"), (0, "2021-03-04T04:06:07+00:00"))
 ALLOWED = {("GET", "/api/users/me"), ("GET", "/api/api-keys/me"), ("GET", f"/api/assets/{ASSET}"), ("GET", f"/api/assets/{SECOND}"),
            ("GET", f"/api/assets/{THIRD}"), ("PUT", f"/api/assets/{ASSET}"), ("PUT", f"/api/assets/{SECOND}"), ("PUT", f"/api/assets/{THIRD}")}
 
@@ -77,6 +81,16 @@ class SendWorld(World):
 
     def assert_allowed_only(self):
         self.assertEqual(set(self.fake.requests()) - ALLOWED, set())
+
+    def end_sign_in(self, how):
+        with db.session(self.engine) as opened:
+            user = opened.execute(select(User)).scalar_one()
+            if how == "ended":
+                user.access_ended_at = NOW + 100
+            elif how == "refused":
+                user.access_refused_at = NOW + 100
+            else:
+                opened.delete(user)
 
 
 class FillTests(SendWorld):
@@ -186,6 +200,68 @@ class FillTests(SendWorld):
             enrich_gate.opt_out(opened, self.settings, opened.get(Person, self.person_id), NOW + 400, "test")
         self.send(NOW + 600)
         self.assertEqual((self.puts(), self.row()["state"]), ([], "cancelled"))
+
+    def test_a_person_whose_sign_in_ended_gets_no_put_and_no_read_before_the_sweep_erases_their_key(self):
+        for how in ("ended", "refused", "removed"):
+            with self.subTest(how=how):
+                self.setUp()
+                self.immich_asset()
+                self.receipt()
+                self.run_once()
+                self.end_sign_in(how)
+                seen = len(self.fake.requests())
+                report = self.send(NOW + 300)
+                self.assertEqual((self.fake.requests()[seen:], report.sent, report.reads, report.unreachable), ([], 0, 0, 0))
+                self.assertEqual((self.puts(), self.row()["state"], self.row()["attempts"], self.enrichment_state()), ([], "planned", 0, "on"))
+                with db.session(self.engine) as opened:
+                    self.assertEqual(enrich_gate.sweep_keys(opened, self.settings, NOW + 400), 1)
+                self.assertEqual((self.row()["state"], self.row()["result"]), ("cancelled", {"row": "sign_in_ended"}))
+
+    def test_a_sign_in_ended_with_a_send_left_unsettled_reads_nothing_with_the_key(self):
+        for left, crashing in (("outcome_unknown", (immich.Client, "update_asset")), ("written", (managed_enrich, "read_back"))):
+            with self.subTest(left=left):
+                self.setUp()
+                self.immich_asset()
+                self.receipt()
+                with mock.patch.object(*crashing, side_effect=Crash), self.assertRaises(Crash):
+                    self.send()
+                self.end_sign_in("ended")
+                seen, updates = len(self.fake.requests()), len(self.fake.updates())
+                report = self.send(NOW + 1000)
+                self.assertEqual((self.fake.requests()[seen:], len(self.fake.updates()), report.recovered, report.verified), ([], updates, 0, 0))
+                self.assertEqual((self.row()["state"], self.rechecks()), (left, []))
+
+    def test_a_sign_in_that_ends_just_before_the_claim_sends_nothing(self):
+        self.immich_asset()
+        self.receipt()
+        self.run_once()
+        real = immich.EnrichReader.check_access
+        calls = []
+
+        def ending(reader):
+            calls.append(1)
+            if len(calls) == 2:
+                self.end_sign_in("ended")
+            return real(reader)
+
+        with mock.patch.object(immich.EnrichReader, "check_access", ending):
+            self.send(NOW + 300)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual((self.puts(), self.row()["state"], self.row()["attempts"], self.row()["before"]), ([], "planned", 0, None))
+
+    def test_every_edge_offset_is_sent_and_read_back_with_its_instant_and_offset(self):
+        for offset, text in EDGE_OFFSETS:
+            for shown in ("nothing", "its_wall_clock"):
+                with self.subTest(offset=offset, shown=shown):
+                    self.setUp()
+                    self.immich_asset(EMPTY | ({"dateTimeOriginal": text[:19] + ".000Z"} if shown == "its_wall_clock" else {}))
+                    self.receipt(intended=settled(offset=offset, taken_from="media"))
+                    report = self.send()
+                    self.assertEqual(self.fake.updates(), [(ASSET, FILLED | {"dateTimeOriginal": text})])
+                    found = self.row()
+                    self.assertEqual((report.verified, found["state"], found["result"]["fields"]["capture_time"]), (1, "verified", "matches"))
+                    self.assertEqual(found["after"]["exif"]["timeZone"], f"UTC{text[19:]}")
+                    self.assertEqual(managed_enrich.shown_instant(found["after"]["exif"]["dateTimeOriginal"]).timestamp(), TAKEN)
 
     def test_one_photo_at_a_time_and_no_more_than_the_run_allows(self):
         for number, (asset_id, data) in enumerate(((ASSET, DATA), (SECOND, OTHER_DATA))):
@@ -395,11 +471,42 @@ class HoldTests(SendWorld):
             self.assertEqual(hold_automatic.due(opened), [])
             opened.get(Person, self.person_id).managed_enrichment = "paused"
         with db.session(self.engine) as opened:
-            self.assertEqual(hold_automatic.due(opened), [receipt_id])
+            self.assertEqual(hold_automatic.due(opened), [])
             opened.get(Person, self.person_id).managed_enrichment = "on"
             opened.get(ManagedEnrichment, 1).state = "refused"
         with db.session(self.engine) as opened:
             self.assertEqual(hold_automatic.due(opened), [receipt_id])
+
+    def test_a_pause_keeps_the_hold_from_the_automatic_decision_so_a_resume_still_fills_it(self):
+        self.immich_asset()
+        receipt_id = self.receipt()
+        with db.session(self.engine) as opened:
+            opened.get(ManagedImportReceipt, receipt_id).hold_facts = json.dumps({"differs": ["capture_time"]})
+        self.run_once()
+        with db.session(self.engine) as opened:
+            opened.get(Person, self.person_id).managed_enrichment = "paused"
+        with db.session(self.engine) as opened:
+            self.assertEqual((hold_automatic.due(opened), hold_automatic.record(opened, NOW + 100)), ([], 0))
+        self.assertEqual((self.send(NOW + 200).sent, self.rechecks()), (0, []))
+        self.assertEqual(StatusCall.call(self, "resume", "--person", "jo")[0], 0)
+        report = self.send(NOW + 300)
+        self.assertEqual((report.sent, report.verified, self.fake.updates()), (1, 1, [(ASSET, FILLED)]))
+        self.assertEqual(self.rechecks(), [(receipt_id, "not_settled", "recheck", "recorded", None)])
+
+    def test_an_unusable_duplicate_that_lacks_only_its_offset_is_held_again_for_enrichment(self):
+        self.immich_asset({"dateTimeOriginal": "2021-03-04T05:06:07.000Z", "timeZone": None, "latitude": VENICE[0], "longitude": VENICE[1], "description": CANARY})
+        for number, (taken_from, outcome, hold) in enumerate((("sidecar_offset", "duplicate", "not_enriched"), ("media", "duplicate", "not_settled"),
+                                                              ("sidecar_offset", "created", "not_settled"))):
+            with self.subTest(taken_from=taken_from, outcome=outcome):
+                intended = settled(taken_from=taken_from)
+                receipt_id = self.receipt("unusable", outcome, intended, key=f"takeout-entry:{number + 1}")
+                with db.session(self.engine) as opened:
+                    receipt = opened.get(ManagedImportReceipt, receipt_id)
+                    receipt.expected_bytes = receipt.verified_bytes = len(DATA)
+                    reader = immich.ManagedReader(immich.Client.at(self.settings), KEY, OWNER, access="read")
+                    result = hold_readback.inspect(reader, receipt, intended, "recheck", self.pauses.append, polls=1)
+                self.assertEqual((result.code, result.hold), ("still_differs", hold))
+                self.assertEqual(managed_metadata.enrichable_duplicate(outcome, intended), hold == "not_enriched")
 
     def test_a_duplicate_that_lacks_only_its_offset_is_held_for_enrichment(self):
         self.immich_asset({"dateTimeOriginal": "2021-03-04T05:06:07.000Z", "timeZone": None, "latitude": VENICE[0], "longitude": VENICE[1], "description": CANARY})
@@ -723,6 +830,9 @@ class KeyRefusedTests(SendWorld):
                 self.assertEqual([report.unreachable for report in reports], [0, 0])
                 self.assertEqual((self.row()["state"], self.row()["attempts"]), ("planned", 0))
                 with db.session(self.engine) as opened:
+                    self.assertEqual(hold_automatic.due(opened), [])
+                    enrich_gate.opt_out(opened, self.settings, opened.get(Person, self.person_id), NOW + 650, "test")
+                with db.session(self.engine) as opened:
                     self.assertEqual(hold_automatic.due(opened), [receipt_id])
                     self.assertEqual(hold_automatic.record(opened, NOW + 700), 1)
                 self.assertEqual([(receipt, action) for receipt, _, action, _, _ in self.rechecks()], [(receipt_id, "accept")])
@@ -766,6 +876,20 @@ class KeyRefusedTests(SendWorld):
         report = self.send(NOW + 1000)
         self.assert_paused_once(report)
         self.assertEqual(self.row()["state"], "outcome_unknown")
+
+    def test_a_key_immich_no_longer_accepts_for_its_person_pauses_once(self):
+        for change in ("narrowed", "another_user"):
+            with self.subTest(change=change):
+                self.setUp()
+                self.planned()
+                if change == "narrowed":
+                    self.fake.state.admins = ()
+                    self.fake.state.key_permissions = {KEY: ("asset.read", "asset.update")}
+                else:
+                    self.fake.state.people[0] = dataclasses.replace(self.fake.state.people[0], user_id=THIRD)
+                reports = [self.send(NOW + 300), self.send(NOW + 600)]
+                self.assert_paused_once(*reports)
+                self.assertEqual(([report.unreachable for report in reports], self.row()["state"], self.row()["attempts"]), ([0, 0], "planned", 0))
 
     def test_immich_unavailable_at_the_key_check_retries_without_pausing(self):
         self.planned()

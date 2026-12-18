@@ -594,7 +594,7 @@ def open_breaker(opened: Session, settings: config.Settings, person_id: int, rea
 
 
 def key_refused(failed: immich.ImmichFailed) -> bool:
-    return failed.status in KEY_STATUSES
+    return failed.status in KEY_STATUSES or isinstance(failed, immich.KeyNotAccepted)
 
 
 def not_read(opened: Session, settings: config.Settings, person_id: int, failed: immich.ImmichFailed, now: float, report: Report) -> None:
@@ -792,11 +792,12 @@ def finish_all(opened: Session, settings: config.Settings, client: immich.Client
             recover(opened, settings, row_id, reader, now, report, pause)
 
 
-def claim(opened: Session, loaded: Row, before: str, fields: Sequence[str], now: float) -> bool:
+def claim(opened: Session, settings: config.Settings, loaded: Row, before: str, fields: Sequence[str], now: float) -> bool:
     db.write_lock(opened)
     person = opened.get(Person, loaded.person_id, populate_existing=True)
     row = opened.get(ManagedEnrichment, loaded.id, populate_existing=True)
     if (person is None or row is None or not sending_to(person) or person.immich_user_id != row.owner_id
+            or not enrich_gate.may_enrich(opened, settings, person, now)
             or not any(still_linked(opened, person, row, receipt_id) for receipt_id in linked_receipts(opened, row.id))):
         opened.rollback()
         return False
@@ -900,7 +901,7 @@ def send_one(opened: Session, settings: config.Settings, row_id: int, reader: im
     def claiming() -> None:
         if clock() - started > BASELINE_FRESH_SECONDS:
             raise NotSent(stale=True)
-        if not claim(opened, loaded, json.dumps(sent.before, sort_keys=True), sending, now):
+        if not claim(opened, settings, loaded, json.dumps(sent.before, sort_keys=True), sending, now):
             raise NotSent(stale=False)
         claimed.append(True)
         if clock() - started > BASELINE_FRESH_SECONDS:
