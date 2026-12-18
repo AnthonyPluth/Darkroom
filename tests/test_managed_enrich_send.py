@@ -685,3 +685,97 @@ class SendInvariantTests(SendWorld):
                 immich.require_missing(info, sent, immich.instant_shown(created))
         with self.assertRaises(immich.NotMissing):
             immich.require_missing(info, sent)
+
+
+class KeyRefusedTests(SendWorld):
+    def refusing(self, status, path="/api/users/me"):
+        self.fake.state.intercept = lambda method, asked, slug: status if method == "GET" and asked == path else None
+
+    def planned(self):
+        self.immich_asset()
+        receipt_id = self.receipt()
+        with db.session(self.engine) as opened:
+            opened.get(ManagedImportReceipt, receipt_id).hold_facts = json.dumps({"differs": ["capture_time"]})
+        self.run_once()
+        with db.session(self.engine) as opened:
+            self.assertEqual(hold_automatic.due(opened), [])
+        return receipt_id
+
+    def paused_alerts(self):
+        with db.session(self.engine) as opened:
+            return [(row.key, row.closed) for row in opened.execute(select(Alert).where(Alert.key == managed_enrich.paused_alert(self.person_id))).scalars()]
+
+    def assert_paused_once(self, *reports):
+        self.assertEqual([report.paused for report in reports], [1] + [0] * (len(reports) - 1))
+        self.assertEqual(self.enrichment_state(), "paused")
+        self.assertEqual(self.events(managed_enrich.PAUSED_EVENT), [("enrichment_paused", "jo", "key_refused")])
+        self.assertEqual(self.paused_alerts(), [(managed_enrich.paused_alert(self.person_id), None)])
+        self.assertEqual((self.puts(), self.fake.updates()), ([], []))
+
+    def test_a_key_revoked_before_any_send_pauses_once_and_frees_the_hold(self):
+        for status in (401, 403):
+            with self.subTest(status=status):
+                self.setUp()
+                receipt_id = self.planned()
+                self.refusing(status)
+                reports = [self.send(NOW + 300), self.send(NOW + 600)]
+                self.assert_paused_once(*reports)
+                self.assertEqual([report.unreachable for report in reports], [0, 0])
+                self.assertEqual((self.row()["state"], self.row()["attempts"]), ("planned", 0))
+                with db.session(self.engine) as opened:
+                    self.assertEqual(hold_automatic.due(opened), [receipt_id])
+                    self.assertEqual(hold_automatic.record(opened, NOW + 700), 1)
+                self.assertEqual([(receipt, action) for receipt, _, action, _, _ in self.rechecks()], [(receipt_id, "accept")])
+                self.send(NOW + 900)
+                self.assertEqual((self.row()["state"], self.puts()), ("cancelled", []))
+
+    def test_a_key_revoked_before_the_first_plan_pauses_at_the_planners_read(self):
+        for status in (401, 403):
+            with self.subTest(status=status):
+                self.setUp()
+                self.immich_asset()
+                self.receipt()
+                self.refusing(status)
+                report = self.send()
+                self.assert_paused_once(report)
+                self.assertEqual((report.unreachable, report.planned, self.rows()), (0, 0, []))
+
+    def test_a_key_refused_at_the_fresh_read_or_the_writers_own_read_pauses_without_a_claim(self):
+        for refused_at in (1, 2):
+            for status in (401, 403):
+                with self.subTest(read=refused_at, status=status):
+                    self.setUp()
+                    self.planned()
+                    self.fake.state.intercept = AssetReads(self, lambda count, at=refused_at, status=status: status if count == at else None)
+                    report = self.send(NOW + 300)
+                    self.assert_paused_once(report)
+                    self.assertEqual((report.unreachable, self.row()["state"], self.row()["attempts"]), (0, "planned", 0))
+
+    def test_a_key_refused_at_the_read_back_pauses_for_the_key_and_keeps_the_row_written(self):
+        self.planned()
+        self.fake.state.intercept = AssetReads(self, lambda count: 401 if self.fake.updates() else None)
+        report = self.send(NOW + 300)
+        self.assertEqual((report.paused, self.row()["state"], self.enrichment_state(), self.rechecks()), (1, "written", "paused", []))
+        self.assertEqual(self.events(managed_enrich.PAUSED_EVENT), [("enrichment_paused", "jo", "key_refused")])
+
+    def test_a_key_refused_while_settling_a_lost_answer_pauses_and_sends_nothing(self):
+        self.planned()
+        with mock.patch.object(immich.Client, "update_asset", side_effect=Crash), self.assertRaises(Crash):
+            self.send(NOW + 300)
+        self.refusing(401)
+        report = self.send(NOW + 1000)
+        self.assert_paused_once(report)
+        self.assertEqual(self.row()["state"], "outcome_unknown")
+
+    def test_immich_unavailable_at_the_key_check_retries_without_pausing(self):
+        self.planned()
+        self.refusing(503)
+        reports = [self.send(NOW + 300), self.send(NOW + 600)]
+        self.assertEqual([(report.paused, report.unreachable) for report in reports], [(0, 1), (0, 1)])
+        self.assertEqual((self.enrichment_state(), self.paused_alerts(), self.events(managed_enrich.PAUSED_EVENT)), ("on", [], []))
+        self.assertEqual((self.row()["state"], self.puts()), ("planned", []))
+        with db.session(self.engine) as opened:
+            self.assertEqual(hold_automatic.due(opened), [])
+        self.fake.state.intercept = None
+        self.send(NOW + 900)
+        self.assertEqual((self.row()["state"], self.fake.updates()), ("verified", [(ASSET, FILLED)]))
