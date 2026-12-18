@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { act, actGet, errMsg, ignoreFailure } from "./act";
+import { act, actGet, errMsg, ignoreFailure, staleMessage } from "./act";
+import { ApiError } from "./api";
 
 describe("errMsg", () => {
   it("is the message of an error, or of anything shaped like one", () => {
@@ -17,6 +18,19 @@ describe("errMsg", () => {
 describe("ignoreFailure", () => {
   it("swallows a rejection, by name", async () => {
     await expect(Promise.reject(new Error("x")).catch(ignoreFailure)).resolves.toBeUndefined();
+  });
+});
+
+describe("staleMessage", () => {
+  it("asks for a reload when the server says the thing is gone or has moved on", () => {
+    expect(staleMessage("Already decided.", new ApiError("x", 404))).toBe("Already decided. Reload the page to see where it is now.");
+    expect(staleMessage("Already decided.", new ApiError("x", 409))).toBe("Already decided. Reload the page to see where it is now.");
+  });
+  it("is the reason alone for any other failure", () => {
+    expect(staleMessage("Couldn't send it", new ApiError("x", 500))).toBe("Couldn't send it");
+    expect(staleMessage("Couldn't send it", new ApiError("x", 400))).toBe("Couldn't send it");
+    expect(staleMessage("Couldn't send it", new Error("offline"))).toBe("Couldn't send it");
+    expect(staleMessage("Couldn't send it", { status: 409 })).toBe("Couldn't send it");
   });
 });
 
