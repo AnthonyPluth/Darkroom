@@ -31,6 +31,23 @@ def unsynced_engine(path):
     return engine
 
 
+BUILD_SCRIPTS = ScriptDirectory.from_config
+SHARED_SCRIPTS: dict[str, ScriptDirectory] = {}
+
+
+def shared_scripts(config):
+    location = config.get_main_option("script_location")
+    if location != str(db.MIGRATIONS):
+        return BUILD_SCRIPTS(config)
+    if location not in SHARED_SCRIPTS:
+        SHARED_SCRIPTS[location] = BUILD_SCRIPTS(config)
+    return SHARED_SCRIPTS[location]
+
+
+def share_scripts(cls):
+    cls.enterClassContext(mock.patch.object(ScriptDirectory, "from_config", shared_scripts))
+
+
 def revisions_in_order(config):
     return [script.revision for script in reversed(list(ScriptDirectory.from_config(config).walk_revisions("base", "head")))]
 
@@ -52,6 +69,7 @@ class MigrationTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        share_scripts(cls)
         cls.snapshot_folder = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.snapshot_folder.cleanup)
         path = Path(cls.snapshot_folder.name) / "chain.db"
@@ -2955,6 +2973,7 @@ if on_postgres():
     class PostgresMigrationTests(MigrationTests):
         @classmethod
         def setUpClass(cls):
+            share_scripts(cls)
             chain = Scaffold()
             cls.addClassCleanup(chain.doCleanups)
             engine = db.make_engine(own_database_url(chain))
