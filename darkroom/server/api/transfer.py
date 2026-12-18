@@ -32,22 +32,14 @@ def tags_of(raw: str | None) -> frozenset[str]:
     return frozenset(part.strip().removeprefix("W/").strip('"') for part in raw.split(","))
 
 
-def own_person(request: Request) -> tuple[Person, list[transfer_library.Recipient]] | None:
+def source_of(request: Request) -> tuple[transfer_library.Source, list[transfer_library.Recipient]]:
     with db.session(engine_of(request)) as opened:
         person_id = review.person_of_session(opened, *who(request))
         person = None if person_id is None else opened.get(Person, person_id)
         if person is None:
-            return None
-        opened.expunge(person)
-        return person, transfer_library.recipients(opened, person)
-
-
-def source_of(request: Request) -> tuple[transfer_library.Source, list[transfer_library.Recipient]]:
-    found = own_person(request)
-    if found is None:
-        raise transfer_library.NotReady("no_person", transfer_library.NO_PERSON)
-    person, others = found
-    return transfer_library.open_source(request.settings, person), others
+            raise transfer_library.NotReady("no_person", transfer_library.NO_PERSON)
+        others = transfer_library.recipients(opened, person)
+        return transfer_library.open_source(request.settings, person), others
 
 
 def failed(failure: immich.ImmichFailed) -> Response:

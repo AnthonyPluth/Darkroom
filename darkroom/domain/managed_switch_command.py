@@ -6,7 +6,7 @@ from typing import Final
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
-from darkroom.domain import immich_reconcile, managed_switch, writer_locks
+from darkroom.domain import enrich_gate, immich_reconcile, managed_switch, writer_locks
 from darkroom.providers import immich
 from darkroom.storage import db
 from darkroom.storage.models import Person
@@ -141,6 +141,8 @@ def enable(opened: Session, settings: config.Settings, person: Person, now: floa
             break
         opened.rollback()
         probe = Person(slug=person.slug, immich_user_id=credentials[0], immich_api_key_sealed=credentials[1])
+        if not enrich_gate.may_use(opened, settings, person, now):
+            return Result(False, (f"{person.slug}: {enrich_gate.ENDED_TEXT}",))
         refused = live_refusal(settings, probe, client)
         if refused is not None:
             managed_switch.note_not_ready(opened, person.id, refused.code, now)
