@@ -37,6 +37,7 @@ STOPPED: Final = ("Their Immich reconcile, imports, backfill and Pixel copies fr
                   "The key still works in Immich: revoke it in Immich if it should not be used.")
 ENDED_TEXT: Final = "this person's all-permission Immich key ended with their sign-in or opt-out; a key must be entered again"
 LOCKED_FIELDS: Final = "turn enrichment off for this person first: their Immich key, Immich user and email can't change while it is on"
+LOCKED_DELETE: Final = "turn enrichment off for this person first: a person can't be deleted while it is on"
 
 type Form = Literal["scoped", "all"]
 
@@ -155,6 +156,11 @@ def require_unlocked(person: Person, changes: dict[str, str | None], change_key:
     moved = [field for field in ("email", "immich_user_id") if field in changes and changes[field] != getattr(person, field)]
     if change_key or moved:
         raise LockedWhileOn(LOCKED_FIELDS)
+
+
+def require_deletable(person: Person) -> None:
+    if is_opted_in(person) or person.immich_key_form == ALL_FORM:
+        raise LockedWhileOn(LOCKED_DELETE)
 
 
 class LockedWhileOn(ValueError):

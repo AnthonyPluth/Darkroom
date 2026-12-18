@@ -70,6 +70,18 @@ class PeopleApiTests(ApiCase):
         status, reply = self.call("PATCH", f"/api/people/{person['id']}", {"name": "Joanna", "email": "jo@example.test", "immich_user_id": "u-1"})
         self.assertEqual((status, reply["person"]["name"], reply["person"]["has_immich_key"]), (200, "Joanna", True))
 
+    def test_an_opted_in_person_is_not_deleted_and_keeps_their_key(self):
+        person = self.person("Jo", email="jo@example.test", immich_user_id="u-1", immich_api_key=IMMICH_KEY)
+        with db.session(self.engine) as opened:
+            stored = opened.get(Person, person["id"])
+            stored.managed_enrichment, stored.immich_key_form, stored.immich_key_set_at = "on", "all", 1.0
+        status, reply = self.call("DELETE", f"/api/people/{person['id']}")
+        self.assertEqual((status, reply["error"]), (409, "turn enrichment off for this person first: a person can't be deleted while it is on"))
+        with db.session(self.engine) as opened:
+            stored = opened.get(Person, person["id"])
+            self.assertEqual((stored.managed_enrichment, stored.immich_key_form), ("on", "all"))
+            self.assertEqual(secretbox.unseal(stored.immich_api_key_sealed or "", SECRET_KEY), IMMICH_KEY)
+
     def test_a_new_immich_user_restarts_the_reconcile_window_and_drops_unfinished_rows_only(self):
         person = self.person("Jo", immich_user_id="u-1")
         with db.session(self.engine) as opened:

@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 
 import run
 from darkroom import config, oidc
-from darkroom.domain import enrich_gate, enrichment_command, immich_reconcile, managed_backfill_command, people, transfer_library
+from darkroom.domain import enrich_gate, enrichment_command, immich_reconcile, managed_backfill_command, managed_switch_command, people, transfer_library
 from darkroom.server import jobs
 from darkroom.storage import db, secretbox
 from darkroom.storage.models import Alert, AuthSession, Event, Person, User
@@ -294,6 +294,20 @@ class UsableKeyTests(World):
         self.assertEqual((done.ok, done.lines), (False, (f"jo: {enrich_gate.ENDED_TEXT}",)))
         self.assertEqual(len(self.fake.requests()), before)
 
+    def test_a_managed_switch_for_an_ended_all_form_key_is_refused_without_asking_immich(self):
+        self.user()
+        self.opted_in()
+        with db.session(self.engine) as opened:
+            opened.get(User, "jo-sub").access_refused_at = NOW
+        before = len(self.fake.requests())
+        with db.session(self.engine) as opened:
+            done = managed_switch_command.enable(opened, self.settings, opened.get(Person, self.person_id), NOW)
+        self.assertEqual((done.ok, done.lines), (False, (f"jo: {enrich_gate.ENDED_TEXT}",)))
+        with db.session(self.engine) as opened:
+            self.assertEqual(managed_switch_command.enable_waiting(opened, self.settings, NOW), 0)
+        self.assertEqual(len(self.fake.requests()), before)
+        self.assertIsNone(self.person().managed_imports)
+
     def test_the_check_constraints_hold_the_all_form_to_an_opt_in_and_a_key(self):
         self.user()
         self.opted_in()
@@ -329,6 +343,21 @@ class PersonFormTests(World):
         with db.session(self.engine) as opened:
             people.update(opened, self.person_id, {"name": "Joanna", "email": EMAIL, "immich_user_id": OWNER}, False, None, NOW)
         self.assertEqual(self.person().name, "Joanna")
+
+    def test_an_opted_in_person_cannot_be_deleted_until_enrichment_is_off(self):
+        self.user()
+        self.opted_in()
+        with self.assertRaisesRegex(people.LockedWhileOn, "turn enrichment off"), db.session(self.engine) as opened:
+            people.delete(opened, self.person_id, NOW)
+        person = self.person()
+        self.assertEqual((person.managed_enrichment, person.immich_key_form), ("on", "all"))
+        self.assertEqual(secretbox.unseal(person.immich_api_key_sealed or "", SECRET), KEY)
+        self.assertEqual(self.events("person_deleted"), [])
+        with db.session(self.engine) as opened:
+            enrich_gate.opt_out(opened, self.settings, opened.get(Person, self.person_id), NOW, "test")
+        with db.session(self.engine) as opened:
+            people.delete(opened, self.person_id, NOW + 1)
+        self.assertEqual([found[0] for found in self.events("person_deleted", enrich_gate.KEY_ENDED)], [enrich_gate.KEY_ENDED, "person_deleted"])
 
     def test_a_key_entered_after_an_end_clears_the_end_and_closes_its_alert(self):
         self.user()

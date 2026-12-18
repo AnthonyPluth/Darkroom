@@ -122,7 +122,7 @@ def delete_person(request: Request) -> Annotated[Response, contract.Ok]:
             people.delete(opened, person_id, now())
     except people.NoSuchPerson:
         return error_response(NO_PERSON, 404)
-    except people.InUse as error:
+    except (people.InUse, people.LockedWhileOn) as error:
         return error_response(str(error), 409)
     return json_response({"ok": True})
 

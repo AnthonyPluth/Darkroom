@@ -167,6 +167,7 @@ def blockers(opened: Session, person_id: int) -> list[str]:
 def delete(opened: Session, person_id: int, now: float) -> None:
     db.write_lock(opened)
     person = get(opened, person_id)
+    enrich_gate.require_deletable(person)
     found = blockers(opened, person_id)
     if found:
         raise InUse(f"{person.name} still has {', '.join(found)}; remove those first")
