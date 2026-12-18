@@ -414,7 +414,7 @@ class CommandTests(World):
         self.assertEqual(self.call("on", "--person", "jo")[0:2], (1, ""))
         self.assertIn("standard input", self.call("on", "--person", "jo")[2])
         self.assertIn("--person", self.call("off")[2])
-        self.assertIn("on, off or status", self.call("maybe", "--person", "jo")[2])
+        self.assertIn("on, off, resume or status", self.call("maybe", "--person", "jo")[2])
         self.assertIn("no person called nobody", self.call("off", "--person", "nobody")[2])
 
     def test_off_erases_the_key_cancels_nothing_written_and_opens_the_alert(self):

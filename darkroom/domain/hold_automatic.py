@@ -2,18 +2,19 @@ from __future__ import annotations
 
 from typing import Final
 
-from sqlalchemy import exists, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import ColumnElement, Exists, exists, or_, select
+from sqlalchemy.orm import InstrumentedAttribute, Session
 
 from darkroom.domain import events, hold_resolutions, holds, managed_metadata, run_requests
 from darkroom.domain.ingest import tick_steps
 from darkroom.storage import db
-from darkroom.storage.models import Event, ManagedHoldResolution, ManagedImportReceipt
+from darkroom.storage.models import Event, ManagedEnrichment, ManagedEnrichmentReceipt, ManagedHoldResolution, ManagedImportReceipt, Person
 
 HOLD: Final = "not_enriched"
 SETTLED_LATE: Final = "not_settled"
 HOLDS: Final = (HOLD, SETTLED_LATE)
 DECISIONS: Final = ("accept", "record_offset")
+FILLING: Final = ("planned", "outcome_unknown", "written")
 RECORDED_EVENT: Final = "managed_hold_auto_recorded"
 RECORDED_TEXT: Final = "Immich already had this photo, so its copy was accepted as it is and what it lacks was kept for enrichment, without the owner"
 SETTLED_TEXT: Final = ("Immich showed another capture time or description than Google's for a day, so its copy was accepted as it is "
@@ -35,13 +36,19 @@ def decision_of(facts: dict[str, object] | None, hold: str | None = HOLD) -> tup
     return "accept", None
 
 
+def filling(receipt_id: ColumnElement[int] | InstrumentedAttribute[int]) -> Exists:
+    link, row = ManagedEnrichmentReceipt, ManagedEnrichment
+    return exists().where(link.receipt_id == receipt_id, link.enrichment_id == row.id, row.state.in_(FILLING), Person.id == row.person_id,
+                          Person.managed_enrichment == "on")
+
+
 def due(opened: Session, only: int | None = None) -> list[int]:
     receipt, resolution = ManagedImportReceipt, ManagedHoldResolution
     decided = exists().where(resolution.receipt_id == receipt.id, or_(resolution.state.in_(hold_resolutions.OPEN),
                                                                      resolution.hold.in_(HOLDS) & resolution.action.in_(DECISIONS)))
     query = (select(receipt.id, receipt.resource_key, receipt.compound_key, receipt.hold_facts, receipt.expected_metadata, receipt.metadata_hold)
              .where(receipt.metadata_hold.in_(HOLDS), receipt.state.in_(hold_resolutions.POST_UPLOAD_STATES), receipt.asset_id.is_not(None),
-                    ~decided, *(() if only is None else (receipt.id == only,)))
+                    ~decided, ~filling(receipt.id), *(() if only is None else (receipt.id == only,)))
              .order_by(receipt.id))
     found = []
     for receipt_id, resource_key, compound_key, facts, snapshot, hold in opened.execute(query).all():

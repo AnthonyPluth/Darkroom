@@ -89,7 +89,7 @@ class EnrichInvariants(unittest.TestCase):
         enrich = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "EnrichReader")
         called = {node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "") for node in ast.walk(enrich) if isinstance(node, ast.Call)}
         self.assertEqual(called & FILE_OR_DELETE_CALLS, set())
-        self.assertLessEqual(called, {"check_access", "update_asset", "_read_custody", "enrichment_body", "require_missing", "is_canonical_id", "get", "isinstance",
+        self.assertLessEqual(called, {"check_access", "update_asset", "_read_custody", "enrichment_body", "require_missing", "instant_shown", "is_canonical_id", "get", "isinstance",
                                       "strip", "ManagedReader", "sending", "NotMissing", "ImmichFailed", "NotPermitted", "__setattr__", "NotCustody", "field", "dataclass", "guard"})
 
     def test_a_fill_requests_only_reads_and_one_put_and_leaves_every_folder_untouched(self):

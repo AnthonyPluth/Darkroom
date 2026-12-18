@@ -507,7 +507,7 @@ def verify_metadata(opened: Session, reader: immich.ManagedReader, receipt_id: i
             return VERIFIED if moved else Report("pending", "the receipt moved")
         found = seen_problem
         shown = None if seen is None else (seen, differences(intended, seen))
-    hold = "not_enriched" if found == "mismatch" and row.upload_outcome == "duplicate" and intended.sidecar else found
+    hold = "not_enriched" if found == "mismatch" and row.upload_outcome == "duplicate" and (intended.sidecar or intended.taken_from == "sidecar_offset") else found
     facts = shown[1] if shown is not None and hold in ("mismatch", "not_enriched") else None
     if last and hold != "not_extracted" and (row.metadata_hold != hold or (facts is not None and row.hold_facts != facts)):
         managed_upload.move(opened, row, ("bytes_verified",), now, metadata_hold=hold, **({} if facts is None else {"hold_facts": facts}))

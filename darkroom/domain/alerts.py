@@ -45,6 +45,7 @@ TITLES = {
     "backup_failed": "Immich backup failed",
     "backup_stale": "Immich backup out of date",
     "enrich_key": "Immich key ended",
+    "enrich_paused": "Filling Immich photos paused",
 }
 
 Notifier = Callable[[Settings, str, str, str | None], str]

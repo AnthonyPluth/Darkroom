@@ -305,8 +305,9 @@ def plan_enrichment(settings: Settings, engine: Engine, at: float) -> managed_en
     with db.session(engine) as opened:
         report = managed_enrich.run(opened, settings, at, client)
     if report.notable():
-        monitoring.log("enrichment planned", planned=report.planned, linked=report.linked, nothing_to_fill=report.nothing_to_fill, refused=report.refused,
-                       cancelled=report.cancelled, unreachable=report.unreachable)
+        monitoring.log("enrichment ran", planned=report.planned, linked=report.linked, nothing_to_fill=report.nothing_to_fill, refused=report.refused,
+                       cancelled=report.cancelled, unreachable=report.unreachable, sent=report.sent, verified=report.verified, failed=report.failed,
+                       abandoned=report.abandoned, unknown=report.unknown, recovered=report.recovered, handed_back=report.handed_back, paused=report.paused)
     return report
 
 
