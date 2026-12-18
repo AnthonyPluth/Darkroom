@@ -185,7 +185,7 @@ class WorkflowTests(unittest.TestCase):
         self.job = workflow[workflow.index("\n  single:\n"):workflow.index("\n  publish:\n")]
         self.script = (ROOT / "tests/browser/syncthing_peer.sh").read_text()
 
-    def test_image_ci_runs_every_phase_of_the_hostile_peer_and_then_the_send_and_receive_build_that_must_fail_on_the_share(self):
+    def test_image_ci_runs_the_hostile_peer_after_the_paused_check_and_then_the_send_and_receive_build_that_must_fail_on_the_share(self):
         run = "run: bash tests/browser/syncthing_peer.sh darkroom:smoke 8768 hostile removal\n"
         short = "run: bash tests/browser/syncthing_peer.sh darkroom:short-timings 8768 removal persisted\n"
         self.assertIn("        if: matrix.leg == 'hostile'\n        " + run, self.job)
