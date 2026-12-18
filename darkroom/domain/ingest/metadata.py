@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from darkroom.domain import media, timezones
-from darkroom.domain.ingest.pairing import PairingReport, TakeoutItem
+from darkroom.domain.ingest.pairing import TakeoutItem
 from darkroom.domain.ingest.sidecar import Sidecar
 from darkroom.storage.models import MediaItem
 
@@ -15,24 +14,6 @@ EASTMOST_OFFSET_MINUTES = 14 * 60
 AGREEMENT_SECONDS = 2
 CAPTURE_DATE_TAGS = ("DateTimeOriginal", "CreationDate")
 SCAN_DATE_TAG = "CreateDate"
-
-
-@dataclass(frozen=True)
-class Counts:
-    paired: int
-    unpaired: int
-    orphans: int
-    edited: int
-    live_pairs: int
-    album_only: int
-
-
-def summarize(report: PairingReport) -> Counts:
-    return Counts(
-        paired=sum(1 for i in report.items if i.sidecar is not None), unpaired=len(report.unpaired_media), orphans=len(report.orphan_sidecars),
-        edited=sum(1 for i in report.items if i.edited_of is not None), live_pairs=sum(1 for i in report.items if i.live_pair_of is not None),
-        album_only=sum(1 for i in report.items if not i.in_year_folder),
-    )
 
 
 def moment_of(sidecar: Sidecar | None) -> datetime | None:

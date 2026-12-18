@@ -26,11 +26,3 @@ def exclusive(path: Path) -> Iterator[None]:
             fcntl.flock(handle, fcntl.LOCK_UN)
     finally:
         os.close(handle)
-
-
-def is_held(path: Path) -> bool:
-    try:
-        with exclusive(path):
-            return False
-    except Held:
-        return True

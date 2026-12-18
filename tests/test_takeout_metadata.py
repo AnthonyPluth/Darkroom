@@ -3,6 +3,7 @@ import random
 import tempfile
 import unittest
 import zipfile
+from dataclasses import dataclass
 from unittest import mock
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -332,6 +333,24 @@ def fixtures_sha(path):
     return media.sha1_of(path)[0]
 
 
+@dataclass(frozen=True)
+class Counts:
+    paired: int
+    unpaired: int
+    orphans: int
+    edited: int
+    live_pairs: int
+    album_only: int
+
+
+def summarize(report: pairing.PairingReport) -> Counts:
+    return Counts(
+        paired=sum(1 for i in report.items if i.sidecar is not None), unpaired=len(report.unpaired_media), orphans=len(report.orphan_sidecars),
+        edited=sum(1 for i in report.items if i.edited_of is not None), live_pairs=sum(1 for i in report.items if i.live_pair_of is not None),
+        album_only=sum(1 for i in report.items if not i.in_year_folder),
+    )
+
+
 class CountsTests(unittest.TestCase):
     def test_counts_for_the_standard_export(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -340,7 +359,7 @@ class CountsTests(unittest.TestCase):
             for part in manifest.parts:
                 with zipfile.ZipFile(part) as archive:
                     archive.extractall(staging)
-            counts = metadata.summarize(pairing.pair(staging))
+            counts = summarize(pairing.pair(staging))
         self.assertEqual(counts.unpaired, 1)
         self.assertEqual(counts.orphans, 1)
         self.assertEqual(counts.edited, 1)

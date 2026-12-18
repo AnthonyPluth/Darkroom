@@ -269,6 +269,18 @@ def another_writer_holds_the_lock(engine: Engine) -> Iterator[None]:
             connection.rollback()
 
 
+def counts_by_person(opened: Session) -> list[tuple[str, str, int]]:
+    from sqlalchemy import func
+
+    from darkroom.storage import models
+    from darkroom.storage.models import MediaItem, Person
+
+    phone = (MediaItem.person_id == Person.id) & (MediaItem.source == "phone") & models.known_contents() & models.on_unraid()
+    query = (select(Person.slug, Person.name, func.count(MediaItem.id)).outerjoin(MediaItem, phone)
+             .group_by(Person.id, Person.slug, Person.name).order_by(Person.id))
+    return [(slug, name, int(count)) for slug, name, count in opened.execute(query).all()]
+
+
 def add_person(opened: Session, slug: str, name: str = "") -> int:
     from darkroom.storage.models import Person
 

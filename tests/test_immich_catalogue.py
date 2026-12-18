@@ -8,7 +8,7 @@ from unittest import mock
 from sqlalchemy import select
 
 from darkroom.domain import retention_gate
-from darkroom.domain import backfill, dedupe, immich_catalogue, index, legacy, pixel_folder, pixel_source, status
+from darkroom.domain import backfill, dedupe, immich_catalogue, legacy, pixel_folder, pixel_source, status
 from darkroom.domain import immich_reconcile as reconcile
 from darkroom.domain.ingest import place
 from darkroom.domain.ingest import run as ingest_run
@@ -19,6 +19,7 @@ from darkroom.storage.models import (PixelCopy, LegacyFile, Alert, DedupeDecisio
 from tests.fakes.immich import FakeAsset
 from tests.import_world import NOW, tree
 from tests.privacy import no_leaks
+from tests.shared import counts_by_person
 from tests.test_immich_reconcile import SECRET, ReconcileCase, sha1
 from tests.test_legacy import LegacyWorld
 
@@ -352,7 +353,7 @@ class ScratchTests(CatalogueCase):
         self.asset()
         self.run_it()
         jo = self.jo.id
-        shown = lambda: (status.photo_counts(self.world.opened).get(jo, (0,))[0], dict((slug, count) for slug, _, count in index.counts_by_person(self.world.opened))["jo"],
+        shown = lambda: (status.photo_counts(self.world.opened).get(jo, (0,))[0], dict((slug, count) for slug, _, count in counts_by_person(self.world.opened))["jo"],
                          ingest_run.unmatched_count(self.world.opened, jo, NOW + 10 ** 6))
         before = shown()
         self.world.opened.add(MediaItem(person_id=jo, source="phone", path="jo/originals/x/immich-catalogue/real.jpg", sha1="e" * 40, bytes=5, indexed_at=NOW))

@@ -131,10 +131,6 @@ class Plan:
     refused: int
     skipped: int
 
-    @property
-    def moves(self) -> int:
-        return self.planned + self.reopened
-
 
 def plan(opened: Session, source: Person, target: Person, asset_ids: list[str], readers: Readers, now: float, into: int | None = None,
          before_commit: Callable[[Transfer | None], None] | None = None) -> Plan:

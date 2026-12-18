@@ -777,11 +777,11 @@ class ReplanTests(Reaching):
         fine = self.photo()
         video = self.fake.add_asset(FakeAsset(str(uuid.uuid4()), OWNER, TINY_VIDEO.read_bytes(), name="MOV_2.MOV", kind="VIDEO"))
         first = self.plan(fine, video)
-        self.assertEqual((first.planned, first.reopened, first.refused, first.skipped, first.moves), (1, 0, 1, 0, 1))
+        self.assertEqual((first.planned, first.reopened, first.refused, first.skipped, first.planned + first.reopened), (1, 0, 1, 0, 1))
         second = self.replan(fine, video)
-        self.assertEqual((second.transfer is not None, second.moves, second.refused, second.skipped), (True, 0, 1, 1))
+        self.assertEqual((second.transfer is not None, second.planned + second.reopened, second.refused, second.skipped), (True, 0, 1, 1))
         third = self.replan(fine)
-        self.assertEqual((third.transfer, third.moves, third.refused, third.skipped), (None, 0, 0, 1))
+        self.assertEqual((third.transfer, third.planned + third.reopened, third.refused, third.skipped), (None, 0, 0, 1))
 
 
 class RetryTests(Reaching):
