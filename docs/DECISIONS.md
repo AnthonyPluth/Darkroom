@@ -713,7 +713,7 @@ This section adds to, and does not rewrite, the rows of "Move photos: a fast cam
 
 ## Moves: one pass per photo, on a time budget (#669, 2026-12-02)
 
-**Owner request, in the owner's own words in the session of 2026-12-02:** "moving photos from one user to another - it's slow and the screen just hangs while a move is in progress", and, on what they saw, "It spends a lot of time in 'waiting to copy' And in 'copied and checked'", with one move of over 10,000 photos to come. The design the owner approved on #694 is `docs/superpowers/specs/2026-12-02-faster-moves-design.md`.
+**Owner request, in the owner's own words in the session of 2026-12-02:** "moving photos from one user to another - it's slow and the screen just hangs while a move is in progress", and, on what they saw, "It spends a lot of time in 'waiting to copy' And in 'copied and checked'", with one move of over 10,000 photos to come. The design the owner approved on #694 is [`docs/superpowers/specs/2026-12-02-faster-moves-design.md`](https://github.com/AnthonyPluth/Darkroom/blob/d4c4a6d97654c68bcb8ced7b681a5d75f26e30a9/docs/superpowers/specs/2026-12-02-faster-moves-design.md), removed from the tree once the work was done.
 
 | Item | As built |
 | --- | --- |
