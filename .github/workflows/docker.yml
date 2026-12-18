@@ -88,6 +88,8 @@ jobs:
             DARKROOM_VERSION=${{ steps.next.outputs.version }}
             DARKROOM_COMMIT=${{ github.sha }}
           cache-from: type=gha
+          # Only runs that may publish write the cache, so publish's build of the same commit and arguments is a cache hit
+          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max' || '' }}
       - name: Check the image answers /healthz
         run: |
           docker run -d --name smoke -p 8765:8000 darkroom:smoke
@@ -119,7 +121,14 @@ jobs:
     needs: changes
     if: needs.changes.outputs.image == 'true'
     runs-on: ubuntu-latest   # hosted: small repository
-    timeout-minutes: 50
+    timeout-minutes: 30
+    # One leg per group of checks, each building the image and running its own steps, so the checks run side by side. The
+    # waits that only measure the browser lease and the Syncthing reconcile tick run on a test-only image with those
+    # timings shortened (the lease and persisted legs); the real image runs everything else.
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [chromium, init, lease, paused, hostile, persisted, sendreceive]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:
@@ -132,32 +141,64 @@ jobs:
           load: true
           tags: darkroom:smoke
           cache-from: type=gha
+      - name: Build a test-only image with the browser lease (180 s to 30 s), its tick (60 s to 10 s), the worker's heartbeat (30 s to 5 s, still inside the lease) and the Syncthing reconcile tick (60 s to 10 s) shortened
+        if: matrix.leg == 'lease' || matrix.leg == 'persisted'
+        run: |
+          docker buildx build --builder default -t darkroom:short-timings - <<'EOF'
+          FROM darkroom:smoke
+          USER root
+          RUN sed -i 's/^LEASE_SECONDS = 180\.0$/LEASE_SECONDS = 30.0/' /app/darkroom/domain/browser_jobs.py \
+              && grep -qx 'LEASE_SECONDS = 30.0' /app/darkroom/domain/browser_jobs.py \
+              && sed -i 's/^BROWSER_LEASE_TICK_SECONDS = 60\.0$/BROWSER_LEASE_TICK_SECONDS = 10.0/' /app/darkroom/server/jobs.py \
+              && grep -qx 'BROWSER_LEASE_TICK_SECONDS = 10.0' /app/darkroom/server/jobs.py \
+              && sed -i 's/^SYNCTHING_RECONCILE_SECONDS = 60\.0$/SYNCTHING_RECONCILE_SECONDS = 10.0/' /app/darkroom/server/jobs.py \
+              && grep -qx 'SYNCTHING_RECONCILE_SECONDS = 10.0' /app/darkroom/server/jobs.py \
+              && sed -i 's/^HEARTBEAT_SECONDS = 30\.0$/HEARTBEAT_SECONDS = 5.0/' /opt/worker/app/darkroom_browser/runner.py \
+              && grep -qx 'HEARTBEAT_SECONDS = 5.0' /opt/worker/app/darkroom_browser/runner.py
+          USER darkroom
+          EOF
       - name: Launch Chrome and Chromium in the image with the deployment sandbox
+        if: matrix.leg == 'chromium'
         run: |
           docker run --rm --cap-drop=ALL --security-opt no-new-privileges:true --security-opt seccomp=deploy/browser/seccomp.json --shm-size=1g -w /opt/worker/app -e PATH=/opt/worker/bin:/usr/local/bin:/usr/bin:/bin darkroom:smoke bash -c 'test -x /opt/google/chrome/chrome && bash /opt/worker/app/smoke.sh'
       - name: Check that the image's Chromium resolves Takeout's links to the addresses the parser checked, with the deployment sandbox (tests/browser/test_chromium_links.py, which skips where there is no Chromium), and that the worker's real open_context records downloads on every tab (tests/browser/test_chromium_downloads.py)
+        if: matrix.leg == 'chromium'
         run: |
           docker run --rm --cap-drop=ALL --security-opt no-new-privileges:true --security-opt seccomp=deploy/browser/seccomp.json --shm-size=1g -v "$PWD/tests:/opt/worker/app/tests:ro" -w /opt/worker/app -e DARKROOM_CHROMIUM_TESTS=1 darkroom:smoke /opt/worker/bin/python -m unittest -v tests.browser.test_chromium_links tests.browser.test_chromium_downloads
       - name: Check that the Chrome window brought to the front with bring_to_front is the one on top of the virtual screen, under Xvfb with no window manager and the deployment sandbox (tests/browser/two_windows.py; not gating until it has passed here once, #494)
+        if: matrix.leg == 'chromium'
         continue-on-error: true
         run: |
           docker run --rm --cap-drop=ALL --security-opt no-new-privileges:true --security-opt seccomp=deploy/browser/seccomp.json --shm-size=1g -v "$PWD/tests:/opt/worker/app/tests:ro" -w /opt/worker/app darkroom:smoke bash -c 'Xvfb :99 -screen 0 1280x900x24 -nolisten tcp -nolisten local & for _ in $(seq 1 30); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 1; done; DISPLAY=:99 /opt/worker/bin/python -m tests.browser.two_windows'
       - name: Copy browser profiles across mounts with the deployment sandbox, where cp -a is refused
+        if: matrix.leg == 'chromium'
         run: |
           docker run --rm --cap-drop=ALL --security-opt no-new-privileges:true --security-opt seccomp=deploy/browser/seccomp.json --tmpfs /photos:uid=99,gid=100 --tmpfs /data:uid=99,gid=100 -v "$PWD/tests/browser/copy_under_profile.sh:/probe.sh:ro" -w /app darkroom:smoke bash /probe.sh
-      - name: Run the one container's default command with the deployment sandbox (a noop job, the viewer through the relay, the worker killed under its browser, no secret in any process, Darkroom's Syncthing started even with the removed DARKROOM_SYNCTHING=0, one warning for it, and stopped last)
+      - name: Run the one container's default command with the deployment sandbox (a noop job, the viewer through the relay, the worker killed under its browser, no secret in any process, Darkroom's Syncthing started even with the removed DARKROOM_SYNCTHING=0, one warning for it, and stopped last), up to the wait for the killed worker's lease, which the lease leg runs
+        if: matrix.leg == 'init'
         run: |
           docker run -d --name init --cap-drop=ALL --security-opt no-new-privileges:true --security-opt seccomp=deploy/browser/seccomp.json --shm-size=1g --tmpfs /photos:uid=99,gid=100 -e POLL_SECONDS=1 -e DARKROOM_SYNCTHING=0 -e OIDC_ISSUER=https://id.example -e OIDC_CLIENT_ID=darkroom -e DARKROOM_PUBLIC_URL=http://127.0.0.1:8000 -p 8766:8000 darkroom:smoke
-          bash tests/browser/one_container.sh init 8766
+          bash tests/browser/one_container.sh init 8766 lease-wait
           docker exec init test -d /data/syncthing
           docker logs init 2>&1 | grep -c -F '"event": "DARKROOM_SYNCTHING is no longer supported and is ignored' | grep -Fx 1
           docker stop init
           docker logs init 2>&1 | grep -F '"event": "child stopped"' | grep -o '"child": "[a-z]*"' | tr '\n' ' ' | grep -Fx '"child": "worker" "child": "viewer" "child": "vnc" "child": "display" "child": "app" "child": "syncthing" '
+      - name: Run the same one container on the test-only image with shortened timings, through the wait for the killed worker's lease (its job ends when the lease runs out, and its account's next job starts after the hold that follows, within the image's own resume-seconds of the kill)
+        if: matrix.leg == 'lease'
+        run: |
+          docker run -d --name init --cap-drop=ALL --security-opt no-new-privileges:true --security-opt seccomp=deploy/browser/seccomp.json --shm-size=1g --tmpfs /photos:uid=99,gid=100 -e POLL_SECONDS=1 -e DARKROOM_SYNCTHING=0 -e OIDC_ISSUER=https://id.example -e OIDC_CLIENT_ID=darkroom -e DARKROOM_PUBLIC_URL=http://127.0.0.1:8000 -p 8766:8000 darkroom:short-timings
+          bash tests/browser/one_container.sh init 8766
       - name: Run the one container with Syncthing on under the deployment sandbox (the pinned release, started paused, its API on a private socket only, nothing synced with a peer until resumed)
+        if: matrix.leg == 'paused'
         run: bash tests/browser/syncthing_paused.sh darkroom:smoke 8767
-      - name: Run the one container with Syncthing on and a made-up Pixel against a hostile peer (the whole share's SHA-1 unchanged by the peer's edits, a removed folder keeps both sides' files, a persisted folder that is not Send Only never runs)
-        run: bash tests/browser/syncthing_peer.sh darkroom:smoke 8768
+      - name: Run the one container with Syncthing on and a made-up Pixel against a hostile peer (the whole share's SHA-1 unchanged by the peer's edits, a removed folder keeps both sides' files)
+        if: matrix.leg == 'hostile'
+        run: bash tests/browser/syncthing_peer.sh darkroom:smoke 8768 hostile removal
+      - name: Run the same against the peer on the test-only image with a shortened Syncthing reconcile tick (a removed folder keeps both sides' files, a persisted folder that is not Send Only never runs, through a reconcile tick of the image's own after it is removed)
+        if: matrix.leg == 'persisted'
+        run: bash tests/browser/syncthing_peer.sh darkroom:short-timings 8768 removal persisted
       - name: Check that the same run fails on its share comparison when a test-only build makes the Pixel's folder Send and Receive
+        if: matrix.leg == 'sendreceive'
         run: |
           docker buildx build --builder default -t darkroom:sendreceive - <<'EOF'
           FROM darkroom:smoke
@@ -170,6 +211,7 @@ jobs:
           bash tests/browser/syncthing_peer.sh darkroom:sendreceive 8769 || found=$?
           [ "$found" = 3 ] || { echo "expected the share comparison to fail (exit 3; the peer comparison exits 4 and any other failure 1), got $found" >&2; exit 1; }
       - name: Run the one container with host networking and Syncthing on under the deployment sandbox (5900, 6080 and 8384 refused from the host, from another local user and from another user inside; only 8000, 22000 and 21027 listen; the viewer through the relay and the reconciler on their sockets)
+        if: matrix.leg == 'paused'
         run: bash tests/browser/host_network.sh darkroom:smoke
 
   publish:
@@ -226,7 +268,6 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ needs.build.outputs.version }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
       - name: Tag and publish the release
         if: needs.build.outputs.new == 'true'
         env:

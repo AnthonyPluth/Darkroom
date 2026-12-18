@@ -3,6 +3,7 @@ set -eo pipefail
 
 name="$1"
 port="$2"
+until="${3:-}"
 here=$(cd "$(dirname "$0")" && pwd)
 
 probe() { docker exec -i -w /app "$name" python - "$@" < "$here/one_container.py"; }
@@ -25,6 +26,7 @@ wait_until() {
 job_done() { [ "$(probe status "$1")" = done ]; }
 field() { python3 -c 'import json,sys; print(json.loads(sys.argv[1])[sys.argv[2]])' "$1" "$2"; }
 
+case "$until" in ""|lease-wait) ;; *) fail "unknown stopping point: $until" ;; esac
 wait_for 60 healthy
 worker_route() { curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data '{}' "http://127.0.0.1:$port/internal/browser/jobs/claim"; }
 [ "$(worker_route)" = 404 ] || fail "the worker's routes answer on the web port; they belong only on the private socket"
@@ -57,6 +59,11 @@ wait_for 120 '[ "$(probe status "$other")" != queued ] && [ "$(probe claimed-sin
 ! docker logs "$name" 2>&1 | grep -F '"method": "POST", "status": "401"' || fail "the app refused a worker request"
 echo "the restarted worker claimed another account's job on the internal API at once, so the app accepts its token: the same one"
 probe scan || fail "a secret-shaped value is in a process's environment or command line after the restart"
+
+if [ "$until" = lease-wait ]; then
+  echo "stopping before the wait for the killed worker's lease, which only measures the lease's timings; the image with shortened timings runs it"
+  exit 0
+fi
 
 resume_by=$(python3 -c 'import sys; print(int(float(sys.argv[1]) + int(sys.argv[2])))' "$(field "$killed" at)" "$(probe resume-seconds)")
 wait_until "$resume_by" '[ "$(probe account-resumed "$connect")" -gt 0 ]'
