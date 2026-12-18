@@ -1,15 +1,16 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Final, Literal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, object_session
 
 from darkroom import config, oidc
 from darkroom.domain import alerts, events
 from darkroom.storage import db, secretbox
-from darkroom.storage.models import Person, User
+from darkroom.storage.models import ManagedEnrichment, Person, User
 
 ON: Final = "on"
 PAUSED: Final = "paused"
@@ -101,11 +102,17 @@ def end_key(opened: Session, settings: config.Settings, person: Person, reason: 
     person.immich_api_key_sealed, person.immich_key_form, person.managed_enrichment = None, None, None
     person.immich_key_ended_at, person.immich_key_ended_reason = now, reason
     opened.flush()
+    cancel_planned(opened, person.id, reason, now)
     events.record(opened, now, KEY_ENDED, person.slug, reason)
     if had_key:
         events.record(opened, now, "immich_key_removed", person.slug)
     wording = alerts.Wording(alerts.TITLES[ALERT_KIND], f"Darkroom erased {person.name}'s Immich key because {ENDINGS.get(reason, 'it ended')}. {STOPPED}")
     alerts.open_alert(opened, settings, alert_key(person), ALERT_KIND, person.slug, wording, None, now, notifier=notifier, about=alerts.person(person.id))
+
+
+def cancel_planned(opened: Session, person_id: int, reason: str, now: float) -> None:
+    opened.execute(update(ManagedEnrichment).where(ManagedEnrichment.person_id == person_id, ManagedEnrichment.state == "planned")
+                   .values(state="cancelled", result=json.dumps({"row": reason}), updated_at=now))
 
 
 def ending_of(opened: Session, settings: config.Settings, person: Person, now: float) -> str | None:

@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from darkroom import config
-from darkroom.domain import enrich_gate
+from darkroom.domain import enrich_gate, managed_enrich
 from darkroom.domain.managed_switch_command import Result
 from darkroom.providers import immich
 from darkroom.storage import db, secretbox
@@ -23,7 +23,7 @@ ALREADY_ON: Final = "Enrichment was already on for this person; nothing was chan
 ALREADY_OFF: Final = "Enrichment was already off for this person; nothing was changed, and their Immich key was left as it was."
 ON_NOTE: Final = ("This key is now this person's one Immich key for everything Darkroom does in Immich. It does not expire: Darkroom erases it when they can "
                   "no longer sign in or when enrichment is turned off, and Darkroom cannot revoke it in Immich, so revoke it there when it should no longer work.")
-NOTHING_YET: Final = "Nothing is filled in Immich yet: planning and sending the fills are later parts of the enrichment work."
+NOTHING_YET: Final = managed_enrich.SENDS_NOTHING
 OFF_NOTE: Final = "Darkroom erased this person's Immich key. " + enrich_gate.STOPPED
 
 
@@ -95,5 +95,4 @@ def status_lines(opened: Session) -> tuple[str, ...]:
                            .group_by(Person.immich_key_ended_reason).order_by(Person.immich_key_ended_reason)).tuples().all()
     lines = [f"People opted in to enrichment: {states.get(enrich_gate.ON, 0)} on, {states.get(enrich_gate.PAUSED, 0)} paused"]
     lines.append("Keys ended and not entered again: " + (", ".join(f"{reason} {count}" for reason, count in ended) if ended else "none"))
-    lines.append(NOTHING_YET)
-    return tuple(lines)
+    return (*lines, *managed_enrich.status_lines(opened))
