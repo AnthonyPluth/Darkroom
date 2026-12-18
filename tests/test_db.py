@@ -433,6 +433,15 @@ if on_postgres():
                 add_person(opened, "kim")
                 self.assertEqual(opened.execute(select(Person.slug)).scalars().all(), ["kim"])
 
+        def test_upsert_updates_on_conflict_and_leaves_alone_without_changes(self):
+            engine = own_database(self)
+            with db.session(engine) as opened:
+                db.upsert(opened, Setting, {"key": "k", "value": "1"}, ("key",))
+                db.upsert(opened, Setting, {"key": "k", "value": "2"}, ("key",))
+                db.upsert(opened, Setting, {"key": "k"}, ("key",))
+            with db.session(engine) as opened:
+                self.assertEqual(opened.get(Setting, "k").value, "2")
+
 
 if __name__ == "__main__":
     unittest.main()

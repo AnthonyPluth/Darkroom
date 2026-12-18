@@ -93,6 +93,10 @@ class FailurePageTests(WizardCase):
             reply = self.come_back(query, "test-code-moved-on-7a8b")
         self.assert_page(reply, 403, "Not allowed", NOT_STARTED_HERE, linked=False)
 
+    def test_the_link_is_the_fixed_setup_page(self):
+        self.assertEqual(wizard.BACK_TO_SETUP, ("/setup", "Back to setup"))
+        self.assertEqual(wizard.SETUP_PAGE, "/setup")
+
 
 if __name__ == "__main__":
     unittest.main()
