@@ -190,6 +190,7 @@ class WorkflowTests(unittest.TestCase):
         for name in ("python", "python-postgres", "web"):
             with self.subTest(name):
                 self.assertIn("    needs: changes\n    if: needs.changes.outputs.code == 'true'\n", job(CI, name))
+        self.assertIn("    needs: [changes, python]\n    if: needs.changes.outputs.code == 'true'\n", job(CI, "python-coverage"))
         self.assertIn("    needs: changes\n    if: needs.changes.outputs.docs_only == 'true'\n", job(CI, "python-docs"))
         self.assertIn("python3 -I tools/ci_changes.py docs-tests", job(CI, "python-docs"))
         for name in ("generated", "fleet-checks", "semgrep-rules"):
