@@ -1,19 +1,16 @@
-import contextlib
-import io
 import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-import run
 from darkroom import config
 from darkroom.domain import managed_switch, managed_switch_command
 from darkroom.storage import db, secretbox
 from darkroom.storage.models import Event, Export, GoogleAccount, ManagedImportIntent, Person
 from tests.fakes.immich import FakeImmich, FakePerson
 from tests.privacy import no_leaks
-from tests.shared import add_person
+from tests.shared import add_person, migrated_data_dir
 
 OWNER = "11111111-1111-4111-8111-111111111111"
 KEY = "managed-person-key-canary"
@@ -34,8 +31,7 @@ class CommandCase(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, values, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
-        with contextlib.redirect_stderr(io.StringIO()):
-            run.migrate()
+        migrated_data_dir(self.root / "data")
         self.engine = db.make_engine(db.database_url(config.load()))
         self.addCleanup(self.engine.dispose)
         with db.session(self.engine) as opened:

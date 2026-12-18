@@ -121,7 +121,7 @@ class ProviderTests(unittest.TestCase):
         self.fake.forgetful = True
         for write in (lambda: self.client.update_folder("pixel-1", paused=False), lambda: self.client.update_folder("pixel-1", devices=[]),
                       lambda: self.client.add_device(PIXEL, "Pixel"), lambda: self.client.set_options({"relaysEnabled": True}),
-                      lambda: self.client.set_gui({"unixSocketPermissions": "0644"}), lambda: self.client.set_ignores("pixel-1", ["*.xmp"]),
+                      lambda: self.client.set_ignores("pixel-1", ["*.xmp"]),
                       lambda: self.client.remove_folder("pixel-1"), lambda: self.client.remove_device(OWN)):
             with self.subTest(write=write), self.assertRaises(syncthing.ReadBackFailed):
                 write()
@@ -144,14 +144,13 @@ class ProviderTests(unittest.TestCase):
         self.client.remove_device(PIXEL)
         self.assertEqual([device.device_id for device in self.client.devices()], [OWN])
 
-    def test_options_and_gui_are_set_and_read_back(self):
+    def test_options_are_set_and_read_back(self):
         self.assertTrue(self.client.set_options({"localAnnounceEnabled": True})["localAnnounceEnabled"])
         self.assertFalse(self.client.options()["relaysEnabled"])
-        self.assertEqual(self.client.set_gui({"unixSocketPermissions": "0600"})["unixSocketPermissions"], "0600")
 
     def test_the_api_key_is_stripped_from_every_configuration_reply(self):
-        self.assertNotIn("apiKey", self.client.gui())
-        self.assertNotIn("password", self.client.gui())
+        self.assertNotIn("apiKey", syncthing.mapping(self.client.configuration().get("gui"), "GUI"))
+        self.assertNotIn("password", syncthing.mapping(self.client.configuration().get("gui"), "GUI"))
         self.assertNotIn(KEY, json.dumps(self.client.configuration()))
         self.assertNotIn(KEY, json.dumps(self.client.call("GET", "/rest/config")))
 
@@ -172,8 +171,8 @@ class ProviderTests(unittest.TestCase):
 
     def test_the_api_key_and_password_are_never_written(self):
         for changes in ({"apiKey": "new-canary-key-1234"}, {"password": "x"}):
-            with self.subTest(changes=changes), self.assertRaisesRegex(syncthing.SyncthingFailed, "does not change"):
-                self.client.set_gui(changes)
+            with self.subTest(changes=changes), self.assertRaisesRegex(syncthing.SyncthingFailed, "not allowed"):
+                self.client.call("PATCH", "/rest/config/gui", body=changes)
         self.assertEqual(self.fake.requests, [])
 
     def test_ignore_patterns_are_set_and_read_back(self):
@@ -272,12 +271,14 @@ class NoLeakTests(unittest.TestCase):
         with no_leaks(self, KEY, PIXEL, PATH) as watched:
             watched.add(OWN)
             logging.getLogger().warning("client %r", client)
-            print(repr(client), repr(client.add_folder("pixel-1", PATH, [PIXEL])), repr(client.devices()), client.gui(), client.options())
+            print(repr(client), repr(client.add_folder("pixel-1", PATH, [PIXEL])), repr(client.devices()))
+            shown = json.dumps([client.options(), syncthing.mapping(client.configuration().get("gui"), "GUI")])
+            self.assertFalse(any(value in shown for value in (KEY, PIXEL, PATH, OWN, '"apiKey"', '"password"')))
             fake.forced_type = "receiveonly"
             fake.errors.add("pixel-1")
             fake.raw = None
             for call in (lambda: client.add_folder("pixel-2", PATH, [PIXEL]), lambda: client.scan("pixel-1"),
-                         lambda: syncthing.Client(fake.url, KEY + "x").folders(), lambda: client.set_gui({"apiKey": KEY}),
+                         lambda: syncthing.Client(fake.url, KEY + "x").folders(), lambda: client.call("PATCH", "/rest/config/gui", body={"apiKey": KEY}),
                          lambda: client.add_device(PIXEL[:-1] + "A", "Pixel"), lambda: syncthing.Client(fake.url, KEY + " ")):
                 try:
                     call()

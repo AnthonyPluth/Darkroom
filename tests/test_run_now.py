@@ -17,7 +17,8 @@ from tests.import_world import NOW
 from tests.privacy import no_leaks
 from tests.shared import write_elsewhere, writers_during
 from tests.test_backfill import NO_PAUSE, BackfillWorld
-from tests.test_finish_tick import PollTests, TickWorld
+from tests import test_finish_tick
+from tests.test_finish_tick import TickWorld
 from tests.test_hold_automatic import NAME as DUPLICATE_NAME
 from tests.test_hold_automatic import Duplicates
 from tests.test_managed_ingest import KEY, SECRET, ManagedWorld
@@ -160,13 +161,13 @@ class HoldRunTests(unittest.TestCase):
         self.assertEqual(request_of(world.world.opened, request_id), ("done", "offset releases", "done"))
 
     def test_a_run_clears_the_wait_but_keeps_the_tries_so_the_fifth_read_is_still_the_last(self):
-        world = PollTests.released_unsent(self)
+        world = test_finish_tick.PollTests.released_unsent(self)
         receipt_id = world.receipts[0]
         rest = tick_steps.Rest()
-        self.assertEqual(len(PollTests.polls_over(self, world, rest, [NOW + 200, NOW + 400, NOW + 800, NOW + 1600])), 4)
+        self.assertEqual(len(test_finish_tick.PollTests.polls_over(self, world, rest, [NOW + 200, NOW + 400, NOW + 800, NOW + 1600])), 4)
         signature = tick_steps.receipt_signatures(world.world.opened, [receipt_id])[receipt_id]
         self.assertTrue(rest.resting(offset_release.UNSENT_REST, receipt_id, signature, NOW + 1610, tick_steps.HOUR))
-        self.assertEqual(PollTests.polls_over(self, world, rest, [NOW + 1605]), [])
+        self.assertEqual(test_finish_tick.PollTests.polls_over(self, world, rest, [NOW + 1605]), [])
         request_id = asked(world.world.opened, run_requests.HOLD, receipt_id, NOW + 1606)
         polled = []
 
@@ -229,10 +230,10 @@ class HoldRunTests(unittest.TestCase):
         self.assertEqual(request_of(world.world.opened, request_id)[0], "done")
 
     def test_a_run_after_the_ticks_fourth_read_counts_the_fifth_and_the_tick_never_overwrites_it(self):
-        world = PollTests.released_unsent(self)
+        world = test_finish_tick.PollTests.released_unsent(self)
         receipt_id = world.receipts[0]
         rest = tick_steps.Rest()
-        self.assertEqual(len(PollTests.polls_over(self, world, rest, [NOW + 200, NOW + 400, NOW + 800])), 3)
+        self.assertEqual(len(test_finish_tick.PollTests.polls_over(self, world, rest, [NOW + 200, NOW + 400, NOW + 800])), 3)
         request_id = asked(world.world.opened, run_requests.HOLD, receipt_id, NOW + 1590)
         polled, waiting = [], threading.Event()
         real_unchanged, real_waiting = tick_steps.Rest.unchanged, run_requests.waiting

@@ -355,7 +355,8 @@ def run_managed_backfill(slug: str | None, action: str | None) -> int:
                              lambda opened, settings, person, now: managed_backfill_command.turn_off(opened, person, now))
 
 
-ENRICHMENT_USAGE = "enrichment needs on, off or status; on and off need --person, and on reads the person's Immich key from standard input"
+ENRICHMENT_USAGE = ("enrichment needs on, off, resume or status; on, off and resume need --person, and on reads the person's Immich key from standard "
+                    "input")
 ENRICHMENT_NO_KEY = ("enrichment on reads the person's Immich key from standard input and never from an argument, for example: "
                      "python run.py enrichment on --person jo < key.txt")
 
@@ -367,7 +368,7 @@ def read_key() -> str:
 
 
 def run_enrichment(slug: str | None, action: str | None) -> int:
-    if action not in ("on", "off", "status") or (action != "status" and not slug):
+    if action not in ("on", "off", "resume", "status") or (action != "status" and not slug):
         print(ENRICHMENT_USAGE, file=sys.stderr)
         return 1
     key = read_key() if action == "on" else ""
@@ -389,6 +390,8 @@ def run_enrichment(slug: str | None, action: str | None) -> int:
             done = enrichment_command.turn_on(opened, settings, person, key, now)
         elif action == "off" and person is not None:
             done = enrichment_command.turn_off(opened, settings, person, now)
+        elif action == "resume" and person is not None:
+            done = enrichment_command.turn_back_on(opened, person, now)
         else:
             done = Result(True, enrichment_command.status_lines(opened))
     engine.dispose()

@@ -7,6 +7,11 @@ def fill_from_anywhere(reader, asset_id, body, sending):
     return reader.fill(asset_id, body, sending)
 
 
+def fill_a_fallback_from_anywhere(reader, asset_id, body, sending):
+    # ruleid: darkroom-immich-update-one-caller
+    return reader.fill(asset_id, body, sending, no_capture_tag=True)
+
+
 def update_by_hand(client, key, asset_id):
     # ruleid: darkroom-immich-update-asset-provider-only
     return client.update_asset(key, asset_id, {"description": "x"})

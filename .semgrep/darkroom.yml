@@ -947,7 +947,7 @@ rules:
     languages: [python]
     pattern-either:
       - patterns:
-          - pattern: $X.fill($ID, $BODY, $SENDING)
+          - pattern: $X.fill($ID, $BODY, $SENDING, ...)
           - metavariable-regex:
               metavariable: $X
               regex: (?i)^.*(reader|enrich).*$

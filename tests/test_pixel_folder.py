@@ -4,21 +4,26 @@ import os
 import tempfile
 import threading
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
+from sqlalchemy import delete as sql_delete
 from sqlalchemy import select
 from sqlalchemy import update as sql_update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from darkroom.domain import accounts, dedupe, pixel_folder, pixels
+from darkroom.domain import accounts, dedupe, pixel_folder, pixel_source, pixels
+from darkroom.providers import immich
 from darkroom.storage import db
-from darkroom.storage.models import DedupeDecision, Event, Export, GoogleAccount, MediaItem, Pixel, PixelCopy, PixelPerson
+from darkroom.storage.models import DedupeDecision, Event, Export, GoogleAccount, ManagedAssetVersion, MediaItem, Person, Pixel, PixelCopy, PixelPerson
 from darkroom.storage.paths import Photos
-from tests.shared import add_person, another_writer_holds_the_lock, every_pixel, impatient_engine, no_managed_reads, own_database
+from tests.shared import add_person, another_writer_holds_the_lock, every_pixel, impatient_engine, no_managed_reads, own_database, writers_during
 
 NOW = 1_700_000_000.0
+OWNER = "11111111-1111-4111-8111-111111111111"
+ASSET = "aaaaaaaa-aaaa-4aaa-8aaa-000000000001"
 
 
 def sha1(data: bytes) -> str:
@@ -300,7 +305,7 @@ class PixelFolderTests(unittest.TestCase):
         pixel_folder.queue(self.opened, first, NOW)
         pixel_folder.queue(self.opened, second, NOW)
         self.opened.commit()
-        real = pixel_folder.paths.place_pixel_copy
+        real = pixel_folder.paths.publish_pixel_copy
         calls = []
 
         def stops_on_the_second(*args: object) -> str:
@@ -309,7 +314,7 @@ class PixelFolderTests(unittest.TestCase):
                 raise RuntimeError("the process stopped")
             return real(*args)
 
-        with mock.patch.object(pixel_folder.paths, "place_pixel_copy", stops_on_the_second), self.assertRaises(RuntimeError):
+        with mock.patch.object(pixel_folder.paths, "publish_pixel_copy", stops_on_the_second), self.assertRaises(RuntimeError):
             self.tend()
         self.opened.rollback()
         self.assertEqual([c.state for c in self.copies(self.jo_pixel)], ["placed", "queued"])
@@ -385,9 +390,9 @@ class PixelFolderTests(unittest.TestCase):
         self.opened.commit()
         engine = self.opened.get_bind()
         copying, go, outcome = threading.Event(), threading.Event(), []
-        real = pixel_folder.paths.place_pixel_copy
+        real = pixel_folder.paths.publish_pixel_copy
 
-        def slow_copy(*args: object) -> str:
+        def slow_publish(*args: object) -> str:
             copying.set()
             go.wait(10)
             return real(*args)
@@ -402,7 +407,7 @@ class PixelFolderTests(unittest.TestCase):
                     elsewhere.rollback()
                     outcome.append("refused")
 
-        with mock.patch.object(pixel_folder.paths, "place_pixel_copy", slow_copy):
+        with mock.patch.object(pixel_folder.paths, "publish_pixel_copy", slow_publish):
             filling = threading.Thread(target=lambda: self.tend(at=NOW + 2))
             filling.start()
             self.assertTrue(copying.wait(10))
@@ -417,6 +422,105 @@ class PixelFolderTests(unittest.TestCase):
         self.assertEqual([c.state for c in self.copies(self.jo_pixel)], ["placed"])
         self.assertTrue(pixel_folder.serves(self.opened, self.jo_pixel, self.jo))
         self.assertTrue(self.copy_path(self.jo_pixel, item).is_file())
+
+    def test_another_writer_gets_through_while_a_copy_is_read_from_originals(self):
+        item = self.item(self.jo)
+        pixel_folder.queue(self.opened, item, NOW)
+        pixel_folder.queue(self.opened, self.item(self.jo), NOW)
+        self.opened.commit()
+        with writers_during(self, self.opened.get_bind().engine, pixel_folder.paths, "write_chunks", "UPDATE pixels SET name = name WHERE id = 0") as seen:
+            self.assertEqual(self.tend().placed, 2)
+        self.assertEqual(seen, ["committed", "committed"])
+        self.assertEqual(self.copy_path(self.jo_pixel, item).read_bytes(), (self.root / item.path).read_bytes())
+
+    def placed_though_changed_while_read(self, change: Callable[[Session, int, MediaItem], object]) -> MediaItem:
+        self.opened.add(PixelPerson(pixel_id=self.jo_pixel, person_id=self.sam))
+        item = self.item(self.jo)
+        pixel_folder.queue(self.opened, item, NOW)
+        self.opened.commit()
+        copy_id, engine, real = self.copies(self.jo_pixel)[0].id, self.opened.get_bind(), pixel_folder.paths.write_chunks
+
+        def changed_meanwhile(*args: object) -> int:
+            with Session(engine) as elsewhere:
+                change(elsewhere, copy_id, item)
+                elsewhere.commit()
+            return real(*args)
+
+        with mock.patch.object(pixel_folder.paths, "write_chunks", changed_meanwhile):
+            tended = self.tend(at=NOW + 2)
+        self.assertEqual((tended.placed, tended.failed), (0, 0))
+        self.assertFalse(self.copy_path(self.jo_pixel, item).exists())
+        self.assertFalse(self.copy_path(self.jo_pixel, item).parent.exists())
+        self.assertEqual(os.listdir(self.root / "_pixels" / ".incoming"), [])
+        self.opened.expire_all()
+        self.assertNotIn("placed", [c.state for c in self.copies(self.jo_pixel)])
+        return item
+
+    def test_a_copy_whose_person_leaves_the_pixel_while_it_is_read_from_originals_is_not_placed(self):
+        self.placed_though_changed_while_read(lambda elsewhere, copy_id, item: pixels.update(elsewhere, self.jo_pixel, {"people_ids": [self.sam]}, NOW + 1))
+        self.assertEqual(self.copies(self.jo_pixel), [])
+
+    def test_a_copy_requeued_while_it_is_read_from_originals_is_not_placed_until_the_next_pass(self):
+        item = self.placed_though_changed_while_read(
+            lambda elsewhere, copy_id, item: elsewhere.execute(sql_update(PixelCopy).where(PixelCopy.id == copy_id).values(requeued=PixelCopy.requeued + 1)))
+        self.assertEqual([(c.state, c.requeued) for c in self.copies(self.jo_pixel)], [("queued", 1)])
+        self.assertEqual(self.tend(at=NOW + 3).placed, 1)
+        self.assertEqual(self.copy_path(self.jo_pixel, item).read_bytes(), (self.root / item.path).read_bytes())
+
+    def test_a_copy_whose_photo_changes_while_it_is_read_from_originals_is_not_placed(self):
+        self.placed_though_changed_while_read(
+            lambda elsewhere, copy_id, item: elsewhere.execute(sql_update(MediaItem).where(MediaItem.id == item.id).values(sha1="0" * 40)))
+        self.assertEqual([c.state for c in self.copies(self.jo_pixel)], ["queued"])
+
+    def test_a_copy_confirmed_in_the_takeout_while_it_is_read_from_originals_is_not_placed_and_is_skipped_next(self):
+        def confirmed(elsewhere: Session, copy_id: int, item: MediaItem) -> None:
+            export = Export(account_id=self.jo_account, kind="manual")
+            elsewhere.add(export)
+            elsewhere.flush()
+            elsewhere.add(DedupeDecision(export_id=export.id, account_id=self.jo_account, source_path="Takeout/meanwhile.HEIC", person_id=self.jo,
+                                         matched_item_id=item.id, tier=1, reason="test", decided_by="auto", decided_at=NOW + 1))
+
+        self.placed_though_changed_while_read(confirmed)
+        self.assertEqual([c.state for c in self.copies(self.jo_pixel)], ["queued"])
+        self.assertEqual(self.tend(at=NOW + 3).skipped, 1)
+
+    def test_a_copy_given_an_immich_source_while_it_is_read_from_originals_is_not_placed_and_goes_from_immich_next(self):
+        def bound(elsewhere: Session, copy_id: int, item: MediaItem) -> None:
+            elsewhere.get(Person, self.jo).immich_user_id = OWNER
+            version = ManagedAssetVersion(person_id=self.jo, owner_id=OWNER, asset_id=ASSET, sha1=item.sha1, bytes=item.bytes, kind="IMAGE",
+                                          state=pixel_source.VERIFIED, metadata_snapshot="{}", seen_at=1.0, bytes_verified_at=1.0)
+            elsewhere.add(version)
+            elsewhere.flush()
+            self.assertEqual(pixel_folder.queue_managed(elsewhere, elsewhere.get(MediaItem, item.id), version.id, NOW + 1, existing_only=True), 0)
+
+        item = self.placed_though_changed_while_read(bound)
+        [row] = self.copies(self.jo_pixel)
+        self.assertEqual(row.state, "queued")
+        self.assertTrue(pixel_source.converted(self.opened, row.id))
+
+        def unreachable(person: object) -> object:
+            raise immich.ImmichFailed("Immich is not reachable in this test")
+
+        with mock.patch.object(pixel_folder, "place_managed", wraps=pixel_folder.place_managed) as managed, \
+                mock.patch.object(pixel_folder.paths, "staged_original_copy", side_effect=AssertionError("read from originals")) as original:
+            tended = pixel_folder.tend(self.opened, self.photos, pixel_folder.DEFAULT_CAP_BYTES, NOW + 3, unreachable, every_pixel(self.opened))
+        self.assertEqual((tended.placed, tended.failed), (0, 0))
+        self.assertEqual(managed.call_count, 1)
+        original.assert_not_called()
+        self.assertFalse(self.copy_path(self.jo_pixel, item).exists())
+        self.assertEqual(os.listdir(self.root / "_pixels" / ".incoming"), [])
+        self.opened.expire_all()
+        self.assertEqual([c.state for c in self.copies(self.jo_pixel)], ["queued"])
+
+    def test_a_copy_whose_person_stops_being_served_while_it_is_read_from_originals_is_not_placed(self):
+        self.placed_though_changed_while_read(
+            lambda elsewhere, copy_id, item: elsewhere.execute(sql_delete(PixelPerson).where(PixelPerson.pixel_id == self.jo_pixel, PixelPerson.person_id == self.jo)))
+        self.assertEqual([c.state for c in self.copies(self.jo_pixel)], ["queued"])
+
+    def test_a_copy_whose_photo_moves_while_it_is_read_from_originals_is_not_placed(self):
+        self.placed_though_changed_while_read(
+            lambda elsewhere, copy_id, item: elsewhere.execute(sql_update(MediaItem).where(MediaItem.id == item.id).values(path="jo/originals/2024/moved.HEIC")))
+        self.assertEqual([c.state for c in self.copies(self.jo_pixel)], ["queued"])
 
     def test_changing_or_deleting_a_pixel_while_another_writer_holds_the_lock_is_busy(self):
         self.opened.commit()

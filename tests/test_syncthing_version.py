@@ -92,12 +92,12 @@ class ClientOnSocketTests(unittest.TestCase):
         client = syncthing.Client.on_socket(str(path), KEY)
         with no_leaks(self, KEY):
             self.assertEqual(client.version(), syncthing.Version("v2.1.7", True))
-            self.assertNotIn("apiKey", client.gui())
+            self.assertNotIn("apiKey", syncthing.mapping(client.configuration().get("gui"), "GUI"))
             self.assertRaises(syncthing.KeyRefused, syncthing.Client.on_socket(str(path), "another-key-canary-0123").version)
             fake.status = 500
             with self.assertRaisesRegex(syncthing.SyncthingFailed, "^Syncthing answered 500$"):
                 client.version()
-        self.assertEqual({received.headers.get("x-api-key") for received in fake.requests if received.path == "/rest/config/gui"}, {KEY})
+        self.assertEqual({received.headers.get("x-api-key") for received in fake.requests if received.path == "/rest/config"}, {KEY})
         self.assertNotIn(KEY, repr(client))
 
     def test_a_socket_client_needs_an_absolute_path_and_no_other_address(self):
