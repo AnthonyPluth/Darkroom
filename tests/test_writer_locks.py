@@ -6,7 +6,8 @@ from unittest import mock
 
 from sqlalchemy.orm import Session
 
-from darkroom.domain import immich_reconcile, legacy, video_times, writer_locks
+from darkroom.domain import legacy_lock, reconcile_lock, video_times, writer_locks
+from darkroom.domain.ingest import account_lock
 from darkroom.domain.ingest import run as ingest_run
 from darkroom.storage import locks
 from darkroom.storage.models import Export, GoogleAccount, Person
@@ -70,8 +71,8 @@ def writer_session(test):
 class OrderTests(LockWorld):
     def recorded(self, people, accounts):
         recorder = Recorder()
-        with mock.patch.object(ingest_run, "account_lock", recorder.lock("account")), mock.patch.object(legacy, "person_lock", recorder.lock("legacy")), \
-                mock.patch.object(immich_reconcile, "person_lock", recorder.lock("reconcile")):
+        with mock.patch.object(account_lock, "account_lock", recorder.lock("account")), mock.patch.object(legacy_lock, "person_lock", recorder.lock("legacy")), \
+                mock.patch.object(reconcile_lock, "person_lock", recorder.lock("reconcile")):
             with contextlib.ExitStack() as stack:
                 writer_locks.hold(stack, self.opened, self.settings, people, accounts)
         return recorder.events

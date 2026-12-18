@@ -4,8 +4,8 @@ from unittest import mock
 
 from sqlalchemy import event, select
 
-from darkroom.domain import alerts, immich_reconcile, legacy, managed_switch, writer_locks
-from darkroom.domain.ingest import run
+from darkroom.domain import alerts, immich_reconcile, legacy, legacy_lock, managed_switch, reconcile_lock, writer_locks
+from darkroom.domain.ingest import account_lock, run
 from darkroom.storage import paths
 from darkroom.storage.models import Alert, DuplicateRemoval, Event, Export, ExportPart, GoogleAccount, ImportRun, ManagedImportIntent, Person
 from tests.import_world import NOW
@@ -197,7 +197,7 @@ class AdvanceTests(unittest.TestCase):
             self.waits("accounts_changed")
             self.assertEqual(self.world.events("managed_imports_on"), [])
             second = []
-            with mock.patch.object(run, "account_lock", wraps=run.account_lock) as locked:
+            with mock.patch.object(account_lock, "account_lock", wraps=account_lock.account_lock) as locked:
                 self.flips()
                 second = sorted(call.args[1] for call in locked.call_args_list)
         self.assertEqual(second, sorted([self.world.account, linked[0]]))
@@ -205,8 +205,8 @@ class AdvanceTests(unittest.TestCase):
     def test_the_locks_are_entered_account_ascending_then_legacy_then_reconcile(self):
         second = self.world.another_account()
         recorder = Recorder()
-        with (mock.patch.object(run, "account_lock", recorder.lock("account")), mock.patch.object(legacy, "person_lock", recorder.lock("legacy")),
-              mock.patch.object(immich_reconcile, "person_lock", recorder.lock("reconcile"))):
+        with (mock.patch.object(account_lock, "account_lock", recorder.lock("account")), mock.patch.object(legacy_lock, "person_lock", recorder.lock("legacy")),
+              mock.patch.object(reconcile_lock, "person_lock", recorder.lock("reconcile"))):
             self.flips()
         entered = [event[1:] for event in recorder.events if event[0] == "in"]
         self.assertEqual(entered, [("account", min(self.world.account, second)), ("account", max(self.world.account, second)), ("legacy", "jo"), ("reconcile", "jo")])

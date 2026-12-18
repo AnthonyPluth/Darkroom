@@ -9,7 +9,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from darkroom.domain import dedupe, exports, media, pixel_source, xmp
+from darkroom.domain import dedupe, exports, managed_switch, media, pixel_source, xmp
 from darkroom.domain.ingest import pairing, unpack
 from darkroom.domain.ingest.pairing import TakeoutItem
 from darkroom.providers import exiftool
@@ -199,8 +199,6 @@ def managed_import(opened: Session, export: Export) -> bool:
 
 
 def check_folder(opened: Session, photos: Photos, person: Person) -> None:
-    from darkroom.domain import managed_switch
-
     try:
         managed_switch.check(opened, photos, person, "review_folder")
     except (managed_switch.Paused, managed_switch.Refused) as error:

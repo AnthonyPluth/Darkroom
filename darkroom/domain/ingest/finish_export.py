@@ -13,7 +13,7 @@ from sqlalchemy import ColumnElement, func, select, update
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
-from darkroom.domain import alerts, dedupe, events, exports, hold_automatic, holds, managed_compound, managed_ingest, same_shot, same_shot_resolution
+from darkroom.domain import alerts, dedupe, events, exports, hold_automatic, holds, managed_compound, managed_ingest, managed_switch, same_shot, same_shot_resolution
 from darkroom.domain.ingest import finish_progress, hold_apply, offset_release, pairing, part_ingest, part_pairing, run, same_shot_apply, tick_steps
 from darkroom.providers import immich
 from darkroom.storage import db, paths
@@ -623,8 +623,6 @@ def stages(opened: Session, settings: config.Settings, export: Export, now: floa
 
 
 def finish(opened: Session, settings: config.Settings, export: Export, now: float, tools: run.Tools | None = None) -> ImportRun:
-    from darkroom.domain import managed_switch
-
     if export.status == "imported":
         raise run.AlreadyImported("this export is already imported")
     with run.account_lock(settings, export.account_id):

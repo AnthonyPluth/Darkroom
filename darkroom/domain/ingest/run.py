@@ -1,9 +1,6 @@
 from __future__ import annotations
 
 import json
-import threading
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -13,11 +10,17 @@ from sqlalchemy.orm import Session
 
 from darkroom import config, dates, monitoring
 from darkroom.dates import utc_now
-from darkroom.domain import accounts, alerts, dedupe, events, exports, managed_ingest, pixel_folder, takeout_copies, xmp
+from darkroom.domain import accounts, alerts, dedupe, events, exports, managed_ingest, managed_switch, pixel_folder, takeout_copies, xmp
 from darkroom.domain.ingest import metadata, pairing, part_pairing, place, sidecar, unpack
+from darkroom.domain.ingest.account_lock import Busy as Busy, account_lock as account_lock, lock_file as lock_file
+from darkroom.domain.ingest.route import (
+    OLD_WAY_PARTS as OLD_WAY_PARTS, OLD_WAY_RUNS as OLD_WAY_RUNS, OLD_WAY_STAGES as OLD_WAY_STAGES, PER_PART as PER_PART, PER_PART_STATES as PER_PART_STATES,
+    STAGES as STAGES, STARTED_STAGES as STARTED_STAGES, STARTED_STATUSES as STARTED_STATUSES, WHOLE as WHOLE, NotReady as NotReady, Way as Way,
+    has_part_states as has_part_states, planned_route as planned_route, staged_whole as staged_whole, staging_of as staging_of, way as way,
+)
 from darkroom.domain.ingest.pairing import TakeoutItem
 from darkroom.providers import exiftool, immich
-from darkroom.storage import db, locks, paths
+from darkroom.storage import db, paths
 from darkroom.storage.models import (
     Alert, DedupeDecision, Export, ExportPart, GoogleAccount, ImportRun, MediaItem, Person, Pixel, PixelPerson, TakeoutEntry, known_contents, on_unraid,
 )
@@ -25,39 +28,19 @@ from darkroom.storage.paths import Photos
 
 DAY = 24 * 3600.0
 UNMATCHED_GRACE = 7 * DAY
-STAGES = ("queued", "unpacked", "deduped", "placed", "counted", "rescanned", "reported", "done")
 IMPORTABLE = frozenset({"downloaded", "unpacking", "importing", "failed"})
 EARLY_STAGES = frozenset({None, "unpack", "queued", "unpacked"})
 WAITING = frozenset({"queued", "running"})
-PER_PART_STATES = ("queued", "ingesting", "ingested", "refused", "failed")
 PART_NOT_QUEUED = "not_queued"
 PART_QUEUED = "queued"
 PART_FAILED = "failed"
-PER_PART = "per_part"
-WHOLE = "whole"
-STARTED_STAGES = frozenset(STAGES[1:])
-STARTED_STATUSES = frozenset({"unpacking", "importing"})
-OLD_WAY_STAGES = STARTED_STAGES | {"unpack"}
-OLD_WAY_RUNS = ("running", "done", "failed")
-OLD_WAY_PARTS = ("ingesting", "ingested", "refused", "failed")
 ROUTABLE_STATUSES = ("downloading", "downloaded", "unpacking", "importing")
 UNPLACED = "unplaced"
 PINNED_AT_ONCE = 100
-LOCKS: dict[int, threading.Lock] = {}
-LOCKS_GUARD = threading.Lock()
 SidecarState = Literal["none", "read", "repaired", "unreadable"]
-Way = Literal["managed", "old", "fresh"]
-
-
-class NotReady(RuntimeError):
-    pass
 
 
 class AlreadyImported(RuntimeError):
-    pass
-
-
-class Busy(RuntimeError):
     pass
 
 
@@ -99,25 +82,6 @@ def stage_index(stage: str | None) -> int:
 
 def before(export: Export, stage: str) -> bool:
     return stage_index(export.stage) < STAGES.index(stage)
-
-
-def lock_file(settings: config.Settings, account_id: int) -> Path:
-    return settings.data_dir / "locks" / f"import-account-{account_id}.lock"
-
-
-@contextmanager
-def account_lock(settings: config.Settings, account_id: int) -> Iterator[None]:
-    with LOCKS_GUARD:
-        local = LOCKS.setdefault(account_id, threading.Lock())
-    if not local.acquire(blocking=False):
-        raise Busy("an import is already running for this account")
-    try:
-        with locks.exclusive(lock_file(settings, account_id)):
-            yield
-    except locks.Held as error:
-        raise Busy("an import is already running for this account") from error
-    finally:
-        local.release()
 
 
 def latest_run(opened: Session, export_id: int) -> ImportRun | None:
@@ -554,8 +518,6 @@ def run_stages(opened: Session, settings: config.Settings, export: Export, now: 
 
 
 def import_export(opened: Session, settings: config.Settings, export: Export, now: float, tools: Tools | None = None) -> ImportRun:
-    from darkroom.domain import managed_switch
-
     if export.status == "imported":
         raise AlreadyImported("this export is already imported")
     if export.status not in IMPORTABLE:
@@ -583,57 +545,12 @@ def failed_items_run(opened: Session, export: Export) -> ImportRun | None:
     return last if last is not None and last.status == "done" and last.failed > 0 else None
 
 
-def staging_of(opened: Session, photos: Photos, export: Export) -> Path | None:
-    owner = None if export.owner_person_id is None else opened.get(Person, export.owner_person_id)
-    slugs = [owner.slug] if owner is not None else opened.execute(select(Person.slug).order_by(Person.id)).scalars()
-    for slug in slugs:
-        try:
-            found = photos.staging(slug, unpack.staging_name(export))
-        except paths.OutsideRoot:
-            continue
-        if found.is_dir() and not found.is_symlink():
-            return found
-    return None
-
-
-def staged_whole(opened: Session, photos: Photos | None, export: Export) -> bool:
-    if export.stage in STARTED_STAGES or export.status in STARTED_STATUSES:
-        return True
-    return photos is not None and staging_of(opened, photos, export) is not None
-
-
-def way(opened: Session, photos: Photos | None, export: Export) -> Way:
-    if managed_ingest.intent_of(opened, export) is not None:
-        return "managed"
-    if export.stage in OLD_WAY_STAGES:
-        return "old"
-    found = (select(ImportRun.id).where(ImportRun.export_id == export.id, ImportRun.status.in_(OLD_WAY_RUNS)).limit(1),
-             select(ExportPart.id).where(ExportPart.export_id == export.id, ExportPart.ingest_state.in_(OLD_WAY_PARTS)).limit(1),
-             select(TakeoutEntry.id).where(TakeoutEntry.export_id == export.id, or_(TakeoutEntry.decision_id.is_not(None), TakeoutEntry.outcome != "listed",
-                                                                                     TakeoutEntry.held_path.is_not(None))).limit(1))
-    if any(opened.execute(query).first() is not None for query in found) or (photos is not None and staging_of(opened, photos, export) is not None):
-        return "old"
-    return "fresh"
-
-
-def has_part_states(opened: Session, export: Export) -> bool:
-    return opened.execute(select(ExportPart.id).where(ExportPart.export_id == export.id, ExportPart.ingest_state.in_(PER_PART_STATES)).limit(1)).first() is not None
-
-
-def planned_route(opened: Session, photos: Photos | None, export: Export) -> str:
-    if export.ingest_route in (PER_PART, WHOLE):
-        return export.ingest_route
-    return PER_PART if has_part_states(opened, export) or not staged_whole(opened, photos, export) else WHOLE
-
-
 def route_of(opened: Session, photos: Photos | None, export: Export) -> str:
     export.ingest_route = route = planned_route(opened, photos, export)
     return route
 
 
 def admit_import(opened: Session, photos: Photos | None, export: Export) -> str:
-    from darkroom.domain import managed_switch
-
     person = exports.owner_of(opened, export)
     if person is None:
         return planned_route(opened, photos, export)
@@ -684,8 +601,6 @@ def failed_item_total(opened: Session, export_id: int) -> int:
 
 
 def route_pending(opened: Session, settings: config.Settings, now: float) -> list[int]:
-    from darkroom.domain import managed_switch
-
     db.write_lock(opened)
     photos = Photos(settings.photos_root)
     candidates = (select(Export.id).join(ExportPart, ExportPart.export_id == Export.id)

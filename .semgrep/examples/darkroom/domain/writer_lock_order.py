@@ -1,8 +1,9 @@
 import contextlib
 
-from darkroom.domain import immich_reconcile, legacy, writer_locks
+from darkroom.domain import immich_reconcile, legacy, legacy_lock, reconcile_lock, writer_locks
 from darkroom.domain import legacy as legacy_import
 from darkroom.domain.immich_reconcile import person_lock
+from darkroom.domain.ingest import account_lock as account_locks
 from darkroom.domain.ingest import run as ingest_run
 from darkroom.domain.ingest.run import account_lock
 from darkroom.domain.ingest.run import account_lock as lock_account
@@ -87,3 +88,24 @@ def unrelated_method_named_account_lock(stack, settings, person, account_id, oth
     stack.enter_context(legacy.person_lock(settings, person))
     # ok: darkroom-writer-locks-one-helper
     stack.enter_context(other.account_lock(settings, account_id))
+
+
+def the_leaf_lock_modules_by_hand(stack, settings, person, account_id):
+    # ruleid: darkroom-writer-locks-one-helper
+    stack.enter_context(account_locks.account_lock(settings, account_id))
+    # ruleid: darkroom-writer-locks-one-helper
+    stack.enter_context(legacy_lock.person_lock(settings, person))
+    # ruleid: darkroom-writer-locks-one-helper
+    stack.enter_context(reconcile_lock.person_lock(settings, person))
+
+
+def a_leaf_lock_with_a_re_exported_one(settings, person):
+    # ruleid: darkroom-writer-locks-one-helper
+    with legacy_lock.person_lock(settings, person), immich_reconcile.person_lock(settings, person):
+        return person
+
+
+def only_the_leaf_account_lock(settings, account_id):
+    # ok: darkroom-writer-locks-one-helper
+    with account_locks.account_lock(settings, account_id):
+        return account_id

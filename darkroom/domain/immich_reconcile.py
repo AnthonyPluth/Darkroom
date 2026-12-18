@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePath
@@ -12,9 +11,10 @@ from sqlalchemy import exists, or_, select
 from sqlalchemy.orm import Session
 
 from darkroom import config, dates, monitoring
-from darkroom.domain import alerts, enrich_gate, events, index, legacy, media, pixel_folder, pixel_source, takeout_copies, transfer_ledger
+from darkroom.domain import alerts, enrich_gate, events, index, legacy, managed_switch, media, pixel_folder, pixel_source, takeout_copies, transfer_ledger
+from darkroom.domain.reconcile_lock import Busy as Busy, person_lock as person_lock
 from darkroom.providers import exiftool, immich
-from darkroom.storage import db, locks, paths, secretbox
+from darkroom.storage import db, paths, secretbox
 from darkroom.storage.schema import metadata
 from darkroom.storage.models import Event, ImmichAsset, MediaItem, Person, PixelCopy, PixelPerson
 from darkroom.storage.paths import Photos
@@ -28,10 +28,6 @@ RETRIED = ("waiting", "failed", "cataloged")
 
 
 class NotReady(RuntimeError):
-    pass
-
-
-class Busy(RuntimeError):
     pass
 
 
@@ -115,15 +111,6 @@ def require_earlier_imports(opened: Session, person: Person) -> None:
         done = opened.execute(select(Event.id).where(Event.type == "legacy_imported", Event.subject == person.slug).limit(1)).first()
         if done is None:
             raise NotReady("the Immich reconcile runs only after this person's legacy library is imported")
-
-
-@contextmanager
-def person_lock(settings: config.Settings, person: Person) -> Iterator[None]:
-    try:
-        with locks.exclusive(settings.data_dir / "locks" / f"immich-reconcile-{person.slug}.lock"):
-            yield
-    except locks.Held as error:
-        raise Busy("an Immich reconcile is already running for this person") from error
 
 
 class Run:
@@ -367,8 +354,6 @@ class Run:
 
 
 def paused_run(opened: Session, settings: config.Settings, person: Person, now: float, read: index.Reader) -> Report:
-    from darkroom.domain import managed_switch
-
     resolved = takeout_copies.finish_pending(opened, Photos(settings.photos_root), person, now, takeout_copies.Tools(read=read))
     report = Report(duplicates_removed=resolved.removed, duplicates_refused=resolved.refused, duplicates_failed=resolved.failed, paused=True)
     managed_switch.note_reconcile_paused(opened, person, now)
@@ -385,7 +370,7 @@ def reconcile_person(opened: Session, settings: config.Settings, person: Person,
     until = now - MARGIN_SECONDS
     since = None if person.immich_reconciled_until is None else person.immich_reconciled_until - OVERLAP_SECONDS
     with person_lock(settings, person):
-        from darkroom.domain import immich_catalogue, managed_switch
+        from darkroom.domain import immich_catalogue
 
         opened.commit()
         mode = managed_switch.reconcile_mode(opened, person)

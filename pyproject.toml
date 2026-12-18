@@ -175,6 +175,25 @@ source_modules = ["darkroom.server.api", "darkroom.oidc", "darkroom.domain.enric
 forbidden_modules = ["darkroom.domain.managed_enrich"]
 
 [[tool.importlinter.contracts]]
+id = "managed-switch-out-of-cycles"
+name = "The managed switch never reaches a module that imports it"
+type = "forbidden"
+source_modules = ["darkroom.domain.managed_switch"]
+forbidden_modules = ["darkroom.domain.diagnostics", "darkroom.domain.downloads", "darkroom.domain.immich_reconcile", "darkroom.domain.ingest.cleanup",
+                     "darkroom.domain.ingest.finish_export", "darkroom.domain.ingest.part_free", "darkroom.domain.ingest.part_ingest", "darkroom.domain.ingest.place",
+                     "darkroom.domain.ingest.run", "darkroom.domain.ingest.unpack", "darkroom.domain.legacy", "darkroom.domain.managed_backfill_command",
+                     "darkroom.domain.managed_parity_command", "darkroom.domain.managed_switch_command", "darkroom.domain.review", "darkroom.domain.managed_ingest"]
+broken_contract_guidance = "Move what the managed switch needs into a leaf module (as ingest.route, ingest.staging and the lock modules are) instead of importing its importers."
+
+[[tool.importlinter.contracts]]
+id = "managed-switch-leaves"
+name = "The modules the managed switch builds on never import it"
+type = "forbidden"
+source_modules = ["darkroom.domain.writer_locks", "darkroom.domain.legacy_lock", "darkroom.domain.reconcile_lock", "darkroom.domain.managed_intent",
+                  "darkroom.domain.ingest.account_lock", "darkroom.domain.ingest.route", "darkroom.domain.ingest.staging"]
+forbidden_modules = ["darkroom.domain.managed_switch"]
+
+[[tool.importlinter.contracts]]
 id = "subprocess-only-exiftool"
 name = "Only the exiftool provider runs subprocesses"
 type = "protected"

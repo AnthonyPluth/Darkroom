@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from darkroom import dates, monitoring
 from darkroom.config import Settings
-from darkroom.domain import alerts, browser_jobs, events, exports
+from darkroom.domain import alerts, browser_jobs, events, exports, managed_switch
 from darkroom.domain.ingest import part_ingest, run
 from darkroom.storage import db
 from darkroom.storage.models import Alert, BrowserJob, Export, ExportPart, GoogleAccount, Person
@@ -293,8 +293,6 @@ def part_failed(opened: Session, job_id: int, number: int, reason: str, now: flo
 
 
 def finish(opened: Session, settings: Settings, job_id: int, now: float) -> Export:
-    from darkroom.domain import managed_switch
-
     export = job_export(opened, job_id)
     if export.status in FINISHED_BY_INGEST and exports.all_done(opened, export) and run.route_of(opened, Photos(settings.photos_root), export) == run.PER_PART:
         export.inbox_dir = export.inbox_dir or str(export_folder(settings, person_of(opened, export), export))

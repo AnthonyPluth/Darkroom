@@ -1131,6 +1131,7 @@ rules:
       - patterns:
           - pattern-either:
               - pattern: darkroom.domain.ingest.run.account_lock(...)
+              - pattern: darkroom.domain.ingest.account_lock.account_lock(...)
               - pattern: account_lock(...)
           - pattern-either:
               - pattern-inside: |
@@ -1140,11 +1141,21 @@ rules:
               - pattern-inside: |
                   def $F(...):
                     ...
+                    <... darkroom.domain.legacy_lock.person_lock(...) ...>
+              - pattern-inside: |
+                  def $F(...):
+                    ...
                     <... darkroom.domain.immich_reconcile.person_lock(...) ...>
+              - pattern-inside: |
+                  def $F(...):
+                    ...
+                    <... darkroom.domain.reconcile_lock.person_lock(...) ...>
       - patterns:
           - pattern-either:
               - pattern: darkroom.domain.legacy.person_lock(...)
+              - pattern: darkroom.domain.legacy_lock.person_lock(...)
               - pattern: darkroom.domain.immich_reconcile.person_lock(...)
+              - pattern: darkroom.domain.reconcile_lock.person_lock(...)
           - pattern-either:
               - pattern-inside: |
                   def $F(...):
@@ -1153,19 +1164,37 @@ rules:
               - pattern-inside: |
                   def $F(...):
                     ...
+                    <... darkroom.domain.ingest.account_lock.account_lock(...) ...>
+              - pattern-inside: |
+                  def $F(...):
+                    ...
                     <... account_lock(...) ...>
       - patterns:
-          - pattern: darkroom.domain.legacy.person_lock(...)
-          - pattern-inside: |
-              def $F(...):
-                ...
-                <... darkroom.domain.immich_reconcile.person_lock(...) ...>
+          - pattern-either:
+              - pattern: darkroom.domain.legacy.person_lock(...)
+              - pattern: darkroom.domain.legacy_lock.person_lock(...)
+          - pattern-either:
+              - pattern-inside: |
+                  def $F(...):
+                    ...
+                    <... darkroom.domain.immich_reconcile.person_lock(...) ...>
+              - pattern-inside: |
+                  def $F(...):
+                    ...
+                    <... darkroom.domain.reconcile_lock.person_lock(...) ...>
       - patterns:
-          - pattern: darkroom.domain.immich_reconcile.person_lock(...)
-          - pattern-inside: |
-              def $F(...):
-                ...
-                <... darkroom.domain.legacy.person_lock(...) ...>
+          - pattern-either:
+              - pattern: darkroom.domain.immich_reconcile.person_lock(...)
+              - pattern: darkroom.domain.reconcile_lock.person_lock(...)
+          - pattern-either:
+              - pattern-inside: |
+                  def $F(...):
+                    ...
+                    <... darkroom.domain.legacy.person_lock(...) ...>
+              - pattern-inside: |
+                  def $F(...):
+                    ...
+                    <... darkroom.domain.legacy_lock.person_lock(...) ...>
     paths:
       include: ["/darkroom/", "/run.py"]
       exclude: ["/darkroom/domain/writer_locks.py"]
@@ -1177,6 +1206,7 @@ rules:
     patterns:
       - pattern: person_lock(...)
       - pattern-not: darkroom.domain.immich_reconcile.person_lock(...)
+      - pattern-not: darkroom.domain.reconcile_lock.person_lock(...)
       - pattern-either:
           - pattern-inside: |
               def $F(...):
@@ -1185,7 +1215,15 @@ rules:
           - pattern-inside: |
               def $F(...):
                 ...
+                <... darkroom.domain.ingest.account_lock.account_lock(...) ...>
+          - pattern-inside: |
+              def $F(...):
+                ...
                 <... darkroom.domain.immich_reconcile.person_lock(...) ...>
+          - pattern-inside: |
+              def $F(...):
+                ...
+                <... darkroom.domain.reconcile_lock.person_lock(...) ...>
     paths:
       include: ["/darkroom/domain/legacy.py"]
 
@@ -1196,6 +1234,7 @@ rules:
     patterns:
       - pattern: person_lock(...)
       - pattern-not: darkroom.domain.legacy.person_lock(...)
+      - pattern-not: darkroom.domain.legacy_lock.person_lock(...)
       - pattern-either:
           - pattern-inside: |
               def $F(...):
@@ -1204,7 +1243,15 @@ rules:
           - pattern-inside: |
               def $F(...):
                 ...
+                <... darkroom.domain.ingest.account_lock.account_lock(...) ...>
+          - pattern-inside: |
+              def $F(...):
+                ...
                 <... darkroom.domain.legacy.person_lock(...) ...>
+          - pattern-inside: |
+              def $F(...):
+                ...
+                <... darkroom.domain.legacy_lock.person_lock(...) ...>
     paths:
       include: ["/darkroom/domain/immich_reconcile.py"]
 

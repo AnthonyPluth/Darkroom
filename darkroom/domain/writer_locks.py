@@ -8,8 +8,8 @@ from sqlalchemy.orm import Session
 
 from darkroom import config
 from darkroom.domain import accounts as account_links
-from darkroom.domain import immich_reconcile, legacy
-from darkroom.domain.ingest import run as ingest_run
+from darkroom.domain import legacy_lock, reconcile_lock
+from darkroom.domain.ingest import account_lock
 from darkroom.storage.models import Export, Person
 
 
@@ -27,13 +27,13 @@ def accounts_of(opened: Session, person: Person) -> set[int]:
 def hold(stack: contextlib.ExitStack, opened: Session, settings: config.Settings, people: list[Person], accounts: Iterable[int]) -> None:
     try:
         for account_id in sorted(set(accounts)):
-            stack.enter_context(ingest_run.account_lock(settings, account_id))
+            stack.enter_context(account_lock.account_lock(settings, account_id))
         for person in sorted(people, key=lambda found: found.id):
-            stack.enter_context(legacy.person_lock(settings, person))
-            stack.enter_context(immich_reconcile.person_lock(settings, person))
-    except ingest_run.Busy as error:
+            stack.enter_context(legacy_lock.person_lock(settings, person))
+            stack.enter_context(reconcile_lock.person_lock(settings, person))
+    except account_lock.Busy as error:
         raise Busy("account", str(error)) from error
-    except legacy.Busy as error:
+    except legacy_lock.Busy as error:
         raise Busy("legacy", str(error)) from error
-    except immich_reconcile.Busy as error:
+    except reconcile_lock.Busy as error:
         raise Busy("reconcile", str(error)) from error

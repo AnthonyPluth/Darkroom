@@ -8,8 +8,8 @@ from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
-from darkroom.domain import alerts, events, managed_ingest, writer_locks
-from darkroom.domain.ingest import run
+from darkroom.domain import alerts, events, managed_intent, managed_manifest, writer_locks
+from darkroom.domain.ingest import route as ingest_route
 from darkroom.providers import immich
 from darkroom.storage import db, paths
 from darkroom.storage.models import DuplicateRemoval, Event, Export, ManagedImportIntent, Person
@@ -55,7 +55,7 @@ KEPT: Row = {"not_ready": "run", "pausing": "wait", "on": "wait"}
 FRESH: Row = {"not_ready": "run", "pausing": "wait", "on": "run"}
 OLD: Row = {"not_ready": "run", "pausing": "run", "on": "refuse"}
 
-TABLE: Final[dict[tuple[Writer, run.Way | None], Row]] = {
+TABLE: Final[dict[tuple[Writer, ingest_route.Way | None], Row]] = {
     ("legacy", None): OFF_ONLY,
     ("route", "fresh"): FRESH,
     ("route", "old"): OLD,
@@ -82,7 +82,7 @@ TABLE: Final[dict[tuple[Writer, run.Way | None], Row]] = {
 BY_THE_WAY: Final = frozenset(writer for writer, way in TABLE if way is not None)
 
 
-class Paused(run.NotReady):
+class Paused(ingest_route.NotReady):
     pass
 
 
@@ -97,7 +97,7 @@ def state_of(person: Person) -> State | None:
     return next((state for state in STATES if state == found), None)
 
 
-def outcome(state: State, writer: Writer, way: run.Way | None, export: Export | None) -> Outcome:
+def outcome(state: State, writer: Writer, way: ingest_route.Way | None, export: Export | None) -> Outcome:
     if writer == "part_free" and state == "pausing" and way == "old" and export is not None and export.status not in FINISHED:
         return "run"
     return TABLE[(writer, way if writer in BY_THE_WAY else None)][state]
@@ -121,10 +121,10 @@ def check_claimed(opened: Session, photos: Photos | None, person: Person, writer
     state = state_of(person)
     if state is None:
         raise Paused(UNKNOWN_STATE)
-    way: run.Way | None = None
+    way: ingest_route.Way | None = None
     if export is not None and (writer in BY_THE_WAY or writer == "part_free"):
         opened.refresh(export)
-        way = run.way(opened, photos, export)
+        way = ingest_route.way(opened, photos, export)
     found = outcome(state, writer, way, export)
     if found == "wait":
         raise Paused(WAITS[state])
@@ -134,8 +134,8 @@ def check_claimed(opened: Session, photos: Photos | None, person: Person, writer
 
 def import_route(opened: Session, photos: Photos | None, person: Person, export: Export) -> str:
     claim(opened, person)
-    route = run.planned_route(opened, photos, export)
-    check_claimed(opened, photos, person, "part_queue" if route == run.PER_PART else "whole_import", export)
+    route = ingest_route.planned_route(opened, photos, export)
+    check_claimed(opened, photos, person, "part_queue" if route == ingest_route.PER_PART else "whole_import", export)
     return route
 
 
@@ -163,7 +163,7 @@ def note_reconcile_paused(opened: Session, person: Person, now: float) -> None:
 
 
 def begin(opened: Session, settings: config.Settings, export: Export, person: Person, now: float) -> ManagedImportIntent | None:
-    intent = managed_ingest.intent_of(opened, export)
+    intent = managed_intent.intent_of(opened, export)
     if intent is not None:
         return intent
     photos = Photos(settings.photos_root)
@@ -173,7 +173,7 @@ def begin(opened: Session, settings: config.Settings, export: Export, person: Pe
     except Paused:
         opened.rollback()
         raise
-    if state_of(person) != "on" or run.way(opened, photos, export) != "fresh":
+    if state_of(person) != "on" or ingest_route.way(opened, photos, export) != "fresh":
         opened.commit()
         return None
     if not immich.is_canonical_id(person.immich_user_id):
@@ -182,7 +182,7 @@ def begin(opened: Session, settings: config.Settings, export: Export, person: Pe
                                     alerts.Wording(alerts.TITLES["managed_no_user"], NO_USER_ALERT.format(slug=person.slug, export=export.id)), None, now,
                                     about=alerts.person(person.id))
         raise Paused(NO_USER_WAIT)
-    intent = ManagedImportIntent(person_id=person.id, export_id=export.id, owner_id=str(person.immich_user_id), resource_manifest=managed_ingest.MANIFEST, created_at=now)
+    intent = ManagedImportIntent(person_id=person.id, export_id=export.id, owner_id=str(person.immich_user_id), resource_manifest=managed_manifest.TAKEOUT, created_at=now)
     opened.add(intent)
     events.record(opened, now, "managed_import_started", f"export {export.id}", person.slug)
     alerts.close(opened, f"managed:no_user:{export.id}", now)
@@ -261,7 +261,7 @@ def note_not_ready(opened: Session, person_id: int, reason: str, now: float) -> 
 def old_way_exports(opened: Session, photos: Photos, person: Person, accounts: set[int], *, given_up: bool = False) -> tuple[int, ...]:
     theirs = or_(Export.owner_person_id == person.id, and_(Export.owner_person_id.is_(None), Export.account_id.in_(accounts)))
     found = select(Export).where(theirs, Export.status.in_(("failed", "expired")) if given_up else Export.status.not_in(FINISHED)).order_by(Export.id)
-    return tuple(export.id for export in opened.execute(found).scalars() if run.way(opened, photos, export) == "old")
+    return tuple(export.id for export in opened.execute(found).scalars() if ingest_route.way(opened, photos, export) == "old")
 
 
 def interrupted(opened: Session, photos: Photos, person: Person) -> bool:
