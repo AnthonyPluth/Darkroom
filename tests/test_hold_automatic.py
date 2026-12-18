@@ -1,6 +1,7 @@
 import json
 import unittest
 import uuid
+from types import SimpleNamespace
 from unittest import mock
 
 from sqlalchemy import select, update
@@ -26,6 +27,14 @@ def described_clock_photo(builder):
     data = path.read_bytes()
     path.unlink()
     builder.photo(NAME, data=data, gps=None, taken=int(GOOGLE), description=DESCRIPTION)
+
+
+def placed_clock_photo(builder):
+    path = builder.root / "scratch-clock.jpg"
+    fixtures.make_jpeg(path, size=(32, 24), colour=(builder.random.randrange(256), 9, 9), taken=CLOCK)
+    data = path.read_bytes()
+    path.unlink()
+    builder.photo(NAME, data=data, gps=(41.9, -87.6), taken=int(GOOGLE))
 
 
 class DecisionTests(unittest.TestCase):
@@ -74,6 +83,24 @@ class DecisionTests(unittest.TestCase):
             with self.subTest(hold):
                 self.assertIsNone(hold_automatic.decision_of(TIME_ONLY, hold))
 
+    def test_a_place_immich_showed_for_a_day_is_accepted_only_when_darkroom_sent_no_place(self):
+        sent_none, sent_place = SimpleNamespace(latitude=None, longitude=None), SimpleNamespace(latitude=45.4, longitude=12.3)
+        half = SimpleNamespace(latitude=45.4, longitude=None)
+        for name, differs, intended, expected in (
+                ("a place only, none sent", ["place"], sent_none, ("accept", None)),
+                ("a description and a place, none sent", ["description", "place"], sent_none, ("accept", None)),
+                ("every field, no place sent", ["capture_time", "description", "offset", "place"], sent_none, ("accept", None)),
+                ("a place sent without a longitude", ["place"], half, ("accept", None)),
+                ("a place only, a place sent", ["place"], sent_place, None),
+                ("time, offset and place, a place sent", ["capture_time", "offset", "place"], sent_place, None),
+                ("a description and a place, a place sent", ["description", "place"], sent_place, None),
+                ("a place only, no snapshot", ["place"], None, None),
+                ("a place and something enrichment does not fill, none sent", ["place", "kind"], sent_none, None),
+                ("time only, a place sent", ["capture_time"], sent_place, ("accept", None))):
+            with self.subTest(name):
+                self.assertEqual(hold_automatic.decision_of(TIME_ONLY | {"differs": differs}, "not_settled", intended), expected)
+        self.assertEqual(hold_automatic.decision_of(TIME_ONLY | {"differs": ["place"]}, "not_enriched", sent_place), ("accept", None))
+
 
 class Duplicates:
     def duplicate(self, build=clock_photo, name=NAME):
@@ -120,7 +147,7 @@ class Duplicates:
         receipt = self.receipt(world)
         facts = json.loads(receipt.hold_facts)
         self.assertEqual((receipt.state, receipt.metadata_hold, receipt.upload_outcome), ("bytes_verified", "not_enriched", "duplicate"))
-        self.assertEqual((sorted(set(facts["differs"]) - {"description"}), facts["intended_offset"]), (["capture_time", "offset"], -300))
+        self.assertEqual((sorted(set(facts["differs"]) - {"description", "place"}), facts["intended_offset"]), (["capture_time", "offset"], -300))
         self.assertEqual(len(holds.listing(world.opened, None, None, None, NOW)[0]), 1)
         return world, export, asset, receipt
 
@@ -210,14 +237,38 @@ class AutomaticRecordTests(Duplicates, unittest.TestCase):
         self.assertEqual((asset.exif, asset.sidecar, asset.trashed), (extract(asset.data, None), None, False))
 
     def test_a_photo_immich_showed_with_another_place_for_a_day_stays_for_the_owner(self):
-        for differs in (["capture_time", "place"], ["place"], ["description", "place"]):
+        for differs in (["capture_time", "place"], ["place"], ["description", "place"], ["capture_time", "offset", "place"]):
             with self.subTest(differs):
-                world, _export, asset, _receipt, _ = self.settled_late(differs)
+                world, _export, asset, receipt, _ = self.settled_late(differs, placed_clock_photo)
+                self.assertIsNotNone(managed_metadata.intended_of(receipt.expected_metadata).latitude)
                 before = world.files()
                 self.assertEqual(hold_automatic.due(world.opened), [])
                 self.tick(world)
                 self.assertEqual((self.receipt(world).metadata_hold, self.rows(world), self.gaps(world)), ("not_settled", [], []))
                 self.assertEqual((world.files(), asset.trashed), (before, False))
+
+    def test_a_photo_immich_showed_with_a_place_darkroom_had_none_to_send_is_accepted_and_googles_values_are_kept_for_enrichment(self):
+        for name, differs, build in (("a place only", ["place"], clock_photo), ("a description and a place", ["description", "place"], described_clock_photo)):
+            with self.subTest(name):
+                world, _export, asset, receipt, _ = self.settled_late(differs, build)
+                self.assertIsNone(managed_metadata.intended_of(receipt.expected_metadata).latitude)
+                asset.exif = extract(asset.data, None) | {"latitude": 45.4, "longitude": 12.3}
+                before = world.files()
+                self.assertEqual(hold_automatic.due(world.opened), [receipt.id])
+                with no_leaks(self, NAME, KEY, SECRET, world.fake.url, DESCRIPTION):
+                    self.assertEqual(hold_automatic.record(world.opened, NOW + 100), 1)
+                    requests = self.tick(world)
+                committed = self.receipt(world)
+                self.assertEqual((committed.state, committed.metadata_hold, committed.asset_id), ("committed", None, asset.id))
+                self.assertEqual(self.rows(world), [("not_settled", "accept", None, "applied", "cleared", None)])
+                self.assertEqual(self.events(world), [(f"receipt {receipt.id}", hold_automatic.SETTLED_TEXT)])
+                gaps = self.gaps(world)
+                self.assertEqual(len(gaps), 1)
+                self.assertIn("place", gaps[0][3])
+                self.assertEqual((holds.listing(world.opened, None, None, None, NOW), world.files()), (([], 0), before))
+                self.assertTrue(all(method == "GET" for method, _ in requests), requests)
+                self.assertEqual(self.immich_writes(world), [])
+                self.assertEqual((asset.sidecar, asset.trashed), (None, False))
 
     def gaps(self, world):
         world.opened.expire_all()
@@ -471,7 +522,7 @@ class AcceptOnFindingTests(Duplicates, unittest.TestCase):
                                     ("something enrichment does not fill", "not_enriched", ["place", "kind"]),
                                     ("nothing listed", "not_enriched", [])):
             with self.subTest(name):
-                world, _export, _asset, receipt = self.held()
+                world, _export, _asset, receipt = self.held(placed_clock_photo)
                 facts = json.loads(receipt.hold_facts) | {"differs": differs}
                 self.assertTrue(self.found_again(world, receipt, hold, facts))
                 self.assertEqual((self.receipt(world).metadata_hold, self.rows(world), self.events(world)), (hold, [], []))
