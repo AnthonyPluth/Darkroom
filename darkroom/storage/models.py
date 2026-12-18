@@ -320,6 +320,7 @@ class ManagedCompoundMember(Base):
                              name="fk_managed_compound_members_compound"),
         UniqueConstraint("intent_id", "resource_key", name="uq_managed_compound_members_resource"),
         UniqueConstraint("compound_id", "role", name="uq_managed_compound_members_role"),
+        Index("ix_managed_compound_members_source_sha1", "source_sha1"),
         one_of("role", COMPOUND_ROLES, "ck_managed_compound_members_role"),
         CheckConstraint("length(resource_key) > 0", name="ck_managed_compound_members_resource"),
         CheckConstraint("length(source_sha1) = 40", name="ck_managed_compound_members_source_sha1"),
@@ -369,6 +370,8 @@ class ManagedAssetVersion(Base):
         CheckConstraint("state != 'external' OR library_id IS NOT NULL", name="ck_managed_asset_versions_external"),
         Index("ix_managed_asset_versions_owner_state", "person_id", "owner_id", "state"),
         Index("ix_managed_asset_versions_pixel_binding", "id", "person_id", "owner_id", "asset_id", "sha1", "bytes", unique=True),
+        Index("ix_managed_asset_versions_sha1", "sha1"),
+        Index("ix_managed_asset_versions_linked_video", "linked_video_asset_id"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     person_id: Mapped[int] = mapped_column(ForeignKey("people.id", ondelete="RESTRICT"), nullable=False)
@@ -541,6 +544,7 @@ class ManagedBackfillItem(Base):
         CheckConstraint(BACKFILL_DECLINED, name="ck_managed_backfill_items_declined"),
         CheckConstraint(BACKFILL_OWNER_DECLINED, name="ck_managed_backfill_items_owner_declined"),
         Index("ix_managed_backfill_items_person_outcome", "person_id", "outcome"),
+        Index("ix_managed_backfill_items_covered_by_item", "covered_by_item_id"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     person_id: Mapped[int] = mapped_column(ForeignKey("people.id", ondelete="CASCADE"), nullable=False)
@@ -879,6 +883,7 @@ class ImmichAsset(Base):
         UniqueConstraint("person_id", "asset_id", name="uq_immich_assets_person_asset"),
         one_of("status", ("stored", "waiting", "ignored", "failed", "cataloged"), "ck_immich_assets_status"),
         one_of("kind", ("photo", "live_video"), "ck_immich_assets_kind"),
+        Index("ix_immich_assets_original_item", "original_item_id"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     person_id: Mapped[int] = mapped_column(ForeignKey("people.id", ondelete="CASCADE"), nullable=False)
@@ -1117,6 +1122,7 @@ class ReviewItem(Base):
 
 class ImportRun(Base):
     __tablename__ = "import_runs"
+    __table_args__ = (Index("ix_import_runs_export", "export_id", "id"),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     export_id: Mapped[int] = mapped_column(ForeignKey("exports.id", ondelete="CASCADE"), nullable=False)
     started: Mapped[float] = mapped_column(Float, nullable=False)
