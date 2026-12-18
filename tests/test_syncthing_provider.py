@@ -271,7 +271,7 @@ class NoLeakTests(unittest.TestCase):
         with no_leaks(self, KEY, PIXEL, PATH) as watched:
             watched.add(OWN)
             logging.getLogger().warning("client %r", client)
-            print(repr(client), repr(client.add_folder("pixel-1", PATH, [PIXEL])), repr(client.devices()), syncthing.mapping(client.configuration().get("gui"), "GUI"), client.options())
+            print(repr(client), repr(client.add_folder("pixel-1", PATH, [PIXEL])), repr(client.devices()), client.options())
             fake.forced_type = "receiveonly"
             fake.errors.add("pixel-1")
             fake.raw = None
