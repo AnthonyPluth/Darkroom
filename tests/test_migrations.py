@@ -822,7 +822,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0062")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0093")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0094")
             for table, _, point, _ in columns:
                 self.assertIsNone(connection.exec_driver_sql(f"SELECT {point} FROM {table}").scalar_one())
             config.attributes["connection"] = connection
@@ -869,7 +869,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0063")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0093")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0094")
             config.attributes["connection"] = connection
             command.downgrade(config, "0063")
             self.assertEqual(connection.exec_driver_sql("SELECT status, hold_path FROM review_items").one(), ("pending", "_inbox/jo/review/export-1/a.jpg"))
@@ -1909,6 +1909,37 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0092")
             self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
         self.assertNotIn("managed_enrichments", inspect(self.engine).get_table_names())
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+
+    def test_0094_hot_lookup_indexes_are_added_and_dropped_and_rows_are_kept_both_ways(self):
+        self.start_at("0093")
+        config = db.alembic_config(self.engine)
+        added = {"immich_assets": {"ix_immich_assets_original_item"}, "managed_backfill_items": {"ix_managed_backfill_items_covered_by_item"},
+                 "managed_asset_versions": {"ix_managed_asset_versions_sha1", "ix_managed_asset_versions_linked_video"},
+                 "managed_compound_members": {"ix_managed_compound_members_source_sha1"}, "import_runs": {"ix_import_runs_export"}}
+
+        def indexes(table):
+            return {index["name"] for index in inspect(self.engine).get_indexes(table)}
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
+            connection.exec_driver_sql("INSERT INTO media_items (id, person_id, source, path, sha1, bytes, mtime, captured_utc, indexed_at) "
+                                       f"VALUES (1, 1, 'phone', 'jo/originals/a.jpg', '{'a' * 40}', 5, 2.0, 3.0, 1.0)")
+            connection.exec_driver_sql("INSERT INTO immich_assets (id, person_id, asset_id, kind, status, sha1, original_item_id, seen_at) "
+                                       f"VALUES (1, 1, 'a1', 'photo', 'stored', '{'a' * 40}', 1, 1.0)")
+            before = snapshot(connection, ("people", "media_items", "immich_assets"), " ORDER BY id")
+        db.migrate(self.engine)
+        for table, names in added.items():
+            self.assertLessEqual(names, indexes(table), table)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0093")
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+        for table, names in added.items():
+            self.assertEqual(names & indexes(table), set(), table)
         db.migrate(self.engine)
         with self.engine.begin() as connection:
             self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
