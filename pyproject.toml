@@ -168,6 +168,13 @@ forbidden_modules = ["darkroom.providers.syncthing", "darkroom.domain.transport"
 broken_contract_guidance = "Pruning decides on the Takeout match alone (AGENTS.md, promise 2); Syncthing's reports are display only."
 
 [[tool.importlinter.contracts]]
+id = "enrichment-apart-from-the-key-and-sign-in"
+name = "The routes, sign-in, the key gate and the people module never import the enrichment planner"
+type = "forbidden"
+source_modules = ["darkroom.server.api", "darkroom.oidc", "darkroom.domain.enrich_gate", "darkroom.domain.people"]
+forbidden_modules = ["darkroom.domain.managed_enrich"]
+
+[[tool.importlinter.contracts]]
 id = "subprocess-only-exiftool"
 name = "Only the exiftool provider runs subprocesses"
 type = "protected"

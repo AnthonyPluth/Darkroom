@@ -31,6 +31,7 @@ Kind = Literal["IMAGE", "VIDEO"]
 Source = Literal["media", "sidecar", "sidecar_offset", "owner", "google", "original", "file_utc", "filename"]
 Hold = Literal["unknown_offset", "no_instant", "unwritable", "mismatch", "not_enriched", "not_linked"]
 SCHEMA = 1
+FILLS_SCHEMA = 2
 NOT_A_CAPTURE_DATE = "DateCreated"
 ROLES = ("single", "live_still", "live_video")
 KINDS = ("IMAGE", "VIDEO")
@@ -47,6 +48,11 @@ NAMED_HOLDS = ("no_instant", "unknown_offset")
 FILE_UTC_OFFSET = 0
 HELD_BEFORE_UPLOAD = ("unknown_offset", "no_instant", "unwritable")
 KEYS = {"schema", "role", "kind", "taken_utc", "offset", "taken_from", "latitude", "longitude", "place_from", "description", "description_from", "sidecar", "hold"}
+FILLS_KEYS = KEYS | {"fills", "capture_tag"}
+Fill = Literal["description", "place", "capture_time", "offset"]
+FILLS: Final = ("capture_time", "description", "offset", "place")
+FILL_OF_FIELD: Final[dict[str, Fill]] = {xmp.DESCRIPTION: "description", xmp.LATITUDE: "place", xmp.CREATED: "capture_time"}
+NOT_CAPTURE_GROUPS: Final = frozenset({"System", "File", "ExifTool"})
 POLLS = managed_upload.POLLS
 POLL_SECONDS = managed_upload.POLL_SECONDS
 SAME_INSTANT_SECONDS = 1.0
@@ -88,6 +94,8 @@ class Intended:
     description_from: Source | None
     sidecar: tuple[tuple[str, str], ...] = field(repr=False)
     hold: Hold | None
+    fills: tuple[Fill, ...] | None = None
+    capture_tag: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -304,14 +312,29 @@ def intend(tags: dict[str, object], google: xmp.GoogleMetadata, kind: Kind, role
         xmp.upload_sidecar(fields)
     except ValueError:
         hold = hold or "unwritable"
-    return Intended(role, kind, taken, offset, taken_from, lat, lon, place_from, description, description_from, tuple(sorted(fields.items())), hold)
+    return Intended(role, kind, taken, offset, taken_from, lat, lon, place_from, description, description_from, tuple(sorted(fields.items())), hold,
+                    fills_of(own, google, kind, taken_from, owner), has_capture_tag(tags))
+
+
+def fills_of(own: dict[str, object], google: xmp.GoogleMetadata, kind: Kind, taken_from: Source | None, owner: OwnerValues) -> tuple[Fill, ...]:
+    found: set[Fill] = {FILL_OF_FIELD[name] for name in xmp.gaps(own, {}, google, with_date=True, still=kind == "IMAGE", corrects=False) if name in FILL_OF_FIELD}
+    if owner.drop_description:
+        found.discard("description")
+    if taken_from == "sidecar_offset":
+        found.add("offset")
+    return tuple(sorted(found))
+
+
+def has_capture_tag(tags: dict[str, object]) -> bool:
+    return any("Date" in name and group not in NOT_CAPTURE_GROUPS for group, _, name in (key.rpartition(":") for key in tags))
 
 
 def snapshot(intended: Intended) -> str:
+    fills = {} if intended.fills is None else {"schema": FILLS_SCHEMA, "fills": list(intended.fills), "capture_tag": intended.capture_tag}
     return json.dumps({"schema": SCHEMA, "role": intended.role, "kind": intended.kind, "taken_utc": intended.taken_utc, "offset": intended.offset,
                        "taken_from": intended.taken_from, "latitude": intended.latitude, "longitude": intended.longitude, "place_from": intended.place_from,
                        "description": intended.description, "description_from": intended.description_from, "sidecar": dict(intended.sidecar),
-                       "hold": intended.hold}, sort_keys=True)
+                       "hold": intended.hold} | fills, sort_keys=True)
 
 
 def number(value: object) -> bool:
@@ -337,15 +360,24 @@ def readable(found: dict[str, Any]) -> bool:
     return found["taken_utc"] is not None and offset is not None
 
 
+def readable_fills(found: dict[str, Any]) -> bool:
+    fills = found["fills"]
+    return (isinstance(fills, list) and all(isinstance(name, str) and name in FILLS for name in fills) and fills == sorted(set(fills))
+            and type(found["capture_tag"]) is bool)
+
+
 def intended_of(raw: str) -> Intended | None:
     try:
         found = json.loads(raw)
     except ValueError:
         return None
-    if not isinstance(found, dict) or set(found) != KEYS or found["schema"] != SCHEMA or not readable(found):
+    if not isinstance(found, dict) or (found.get("schema"), set(found)) not in ((SCHEMA, KEYS), (FILLS_SCHEMA, FILLS_KEYS)) or not readable(found):
+        return None
+    if found["schema"] == FILLS_SCHEMA and not readable_fills(found):
         return None
     return Intended(found["role"], found["kind"], found["taken_utc"], found["offset"], found["taken_from"], found["latitude"], found["longitude"],
-                    found["place_from"], found["description"], found["description_from"], tuple(sorted(found["sidecar"].items())), found["hold"])
+                    found["place_from"], found["description"], found["description_from"], tuple(sorted(found["sidecar"].items())), found["hold"],
+                    tuple(found["fills"]) if found["schema"] == FILLS_SCHEMA else None, found["capture_tag"] if found["schema"] == FILLS_SCHEMA else None)
 
 
 def taken_text(intended: Intended) -> str:

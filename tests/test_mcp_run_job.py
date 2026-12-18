@@ -16,8 +16,8 @@ ROOT = Path(__file__).resolve().parent.parent
 JO_EMAIL = "jo-canary@example.test"
 JOBS_AN_ASSISTANT_MAY_START = ["run_all_now", "check_exports_now"]
 SCHEDULED_JOBS_NOT_OFFERED = {"immich.check", "immich.reconcile", "pixels.tend", "alerts.tick", "index", "alerts.push", "sessions.recheck", "browser.leases", "imports", "exceptions.run_now", "imports.watch",
-                              "exports.check", "exports.expiry", "schedules.watch", "cleanup", "third_copies", "transfers.tick", "transfers.camera_moves"}
-JOBS_NEVER_OFFERED = {"cleanup", "third_copies", "immich.check", "immich.reconcile", "pixels.tend"}
+                              "exports.check", "exports.expiry", "schedules.watch", "cleanup", "third_copies", "transfers.tick", "transfers.camera_moves", "enrichment"}
+JOBS_NEVER_OFFERED = {"cleanup", "third_copies", "immich.check", "immich.reconcile", "pixels.tend", "enrichment"}
 
 
 class Started:

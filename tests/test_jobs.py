@@ -645,7 +645,7 @@ class BuildTests(unittest.TestCase):
         export_id = world.hand_dropped().id
         scheduler = jobs.build(world.settings, world.engine)
         self.assertEqual((scheduler.jobs["imports"].interval, scheduler.jobs["imports"].own_thread), (60.0, True))
-        self.assertFalse(any(job.own_thread for name, job in scheduler.jobs.items() if name not in ("imports", "exceptions.run_now", "pixels.tend", "immich.reconcile", "transfers.tick", "transfers.camera_moves", "alerts.push", "third_copies")))
+        self.assertFalse(any(job.own_thread for name, job in scheduler.jobs.items() if name not in ("imports", "exceptions.run_now", "pixels.tend", "immich.reconcile", "transfers.tick", "transfers.camera_moves", "alerts.push", "third_copies", "enrichment")))
         scheduler.run_one("imports", NOW)
         self.assertEqual(world.reopen().get(Export, export_id).status, "downloaded")
         run.request_import(world.opened, export_id)
