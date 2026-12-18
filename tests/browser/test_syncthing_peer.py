@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from darkroom.domain import events, pixel_folder, transport
 from darkroom.providers import syncthing
+from darkroom.server import jobs
 from darkroom.storage.models import Pixel, PixelCopy
 from darkroom.storage.paths import Photos
 from tests.browser import syncthing_host, syncthing_seed
@@ -162,6 +163,12 @@ class SeedTests(unittest.TestCase):
         self.assertEqual(self.opened.get(Pixel, pixel_id).syncthing_device_id, DEVICE)
         self.assertEqual(len(self.opened.execute(select(PixelCopy)).all()), syncthing_seed.PHOTOS)
 
+    def test_reconcile_seconds_is_the_image_s_own_syncthing_reconcile_tick(self):
+        shown = io.StringIO()
+        with contextlib.redirect_stdout(shown):
+            self.assertEqual(syncthing_seed.run(self.opened, self.photos, "reconcile-seconds", (), NOW), 0)
+        self.assertEqual(shown.getvalue(), f"{int(jobs.SYNCTHING_RECONCILE_SECONDS)}\n")
+
     def test_removed_finds_only_the_reconciler_s_folder_removed_event_for_that_pixel(self):
         pixel_id = syncthing_seed.seed(self.opened, self.photos, DEVICE, NOW)
         self.assertFalse(syncthing_seed.folder_removed(self.opened, pixel_id))
@@ -179,10 +186,15 @@ class WorkflowTests(unittest.TestCase):
         self.script = (ROOT / "tests/browser/syncthing_peer.sh").read_text()
 
     def test_image_ci_runs_the_hostile_peer_after_the_paused_check_and_then_the_send_and_receive_build_that_must_fail_on_the_share(self):
-        run = "run: bash tests/browser/syncthing_peer.sh darkroom:smoke 8768"
-        self.assertIn(run, self.job)
+        run = "run: bash tests/browser/syncthing_peer.sh darkroom:smoke 8768 hostile removal\n"
+        short = "run: bash tests/browser/syncthing_peer.sh darkroom:short-timings 8768 removal persisted\n"
+        self.assertIn("        if: matrix.leg == 'hostile'\n        " + run, self.job)
+        self.assertIn("        if: matrix.leg == 'persisted'\n        " + short, self.job)
         self.assertLess(self.job.index("syncthing_paused.sh"), self.job.index(run))
+        self.assertEqual(re.findall(r"(?m)^([a-z]+)_phase\(\) \{$", self.script), ["hostile", "removal", "persisted"])
+        self.assertIn("[ \"${#phases[@]}\" -gt 0 ] || phases=(hostile removal persisted)\n", self.script)
         mutation = self.job[self.job.index(run):]
+        self.assertIn("        if: matrix.leg == 'sendreceive'\n", mutation)
         self.assertIn("FROM darkroom:smoke", mutation)
         self.assertIn("bash tests/browser/syncthing_peer.sh darkroom:sendreceive 8769 || found=$?", mutation)
         self.assertIn('[ "$found" = 3 ]', mutation)
@@ -194,6 +206,32 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(syncthing.SEND_ONLY, "sendonly")
         self.assertIn("""sed -i 's/^SEND_ONLY = "sendonly"$/SEND_ONLY = "sendreceive"/' /app/darkroom/providers/syncthing.py""", self.job)
         self.assertIn("""grep -qx 'SEND_ONLY = "sendreceive"' /app/darkroom/providers/syncthing.py""", self.job)
+
+    def test_the_short_timings_build_still_finds_every_line_it_changes_and_proves_each_edit(self):
+        step = self.job[self.job.index("-t darkroom:short-timings"):self.job.index("          EOF\n", self.job.index("-t darkroom:short-timings"))]
+        edits = re.findall(r"sed -i 's/\^(.+?)\$/(.+?)/' (\S+)", step)
+        self.assertEqual([edit[1].split(" = ")[0] for edit in edits], ["LEASE_SECONDS", "BROWSER_LEASE_TICK_SECONDS", "SYNCTHING_RECONCILE_SECONDS", "HEARTBEAT_SECONDS"])
+        sources = {"/app/": ROOT, "/opt/worker/app/": ROOT}
+        for pattern, replacement, target in edits:
+            with self.subTest(target=target, line=replacement):
+                prefix = next(prefix for prefix in sources if target.startswith(prefix))
+                source = (sources[prefix] / target[len(prefix):]).read_text()
+                self.assertEqual(re.findall(rf"(?m)^{pattern}$", source), [pattern.replace("\\.", ".")])
+                self.assertIn(f"grep -qx '{replacement}' {target}", step)
+
+    def test_the_short_timings_keep_the_heartbeat_well_inside_the_lease_and_shorten_only_the_ticks_the_waits_depend_on(self):
+        step = self.job[self.job.index("-t darkroom:short-timings"):self.job.index("          EOF\n", self.job.index("-t darkroom:short-timings"))]
+        shortened = {name: float(value) for name, value in re.findall(r"grep -qx '(\w+) = ([\d.]+)'", step)}
+        self.assertLessEqual(2 * shortened["HEARTBEAT_SECONDS"], shortened["LEASE_SECONDS"] / 3)
+        self.assertLess(shortened["BROWSER_LEASE_TICK_SECONDS"], shortened["LEASE_SECONDS"])
+        self.assertLess(shortened["SYNCTHING_RECONCILE_SECONDS"], 60)
+
+    def test_the_persisted_phase_waits_out_a_reconcile_tick_of_the_image_it_runs(self):
+        persisted = self.script[self.script.index("persisted_phase() {"):]
+        self.assertNotRegex(persisted, r"sleep \d{2,}")
+        self.assertIn('reconcile=$(seed reconcile-seconds)\n  sleep "$((reconcile + 15))"\n', persisted)
+        self.assertLess(persisted.index('start_darkroom start'), persisted.index("sleep \"$((reconcile + 15))\""))
+        self.assertLess(persisted.index("sleep \"$((reconcile + 15))\""), persisted.index('folder_gone || fail "the Pixel\'s folder came back after it was removed"'))
 
     def test_the_script_runs_both_instances_under_the_deployment_sandbox_and_exits_3_only_on_a_changed_share(self):
         self.assertIn(f"sandbox=({SANDBOX})", self.script)

@@ -2,30 +2,32 @@ from __future__ import annotations
 
 from typing import Final
 
-from sqlalchemy import exists, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import ColumnElement, Exists, exists, or_, select
+from sqlalchemy.orm import InstrumentedAttribute, Session
 
 from darkroom.domain import events, hold_resolutions, holds, managed_metadata, run_requests
 from darkroom.domain.ingest import tick_steps
 from darkroom.storage import db
-from darkroom.storage.models import Event, ManagedHoldResolution, ManagedImportReceipt
+from darkroom.storage.models import Event, ManagedEnrichment, ManagedEnrichmentReceipt, ManagedHoldResolution, ManagedImportReceipt, Person
 
 HOLD: Final = "not_enriched"
 SETTLED_LATE: Final = "not_settled"
 HOLDS: Final = (HOLD, SETTLED_LATE)
 DECISIONS: Final = ("accept", "record_offset")
+FILLING: Final = ("planned", "outcome_unknown", "written")
+KEPT_FOR: Final = ("on", "paused")
 RECORDED_EVENT: Final = "managed_hold_auto_recorded"
 RECORDED_TEXT: Final = "Immich already had this photo, so its copy was accepted as it is and what it lacks was kept for enrichment, without the owner"
-SETTLED_TEXT: Final = ("Immich showed another capture time or description than Google's for a day, so its copy was accepted as it is "
-                       "and Google's values were kept for enrichment, without the owner")
+SETTLED_TEXT: Final = ("Immich showed another capture time or description than Google's for a day, or a place where Darkroom had none to send, "
+                       "so its copy was accepted as it is and Google's values were kept for enrichment, without the owner")
 
 
-def decision_of(facts: dict[str, object] | None, hold: str | None = HOLD) -> tuple[str, int | None] | None:
+def decision_of(facts: dict[str, object] | None, hold: str | None = HOLD, intended: managed_metadata.Intended | None = None) -> tuple[str, int | None] | None:
     differs = None if facts is None else facts.get("differs")
     if facts is None or not isinstance(differs, list) or not differs or not set(differs) <= hold_resolutions.ENRICHABLE:
         return None
     if hold == SETTLED_LATE:
-        return ("accept", None) if set(differs) <= hold_resolutions.SETTLED_ACCEPTED else None
+        return ("accept", None) if hold_resolutions.settled_accepted(differs, intended) else None
     if hold != HOLD:
         return None
     offset = facts.get("intended_offset")
@@ -35,20 +37,26 @@ def decision_of(facts: dict[str, object] | None, hold: str | None = HOLD) -> tup
     return "accept", None
 
 
+def filling(receipt_id: ColumnElement[int] | InstrumentedAttribute[int]) -> Exists:
+    link, row = ManagedEnrichmentReceipt, ManagedEnrichment
+    return exists().where(link.receipt_id == receipt_id, link.enrichment_id == row.id, row.state.in_(FILLING), Person.id == row.person_id,
+                          Person.managed_enrichment.in_(KEPT_FOR))
+
+
 def due(opened: Session, only: int | None = None) -> list[int]:
     receipt, resolution = ManagedImportReceipt, ManagedHoldResolution
     decided = exists().where(resolution.receipt_id == receipt.id, or_(resolution.state.in_(hold_resolutions.OPEN),
                                                                      resolution.hold.in_(HOLDS) & resolution.action.in_(DECISIONS)))
     query = (select(receipt.id, receipt.resource_key, receipt.compound_key, receipt.hold_facts, receipt.expected_metadata, receipt.metadata_hold)
              .where(receipt.metadata_hold.in_(HOLDS), receipt.state.in_(hold_resolutions.POST_UPLOAD_STATES), receipt.asset_id.is_not(None),
-                    ~decided, *(() if only is None else (receipt.id == only,)))
+                    ~decided, ~filling(receipt.id), *(() if only is None else (receipt.id == only,)))
              .order_by(receipt.id))
     found = []
     for receipt_id, resource_key, compound_key, facts, snapshot, hold in opened.execute(query).all():
         intended = managed_metadata.intended_of(snapshot)
         single = intended is not None and intended.role == "single" and resource_key == compound_key
         half = intended is not None and intended.role in hold_resolutions.LIVE_ROLES and resource_key != compound_key
-        if holds.source_of(resource_key) is not None and (single or half) and decision_of(holds.facts_of(facts), hold) is not None:
+        if holds.source_of(resource_key) is not None and (single or half) and decision_of(holds.facts_of(facts), hold, intended) is not None:
             found.append(receipt_id)
     return found
 
@@ -79,7 +87,8 @@ def record_one(opened: Session, receipt_id: int, now: float) -> int:
         return 0
     receipt = opened.get(ManagedImportReceipt, receipt_id, populate_existing=True)
     hold = None if receipt is None else receipt.metadata_hold
-    decision = None if receipt is None or hold is None else decision_of(holds.facts_of(receipt.hold_facts), hold)
+    decision = (None if receipt is None or hold is None
+                else decision_of(holds.facts_of(receipt.hold_facts), hold, managed_metadata.intended_of(receipt.expected_metadata)))
     if decision is None:
         return 0
     hold_resolutions.resolve(opened, receipt_id, decision[0], decision[1], None, None, now)

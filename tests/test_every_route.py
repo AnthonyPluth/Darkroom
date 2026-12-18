@@ -60,43 +60,6 @@ class EveryRouteTests(unittest.TestCase):
         self.engine = own_database(self)
         self.base, _ = start_server(self, self.settings, self.engine)
 
-    def test_every_route_declares_a_known_auth_kind(self):
-        self.assertTrue(routes.ROUTES)
-        for route in routes.ROUTES:
-            self.assertIn(route.auth, routes.AUTH_KINDS, f"{route.method} {route.path}")
-
-    def test_the_public_routes_are_exactly_these(self):
-        public = {f"{route.method} {route.path}" for route in routes.ROUTES if route.auth == "public"}
-        self.assertEqual(public, PUBLIC, "a public route must be listed here, with a reason in the pull request")
-
-    def test_the_people_accounts_pixels_and_status_routes_are_session_routes(self):
-        found = {f"{route.method} {route.path}": route.auth for route in routes.ROUTES}
-        for key in PEOPLE_AND_STATUS_ROUTES:
-            with self.subTest(route=key):
-                self.assertEqual(found.get(key), "session")
-
-    def test_the_review_imports_decisions_and_media_routes_are_session_routes(self):
-        found = {f"{route.method} {route.path}": route.auth for route in routes.ROUTES}
-        for key in REVIEW_AND_IMPORT_ROUTES:
-            with self.subTest(route=key):
-                self.assertEqual(found.get(key), "session")
-
-    def test_there_is_no_same_shot_route_any_more(self):
-        self.assertEqual([route.path for route in routes.ROUTES if "same-shot" in route.path], [])
-
-    def test_the_transfer_routes_are_session_routes_that_only_read(self):
-        found = {f"{route.method} {route.path}": route.auth for route in routes.ROUTES}
-        for key in TRANSFER_ROUTES:
-            with self.subTest(route=key):
-                self.assertEqual(found.get(key), "session")
-        self.assertEqual({key for key in found if "/api/transfer/" in key}, TRANSFER_ROUTES)
-
-    def test_the_remote_browser_view_is_a_session_route(self):
-        found = {f"{route.method} {route.path}": route.auth for route in routes.ROUTES}
-        for key in VIEWER_ROUTES:
-            with self.subTest(route=key):
-                self.assertEqual(found.get(key), "session")
-
     def test_a_websocket_upgrade_on_a_session_route_needs_the_apps_own_origin(self):
         found = [route for route in routes.ROUTES if route.auth in BROWSER_KINDS | PAGE_KINDS and route.method == "GET"]
         self.assertTrue(found)
@@ -108,9 +71,6 @@ class EveryRouteTests(unittest.TestCase):
                         sent["Origin"] = "https://darkroom.example"
                     status, _, body = fetch(self.base, "GET", route.path, sent)
                     self.assertEqual((status, json.loads(body)), (403, {"error": "cross-site requests are refused"}))
-    def test_the_setup_routes_are_exactly_these_and_only_they_use_the_setup_kinds(self):
-        found = {f"{route.method} {route.path}": route.auth for route in routes.ROUTES if route.auth in routes.SETUP_KINDS}
-        self.assertEqual(found, SETUP_ROUTES)
 
     def test_session_routes_answer_401_without_a_cookie(self):
         found = [route for route in routes.ROUTES if route.auth in BROWSER_KINDS]
@@ -183,17 +143,6 @@ class EveryRouteTests(unittest.TestCase):
                     self.assertEqual(status, 401)
                     self.assertEqual(json.loads(body), {"error": "sign in required"})
 
-    def test_every_kind_but_public_has_its_own_authenticator(self):
-        from darkroom.server import handler
-
-        self.assertEqual(set(handler.AUTHENTICATORS), {"session", "session-page", "assistant", "worker", "setup", "setup-claim"})
-        self.assertIs(handler.AUTHENTICATORS["session-page"], handler.AUTHENTICATORS["session"])
-
-    def test_the_assistant_and_approval_routes_are_exactly_these(self):
-        found = {f"{route.method} {route.path}": route.auth for route in routes.ROUTES}
-        self.assertEqual({key for key, kind in found.items() if kind == "assistant"}, ASSISTANT_ROUTES)
-        self.assertEqual({key for key, kind in found.items() if kind == "session-page"}, PAGE_ROUTES)
-
     def test_assistant_routes_answer_the_oauth_challenge_to_anything_but_an_assistant_token(self):
         found = [route for route in routes.ROUTES if route.auth == "assistant"]
         self.assertTrue(found)
@@ -242,6 +191,60 @@ class EveryRouteTests(unittest.TestCase):
             self.assertFalse(all(route.auth in routes.AUTH_KINDS for route in routes.ROUTES))
             status, _, _ = fetch(self.base, "GET", "/api/retired")
         self.assertEqual(status, 401)
+
+
+class RouteTableTests(unittest.TestCase):
+    def test_every_route_declares_a_known_auth_kind(self):
+        self.assertTrue(routes.ROUTES)
+        for route in routes.ROUTES:
+            self.assertIn(route.auth, routes.AUTH_KINDS, f"{route.method} {route.path}")
+
+    def test_the_public_routes_are_exactly_these(self):
+        public = {f"{route.method} {route.path}" for route in routes.ROUTES if route.auth == "public"}
+        self.assertEqual(public, PUBLIC, "a public route must be listed here, with a reason in the pull request")
+
+    def test_the_people_accounts_pixels_and_status_routes_are_session_routes(self):
+        found = {f"{route.method} {route.path}": route.auth for route in routes.ROUTES}
+        for key in PEOPLE_AND_STATUS_ROUTES:
+            with self.subTest(route=key):
+                self.assertEqual(found.get(key), "session")
+
+    def test_the_review_imports_decisions_and_media_routes_are_session_routes(self):
+        found = {f"{route.method} {route.path}": route.auth for route in routes.ROUTES}
+        for key in REVIEW_AND_IMPORT_ROUTES:
+            with self.subTest(route=key):
+                self.assertEqual(found.get(key), "session")
+
+    def test_there_is_no_same_shot_route_any_more(self):
+        self.assertEqual([route.path for route in routes.ROUTES if "same-shot" in route.path], [])
+
+    def test_the_transfer_routes_are_session_routes_that_only_read(self):
+        found = {f"{route.method} {route.path}": route.auth for route in routes.ROUTES}
+        for key in TRANSFER_ROUTES:
+            with self.subTest(route=key):
+                self.assertEqual(found.get(key), "session")
+        self.assertEqual({key for key in found if "/api/transfer/" in key}, TRANSFER_ROUTES)
+
+    def test_the_remote_browser_view_is_a_session_route(self):
+        found = {f"{route.method} {route.path}": route.auth for route in routes.ROUTES}
+        for key in VIEWER_ROUTES:
+            with self.subTest(route=key):
+                self.assertEqual(found.get(key), "session")
+
+    def test_the_setup_routes_are_exactly_these_and_only_they_use_the_setup_kinds(self):
+        found = {f"{route.method} {route.path}": route.auth for route in routes.ROUTES if route.auth in routes.SETUP_KINDS}
+        self.assertEqual(found, SETUP_ROUTES)
+
+    def test_every_kind_but_public_has_its_own_authenticator(self):
+        from darkroom.server import handler
+
+        self.assertEqual(set(handler.AUTHENTICATORS), {"session", "session-page", "assistant", "worker", "setup", "setup-claim"})
+        self.assertIs(handler.AUTHENTICATORS["session-page"], handler.AUTHENTICATORS["session"])
+
+    def test_the_assistant_and_approval_routes_are_exactly_these(self):
+        found = {f"{route.method} {route.path}": route.auth for route in routes.ROUTES}
+        self.assertEqual({key for key, kind in found.items() if kind == "assistant"}, ASSISTANT_ROUTES)
+        self.assertEqual({key for key, kind in found.items() if kind == "session-page"}, PAGE_ROUTES)
 
 
 class NoAuthModeTests(unittest.TestCase):

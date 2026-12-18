@@ -9,6 +9,7 @@ from darkroom.providers import immich
 from darkroom.server import contract
 from darkroom.server.api.review import who
 from darkroom.server.common import Request, Response, engine_of, error_response, first_query, header, json_response, now
+from darkroom.server.job_names import CAMERA_MOVE_JOB, TRANSFER_JOB
 from darkroom.storage import db
 from darkroom.storage.models import Person
 from sqlalchemy.orm import Session
@@ -40,6 +41,11 @@ def source_of(request: Request) -> tuple[transfer_library.Source, list[transfer_
             raise transfer_library.NotReady("no_person", transfer_library.NO_PERSON)
         others = transfer_library.recipients(opened, person)
         return transfer_library.open_source(request.settings, person), others
+
+
+def woken(request: Request, job: str) -> None:
+    if request.wake is not None:
+        request.wake(job)
 
 
 def failed(failure: immich.ImmichFailed) -> Response:
@@ -187,7 +193,9 @@ def start_camera_move(request: Annotated[Request, contract.TransferCameraMoveBod
             return json_response({"error": str(refusal), "code": refusal.code}, 409)
         if config.demo_allowed(request.settings):
             transfer_camera_move.settle(opened, request.settings, made.id, now())
-        return json_response(transfer_camera_move.view_of(opened, mine, made.id), 201)
+        view = transfer_camera_move.view_of(opened, mine, made.id)
+    woken(request, CAMERA_MOVE_JOB)
+    return json_response(view, 201)
 
 
 def camera_moves(request: Request) -> Annotated[Response, contract.TransferCameraMoves]:
@@ -301,5 +309,7 @@ def start_transfer(request: Annotated[Request, contract.TransferStartBody]) -> A
         return json_response({"error": str(refusal), "code": refusal.code}, 409)
     except immich.ImmichFailed as failure:
         return failed(failure)
+    if made is not None:
+        woken(request, TRANSFER_JOB)
     return json_response({"transfer": made, "planned": started.planned, "reopened": started.reopened, "refused": started.refused, "skipped": started.skipped},
                          201 if made else 200)

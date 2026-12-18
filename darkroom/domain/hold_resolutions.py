@@ -22,6 +22,7 @@ POST_UPLOAD: Final = ("accept", "record_offset", "recheck")
 POST_UPLOAD_STATES: Final = ("returned", "bytes_verified", "metadata_verified")
 ENRICHABLE: Final = frozenset({"capture_time", "offset", "place", "description"})
 SETTLED_ACCEPTED: Final = frozenset({"capture_time", "offset", "description"})
+SETTLED_ACCEPTED_NO_PLACE_SENT: Final = SETTLED_ACCEPTED | {"place"}
 SETTLED_LATE: Final = "not_settled"
 LIVE_ROLES: Final = ("live_still", "live_video")
 POST_UPLOAD_FAILURES: Final = ("still_differs", "still_unusable")
@@ -47,6 +48,13 @@ GOOGLE_PLACE: Final = "this photo's place was in a different time zone then, so 
 GOOGLE_OFFSET: Final = 0
 PLACE: Final = "this photo's place was in a different time zone then, so Immich would not show the offset you gave"
 UNREADABLE: Final = "the saved metadata of this photo can't be restored, so the resolution can't be undone"
+
+
+def settled_accepted(differs: object, intended: managed_metadata.Intended | None) -> bool:
+    if not isinstance(differs, list):
+        return False
+    sent_no_place = intended is not None and (intended.latitude is None or intended.longitude is None)
+    return set(differs) <= (SETTLED_ACCEPTED_NO_PLACE_SENT if sent_no_place else SETTLED_ACCEPTED)
 
 
 class Refused(ValueError):

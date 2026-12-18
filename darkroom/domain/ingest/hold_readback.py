@@ -32,7 +32,9 @@ def unusable(kind: str) -> Result:
 
 def other_than_enrichment(intended: managed_metadata.Intended, seen: immich.Extracted, hold: str | None = NOT_ENRICHED) -> bool:
     differs = json.loads(managed_metadata.differences(intended, seen))["differs"]
-    return not set(differs) <= (hold_resolutions.SETTLED_ACCEPTED if hold == hold_resolutions.SETTLED_LATE else hold_resolutions.ENRICHABLE)
+    if hold == hold_resolutions.SETTLED_LATE:
+        return not hold_resolutions.settled_accepted(differs, intended)
+    return not set(differs) <= hold_resolutions.ENRICHABLE
 
 
 def gap_of(receipt: ManagedImportReceipt, intended: managed_metadata.Intended, seen: immich.Extracted, check: bool) -> str | None:
@@ -80,7 +82,7 @@ def inspect(reader: immich.ManagedReader, receipt: ManagedImportReceipt, intende
     if seen is None:
         return Result("still_differs", hold, receipt.hold_facts) if check and hold != managed_upload.UNUSABLE else None
     if hold == managed_upload.UNUSABLE:
-        hold = NOT_ENRICHED if receipt.upload_outcome == "duplicate" and intended.sidecar else "not_settled"
+        hold = NOT_ENRICHED if managed_metadata.enrichable_duplicate(receipt.upload_outcome, intended) else "not_settled"
     return Result("still_differs", hold, managed_metadata.differences(intended, seen))
 
 

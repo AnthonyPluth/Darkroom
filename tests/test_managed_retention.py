@@ -36,7 +36,7 @@ from darkroom.storage.models import (
 )
 from darkroom.storage.paths import Photos
 from tests.privacy import no_leaks
-from tests.shared import own_database_url
+from tests.shared import own_migrated_database
 
 NOW = 2_000_000.0
 DAY = 24 * 3600.0
@@ -49,13 +49,11 @@ METADATA = {"taken": datetime.fromtimestamp(1_000_000.0, UTC).isoformat(), "zone
 
 class RetentionWorld(unittest.TestCase):
     def setUp(self):
-        self.url = own_database_url(self)
-        self.engine = db.make_engine(self.url)
-        self.addCleanup(self.engine.dispose)
-        db.migrate(self.engine)
+        self.engine = own_migrated_database(self)
+        self.url = self.engine.url.render_as_string(hide_password=False)
         data = tempfile.TemporaryDirectory()
         self.addCleanup(data.cleanup)
-        self.environment = {"DARKROOM_PHOTOS_ROOT": data.name, "DARKROOM_DATA_DIR": data.name, "DATABASE_URL": self.engine.url.render_as_string(hide_password=False)}
+        self.environment = {"DARKROOM_PHOTOS_ROOT": data.name, "DARKROOM_DATA_DIR": data.name, "DATABASE_URL": self.url}
 
     def retention(self, *argv):
         with mock.patch.dict(os.environ, self.environment, clear=True), contextlib.redirect_stdout(io.StringIO()) as out, \

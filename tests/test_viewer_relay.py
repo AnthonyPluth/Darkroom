@@ -435,7 +435,7 @@ class RelayUpstreamTests(RelayCase):
     def test_a_live_session_keeps_the_connection_through_several_checks(self):
         with mock.patch.object(viewer, "CHECK_SECONDS", 0.1):
             stream, _ = self.opened()
-            time.sleep(0.6)
+            time.sleep(0.35)
             stream.sendall(frame(BINARY, b"still allowed"))
             self.assertEqual(read_frame(stream), (BINARY, b"still allowed"))
 

@@ -137,14 +137,18 @@ class ImmichConnectionTests(unittest.TestCase):
         self.assertTrue(all(headers.get("X-Api-Key") == PERSON_KEY for _, _, headers, _ in self.server.requests))
 
     def test_the_timeout_and_the_deadline_still_hold(self):
+        released = threading.Event()
+        self.addCleanup(released.set)
+
         def slow(handler):
-            time.sleep(1.0)
+            released.wait(5)
             handler.reply(200, b'{"id": "late"}')
         self.server.routes[("GET", "/api/users/me")] = slow
         started = time.monotonic()
         with self.assertRaisesRegex(immich.Unavailable, "could not be reached"):
             immich.Client(self.server.url, ADMIN_KEY, timeout=0.2).user_id(PERSON_KEY)
         self.assertLess(time.monotonic() - started, 0.9)
+        released.set()
         with self.assertRaisesRegex(immich.ImmichFailed, "deadline passed"):
             immich.Client(self.server.url, ADMIN_KEY, deadline=time.monotonic() - 1).user_id(PERSON_KEY)
         self.assertEqual(len(self.server.requests), 1)

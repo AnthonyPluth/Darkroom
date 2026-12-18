@@ -18,7 +18,7 @@ from darkroom.storage import db
 from darkroom.storage.models import (DedupeDecision, Export, ExportPart, GoogleAccount, ManagedAssetVersion, Person, Pixel, PixelCopy, PixelPerson, ReviewItem, TakeoutEntry,
                                      TakeoutSidecar, MediaItem)
 from tests.privacy import no_leaks
-from tests.shared import add_person
+from tests.shared import add_person, migrated_data_dir
 
 OWNER = "11111111-1111-4111-8111-111111111111"
 OTHER_OWNER = "22222222-2222-4222-8222-222222222222"
@@ -49,8 +49,7 @@ class World(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, values, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
-        with contextlib.redirect_stderr(io.StringIO()):
-            run.migrate()
+        migrated_data_dir(self.root / "data")
         self.engine = db.make_engine(db.database_url(config.load()))
         self.addCleanup(self.engine.dispose)
         self.serial = 0

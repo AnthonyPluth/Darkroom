@@ -256,12 +256,6 @@ html, body {
   gap: 12px;
   padding: 16px 18px 24px;
 }
-.dr-main h2.dr-h2 {
-  margin-top: 6px;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--color-muted);
-}
 .dr-cols, .dr-col {
   display: contents;
 }
