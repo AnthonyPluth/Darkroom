@@ -13,7 +13,8 @@ from typing import BinaryIO
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from darkroom.domain import events
+from darkroom.domain import events, managed_switch
+from darkroom.domain.ingest.staging import staging_name as staging_name
 from darkroom.storage import db, paths
 from darkroom.storage.models import Export, ExportPart, GoogleAccount, Person
 from darkroom.storage.paths import Photos
@@ -44,10 +45,6 @@ class UnpackReport:
     files: int = 0
     problems: list[str] = field(default_factory=list)
     public: list[str] = field(default_factory=list)
-
-
-def staging_name(export: Export) -> str:
-    return f"export-{export.id}"
 
 
 def staging_dir(photos: Photos, person: Person, export: Export) -> Path:
@@ -265,7 +262,6 @@ def recorded_folder(photos: Photos | None, inbox: Path) -> str:
 
 def register_zips(opened: Session, person: Person, folder: Path, now: float, account_email: str | None = None,
                   photos: Photos | None = None, route: str | None = None, guard_photos: Photos | None = None) -> list[Export]:
-    from darkroom.domain import managed_switch
     from darkroom.domain.ingest import part_ingest, run
 
     db.write_lock(opened)

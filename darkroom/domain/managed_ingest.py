@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from darkroom import config, monitoring
 from darkroom.domain import alerts, events, immich_reconcile, managed_compound, managed_manifest, managed_metadata, managed_upload, media, same_shot, transfer_ledger, xmp
 from darkroom.domain.ingest import place, tick_steps, unpack
+from darkroom.domain.managed_intent import intent_of as intent_of
 from darkroom.domain.managed_upload import Report
 from darkroom.providers import exiftool, immich
 from darkroom.storage import db, paths
@@ -59,10 +60,6 @@ class Item:
     pair: managed_compound.Pair | None = None
     role: managed_compound.MemberRole | None = None
     hold: managed_compound.Hold | None = None
-
-
-def intent_of(opened: Session, export: Export) -> ManagedImportIntent | None:
-    return opened.execute(select(ManagedImportIntent).where(ManagedImportIntent.export_id == export.id, ManagedImportIntent.kind == "import").order_by(ManagedImportIntent.id).limit(1)).scalar_one_or_none()
 
 
 def reader_of(settings: config.Settings, person: Person, intent: ManagedImportIntent, client: immich.Client | None) -> immich.ManagedReader:

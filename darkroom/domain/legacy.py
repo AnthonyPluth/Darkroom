@@ -2,8 +2,7 @@ from __future__ import annotations
 
 import os
 import stat
-from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
@@ -12,10 +11,11 @@ from sqlalchemy import exists, func, inspect, select
 from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
-from darkroom.domain import accounts, dedupe, events, index, media, pixel_folder
+from darkroom.domain import accounts, dedupe, events, index, managed_switch, media, pixel_folder
+from darkroom.domain.legacy_lock import Busy as Busy, person_lock as person_lock
 from darkroom.domain.ingest import place
 from darkroom.providers import exiftool
-from darkroom.storage import locks, paths
+from darkroom.storage import paths
 from darkroom.storage.models import DedupeDecision, Export, LegacyFile, MediaItem, Person, PixelCopy, PixelPerson, known_contents
 from darkroom.storage.paths import Photos
 
@@ -34,10 +34,6 @@ class NoSource(LookupError):
 
 
 class NotReady(RuntimeError):
-    pass
-
-
-class Busy(RuntimeError):
     pass
 
 
@@ -145,15 +141,6 @@ def require_takeout(opened: Session, person: Person) -> None:
     imported = select(Export.id).where(Export.status == "imported", Export.account_id.in_(proof_accounts(opened, person))).limit(1)
     if opened.execute(imported).first() is None:
         raise NotReady("the legacy library is merged only after this person's Takeout is imported")
-
-
-@contextmanager
-def person_lock(settings: config.Settings, person: Person) -> Iterator[None]:
-    try:
-        with locks.exclusive(settings.data_dir / "locks" / f"legacy-import-{person.slug}.lock"):
-            yield
-    except locks.Held as error:
-        raise Busy("a legacy import is already running for this person") from error
 
 
 def files_of(root: Path) -> tuple[list[Path], set[str]]:
@@ -351,8 +338,6 @@ def import_person(opened: Session, settings: config.Settings, person: Person, no
     queue = queue or NoQueue()
     report = LegacyReport()
     with person_lock(settings, person):
-        from darkroom.domain import managed_switch
-
         opened.commit()
         managed_switch.hold(opened, photos, person, "legacy")
         opened.commit()
