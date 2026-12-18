@@ -1,8 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import type { ExceptionCompanion, ExceptionSent } from "$lib/api-types";
-  import { ApiError } from "$lib/api";
-  import { act } from "$lib/act";
+  import { act, staleMessage } from "$lib/act";
   import { apiCall } from "$lib/contract";
   import { backfillLabels, backfillLive, type BackfillLive } from "$lib/exceptions";
   import FormError from "../forms/FormError.svelte";
@@ -29,7 +28,7 @@
   const candidates = $derived(companions ?? loaded ?? []);
 
   function failed(reason: string, failure: unknown): void {
-    error = failure instanceof ApiError && [404, 409].includes(failure.status) ? `${reason} Reload the page to see where it is now.` : reason;
+    error = staleMessage(reason, failure);
   }
 
   async function send(ask: () => Promise<ExceptionSent>): Promise<void> {

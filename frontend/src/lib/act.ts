@@ -1,9 +1,15 @@
+import { ApiError } from "./api";
+
 export function errMsg(e: unknown): string {
   const m = (e as { message?: unknown } | null)?.message;
   return typeof m === "string" ? m : String(e);
 }
 
 export function ignoreFailure(): void {}
+
+export function staleMessage(reason: string, failure: unknown): string {
+  return failure instanceof ApiError && [404, 409].includes(failure.status) ? `${reason} Reload the page to see where it is now.` : reason;
+}
 
 export type Options = {
   busy?: (on: boolean) => void;
