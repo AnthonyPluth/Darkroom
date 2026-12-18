@@ -70,10 +70,6 @@ UPLOAD_TIMEOUT = 300.0
 BULK_CHECK_ID = "darkroom-source"
 CHECKSUM_PAGE = 100
 CHECKSUM_PAGES = 10
-NEAR_PAGE = 100
-NEAR_PAGES = 10
-NEAR_PADDING = 1.0
-NEAR_MAX_SECONDS = 60.0
 CAMERA_PAGE = 500
 DATE_MARGIN_DAYS = 31
 SAMPLE_MAX = 1000
@@ -476,12 +472,6 @@ class Nearby:
 
 
 @dataclass(frozen=True)
-class NearShots:
-    found: tuple[Nearby, ...]
-    crowded: bool
-
-
-@dataclass(frozen=True)
 class CameraSearch:
     make: str | None = None
     model: str | None = None
@@ -513,10 +503,6 @@ class CameraSearch:
 class CameraPage:
     found: tuple[Nearby, ...]
     following: int | None
-
-
-def search_stamp(instant: float) -> str:
-    return datetime.fromtimestamp(instant, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def instant_of(value: object) -> datetime | None:
@@ -799,28 +785,6 @@ class Client:
             cursor = following
         raise ImmichFailed("Immich's checksum search had more pages than are read")
 
-    def search_taken(self, key: str, after: str, before: str) -> NearShots:
-        found: dict[str, Nearby] = {}
-        cursor: str | None = None
-        for _ in range(NEAR_PAGES):
-            body: dict[str, object] = {"filter": {"takenAt": {"gte": after, "lte": before}}, "withExif": True, "size": NEAR_PAGE,
-                                       "orderBy": {"field": "fileCreatedAt", "direction": "asc"}}
-            if cursor is not None:
-                body["cursor"] = cursor
-            answer = self.call("POST", "/api/search/metadata", key=key, body=body)
-            page = answer.get("assets") if isinstance(answer, dict) else None
-            items = page.get("items") if isinstance(page, dict) else None
-            following = page.get("nextCursor") if isinstance(page, dict) else None
-            if (not isinstance(page, dict) or not isinstance(items, list) or len(items) > NEAR_PAGE
-                    or (following is not None and (not isinstance(following, str) or not following or following == cursor))):
-                raise ImmichFailed("Immich's capture time search answer was not understood")
-            for nearby in map(nearby_of, items):
-                found.setdefault(nearby.asset.id, nearby)
-            if following is None:
-                return NearShots(tuple(found.values()), False)
-            cursor = following
-        return NearShots((), True)
-
     def search_suggestions(self, key: str, make: str | None, models: bool) -> list[str]:
         query = "type=camera-model" if models else "type=camera-make"
         if models and make is not None:
@@ -1080,19 +1044,6 @@ class ManagedReader:
         found = self.client.search_checksum(self.key, sha1)
         return sorted(asset.id for asset in found if asset.owner_id == self.owner_id
                       and asset.library_id is None and not asset.trashed and not asset.offline and asset.sha1 == sha1)
-
-    @guarded
-    def taken_near(self, instant: float, seconds: float) -> NearShots:
-        if (not isinstance(instant, int | float) or isinstance(instant, bool) or not math.isfinite(instant)
-                or not isinstance(seconds, int | float) or isinstance(seconds, bool) or not 0 <= seconds <= NEAR_MAX_SECONDS):
-            raise ImmichFailed("not a capture time and window")
-        try:
-            after, before = search_stamp(instant - seconds - NEAR_PADDING), search_stamp(instant + seconds + NEAR_PADDING)
-        except (OverflowError, OSError, ValueError):
-            raise ImmichFailed("not a capture time and window") from None
-        self.check_access()
-        shots = self.client.search_taken(self.key, after, before)
-        return NearShots(tuple(nearby for nearby in shots.found if nearby.asset.owner_id == self.owner_id), shots.crowded)
 
     @guarded
     def camera_names(self, make: str | None, models: bool) -> list[str]:
