@@ -213,6 +213,20 @@ def download_open(opened: Session, export: Export) -> bool:
     return any(json.loads(job.payload or "{}").get("export_id") == export.id for job in jobs)
 
 
+def downloads_open(opened: Session, listed: Sequence[Export]) -> set[tuple[int, int]]:
+    accounts = {export.account_id for export in listed if export.status == "failed"}
+    if not accounts:
+        return set()
+    jobs = opened.execute(select(BrowserJob).where(BrowserJob.account_id.in_(accounts), BrowserJob.kind == DOWNLOAD_KIND,
+                                                   BrowserJob.status.in_(browser_jobs.QUEUED_STATUSES))).scalars()
+    found: set[tuple[int, int]] = set()
+    for job in jobs:
+        export_id = json.loads(job.payload or "{}").get("export_id")
+        if isinstance(export_id, int):
+            found.add((job.account_id, export_id))
+    return found
+
+
 def download_underway(opened: Session, account_id: int) -> bool:
     started = opened.execute(select(Export.id).where(Export.account_id == account_id, Export.status == "downloading").limit(1)).first()
     queued = opened.execute(select(BrowserJob.id).where(BrowserJob.account_id == account_id, BrowserJob.kind == DOWNLOAD_KIND,
@@ -401,9 +415,25 @@ def held_by_part(opened: Session, export_id: int) -> dict[int, tuple[int, int]]:
     ).all()
     split: dict[int, tuple[int, int]] = {}
     for number, outcome, count in rows:
-        sidecar, export = split.get(number, (0, 0))
-        split[number] = (sidecar + count, export) if outcome == WAITING_SIDECAR else (sidecar, export + count)
+        add_held(split, number, outcome, count)
     return split
+
+
+def add_held(split: dict[int, tuple[int, int]], number: int, outcome: str | None, count: int) -> None:
+    sidecar, export = split.get(number, (0, 0))
+    split[number] = (sidecar + count, export) if outcome == WAITING_SIDECAR else (sidecar, export + count)
+
+
+def held_by_export(opened: Session, export_ids: Sequence[int]) -> dict[int, dict[int, tuple[int, int]]]:
+    rows = opened.execute(
+        select(TakeoutEntry.export_id, TakeoutEntry.part_number, TakeoutEntry.outcome, func.count())
+        .where(TakeoutEntry.export_id.in_(export_ids), TakeoutEntry.outcome.in_((WAITING_SIDECAR, WAITING_EXPORT)))
+        .group_by(TakeoutEntry.export_id, TakeoutEntry.part_number, TakeoutEntry.outcome)
+    ).all()
+    held: dict[int, dict[int, tuple[int, int]]] = {}
+    for export_id, number, outcome, count in rows:
+        add_held(held.setdefault(export_id, {}), number, outcome, count)
+    return held
 
 
 def kept_reason(part: ExportPart) -> str | None:
@@ -429,10 +459,25 @@ def failed_items(parts: Sequence[ExportPart]) -> int:
 
 
 def item_retry_allowed(opened: Session, export: Export, parts: Sequence[ExportPart]) -> bool:
-    if export.status != "imported" or export.ingest_route == WHOLE_ROUTE or failed_items(parts) == 0 or all(part.ingest_state == NOT_QUEUED for part in parts):
-        return False
-    last = opened.execute(select(ImportRun).where(ImportRun.export_id == export.id).order_by(ImportRun.id.desc()).limit(1)).scalar_one_or_none()
+    return item_retry_needs_run(export, parts) and item_retry_after(latest_run(opened, export.id))
+
+
+def item_retry_needs_run(export: Export, parts: Sequence[ExportPart]) -> bool:
+    return (export.status == "imported" and export.ingest_route != WHOLE_ROUTE and failed_items(parts) != 0
+            and not all(part.ingest_state == NOT_QUEUED for part in parts))
+
+
+def item_retry_after(last: ImportRun | None) -> bool:
     return last is not None and last.status == "done" and last.failed > 0
+
+
+def latest_run(opened: Session, export_id: int) -> ImportRun | None:
+    return opened.execute(select(ImportRun).where(ImportRun.export_id == export_id).order_by(ImportRun.id.desc()).limit(1)).scalar_one_or_none()
+
+
+def latest_runs(opened: Session, export_ids: Sequence[int]) -> dict[int, ImportRun]:
+    newest = select(func.max(ImportRun.id)).where(ImportRun.export_id.in_(export_ids)).group_by(ImportRun.export_id)
+    return {run.export_id: run for run in opened.execute(select(ImportRun).where(ImportRun.id.in_(newest))).scalars()}
 
 
 def part_dict(part: ExportPart, held: tuple[int, int] = (0, 0)) -> dict[str, object]:
@@ -448,6 +493,14 @@ def part_dict(part: ExportPart, held: tuple[int, int] = (0, 0)) -> dict[str, obj
 
 def parts_of(opened: Session, export_id: int) -> Sequence[ExportPart]:
     return opened.execute(select(ExportPart).where(ExportPart.export_id == export_id).order_by(ExportPart.number)).scalars().all()
+
+
+def parts_by_export(opened: Session, export_ids: Sequence[int]) -> dict[int, list[ExportPart]]:
+    grouped: dict[int, list[ExportPart]] = {}
+    query = select(ExportPart).where(ExportPart.export_id.in_(export_ids)).order_by(ExportPart.export_id, ExportPart.number)
+    for part in opened.execute(query).scalars():
+        grouped.setdefault(part.export_id, []).append(part)
+    return grouped
 
 
 def spent_words(part: ExportPart) -> str:
@@ -475,7 +528,10 @@ def retry_refusal(export: Export, parts: Sequence[ExportPart], now: float, job_o
 
 
 def finishing(opened: Session, export_id: int) -> dict[str, object] | None:
-    row = opened.execute(select(ImportRun).where(ImportRun.export_id == export_id).order_by(ImportRun.id.desc()).limit(1)).scalar_one_or_none()
+    return finishing_of(latest_run(opened, export_id))
+
+
+def finishing_of(row: ImportRun | None) -> dict[str, object] | None:
     if row is None or row.status != "running" or row.phase is None:
         return None
     return {"phase": row.phase, "done": row.phase_done, "total": row.phase_total}
@@ -483,17 +539,34 @@ def finishing(opened: Session, export_id: int) -> dict[str, object] | None:
 
 def as_dict(opened: Session, export: Export, now: float) -> dict[str, object]:
     parts = parts_of(opened, export.id)
-    refusal = retry_refusal(export, parts, now, download_open(opened, export)) if export.status == "failed" else None
-    held = held_by_part(opened, export.id)
+    job_open = export.status == "failed" and download_open(opened, export)
+    return export_dict(export, parts, held_by_part(opened, export.id), latest_run(opened, export.id), job_open, now)
+
+
+def as_dicts(opened: Session, listed: Sequence[Export], now: float) -> list[dict[str, object]]:
+    if not listed:
+        return []
+    ids = [export.id for export in listed]
+    parts = parts_by_export(opened, ids)
+    held = held_by_export(opened, ids)
+    runs = latest_runs(opened, ids)
+    open_downloads = downloads_open(opened, listed)
+    return [export_dict(export, parts.get(export.id, []), held.get(export.id, {}), runs.get(export.id),
+                        (export.account_id, export.id) in open_downloads, now) for export in listed]
+
+
+def export_dict(export: Export, parts: Sequence[ExportPart], held: dict[int, tuple[int, int]], last: ImportRun | None,
+                job_open: bool, now: float) -> dict[str, object]:
+    refusal = retry_refusal(export, parts, now, job_open) if export.status == "failed" else None
     return {
         "id": export.id, "account_id": export.account_id, "kind": export.kind, "created_at": dates.instant_or_none(export.created_at),
         "ready_at": dates.instant_or_none(export.ready_at), "expires_at": dates.instant_or_none(export.expires_at), "part_count": export.part_count, "status": export.status, "stage": export.stage,
-        "parts": [part_dict(part, held.get(part.number, (0, 0))) for part in parts], "finishing": finishing(opened, export.id),
+        "parts": [part_dict(part, held.get(part.number, (0, 0))) for part in parts], "finishing": finishing_of(last),
         "parts_ingested": sum(1 for part in parts if part.ingest_state == INGESTED),
         "held_waiting_sidecar": sum(sidecar for sidecar, _ in held.values()), "held_waiting_export": sum(export for _, export in held.values()),
         "bytes_freed": sum(part.bytes_freed or 0 for part in parts if part.free_state == FREED), "retry_allowed": export.status == "failed" and refusal is None, "retry_refusal": refusal,
         "import_retry_allowed": import_retry_allowed(export, parts),
-        "failed_items": failed_items(parts), "item_retry_allowed": item_retry_allowed(opened, export, parts),
+        "failed_items": failed_items(parts), "item_retry_allowed": item_retry_needs_run(export, parts) and item_retry_after(last),
     }
 
 

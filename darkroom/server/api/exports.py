@@ -17,7 +17,7 @@ BUSY = "Darkroom is busy with another change; try again in a moment"
 def list_exports(request: Request) -> Annotated[Response, contract.Exports]:
     moment = now()
     with db.session(engine_of(request)) as opened:
-        listed = [exports.as_dict(opened, export, moment) for export in exports.listing(opened)]
+        listed = exports.as_dicts(opened, exports.listing(opened), moment)
         schedules = exports.schedule_dicts(opened, moment, ZoneInfo(request.settings.timezone))
     return json_response({"exports": listed, "schedules": schedules})
 
