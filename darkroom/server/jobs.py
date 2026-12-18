@@ -17,6 +17,7 @@ from darkroom.domain import alert_push, alerts, backfill, browser_jobs, download
 from darkroom.domain.ingest import cleanup, finish_export, heartbeat, part_free, part_ingest, run, run_now, tick_steps
 from darkroom.providers import immich, resend, syncthing
 from darkroom.providers.push_note import Pusher
+from darkroom.server.job_names import CAMERA_MOVE_JOB, RUN_NOW_JOB, TRANSFER_JOB
 from darkroom.storage import db, stored_settings
 from darkroom.storage.models import Person
 from darkroom.storage.paths import Photos
@@ -178,7 +179,7 @@ class Scheduler:
     def run_one(self, name: str, now: float) -> None:
         self.jobs[name].run(now)
 
-    def wake(self, name: str = "exceptions.run_now") -> None:
+    def wake(self, name: str) -> None:
         job = self.jobs.get(name)
         if job is not None:
             with self.timing:
@@ -250,8 +251,10 @@ ENRICH_FIRST_AFTER_SECONDS = 120.0
 IMMICH_RECONCILE_SECONDS = 3600.0
 IMMICH_CHECK_SECONDS = 60.0
 RECONCILE_AGAIN_SECONDS = 60.0
-TRANSFER_TICK_SECONDS = 5.0
-CAMERA_MOVE_TICK_SECONDS = 2.0
+TRANSFER_TICK_SECONDS = 60.0
+TRANSFER_BUSY_SECONDS = 5.0
+CAMERA_MOVE_TICK_SECONDS = 60.0
+CAMERA_MOVE_BUSY_SECONDS = 2.0
 SCHEDULE_WATCH_HOUR = 5
 SYNCTHING_RECHECK_SECONDS = 60.0
 SYNCTHING_RECONCILE_SECONDS = 60.0
@@ -551,6 +554,10 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
     recovered = threading.Event()
 
     def run_now_requests(at: float) -> None:
+        if recovered.is_set() and not run_now_left:
+            with db.session(engine) as opened:
+                if run_requests.next_queued(opened) is None:
+                    return
         current = live()
         with db.session(engine) as opened:
             if not recovered.is_set():
@@ -721,6 +728,8 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
         except immich.NotConfigured:
             return
         with db.session(engine) as opened:
+            if transfer_engine.any_active(opened):
+                scheduler.soon(TRANSFER_JOB, at + TRANSFER_BUSY_SECONDS)
             transfer_engine.run_all(opened, current, at, client, stopping=scheduler.stopping.is_set)
 
     def tick_camera_moves(at: float) -> None:
@@ -732,7 +741,10 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
         except immich.NotConfigured:
             client = None
         with db.session(engine) as opened:
-            transfer_camera_move.run_all(opened, current, at, client, transfer_camera_move.TICK_BUDGET_SECONDS)
+            worked = transfer_camera_move.run_all(opened, current, at, client, transfer_camera_move.TICK_BUDGET_SECONDS)
+        if worked:
+            scheduler.soon(CAMERA_MOVE_JOB, at + CAMERA_MOVE_BUSY_SECONDS)
+            scheduler.soon(TRANSFER_JOB, at + TRANSFER_BUSY_SECONDS)
 
     def send_pushes(at: float) -> None:
         current = live()
@@ -742,7 +754,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
     scheduler.every("sessions.recheck", SESSION_RECHECK_SECONDS, tick_sessions, now=now)
     scheduler.every("browser.leases", BROWSER_LEASE_TICK_SECONDS, expire_browser_leases, now=now)
     scheduler.every(IMPORT_JOB, IMPORT_TICK_SECONDS, run_imports, now=now, own_thread=True, describe=beat.fields)
-    scheduler.every("exceptions.run_now", RUN_NOW_SECONDS, run_now_requests, now=now, own_thread=True)
+    scheduler.every(RUN_NOW_JOB, RUN_NOW_SECONDS, run_now_requests, now=now, own_thread=True)
     scheduler.every("imports.watch", IMPORT_WATCH_SECONDS, watch_imports, first_after=IMPORT_WATCH_SECONDS, now=now)
     scheduler.every("exports.check", EXPORT_CHECK_TICK_SECONDS, check_exports, now=now)
     scheduler.every("exports.expiry", EXPIRY_WATCH_SECONDS, watch_expiry, now=now)
@@ -752,8 +764,8 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
     scheduler.every(RECONCILE_JOB, IMMICH_RECONCILE_SECONDS, reconcile_immich, now=now, own_thread=True, describe=reconciling.fields)
     scheduler.every(ENRICH_JOB, ENRICH_SECONDS, plan_enrichments, first_after=ENRICH_FIRST_AFTER_SECONDS, now=now, own_thread=True)
     scheduler.every("immich.check", IMMICH_CHECK_SECONDS, check_immich, first_after=IMMICH_CHECK_SECONDS, now=now)
-    scheduler.every("transfers.tick", TRANSFER_TICK_SECONDS, tick_transfers, now=now, own_thread=True)
-    scheduler.every("transfers.camera_moves", CAMERA_MOVE_TICK_SECONDS, tick_camera_moves, now=now, own_thread=True)
+    scheduler.every(TRANSFER_JOB, TRANSFER_TICK_SECONDS, tick_transfers, now=now, own_thread=True)
+    scheduler.every(CAMERA_MOVE_JOB, CAMERA_MOVE_TICK_SECONDS, tick_camera_moves, now=now, own_thread=True)
     if not settings.demo:
         scheduler.every(PIXEL_TEND_JOB, PIXEL_TEND_SECONDS, tend_pixels, now=now, own_thread=True)
     return scheduler

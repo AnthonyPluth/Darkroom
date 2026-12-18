@@ -826,6 +826,10 @@ def finished_with_a_move(opened: Session, transfer_id: int) -> bool:
     return opened.execute(select(Transfer.id).where(Transfer.id == transfer_id, Transfer.state == "finished", moved)).first() is not None
 
 
+def any_active(opened: Session) -> bool:
+    return opened.execute(select(Transfer.id).where(Transfer.state == "active").limit(1)).first() is not None
+
+
 def run_all(opened: Session, settings: config.Settings, now: float, client: immich.Client | None = None, tools: Tools | None = None,
             budget: float = RUN_BUDGET_SECONDS, clock: Callable[[], float] | None = None, steps: int = MOST_STEPS, workers: int = WORKERS,
             stopping: Callable[[], bool] = bool) -> Summary:
