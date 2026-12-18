@@ -17,6 +17,12 @@ def sha1(data: bytes) -> str:
     return hashlib.sha1(data, usedforsecurity=False).hexdigest()
 
 
+def place_pixel_copy(photos: paths.Photos, pixel_id: int, person: str, relative: str, digest: str, now: float, taken: float | None = None) -> str:
+    name = paths.pixel_copy_name(photos, person, relative)
+    with paths.staged_original_copy(photos, person, relative, digest, now) as (staged, original):
+        return paths.publish_pixel_copy(photos, pixel_id, person, name, staged, digest, original.st_size, paths.copy_time(taken, now), original)
+
+
 def tree(root: Path) -> dict[str, str]:
     return {str(path.relative_to(root)): sha1(path.read_bytes()) for path in sorted(root.rglob("*")) if path.is_file() and not path.is_symlink()}
 
@@ -41,7 +47,7 @@ class PixelFolderPathTests(unittest.TestCase):
         self.assertEqual(now, self.kept)
 
     def place(self, pixel_id: int = 1, person: str = "jo") -> str:
-        return paths.place_pixel_copy(self.photos, pixel_id, person, f"{person}/originals/2024/IMG_0001.HEIC", sha1(self.data if person == "jo" else b"sam's photo"), time.time())
+        return place_pixel_copy(self.photos, pixel_id, person, f"{person}/originals/2024/IMG_0001.HEIC", sha1(self.data if person == "jo" else b"sam's photo"), time.time())
 
     def test_the_folder_of_a_pixel_and_person(self):
         self.assertEqual(self.photos.pixel_folder(3, "jo"), self.root / "_pixels/3/jo")
@@ -94,12 +100,12 @@ class PixelFolderPathTests(unittest.TestCase):
 
     def test_a_copy_is_refused_when_the_original_changed_or_is_not_in_originals(self):
         with self.assertRaises(paths.NotAPixelCopy):
-            paths.place_pixel_copy(self.photos, 1, "jo", "jo/originals/2024/IMG_0001.HEIC", "0" * 40, time.time())
+            place_pixel_copy(self.photos, 1, "jo", "jo/originals/2024/IMG_0001.HEIC", "0" * 40, time.time())
         self.assertFalse((self.root / "_pixels/1/jo/2024/IMG_0001.HEIC").exists())
         with self.assertRaises(paths.OutsideRoot):
-            paths.place_pixel_copy(self.photos, 1, "jo", "sam/originals/2024/IMG_0001.HEIC", sha1(b"sam's photo"), time.time())
+            place_pixel_copy(self.photos, 1, "jo", "sam/originals/2024/IMG_0001.HEIC", sha1(b"sam's photo"), time.time())
         with self.assertRaises(paths.OutsideRoot):
-            paths.place_pixel_copy(self.photos, 1, "jo", "jo/google-only/g.jpg", sha1(b"google only"), time.time())
+            place_pixel_copy(self.photos, 1, "jo", "jo/google-only/g.jpg", sha1(b"google only"), time.time())
         self.assert_kept_unchanged()
 
     def test_pruning_removes_only_the_copy_and_its_empty_folders(self):
@@ -141,6 +147,8 @@ class PixelFolderPathTests(unittest.TestCase):
             self.place()
         (self.root / "_pixels/1/jo").unlink()
         (self.root / "_pixels/1").rmdir()
+        self.assertEqual(os.listdir(self.root / "_pixels/.incoming"), [])
+        (self.root / "_pixels/.incoming").rmdir()
         (self.root / "_pixels").rmdir()
         (self.root / "_pixels").symlink_to(self.root / "jo")
         with self.assertRaises(paths.OutsideRoot):
@@ -276,7 +284,7 @@ class PixelFolderPathTests(unittest.TestCase):
             with self.assertRaises(paths.NotAPixelCopy):
                 paths.remove_pixel_copy(self.photos, 1, "jo", name, sha1(self.data))
             with self.assertRaises(paths.NotAPixelCopy):
-                paths.place_pixel_copy(self.photos, 1, "jo", "jo/originals/2024/IMG_0001.HEIC", sha1(self.data), time.time())
+                place_pixel_copy(self.photos, 1, "jo", "jo/originals/2024/IMG_0001.HEIC", sha1(self.data), time.time())
         self.assertTrue((self.root / "_pixels/1/jo" / name).is_file())
         self.assert_kept_unchanged()
 
@@ -302,7 +310,7 @@ class PixelFolderPathTests(unittest.TestCase):
             with self.assertRaises(paths.NotAPixelCopy):
                 paths.remove_pixel_copy(self.photos, 1, "jo", name, sha1(self.data))
             with self.assertRaises(paths.NotAPixelCopy):
-                paths.place_pixel_copy(self.photos, 2, "jo", "jo/originals/2024/IMG_0001.HEIC", sha1(self.data), time.time())
+                place_pixel_copy(self.photos, 2, "jo", "jo/originals/2024/IMG_0001.HEIC", sha1(self.data), time.time())
         self.assertTrue((self.root / "_pixels/1/jo" / name).is_file())
         self.assertFalse((self.root / "_pixels/2/jo/2024/IMG_0001.HEIC").exists())
         self.assert_kept_unchanged()
@@ -351,7 +359,7 @@ class PixelFolderPathTests(unittest.TestCase):
         def exit_now(*_args, **_kwargs):
             os._exit(0)
 
-        def half_then_exit(source, target):
+        def half_then_exit(target, *_args):
             os.write(target, self.data[: len(self.data) // 2])
             os._exit(0)
 
@@ -363,7 +371,7 @@ class PixelFolderPathTests(unittest.TestCase):
             real_fsync(fd)
 
         crashes = {
-            "while staging": (mock.patch("darkroom.storage.paths.copy_fd", half_then_exit), None),
+            "while staging": (mock.patch("darkroom.storage.paths.write_chunks", half_then_exit), None),
             "after claiming the name": (mock.patch("darkroom.storage.paths.replace_claim", exit_now), b""),
             "just before the rename": (mock.patch("darkroom.storage.paths.os.rename", exit_now), b""),
             "after the rename": (mock.patch("darkroom.storage.paths.os.fsync", exit_after_publishing), self.data),
@@ -464,7 +472,7 @@ class PixelFolderPathTests(unittest.TestCase):
             os.utime(each, (old, old), follow_symlinks=False)
         now = old + 3601
         os.utime(fresh, (now - 60, now - 60))
-        paths.place_pixel_copy(self.photos, 1, "jo", "jo/originals/2024/IMG_0001.HEIC", sha1(self.data), now)
+        place_pixel_copy(self.photos, 1, "jo", "jo/originals/2024/IMG_0001.HEIC", sha1(self.data), now)
         self.assertFalse(stale.exists())
         self.assertEqual(fresh.read_bytes(), b"being written")
         self.assertTrue(link.is_symlink())
@@ -576,7 +584,8 @@ class PixelFolderPathTests(unittest.TestCase):
 
         def hashed_then_removed(fd: int) -> str:
             digest = real(fd)
-            copy.unlink()
+            if copy.exists() and os.path.samestat(os.fstat(fd), copy.stat()):
+                copy.unlink()
             return digest
         with mock.patch.object(paths, "fd_sha1", side_effect=hashed_then_removed), self.assertRaises(paths.NotAPixelCopy):
             self.place()
@@ -648,7 +657,7 @@ class PixelCopyTimeTests(unittest.TestCase):
         self.assertEqual(self.original.stat().st_mtime_ns, self.written_at)
 
     def placed(self, taken: float | None) -> Path:
-        name = paths.place_pixel_copy(self.photos, 1, "jo", "jo/originals/2024/IMG_0001.HEIC", sha1(self.data), self.now, taken)
+        name = place_pixel_copy(self.photos, 1, "jo", "jo/originals/2024/IMG_0001.HEIC", sha1(self.data), self.now, taken)
         return self.root / "_pixels/1/jo" / name
 
     def test_a_new_copy_carries_the_capture_time_as_its_modified_and_access_time(self):
