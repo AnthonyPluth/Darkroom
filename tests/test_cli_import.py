@@ -14,7 +14,7 @@ from darkroom.storage import db, secretbox
 from darkroom.storage.models import Export, ExportPart, GoogleAccount, ImportRun, Person
 from darkroom.storage.paths import Photos
 from tests.exiftool_memo import MEMO
-from tests.shared import add_person
+from tests.shared import add_person, migrated_data_dir
 from tests.takeout_fixtures import standard_export
 
 
@@ -35,8 +35,7 @@ class CliCase(unittest.TestCase):
         memoised = mock.patch.object(ingest_run, "Tools", functools.partial(ingest_run.Tools, read=MEMO.read, write=MEMO.write))
         memoised.start()
         self.addCleanup(memoised.stop)
-        with contextlib.redirect_stderr(io.StringIO()):
-            run.migrate()
+        migrated_data_dir(self.root / "data")
         from darkroom import config
 
         self.engine = db.make_engine(db.database_url(config.load()))
