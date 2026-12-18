@@ -38,18 +38,24 @@
     return loader.every(REFRESH_MS);
   });
 
-  async function start(accountId: number, request: () => Promise<unknown>): Promise<void> {
+  const countBusy = (on: boolean) => (busy += on ? 1 : -1);
+  const tracked = { busy: countBusy, onError: (message: string) => (error = message) };
+
+  function resetMessages(accountId?: number): void {
     error = "";
     notice = "";
-    if (refusal?.accountId === accountId) refusal = null;
-    const started = await act(request, { busy: (on) => (busy += on ? 1 : -1), onError: (message) => (error = message) });
+    if (accountId !== undefined && refusal?.accountId === accountId) refusal = null;
+  }
+
+  async function start(accountId: number, request: () => Promise<unknown>): Promise<void> {
+    resetMessages(accountId);
+    const started = await act(request, tracked);
     if (started) await loader.load(true);
   }
 
   async function checkNow(): Promise<void> {
-    error = "";
-    notice = "";
-    const reply = await actGet(() => apiCall<"POST /api/exports/check-now">("/api/exports/check-now", { method: "POST" }), { busy: (on) => (busy += on ? 1 : -1), onError: (message) => (error = message) });
+    resetMessages();
+    const reply = await actGet(() => apiCall<"POST /api/exports/check-now">("/api/exports/check-now", { method: "POST" }), tracked);
     if (reply !== null) {
       notice = checkNowSentence(reply.jobs.length, reply.skipped);
       await loader.load(true);
@@ -57,12 +63,10 @@
   }
 
   async function renew(id: number, email: string): Promise<void> {
-    error = "";
-    notice = "";
-    if (refusal?.accountId === id) refusal = null;
+    resetMessages(id);
     let refused = false;
     const queued = await act(() => apiCall<"POST /api/accounts/{id}/schedule/renew">(`/api/accounts/${id}/schedule/renew`, { method: "POST" }), {
-      busy: (on) => (busy += on ? 1 : -1),
+      busy: countBusy,
       onError: (message, err) => {
         refusal = { accountId: id, text: `Couldn't renew ${email}: ${message.replace(/[.]$/, "")}.` };
         refused = err instanceof ApiError && err.status === 409;
@@ -73,17 +77,15 @@
   }
 
   async function retryDownload(exportId: number, email: string): Promise<void> {
-    error = "";
-    notice = "";
-    const reply = await actGet(() => apiCall<"POST /api/exports/{id}/retry-download">(`/api/exports/${exportId}/retry-download`, { method: "POST" }), { busy: (on) => (busy += on ? 1 : -1), onError: (message) => (error = message) });
+    resetMessages();
+    const reply = await actGet(() => apiCall<"POST /api/exports/{id}/retry-download">(`/api/exports/${exportId}/retry-download`, { method: "POST" }), tracked);
     if (reply !== null) notice = retryDownloadSentence(reply.retried, email);
     await loader.load(true);
   }
 
   async function retryImport(exportId: number, email: string): Promise<void> {
-    error = "";
-    notice = "";
-    const reply = await actGet(() => apiCall<"POST /api/exports/{id}/import">(`/api/exports/${exportId}/import`, { method: "POST" }), { busy: (on) => (busy += on ? 1 : -1), onError: (message) => (error = message) });
+    resetMessages();
+    const reply = await actGet(() => apiCall<"POST /api/exports/{id}/import">(`/api/exports/${exportId}/import`, { method: "POST" }), tracked);
     if (reply !== null) notice = retryImportSentence(reply, email);
     await loader.load(true);
   }
