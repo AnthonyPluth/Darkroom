@@ -129,6 +129,14 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIn('poetry run unittest-parallel -t . -s tests --level class -j 4 ', steps)
                 self.assertIn('"${selection[@]}"', steps)
 
+    def test_the_shard_check_also_runs_outside_every_selection(self):
+        for name in SHARDED:
+            with self.subTest(name):
+                steps = job(name)
+                unselected = steps.index("        run: poetry run python -m unittest tests.test_ci_shard\n")
+                self.assertLess(unselected, steps.index("tools/ci_shard.py"))
+                self.assertIn("        if: matrix.shard == 1\n", steps[:unselected].rsplit("      - name: ", 1)[1])
+
     def test_the_coverage_floor_runs_once_on_every_shards_data_combined(self):
         self.assertEqual(CI.count("tools/fleet coverage-floor"), 1)
         combined = job("python-coverage")

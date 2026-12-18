@@ -80,6 +80,11 @@ jobs:
       - name: Install exiftool and noVNC
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libimage-exiftool-perl libheif1 libfaketime novnc
       - uses: ./.github/actions/setup-python-poetry   # zizmor: ignore[self-repository] -- GitHub's documented form for a local action
+      - name: The shard check itself, outside any shard's selection (a selector that left its own test out would still fail here)
+        if: matrix.shard == 1
+        env:
+          TMPDIR: /dev/shm
+        run: poetry run python -m unittest tests.test_ci_shard
       - name: Tests (parallel) with coverage, this shard's classes
         env:
           TMPDIR: /dev/shm   # the tests' folders and SQLite databases in RAM: no fsync or directory churn on the runner's disk
@@ -171,6 +176,12 @@ jobs:
           done
           docker logs postgres
           exit 1
+      - name: The shard check itself, outside any shard's selection (a selector that left its own test out would still fail here)
+        if: matrix.shard == 1
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+          TMPDIR: /dev/shm
+        run: poetry run python -m unittest tests.test_ci_shard
       - name: Tests against PostgreSQL (each test makes its own database), this shard's classes
         env:
           TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
