@@ -143,7 +143,7 @@ Besides what "Git and PRs" asks:
 <!-- fleet:end git-and-prs -->
 - **Codex reviews every pull request; the Claude review is only for risky ones** (the owner's decision of Nov 3, recorded in #76). Darkroom uses Codex: `.github/workflows/merge-gate.yml` passes `require-codex-review: true`, so comment `@codex review` on the draft and after every push, as the block says. The Claude "Second review" takes fleet's default risky labels and paths, with no `second-review-always` override (the owner's decision on #476), plus the paths `.github/workflows/agent-review.yml` lists. How the reviews and the gate work is fleet's [docs/agent-review.md](https://github.com/AnthonyPluth/fleet/blob/main/docs/agent-review.md); Darkroom's own setup is in `docs/runbook.md`.
 - A pull request description always describes what the code does at its current head, and is updated with every push that changes behavior, so it never drifts.
-- **Only the owner marks a pull request ready for review.** Darkroom turns the merge gate's `auto-ready` off (`.github/workflows/merge-gate.yml`), and the block's "mark it ready yourself" does not apply here: an agent leaves its pull request a draft and says in it once every check is green, every review has finished and every comment is resolved.
+- **The merge gate marks a passing draft ready for review.** Darkroom keeps the merge gate's `auto-ready` on (`.github/workflows/merge-gate.yml`, the owner's decision of Dec 18, replacing the earlier owner-only rule), so the block applies as written: don't mark a pull request ready yourself, and put the `keep-draft` label on a stacked draft or one waiting on the owner, since nothing else holds it back. Merging stays the owner's.
 
 ## Deep security scans
 

@@ -14,19 +14,19 @@ def gate_inputs():
 
 
 class MergeGateCallerTests(unittest.TestCase):
-    def test_the_gate_never_marks_a_draft_ready(self):
-        self.assertEqual(gate_inputs().get("auto-ready"), "false")
+    def test_the_gate_marks_a_passing_draft_ready(self):
+        self.assertEqual(gate_inputs().get("auto-ready"), "true")
 
     def test_the_owner_decisions_on_the_gate_stay(self):
         inputs = gate_inputs()
         self.assertEqual(inputs.get("require-codex-review"), "true")
         self.assertEqual(inputs.get("automerge-fleet-bumps"), "true")
 
-    def test_the_agent_guide_overrides_the_fleet_block_on_marking_ready(self):
+    def test_the_agent_guide_agrees_with_the_fleet_block_on_marking_ready(self):
         guide = (ROOT / "AGENTS.md").read_text()
         start = guide.index("<!-- fleet:begin git-and-prs ")
         end = guide.index("<!-- fleet:end git-and-prs -->")
         self.assertIn("`auto-ready`", guide[start:end])
         outside = guide[:start] + guide[end:]
-        self.assertIn("**Only the owner marks a pull request ready for review.**", outside)
-        self.assertNotIn("**Only the owner marks a pull request ready for review.**", guide[start:end])
+        self.assertIn("**The merge gate marks a passing draft ready for review.**", outside)
+        self.assertNotIn("Only the owner marks a pull request ready", guide)
