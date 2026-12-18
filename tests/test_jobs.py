@@ -1057,6 +1057,20 @@ class BuildTests(unittest.TestCase):
                     backfilled.assert_not_called()
                     self.assertFalse(scheduler.batch_asked(2))
 
+    def test_an_idle_run_now_tick_reads_no_settings_and_reaches_no_immich(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            scheduler = self.immich_jobs(folder)
+            with mock.patch.object(jobs.run_now, "Runner") as made:
+                scheduler.run_one(jobs.RUN_NOW_JOB, 5.0)
+                with mock.patch.object(jobs.stored_settings, "effective") as read, mock.patch.object(jobs.immich.Client, "at") as reached:
+                    scheduler.run_one(jobs.RUN_NOW_JOB, 7.0)
+                self.assertEqual((made.call_count, read.call_count, reached.call_count), (1, 0, 0))
+                with mock.patch.object(jobs.run_requests, "next_queued", return_value=3):
+                    scheduler.run_one(jobs.RUN_NOW_JOB, 9.0)
+            self.assertEqual(made.call_count, 2)
+
     def test_the_run_now_job_leaves_to_the_batch_the_requests_of_people_it_was_asked_for(self):
         import tempfile
 
@@ -1074,7 +1088,7 @@ class BuildTests(unittest.TestCase):
                 self.assertEqual(scheduler.run_due(6.0), [jobs.RECONCILE_JOB])
                 scheduler.wait(5)
             self.assertFalse(scheduler.batch_asked(2))
-            with mock.patch.object(jobs.run_now, "Runner") as again:
+            with mock.patch.object(jobs.run_now, "Runner") as again, mock.patch.object(jobs.run_requests, "next_queued", return_value=7):
                 scheduler.run_one("exceptions.run_now", 7.0)
             self.assertEqual(again.call_args.kwargs["deferred"], {5, 6, 7})
 

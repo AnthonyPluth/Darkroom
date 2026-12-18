@@ -1336,6 +1336,29 @@ class JobTests(TransferWorld):
         self.assertEqual(self.states(), ["trashed"])
         self.assertTrue(source.trashed)
 
+    def test_the_job_waits_a_minute_while_idle_and_five_seconds_while_a_transfer_is_active(self):
+        self.assertEqual((jobs.TRANSFER_TICK_SECONDS, jobs.TRANSFER_BUSY_SECONDS, jobs.CAMERA_MOVE_TICK_SECONDS, jobs.CAMERA_MOVE_BUSY_SECONDS, jobs.RUN_NOW_SECONDS),
+                         (60.0, 5.0, 60.0, 2.0, 2.0))
+        scheduler = jobs.build(dataclasses.replace(self.settings, immich_url=self.fake.url, immich_admin_key=ADMIN_KEY), self.engine, now=NOW)
+        scheduler.jobs = {jobs.TRANSFER_JOB: scheduler.jobs[jobs.TRANSFER_JOB]}
+        job = scheduler.jobs[jobs.TRANSFER_JOB]
+
+        def ran(at):
+            self.assertEqual(scheduler.run_due(at), [jobs.TRANSFER_JOB])
+            scheduler.wait()
+            return job.next_due
+
+        self.assertEqual(ran(NOW), NOW + 60)
+        self.plan(self.photo())
+        self.assertEqual(ran(NOW + 60), NOW + 65)
+        for _ in range(20):
+            if self.states() == ["trashed"]:
+                break
+            self.assertEqual(ran(job.next_due) - job.started, jobs.TRANSFER_BUSY_SECONDS)
+        self.assertEqual(self.states(), ["trashed"])
+        last = job.next_due
+        self.assertEqual(ran(last), last + 60)
+
     def test_the_job_does_nothing_while_immich_is_not_configured(self):
         scheduler = jobs.build(dataclasses.replace(self.settings, immich_url=""), self.engine)
         source = self.photo()

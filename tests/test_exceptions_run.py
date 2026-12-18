@@ -4,7 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from darkroom.domain import run_requests
-from darkroom.server import handler, routes
+from darkroom.server import handler, jobs, routes
 from darkroom.storage.models import ManagedBackfillItem, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, MediaItem, RunRequest, TickAttempt
 from tests.privacy import no_leaks
 from tests.test_managed_holds import COORDINATE, DESCRIPTION, ENTRY_NAME, OWNER, SHA1, HoldsWorld
@@ -17,7 +17,7 @@ class ExceptionRunTests(HoldsWorld):
         super().setUp()
         self.woken = []
         self.batches = []
-        for name, hook in (("wake", lambda: self.woken.append(1)), ("backfill", lambda people, requests: self.batches.append((set(people), set(requests))))):
+        for name, hook in (("wake", lambda name: self.woken.append(name)), ("backfill", lambda people, requests: self.batches.append((set(people), set(requests))))):
             patcher = mock.patch.object(handler.Handler, name, staticmethod(hook))
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -45,7 +45,7 @@ class ExceptionRunTests(HoldsWorld):
         self.assertEqual(status, 202, body)
         self.assertEqual(set(body["run"]), RUN_KEYS)
         self.assertEqual((body["run"]["kind"], body["run"]["item_id"], body["run"]["state"], body["run"]["result"]), ("hold", 1, "queued", None))
-        self.assertEqual(self.woken, [1])
+        self.assertEqual(self.woken, [jobs.RUN_NOW_JOB])
         with Session(self.engine) as opened:
             receipt = opened.get(ManagedImportReceipt, 1)
             self.assertEqual((receipt.state, receipt.metadata_hold), ("prepared", "unknown_offset"))
@@ -120,7 +120,7 @@ class ExceptionRunTests(HoldsWorld):
         self.assertEqual(status, 202, body)
         self.assertEqual(self.requests(), [("hold", 2, "queued"), ("hold", 1, "queued"), ("hold", 6, "queued"), ("backfill", 4, "queued")])
         self.assertEqual(len(body["ids"]), 4)
-        self.assertEqual(self.woken, [1])
+        self.assertEqual(self.woken, [jobs.RUN_NOW_JOB])
         again = self.call("POST", "/api/exceptions/run-all")[1]
         self.assertEqual((again["ids"], len(self.requests())), (body["ids"], 4))
 
@@ -140,7 +140,7 @@ class ExceptionRunTests(HoldsWorld):
             handed = set(opened.scalars(select(RunRequest.id).where(RunRequest.kind == "backfill", RunRequest.item_id == 4)))
         self.assertEqual(len(handed), 1)
         self.assertEqual(self.batches, [({1}, handed)])
-        self.assertEqual(self.woken, [1])
+        self.assertEqual(self.woken, [jobs.RUN_NOW_JOB])
         self.assertIn(("backfill", 4, "queued"), self.requests())
         self.assertNotIn(5, [item_id for kind, item_id, _ in self.requests() if kind == "backfill"])
         with Session(self.engine) as opened:
@@ -151,7 +151,7 @@ class ExceptionRunTests(HoldsWorld):
     def test_run_all_with_no_backfill_photo_on_it_wakes_no_batch(self):
         status, body = self.call("POST", "/api/exceptions/run-all")
         self.assertEqual(status, 202, body)
-        self.assertEqual((self.batches, self.woken), ([], [1]))
+        self.assertEqual((self.batches, self.woken), ([], [jobs.RUN_NOW_JOB]))
 
     def test_one_photos_run_now_wakes_no_batch(self):
         with Session(self.engine) as opened:
@@ -160,7 +160,7 @@ class ExceptionRunTests(HoldsWorld):
             opened.add(ManagedBackfillItem(id=4, person_id=1, item_id=2, outcome="exception", reason="pending", checked_at=8.0, since=8.0))
             opened.commit()
         self.assertEqual(self.call("POST", "/api/exceptions/backfill/4/run")[0], 202)
-        self.assertEqual((self.batches, self.woken), ([], [1]))
+        self.assertEqual((self.batches, self.woken), ([], [jobs.RUN_NOW_JOB]))
 
     def test_a_runs_reply_carries_no_name_place_description_or_asset(self):
         made = self.call("POST", "/api/exceptions/hold/1/run")[1]["run"]

@@ -22,10 +22,11 @@ JOBS_NEVER_OFFERED = {"cleanup", "third_copies", "immich.check", "immich.reconci
 
 class Started:
     def __init__(self):
-        self.woken, self.backfilled = 0, []
+        self.woken, self.backfilled, self.woken_jobs = 0, [], []
 
-    def wake(self):
+    def wake(self, name):
         self.woken += 1
+        self.woken_jobs.append(name)
 
     def backfill(self, people, requests):
         self.backfilled.append((set(people), set(requests)))
@@ -118,7 +119,7 @@ class StartTests(RunJobCase):
         self.assertEqual(status, 202)
         found = self.found("run_job", {"job": "run_all_now"})
         self.assertEqual((found["started"], found["ids"], found["runs_queued"]), ("run_all_now", button["ids"], len(button["ids"])))
-        self.assertEqual(self.started.woken, 1)
+        self.assertEqual(self.started.woken_jobs, [jobs.RUN_NOW_JOB])
         self.assertEqual(self.logged()[0].fields, {"job": "run_all_now", "connection": 7, "person": "jo-example"})
 
     def test_run_all_now_wakes_only_the_run_now_job_of_a_real_scheduler(self):

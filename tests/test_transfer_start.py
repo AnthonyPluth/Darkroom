@@ -12,7 +12,7 @@ from darkroom.domain import demo, thumbs, transfer_engine, transfer_library, tra
 from darkroom.providers import immich
 from darkroom import tls
 from darkroom.dates import utc_now
-from darkroom.server import auth
+from darkroom.server import auth, handler, jobs
 from darkroom.server.common import Principal
 from darkroom.storage import db
 from darkroom.storage.paths import Photos
@@ -325,6 +325,32 @@ class RefusedStartTests(StartCase):
             status, body = self.start([self.photo()])
         self.assertEqual((status, self.count(Transfer)), (502, 0))
         self.assertIn("Immich", body["error"])
+
+
+class WakeTests(StartCase):
+    def setUp(self):
+        super().setUp()
+        self.woken = []
+        patcher = mock.patch.object(handler.Handler, "wake", staticmethod(lambda name: self.woken.append((name, self.count(Transfer)))), create=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_starting_a_transfer_wakes_the_transfer_job_once_the_transfer_is_saved(self):
+        first = self.photo()
+        self.assertEqual(self.start([first])[0], 201)
+        self.assertEqual(self.woken, [(jobs.TRANSFER_JOB, 1)])
+
+    def test_a_start_that_plans_nothing_new_wakes_nothing(self):
+        first = self.photo()
+        self.start([first])
+        status, body = self.start([first])
+        self.assertEqual((status, body["transfer"], body["skipped"]), (200, None, 1))
+        self.assertEqual(self.woken, [(jobs.TRANSFER_JOB, 1)])
+
+    def test_a_refused_start_wakes_nothing(self):
+        self.assertEqual(self.call("POST", "/api/transfer/transfers", {"recipient": self.jo["id"], "photos": [self.photo().id]})[0], 409)
+        self.assertEqual(self.call("POST", "/api/transfer/transfers", {"photos": []})[0], 400)
+        self.assertEqual(self.woken, [])
 
 
 class ReadTests(StartCase):
