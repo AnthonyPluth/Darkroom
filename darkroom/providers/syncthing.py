@@ -23,7 +23,7 @@ FOLDER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 ROUTES = frozenset({
     ("GET", "/rest/system/status"), ("GET", "/rest/system/version"), ("GET", "/rest/config"),
     ("GET", "/rest/config/folders"), ("POST", "/rest/config/folders"), ("POST", "/rest/config/devices"),
-    ("PATCH", "/rest/config/options"), ("GET", "/rest/config/gui"), ("PATCH", "/rest/config/gui"),
+    ("PATCH", "/rest/config/options"),
     ("GET", "/rest/db/ignores"), ("POST", "/rest/db/ignores"), ("POST", "/rest/db/scan"), ("GET", "/rest/db/completion"),
     ("GET", "/rest/system/connections"), ("GET", "/rest/stats/device"), ("GET", "/rest/cluster/pending/devices"),
 })
@@ -365,18 +365,6 @@ class Client:
         found = self.options()
         if any(found.get(name) != value for name, value in changes.items()):
             raise ReadBackFailed("Syncthing did not keep the options as written")
-        return found
-
-    def gui(self) -> dict[str, object]:
-        return mapping(self.call("GET", "/rest/config/gui"), "GUI")
-
-    def set_gui(self, changes: Mapping[str, object]) -> dict[str, object]:
-        if SECRET_FIELDS & set(changes):
-            raise SyncthingFailed("the provider does not change Syncthing's API key or password")
-        self.call("PATCH", "/rest/config/gui", body=dict(changes))
-        found = self.gui()
-        if any(found.get(name) != value for name, value in changes.items()):
-            raise ReadBackFailed("Syncthing did not keep the GUI settings as written")
         return found
 
     def ignores(self, identity: str) -> tuple[str, ...]:
