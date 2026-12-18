@@ -1,4 +1,5 @@
 import ast
+import functools
 import hashlib
 import tempfile
 import unittest
@@ -25,6 +26,11 @@ def sources():
     yield ROOT / "run.py"
 
 
+@functools.cache
+def parsed(path: Path) -> ast.Module:
+    return ast.parse(path.read_text())
+
+
 def tree_hash(root: Path) -> str:
     digest = hashlib.sha1(usedforsecurity=False)
     for path in sorted(root.rglob("*")):
@@ -39,22 +45,26 @@ class EnrichInvariants(unittest.TestCase):
         for path in sources():
             if path in ONLY:
                 continue
-            for node in ast.walk(ast.parse(path.read_text())):
+            named = set()
+            for node in ast.walk(parsed(path)):
                 names = {node.id} if isinstance(node, ast.Name) else {node.attr} if isinstance(node, ast.Attribute) else {k.arg for k in node.keywords} if isinstance(node, ast.Call) else set()
                 if isinstance(node, ast.alias):
                     names = {node.name.split(".")[-1]}
-                with self.subTest(path=str(path.relative_to(ROOT))):
-                    self.assertEqual(names & WATCHED, set())
+                named |= names
+            with self.subTest(path=str(path.relative_to(ROOT))):
+                self.assertEqual(named & WATCHED, set())
 
     def test_nothing_outside_the_provider_asks_for_the_all_form(self):
         for path in sources():
             if path == PROVIDER:
                 continue
-            for node in ast.walk(ast.parse(path.read_text())):
+            given = set()
+            for node in ast.walk(parsed(path)):
                 if isinstance(node, ast.Call):
-                    with self.subTest(path=str(path.relative_to(ROOT))):
-                        self.assertNotIn("form", {keyword.arg for keyword in node.keywords if isinstance(node.func, ast.Name | ast.Attribute)
-                                                  and getattr(node.func, "id", getattr(node.func, "attr", "")) == "ManagedReader"})
+                    given |= {keyword.arg for keyword in node.keywords if isinstance(node.func, ast.Name | ast.Attribute)
+                              and getattr(node.func, "id", getattr(node.func, "attr", "")) == "ManagedReader"}
+            with self.subTest(path=str(path.relative_to(ROOT))):
+                self.assertNotIn("form", given)
 
     def test_only_the_enrich_reader_calls_update_asset_inside_the_provider(self):
         tree = ast.parse(PROVIDER.read_text())
