@@ -5,7 +5,7 @@ import unittest
 from typing import get_args
 from unittest import mock
 
-from sqlalchemy import select, update
+from sqlalchemy import event, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from darkroom.dates import utc_now
@@ -486,3 +486,101 @@ class ExportsApiIngestFieldTests(ApiCase):
         self.entries(export_id, 1, waiting_sidecar=1, waiting_export=1)
         with no_leaks(self, "canary-1-waiting_sidecar-0.jpg", "canary-1-waiting_export-0.jpg", replies=self.replies):
             self.listed(export_id)
+
+
+class ExportsListingTests(ApiCase):
+    def setUp(self):
+        super().setUp()
+        person_id = self.person()["id"]
+        self.accounts = [self.account(person_id)["id"], self.account(person_id, "jo.second@example.test")["id"]]
+        self.now = utc_now().timestamp()
+        self.made = 0
+
+    def add(self, account_id, status, parts, runs=(), held=(), job=False, **values):
+        self.made += 1
+        with db.session(self.engine) as opened:
+            export = Export(account_id=account_id, kind="manual", google_id=f"g-{self.made}", created_at=self.now - self.made, status=status,
+                            ready_at=self.now - DAY, expires_at=self.now + DAY, part_count=len(parts), **values)
+            opened.add(export)
+            opened.flush()
+            for number, part in enumerate(parts, start=1):
+                opened.add(ExportPart(export_id=export.id, number=number, filename=f"part-{number}.zip", bytes=100, **part))
+            for run in runs:
+                opened.add(ImportRun(export_id=export.id, started=self.now, **run))
+                opened.flush()
+            for index, (number, outcome) in enumerate(held):
+                opened.add(TakeoutEntry(export_id=export.id, part_number=number, name=f"canary-{self.made}-{index}.jpg", kind="media", bytes=1, crc32=1,
+                                        outcome=outcome, listed_at=self.now))
+            if job:
+                browser_jobs.queue(opened, account_id, exports.DOWNLOAD_KIND, {"export_id": export.id}, self.now)
+            return export.id
+
+    def varied(self):
+        first, second = self.accounts
+        self.add(first, "failed", [{"status": "done"}, {"status": "pending"}], job=True)
+        self.add(second, "failed", [{"status": "done"}, {"status": "pending", "downloads_used": exports.PART_DOWNLOADS}])
+        self.add(second, "failed", [{"status": "pending"}])
+        self.add(first, "failed", [], inbox_dir="inbox")
+        self.add(first, "imported", [{"status": "done", "ingest_state": "ingested", "failed_items": 2}, {"status": "done", "ingest_state": "ingested"}],
+                 runs=[{"status": "running"}, {"status": "done", "failed": 2}], ingest_route="parts")
+        self.add(second, "imported", [{"status": "done", "ingest_state": "ingested", "failed_items": 1}], runs=[{"status": "done", "failed": 1}, {"status": "done", "failed": 0}],
+                 ingest_route="parts")
+        self.add(first, "importing", [{"status": "done", "ingest_state": "ingested", "entries": 4, "entries_done": 4, "held": 3},
+                                      {"status": "done", "ingest_state": "failed", "ingest_failure": "files", "ingest_failure_type": "OSError"},
+                                      {"status": "done", "ingest_state": "ingested", "free_state": "freed", "bytes_freed": 100}],
+                 runs=[{"status": "done"}, {"status": "running", "phase": "decide", "phase_done": 2, "phase_total": 5}],
+                 held=[(1, "waiting_sidecar"), (1, "waiting_sidecar"), (1, "waiting_export"), (2, "waiting_export"), (1, "placed")])
+        self.add(second, "downloading", [{"status": "downloading", "bytes_done": 40}, {"status": "pending"}], job=True)
+        self.add(first, "announced", [])
+
+    def listed(self):
+        status, reply = self.call("GET", "/api/exports")
+        self.assertEqual(status, 200, reply)
+        return reply["exports"]
+
+    def counted(self):
+        seen = []
+
+        def listener(*arguments):
+            seen.append(1)
+
+        event.listen(self.engine, "before_cursor_execute", listener)
+        try:
+            self.listed()
+        finally:
+            event.remove(self.engine, "before_cursor_execute", listener)
+        return len(seen)
+
+    def test_the_list_says_exactly_what_each_export_says_on_its_own(self):
+        self.varied()
+        with db.session(self.engine) as opened:
+            alone = json.loads(json.dumps([exports.as_dict(opened, export, self.now) for export in exports.listing(opened)]))
+        listed = self.listed()
+        self.assertEqual(len(listed), 9)
+        self.assertEqual(listed, alone)
+        self.assertEqual([each["retry_refusal"] for each in listed if each["status"] == "failed"],
+                         [exports.STILL_OPEN_WORDS, exports.spent_words(ExportPart(number=2)), None, exports.IMPORT_FAILED_WORDS])
+        self.assertEqual([each["item_retry_allowed"] for each in listed if each["status"] == "imported"], [True, False])
+        self.assertEqual([each["finishing"] for each in listed if each["status"] == "importing"], [{"phase": "decide", "done": 2, "total": 5}])
+
+    def test_the_number_of_queries_does_not_grow_with_the_exports_listed(self):
+        self.varied()
+        few = self.counted()
+        for _ in range(4):
+            self.varied()
+        self.assertEqual(len(self.listed()), 45)
+        self.assertEqual(self.counted(), few)
+
+    def test_an_empty_list_reads_no_export_details(self):
+        seen = []
+
+        def listener(*arguments):
+            seen.append(1)
+
+        with db.session(self.engine) as opened:
+            event.listen(self.engine, "before_cursor_execute", listener)
+            try:
+                self.assertEqual(exports.as_dicts(opened, [], self.now), [])
+            finally:
+                event.remove(self.engine, "before_cursor_execute", listener)
+        self.assertEqual(seen, [])
