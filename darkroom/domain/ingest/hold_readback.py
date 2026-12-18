@@ -80,7 +80,7 @@ def inspect(reader: immich.ManagedReader, receipt: ManagedImportReceipt, intende
     if seen is None:
         return Result("still_differs", hold, receipt.hold_facts) if check and hold != managed_upload.UNUSABLE else None
     if hold == managed_upload.UNUSABLE:
-        hold = NOT_ENRICHED if receipt.upload_outcome == "duplicate" and intended.sidecar else "not_settled"
+        hold = NOT_ENRICHED if managed_metadata.enrichable_duplicate(receipt.upload_outcome, intended) else "not_settled"
     return Result("still_differs", hold, managed_metadata.differences(intended, seen))
 
 

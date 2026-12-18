@@ -59,7 +59,7 @@ class Request:
     target: str = ""
     client: str = ""
     worker_socket: bool = False
-    wake: Callable[[], None] | None = None
+    wake: Callable[[str], None] | None = None
     tick: Callable[[], Mapping[str, object]] | None = None
     backfill: Callable[[Collection[int], Collection[int]], None] | None = None
     jobs: Callable[[], list[dict[str, object]]] | None = None

@@ -117,21 +117,43 @@ def database_template(keep: Callable[[Callable[[], object]], object], engine: En
     engine.dispose()
     server = os.environ.get(TEST_DATABASE_URL)
     if not server:
-        folder = tempfile.TemporaryDirectory()
-        keep(folder.cleanup)
-        target = Path(folder.name) / "template.db"
-        source = sqlite3.connect(engine.url.database)
-        copy = sqlite3.connect(target)
-        try:
-            source.backup(copy)
-        finally:
-            copy.close()
-            source.close()
-        return DatabaseTemplate(None, str(target))
+        return sqlite_template(keep, engine)
     name = f"darkroom_template_{uuid.uuid4().hex}"
     create_database(server, name, str(engine.url.database), " STRATEGY WAL_LOG")
     keep(lambda: drop_database(server, name))
     return DatabaseTemplate(server, name)
+
+
+def sqlite_template(keep: Callable[[Callable[[], object]], object], engine: Engine) -> DatabaseTemplate:
+    engine.dispose()
+    folder = tempfile.TemporaryDirectory()
+    keep(folder.cleanup)
+    target = Path(folder.name) / "template.db"
+    source = sqlite3.connect(engine.url.database)
+    copy = sqlite3.connect(target)
+    try:
+        source.backup(copy)
+    finally:
+        copy.close()
+        source.close()
+    return DatabaseTemplate(None, str(target))
+
+
+MIGRATED_SQLITE: list[DatabaseTemplate] = []
+
+
+def migrated_data_dir(data_dir: Path) -> None:
+    if not MIGRATED_SQLITE:
+        folder = tempfile.TemporaryDirectory()
+        engine = db.make_engine(f"sqlite:///{Path(folder.name) / 'migrating.db'}")
+        try:
+            db.migrate(engine)
+            MIGRATED_SQLITE.append(sqlite_template(KEPT.callback, engine))
+        finally:
+            engine.dispose()
+            folder.cleanup()
+    data_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(MIGRATED_SQLITE[0].location, data_dir / "darkroom.db")
 
 
 TEMPLATES: dict[object, DatabaseTemplate] = {}
@@ -267,6 +289,18 @@ def another_writer_holds_the_lock(engine: Engine) -> Iterator[None]:
             yield
         finally:
             connection.rollback()
+
+
+def counts_by_person(opened: Session) -> list[tuple[str, str, int]]:
+    from sqlalchemy import func
+
+    from darkroom.storage import models
+    from darkroom.storage.models import MediaItem, Person
+
+    phone = (MediaItem.person_id == Person.id) & (MediaItem.source == "phone") & models.known_contents() & models.on_unraid()
+    query = (select(Person.slug, Person.name, func.count(MediaItem.id)).outerjoin(MediaItem, phone)
+             .group_by(Person.id, Person.slug, Person.name).order_by(Person.id))
+    return [(slug, name, int(count)) for slug, name, count in opened.execute(query).all()]
 
 
 def add_person(opened: Session, slug: str, name: str = "") -> int:

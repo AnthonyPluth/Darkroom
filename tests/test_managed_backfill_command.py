@@ -13,7 +13,7 @@ from darkroom.storage import db, secretbox
 from darkroom.storage.models import (Event, Export, GoogleAccount, ManagedAssetVersion, ManagedBackfillItem, MediaItem, Person)
 from tests.fakes.immich import FakeImmich, FakePerson
 from tests.privacy import no_leaks
-from tests.shared import add_person
+from tests.shared import add_person, migrated_data_dir
 
 OWNER = "11111111-1111-4111-8111-111111111111"
 KEY = "backfill-person-key-canary"
@@ -36,8 +36,7 @@ class CommandCase(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, values, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
-        with contextlib.redirect_stderr(io.StringIO()):
-            run.migrate()
+        migrated_data_dir(self.root / "data")
         self.engine = db.make_engine(db.database_url(config.load()))
         self.addCleanup(self.engine.dispose)
         with db.session(self.engine) as opened:
@@ -66,6 +65,21 @@ class CommandCase(unittest.TestCase):
     def events(self):
         with db.session(self.engine) as opened:
             return [(row.type, row.subject, row.detail) for row in opened.query(Event).filter(Event.type == managed_backfill_command.EVENT).order_by(Event.id)]
+
+    def record(self, reason, name=FILE, outcome="exception", item_id=None):
+        with db.session(self.engine, writing=True) as opened:
+            person = opened.query(Person).one()
+            item = MediaItem(person_id=person.id, source="takeout", path=f"jo/google-only/{name}", sha1=SHA, bytes=5, indexed_at=1.0)
+            opened.add(item)
+            opened.flush()
+            version_id = None
+            if outcome == "mapped":
+                version = ManagedAssetVersion(person_id=person.id, owner_id=OWNER, asset_id="asset-canary", sha1=SHA, bytes=5, kind="IMAGE", metadata_snapshot="{}", seen_at=1.0)
+                opened.add(version)
+                opened.flush()
+                version_id = version.id
+            opened.add(ManagedBackfillItem(person_id=person.id, item_id=item.id, outcome=outcome, reason=reason, version_id=version_id, checked_at=1.0, since=1.0))
+            return item.id
 
 
 class OnTests(CommandCase):
@@ -206,23 +220,8 @@ class OffTests(CommandCase):
         with db.session(self.engine) as opened:
             self.assertEqual(opened.query(ManagedBackfillItem).count(), 1)
 
-    def record(self, reason, name=FILE, outcome="exception", item_id=None):
-        with db.session(self.engine, writing=True) as opened:
-            person = opened.query(Person).one()
-            item = MediaItem(person_id=person.id, source="takeout", path=f"jo/google-only/{name}", sha1=SHA, bytes=5, indexed_at=1.0)
-            opened.add(item)
-            opened.flush()
-            version_id = None
-            if outcome == "mapped":
-                version = ManagedAssetVersion(person_id=person.id, owner_id=OWNER, asset_id="asset-canary", sha1=SHA, bytes=5, kind="IMAGE", metadata_snapshot="{}", seen_at=1.0)
-                opened.add(version)
-                opened.flush()
-                version_id = version.id
-            opened.add(ManagedBackfillItem(person_id=person.id, item_id=item.id, outcome=outcome, reason=reason, version_id=version_id, checked_at=1.0, since=1.0))
-            return item.id
 
-
-class StatusTests(OffTests):
+class StatusTests(CommandCase):
     def test_status_of_a_new_person_prints_the_state_and_changes_nothing(self):
         code, out, err = self.call("status", "--person", "jo")
         self.assertEqual((code, err, self.stored(), self.events()), (0, "", None, []))

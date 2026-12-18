@@ -131,10 +131,6 @@ class Plan:
     refused: int
     skipped: int
 
-    @property
-    def moves(self) -> int:
-        return self.planned + self.reopened
-
 
 def plan(opened: Session, source: Person, target: Person, asset_ids: list[str], readers: Readers, now: float, into: int | None = None,
          before_commit: Callable[[Transfer | None], None] | None = None) -> Plan:
@@ -824,6 +820,10 @@ def run_transfer(opened: Session, settings: config.Settings, transfer_id: int, n
 def finished_with_a_move(opened: Session, transfer_id: int) -> bool:
     moved = exists().where(TransferItem.transfer_id == transfer_id, TransferItem.state == "trashed")
     return opened.execute(select(Transfer.id).where(Transfer.id == transfer_id, Transfer.state == "finished", moved)).first() is not None
+
+
+def any_active(opened: Session) -> bool:
+    return opened.execute(select(Transfer.id).where(Transfer.state == "active").limit(1)).first() is not None
 
 
 def run_all(opened: Session, settings: config.Settings, now: float, client: immich.Client | None = None, tools: Tools | None = None,

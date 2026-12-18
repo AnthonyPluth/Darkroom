@@ -72,7 +72,6 @@ EVERY_METHOD = {
     "upload": lambda reader: reader.upload(upload_body(), lambda: None),
     "bulk_check": lambda reader: reader.bulk_check(SHA1),
     "managed_with_checksum": lambda reader: reader.managed_with_checksum(SHA1),
-    "taken_near": lambda reader: reader.taken_near(1_700_000_000.0, 1.0),
     "camera_names": lambda reader: reader.camera_names(None, False),
     "camera_count": lambda reader: reader.camera_count(immich.CameraSearch()),
     "camera_random": lambda reader: reader.camera_random(immich.CameraSearch(), 5),
@@ -170,7 +169,6 @@ class OneCheckPerRunTests(World):
         reader.verify_original(ASSET, SHA1, len(DATA))
         self.assertEqual(b"".join(reader.original_chunks(ASSET, SHA1)), DATA)
         reader.managed_with_checksum(SHA1)
-        reader.taken_near(1_700_000_000.0, 1.0)
         reader.custody_all([ASSET, SECOND])
         reader.custody_all([ASSET, SECOND], deadline=time.monotonic() + 30)
         self.assertEqual(self.checks(), (1, 1))
@@ -198,7 +196,7 @@ class OneCheckPerRunTests(World):
     def calls(self):
         reader = self.reader()
         return (lambda: reader.get_asset(ASSET), lambda: list(reader.original_chunks(ASSET, SHA1)), lambda: reader.managed_with_checksum(SHA1),
-                lambda: reader.taken_near(1_700_000_000.0, 1.0), lambda: reader.custody_all([ASSET]))
+                lambda: reader.custody_all([ASSET]))
 
     def test_an_over_broad_key_is_refused_on_the_first_call_and_nothing_else_is_sent(self):
         for extra in ("asset.delete", "asset.update", "all", "adminUser.read"):
@@ -332,8 +330,8 @@ class FailureRechecks(World):
     def test_a_failed_search_and_a_failed_download_end_the_pass_too(self):
         reader = self.reader()
         reader.get_asset(ASSET)
-        with mock.patch.object(immich.Client, "search_taken", side_effect=immich.Unavailable("down")), self.assertRaises(immich.Unavailable):
-            reader.taken_near(1_700_000_000.0, 1.0)
+        with mock.patch.object(immich.Client, "search_checksum", side_effect=immich.Unavailable("down")), self.assertRaises(immich.Unavailable):
+            reader.managed_with_checksum(SHA1)
         reader.get_asset(ASSET)
         self.assertEqual(self.checks(), (2, 2))
         with mock.patch.object(immich.Client, "original_chunks", side_effect=immich.Unavailable("down")), self.assertRaises(immich.Unavailable):

@@ -50,6 +50,7 @@ ENRICH_BODY_FIELDS = frozenset({"description", "latitude", "longitude", "dateTim
 ENRICH_DATE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-](\d{2}):(\d{2})")
 ENRICH_WESTMOST_MINUTES = -12 * 60
 ENRICH_EASTMOST_MINUTES = 14 * 60
+FALLBACK_SECONDS = 1.0
 type EnrichValue = str | float
 ALL_REFUSAL = "the Immich key must list exactly the all permission for enrichment"
 MANAGED_GRANTS: dict[str, tuple[tuple[frozenset[str], ...], str]] = {
@@ -70,10 +71,6 @@ UPLOAD_TIMEOUT = 300.0
 BULK_CHECK_ID = "darkroom-source"
 CHECKSUM_PAGE = 100
 CHECKSUM_PAGES = 10
-NEAR_PAGE = 100
-NEAR_PAGES = 10
-NEAR_PADDING = 1.0
-NEAR_MAX_SECONDS = 60.0
 CAMERA_PAGE = 500
 DATE_MARGIN_DAYS = 31
 SAMPLE_MAX = 1000
@@ -124,10 +121,11 @@ def is_canonical_id(value: object) -> bool:
 
 
 class ImmichFailed(RuntimeError):
-    def __init__(self, message: str, status: int | None = None, detail: str | None = None) -> None:
+    def __init__(self, message: str, status: int | None = None, detail: str | None = None, *, not_accepted: bool = False) -> None:
         super().__init__(message)
         self.status = status
         self.detail = detail
+        self.not_accepted = not_accepted
 
 
 class NotConfigured(ImmichFailed):
@@ -476,12 +474,6 @@ class Nearby:
 
 
 @dataclass(frozen=True)
-class NearShots:
-    found: tuple[Nearby, ...]
-    crowded: bool
-
-
-@dataclass(frozen=True)
 class CameraSearch:
     make: str | None = None
     model: str | None = None
@@ -513,10 +505,6 @@ class CameraSearch:
 class CameraPage:
     found: tuple[Nearby, ...]
     following: int | None
-
-
-def search_stamp(instant: float) -> str:
-    return datetime.fromtimestamp(instant, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def instant_of(value: object) -> datetime | None:
@@ -799,28 +787,6 @@ class Client:
             cursor = following
         raise ImmichFailed("Immich's checksum search had more pages than are read")
 
-    def search_taken(self, key: str, after: str, before: str) -> NearShots:
-        found: dict[str, Nearby] = {}
-        cursor: str | None = None
-        for _ in range(NEAR_PAGES):
-            body: dict[str, object] = {"filter": {"takenAt": {"gte": after, "lte": before}}, "withExif": True, "size": NEAR_PAGE,
-                                       "orderBy": {"field": "fileCreatedAt", "direction": "asc"}}
-            if cursor is not None:
-                body["cursor"] = cursor
-            answer = self.call("POST", "/api/search/metadata", key=key, body=body)
-            page = answer.get("assets") if isinstance(answer, dict) else None
-            items = page.get("items") if isinstance(page, dict) else None
-            following = page.get("nextCursor") if isinstance(page, dict) else None
-            if (not isinstance(page, dict) or not isinstance(items, list) or len(items) > NEAR_PAGE
-                    or (following is not None and (not isinstance(following, str) or not following or following == cursor))):
-                raise ImmichFailed("Immich's capture time search answer was not understood")
-            for nearby in map(nearby_of, items):
-                found.setdefault(nearby.asset.id, nearby)
-            if following is None:
-                return NearShots(tuple(found.values()), False)
-            cursor = following
-        return NearShots((), True)
-
     def search_suggestions(self, key: str, make: str | None, models: bool) -> list[str]:
         query = "type=camera-model" if models else "type=camera-make"
         if models and make is not None:
@@ -985,6 +951,8 @@ class ManagedReader:
 
     def verify_access(self) -> None:
         identity = self.client.call("GET", "/api/users/me", key=self.key)
+        if isinstance(identity, dict) and isinstance(identity.get("id"), str) and identity["id"] != self.owner_id:
+            raise ImmichFailed("the Immich key does not belong to the expected person", not_accepted=True)
         if not isinstance(identity, dict) or identity.get("id") != self.owner_id:
             raise ImmichFailed("the Immich key does not belong to the expected person")
         is_admin = identity.get("isAdmin")
@@ -997,9 +965,10 @@ class ManagedReader:
         accepted, refusal = MANAGED_GRANTS[self.access]
         if self.form == "all":
             accepted, refusal = (ALL_PERMISSIONS,), ALL_REFUSAL
-        if (not isinstance(permissions, list) or not all(isinstance(p, str) for p in permissions)
-                or frozenset(permissions) not in accepted):
+        if not isinstance(permissions, list) or not all(isinstance(p, str) for p in permissions):
             raise ImmichFailed(refusal)
+        if frozenset(permissions) not in accepted:
+            raise ImmichFailed(refusal, not_accepted=True)
 
     @guarded
     def account(self) -> Account:
@@ -1080,19 +1049,6 @@ class ManagedReader:
         found = self.client.search_checksum(self.key, sha1)
         return sorted(asset.id for asset in found if asset.owner_id == self.owner_id
                       and asset.library_id is None and not asset.trashed and not asset.offline and asset.sha1 == sha1)
-
-    @guarded
-    def taken_near(self, instant: float, seconds: float) -> NearShots:
-        if (not isinstance(instant, int | float) or isinstance(instant, bool) or not math.isfinite(instant)
-                or not isinstance(seconds, int | float) or isinstance(seconds, bool) or not 0 <= seconds <= NEAR_MAX_SECONDS):
-            raise ImmichFailed("not a capture time and window")
-        try:
-            after, before = search_stamp(instant - seconds - NEAR_PADDING), search_stamp(instant + seconds + NEAR_PADDING)
-        except (OverflowError, OSError, ValueError):
-            raise ImmichFailed("not a capture time and window") from None
-        self.check_access()
-        shots = self.client.search_taken(self.key, after, before)
-        return NearShots(tuple(nearby for nearby in shots.found if nearby.asset.owner_id == self.owner_id), shots.crowded)
 
     @guarded
     def camera_names(self, make: str | None, models: bool) -> list[str]:
@@ -1259,7 +1215,7 @@ def no_place(latitude: object, longitude: object) -> bool:
     return numbers and latitude == 0 and longitude == 0
 
 
-def require_missing(found: dict[str, Any], sent: dict[str, EnrichValue]) -> None:
+def require_missing(found: dict[str, Any], sent: dict[str, EnrichValue], fallback: datetime | None = None) -> None:
     info = found.get("exifInfo")
     if not isinstance(info, dict):
         raise NotMissing("Immich has not said which fields the asset has")
@@ -1275,10 +1231,10 @@ def require_missing(found: dict[str, Any], sent: dict[str, EnrichValue]) -> None
         if not no_place(info["latitude"], info["longitude"]):
             raise NotMissing("the asset already has a place")
     if "dateTimeOriginal" in sent:
-        require_date_missing(info, taken_to_fill(sent["dateTimeOriginal"]))
+        require_date_missing(info, taken_to_fill(sent["dateTimeOriginal"]), fallback)
 
 
-def require_date_missing(info: dict[str, Any], taken: datetime) -> None:
+def require_date_missing(info: dict[str, Any], taken: datetime, fallback: datetime | None = None) -> None:
     if "dateTimeOriginal" not in info or "timeZone" not in info:
         raise NotMissing("Immich has not said whether the asset has a capture time")
     if info["timeZone"] is not None:
@@ -1289,6 +1245,8 @@ def require_date_missing(info: dict[str, Any], taken: datetime) -> None:
     if shown is None:
         raise NotMissing("Immich's capture time for the asset could not be read")
     if shown.astimezone(UTC).replace(tzinfo=None) == taken.replace(tzinfo=None):
+        return
+    if fallback is not None and abs((shown - fallback).total_seconds()) < FALLBACK_SECONDS:
         return
     raise NotMissing("the asset already shows another capture time, so it is left as it is")
 
@@ -1310,15 +1268,17 @@ class EnrichReader:
         self.reader.check_access()
 
     @guarded
-    def fill(self, asset_id: str, body: dict[str, EnrichValue], sending: Callable[[], None]) -> None:
+    def fill(self, asset_id: str, body: dict[str, EnrichValue], sending: Callable[[], None], *, no_capture_tag: bool = False) -> None:
         sent = enrichment_body(body)
         if not is_canonical_id(asset_id):
             raise ImmichFailed("not a managed asset id")
+        if no_capture_tag is not True and no_capture_tag is not False:
+            raise ImmichFailed("whether the file has a capture tag must be stated as true or false")
         self.check_access()
         found = self.reader._read_custody(asset_id)
         if "livePhotoVideoId" not in found or found["livePhotoVideoId"] is not None or found.get("visibility") != "timeline":
             raise NotCustody("the asset is part of a Live Photo or not on the timeline", "compound")
-        require_missing(found, sent)
+        require_missing(found, sent, instant_shown(found.get("fileCreatedAt")) if no_capture_tag else None)
         sending()
         try:
             self.client.update_asset(self.key, asset_id, sent)

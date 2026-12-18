@@ -299,6 +299,39 @@ class ManagedAccessTests(unittest.TestCase):
             with self.subTest(permissions=permissions):
                 self.assertEqual(reader.camera_names(None, False), [])
 
+    def test_a_camera_search_answer_with_an_item_it_does_not_understand_fails_closed(self):
+        self.fake.state.version = "v3.4.1"
+        good = FakeAsset(ASSET, OWNER, DATA).json()
+        items = (("x", "not an object"), (good | {"fileCreatedAt": "yesterday"}, "without a capture or file time"),
+                 ({k: v for k, v in good.items() if k != "fileCreatedAt"}, "without a capture or file time"),
+                 (good | {"fileCreatedAt": "2024-05-01T12:00:00"}, "without a capture or file time"))
+        reader, real = self.browser(), self.client.call
+        searches = (lambda: reader.camera_random(immich.CameraSearch(), 3), lambda: reader.camera_shared(immich.CameraSearch(), 3),
+                    lambda: reader.camera_page(immich.CameraSearch(), 1, 3, True))
+        for item, message in items:
+            def replied(method, path, item=item, **kwargs):
+                if path == immich.RANDOM_PATH:
+                    return [item]
+                if path == "/api/search/metadata":
+                    return {"assets": {"items": [item], "nextPage": None}}
+                return real(method, path, **kwargs)
+            for search in searches:
+                with self.subTest(item=item, search=search), mock.patch.object(immich.Client, "call", side_effect=replied), \
+                        self.assertRaisesRegex(immich.ImmichFailed, message):
+                    search()
+
+    def test_a_camera_search_never_shows_a_photos_name_place_or_camera(self):
+        self.fake.state.version = "v3.4.1"
+        name, place, make, model = "IMG_camera-name-canary.JPG", "camera-place-canary", "camera-make-canary", "camera-model-canary"
+        self.source.name = name
+        self.source.exif = {"dateTimeOriginal": TAKEN, "city": place, "make": make, "model": model, "latitude": 1.5, "longitude": 2.5}
+        replies = []
+        with no_leaks(self, PERSON_KEY, ADMIN_KEY, name, place, make, model, replies=replies):
+            shown = self.browser().camera_random(immich.CameraSearch(make, model), 3)
+            page = self.browser().camera_page(immich.CameraSearch(make, model), 1, 3, True)
+            replies.extend(text.encode() for text in (repr(shown), str(shown), repr(page), str(page), repr(page.found[0])))
+        self.assertEqual([(nearby.asset.file_name, nearby.make, nearby.model) for nearby in (*shown, *page.found)], [(name, make, model)] * 2)
+
     def test_no_other_grant_set_takes_asset_statistics_and_no_other_reader_may_search_by_camera(self):
         counting = (*READ_GRANTS, "asset.statistics")
         self.fake.state.permissions = counting
@@ -372,7 +405,9 @@ class ManagedAccessTests(unittest.TestCase):
         theirs = FakeAsset("66666666-6666-4666-8666-666666666666", OTHER, data)
         self.fake.add_asset(theirs)
         self.fake.state.shared.add(theirs.id)
+        self.fake.state.search_shared = True
         their_sha1 = hashlib.sha1(data, usedforsecurity=False).hexdigest()
+        self.assertIn(theirs.id, [asset.id for asset in self.client.search_checksum(PERSON_KEY, their_sha1)])
         for access in ("read", "import", "read_or_import"):
             reader = immich.ManagedReader(self.client, PERSON_KEY, OWNER, access=access)
             with self.subTest(access=access):

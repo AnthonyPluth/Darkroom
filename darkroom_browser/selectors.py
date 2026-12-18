@@ -3,12 +3,8 @@ from __future__ import annotations
 TAKEOUT_URL = "https://takeout.google.com/"
 TAKEOUT_MANAGE_URL = "https://takeout.google.com/manage"
 TAKEOUT_ARCHIVE_URL = "https://takeout.google.com/manage/archive/"
-TAKEOUT_SETTINGS_URL = "https://takeout.google.com/settings/takeout"
 
-PAGE_BODY = "body"
-SIGNED_IN_ACCOUNT_MENU = "a[aria-label*='Google Account']"
 SIGNED_IN_ACCOUNT_LABEL_PREFIX = "google account:"
-CREATE_NEW_EXPORT_HEADING = "text=/create a new export/i"
 TAKEOUT_HOST = "takeout.google.com"
 ACCOUNTS_HOST = "accounts.google.com"
 DOWNLOAD_HOST = TAKEOUT_HOST

@@ -1,4 +1,5 @@
 import json
+import math
 import unittest
 from unittest import mock
 
@@ -89,7 +90,8 @@ class PictureTests(unittest.TestCase):
 class IsolationTests(unittest.TestCase):
     def test_a_step_that_raises_is_logged_by_name_and_type_and_the_later_steps_still_run(self):
         world = TickWorld(self)
-        with mock.patch.object(hold_apply, "apply", side_effect=ZeroDivisionError("boom")), mock.patch.object(monitoring, "log", wraps=monitoring.log) as logged:
+        with (mock.patch.object(hold_apply, "apply", side_effect=ZeroDivisionError("boom")), mock.patch.object(tick_steps, "QUIET_SECONDS", math.inf),
+              mock.patch.object(monitoring, "log", wraps=monitoring.log) as logged):
             world.tick(NOW + 100)
         self.assertEqual(logged_lines(logged, "finish step failed"), [{"step": "hold resolutions", "error": "ZeroDivisionError"}])
         self.assertEqual(world.receipt(world.receipts[0]).state, "committed")

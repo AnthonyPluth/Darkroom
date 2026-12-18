@@ -3,6 +3,8 @@ set -eo pipefail
 
 image="$1"
 port="$2"
+phases=("${@:3}")
+[ "${#phases[@]}" -gt 0 ] || phases=(hostile removal persisted)
 here=$(cd "$(dirname "$0")" && pwd)
 code=$(cat "$here/syncthing_probe.py")
 sandbox=(--cap-drop=ALL --security-opt no-new-privileges:true --security-opt seccomp=deploy/browser/seccomp.json)
@@ -63,6 +65,61 @@ peer_unchanged() {
   [ "$found" = 0 ] || fail "the peer's folder could not be compared"
 }
 
+hostile_phase() {
+  snapshot hostile
+  docker exec "$peer" sh -c 'set -e; cd /data/pixel/ci/2026; printf more >> IMG_0001.jpg; head -c 5000 /dev/urandom > IMG_0002.jpg; rm IMG_0003.jpg; mv IMG_0004.jpg IMG_0040.jpg
+    head -c 4000 /dev/urandom > IMG_9001.jpg; printf "<x/>" > IMG_9001.xmp; mkdir -p ../added; head -c 3000 /dev/urandom > ../added/IMG_9002.jpg; printf "IMG_0005.jpg\n" > /data/pixel/.stignore'
+  probe "$peer" scan "$folder"
+  wait_for 120 "probe $darkroom knows $folder ci/2026/IMG_9001.jpg"
+  sleep 20
+  probe "$darkroom" scan "$folder"
+  sleep 10
+  unchanged hostile "the peer's edits, deletions, additions or rename reached the share"
+  [ "$(probe "$darkroom" need "$folder")" -gt 0 ] || fail "Darkroom's Syncthing did not see the peer's changes, so the comparison proved nothing"
+  shown=$(folder_state)
+  [ "$(field "$shown" type)" = '"sendonly"' ] && [ "$(field "$shown" path)" = "\"/photos/_pixels/$pixel\"" ] || fail "the Pixel's folder is not Send Only at its path: $shown"
+  echo "the peer appended to, overwrote, deleted, renamed and added files and replaced its ignores; the whole share kept its SHA-1 and Darkroom's Syncthing pulled none of it"
+}
+
+removal_phase() {
+  snapshot removal
+  seed device "$pixel" - || fail "the Pixel's device ID could not be cleared"
+  wait_for 150 folder_gone
+  facts=$(probe "$darkroom" facts)
+  python3 -c 'import json,sys; sys.exit(set(json.loads(sys.argv[1])["devices"]) != {sys.argv[2]})' "$facts" "$mine" || fail "the Pixel's device stayed configured: $facts"
+  sleep 10
+  unchanged removal "removing the Pixel's folder from Syncthing's configuration changed the share"
+  peer_unchanged removal "removing the Pixel's folder from Darkroom's configuration changed the peer's copy"
+  [ "$(peer_files)" -gt 0 ] || fail "the peer lost its files"
+  echo "with the Pixel's device ID cleared, the folder and device left the configuration, and both sides kept every file"
+}
+
+persisted_phase() {
+  seed device "$pixel" "$theirs" || fail "the Pixel's device ID could not be set again"
+  wait_for 150 folder_running
+  wait_for 120 "probe $darkroom connected $theirs"
+  docker exec "$peer" sh -c 'head -c 4000 /dev/urandom > /data/pixel/ci/2026/IMG_9003.jpg'
+  probe "$peer" scan "$folder"
+  wait_for 120 "probe $darkroom knows $folder ci/2026/IMG_9003.jpg"
+  snapshot persisted
+  docker stop "$darkroom" >/dev/null
+  host retype "$work/data/syncthing/config.xml" "$folder" sendreceive
+  start_darkroom start "$darkroom"
+  wait_for 60 "seed removed $pixel 2>/dev/null"
+  folder_gone || fail "the persisted Send and Receive folder is still configured"
+  reconcile=$(seed reconcile-seconds)
+  sleep "$((reconcile + 15))"
+  folder_gone || fail "the Pixel's folder came back after it was removed"
+  ! probe "$darkroom" connected "$theirs" || fail "Darkroom's Syncthing connected to the peer after removing its folder"
+  unchanged persisted "a persisted folder that was not Send Only ran and changed the share"
+  docker exec "$peer" test -f /data/pixel/ci/2026/IMG_9003.jpg || fail "the peer lost the file it added"
+  echo "a persisted Send and Receive folder for the Pixel was removed while paused, before it ever ran; the share kept its SHA-1 and the peer kept its files"
+}
+
+for phase in "${phases[@]}"; do
+  case "$phase" in hostile|removal|persisted) ;; *) echo "unknown phase: $phase" >&2; exit 1 ;; esac
+done
+
 sudo install -d -o 99 -g 100 -m 0755 "$work/share" "$work/data" "$work/peer"
 docker rm -f "$darkroom" "$peer" >/dev/null 2>&1 || true
 docker network rm "$net" >/dev/null 2>&1 || true
@@ -90,46 +147,4 @@ wait_for 180 "[ \"\$(peer_files)\" = 5 ]"
 wait_for 60 "host matches $work/share/_pixels/$pixel $work/peer/pixel"
 echo "after a restart and a tend, Darkroom placed five copies, approved and resumed the Pixel's folder, and the peer received them"
 
-snapshot hostile
-docker exec "$peer" sh -c 'set -e; cd /data/pixel/ci/2026; printf more >> IMG_0001.jpg; head -c 5000 /dev/urandom > IMG_0002.jpg; rm IMG_0003.jpg; mv IMG_0004.jpg IMG_0040.jpg
-  head -c 4000 /dev/urandom > IMG_9001.jpg; printf "<x/>" > IMG_9001.xmp; mkdir -p ../added; head -c 3000 /dev/urandom > ../added/IMG_9002.jpg; printf "IMG_0005.jpg\n" > /data/pixel/.stignore'
-probe "$peer" scan "$folder"
-wait_for 120 "probe $darkroom knows $folder ci/2026/IMG_9001.jpg"
-sleep 20
-probe "$darkroom" scan "$folder"
-sleep 10
-unchanged hostile "the peer's edits, deletions, additions or rename reached the share"
-[ "$(probe "$darkroom" need "$folder")" -gt 0 ] || fail "Darkroom's Syncthing did not see the peer's changes, so the comparison proved nothing"
-shown=$(folder_state)
-[ "$(field "$shown" type)" = '"sendonly"' ] && [ "$(field "$shown" path)" = "\"/photos/_pixels/$pixel\"" ] || fail "the Pixel's folder is not Send Only at its path: $shown"
-echo "the peer appended to, overwrote, deleted, renamed and added files and replaced its ignores; the whole share kept its SHA-1 and Darkroom's Syncthing pulled none of it"
-
-snapshot removal
-seed device "$pixel" - || fail "the Pixel's device ID could not be cleared"
-wait_for 150 folder_gone
-facts=$(probe "$darkroom" facts)
-python3 -c 'import json,sys; sys.exit(set(json.loads(sys.argv[1])["devices"]) != {sys.argv[2]})' "$facts" "$mine" || fail "the Pixel's device stayed configured: $facts"
-sleep 10
-unchanged removal "removing the Pixel's folder from Syncthing's configuration changed the share"
-peer_unchanged removal "removing the Pixel's folder from Darkroom's configuration changed the peer's copy"
-[ "$(peer_files)" -gt 0 ] || fail "the peer lost its files"
-echo "with the Pixel's device ID cleared, the folder and device left the configuration, and both sides kept every file"
-
-seed device "$pixel" "$theirs" || fail "the Pixel's device ID could not be set again"
-wait_for 150 folder_running
-wait_for 120 "probe $darkroom connected $theirs"
-docker exec "$peer" sh -c 'head -c 4000 /dev/urandom > /data/pixel/ci/2026/IMG_9003.jpg'
-probe "$peer" scan "$folder"
-wait_for 120 "probe $darkroom knows $folder ci/2026/IMG_9003.jpg"
-snapshot persisted
-docker stop "$darkroom" >/dev/null
-host retype "$work/data/syncthing/config.xml" "$folder" sendreceive
-start_darkroom start "$darkroom"
-wait_for 60 "seed removed $pixel 2>/dev/null"
-folder_gone || fail "the persisted Send and Receive folder is still configured"
-sleep 75
-folder_gone || fail "the Pixel's folder came back after it was removed"
-! probe "$darkroom" connected "$theirs" || fail "Darkroom's Syncthing connected to the peer after removing its folder"
-unchanged persisted "a persisted folder that was not Send Only ran and changed the share"
-docker exec "$peer" test -f /data/pixel/ci/2026/IMG_9003.jpg || fail "the peer lost the file it added"
-echo "a persisted Send and Receive folder for the Pixel was removed while paused, before it ever ran; the share kept its SHA-1 and the peer kept its files"
+for phase in "${phases[@]}"; do "${phase}_phase"; done

@@ -33,7 +33,7 @@ Each of these is something the whole-tree walk handles for free and per-part ing
 - **Live Photo videos.** A video with no sidecar of its own uses the sidecar of its same-stem still (`live_match`, `sidecar_from_still`), for GPS, description and, only when the video has no date, the capture time. The still and its sidecar can be in other parts, so per-part ingest must carry them across parts like the `-edited` case.
 - **Capture time comes from the sidecar when EXIF has none.** `metadata.candidate` falls back to `photoTakenTime`, and the time decides tiers 2 and 4 and the `google-only/YYYY/MM/` folder, so a media file's decision can depend on a sidecar that has not arrived.
 
-Two things the code does not do today, which the task description assumed: `pairing.PairingReport.orphan_sidecars` and `unpaired_media` are computed but never reported anywhere outside the tests (`metadata.summarize` is test-only), so there is no unmatched-sidecar report to move; and `TakeoutItem.albums` feeds no decision (`live_pair_of` feeds a video's sidecar, above).
+Two things the code does not do today, which the task description assumed: `pairing.PairingReport.orphan_sidecars` and `unpaired_media` are computed but never reported anywhere outside the tests (only `tests/test_takeout_metadata.py` summarizes them), so there is no unmatched-sidecar report to move; and `TakeoutItem.albums` feeds no decision (`live_pair_of` feeds a video's sidecar, above).
 
 ## 2. The per-part flow
 

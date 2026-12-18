@@ -18,7 +18,7 @@ KNOWN = {
     ("darkroom/storage/paths.py", "ensure_person_tree", "rmdir"), ("darkroom/storage/paths.py", "finish", "unlink"),
     ("darkroom/storage/paths.py", "holding", "unlink"), ("darkroom/storage/paths.py", "mark_placing", "replace"),
     ("darkroom/storage/paths.py", "mark_placing", "unlink"), ("darkroom/storage/paths.py", "move_without_replacing", "unlink"),
-    ("darkroom/storage/paths.py", "place_pixel_copy", "unlink"), ("darkroom/storage/paths.py", "placement_folder", "rmdir"),
+    ("darkroom/storage/paths.py", "placement_folder", "rmdir"),
     ("darkroom/storage/paths.py", "private_folder", "rmdir"), ("darkroom/storage/paths.py", "put_sidecar_back", "unlink"),
     ("darkroom/storage/paths.py", "remove_checked", "unlink"), ("darkroom/storage/paths.py", "remove_inbox_file", "unlink"),
     ("darkroom/storage/paths.py", "remove_inbox_tree", "rmtree"), ("darkroom/storage/paths.py", "remove_made", "rmdir"),

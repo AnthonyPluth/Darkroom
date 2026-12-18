@@ -176,8 +176,8 @@ class SingleImageTests(unittest.TestCase):
         self.assertNotIn("file:", job)
         self.assertIn("tags: darkroom:smoke", job)
         run_lines = [line.strip() for line in job.splitlines() if line.strip().startswith("docker run")]
-        self.assertEqual(len(run_lines), 5)
-        smoke, links, windows, copy, init = run_lines
+        self.assertEqual(len(run_lines), 6)
+        smoke, links, windows, copy, init, lease = run_lines
         build_lines = [line.strip() for line in build.splitlines() if line.strip().startswith("docker run")]
         self.assertEqual(len(build_lines), 3)
         healthz = build_lines[1]
@@ -207,8 +207,23 @@ class SingleImageTests(unittest.TestCase):
         self.assertIn(f"{SANDBOX} --shm-size=1g", init)
         self.assertTrue(init.endswith("-p 8766:8000 darkroom:smoke"), "image CI runs the init through the image's default command")
         self.assertTrue(healthz.endswith("-p 8765:8000 darkroom:smoke"))
-        self.assertIn("bash tests/browser/one_container.sh init 8766", job)
+        self.assertIn("bash tests/browser/one_container.sh init 8766 lease-wait\n", job)
         self.assertIn('"child": "worker" "child": "viewer" "child": "vnc" "child": "display" "child": "app" ', job)
+        self.assertEqual(lease, init.replace("-p 8766:8000 darkroom:smoke", "-p 8766:8000 darkroom:short-timings"))
+        self.assertIn(lease + "\n          bash tests/browser/one_container.sh init 8766\n", job)
+
+    def test_only_the_lease_wait_is_left_to_the_short_timings_image_and_it_waits_by_that_image_s_own_constants(self):
+        smoke = (ROOT / "tests/browser/one_container.sh").read_text()
+        stop = smoke.index('if [ "$until" = lease-wait ]; then')
+        before, after = smoke[:stop], smoke[stop:]
+        for check in ("probe kill-worker", "probe enqueue-other noop", "probe scan", "probe relay", "probe csp", "probe viewer", "/data/browser/1/profile"):
+            self.assertIn(check, before)
+        self.assertEqual(after.count("exit 0"), 1)
+        for wait in ('"$(probe resume-seconds)"', "probe account-resumed", "probe lease-lost"):
+            self.assertIn(wait, after)
+            self.assertNotIn(wait, before)
+        self.assertIn('case "$until" in ""|lease-wait) ;; *) fail', smoke)
+        self.assertLess(smoke.index('case "$until" in'), smoke.index("wait_for 60 healthy"))
 
     def test_syncthing_is_the_pinned_release_verified_against_its_signed_checksums_at_build(self):
         stage = DOCKERFILE[DOCKERFILE.index("AS syncthing"):DOCKERFILE.index("AS runtime")]
@@ -230,9 +245,9 @@ class SingleImageTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/docker.yml").read_text()
         job = workflow[workflow.index("\n  single:\n"):workflow.index("\n  publish:\n")]
         self.assertIn("run: bash tests/browser/syncthing_paused.sh darkroom:smoke 8767", job)
-        default = job[job.index("docker run -d --name init "):job.index("syncthing_paused.sh")]
+        default = job[job.index("docker run -d --name init "):job.index("darkroom:short-timings\n")]
         self.assertIn(" -e DARKROOM_SYNCTHING=0 ", default.splitlines()[0])
-        self.assertIn("bash tests/browser/one_container.sh init 8766\n          docker exec init test -d /data/syncthing\n", default)
+        self.assertIn("bash tests/browser/one_container.sh init 8766 lease-wait\n          docker exec init test -d /data/syncthing\n", default)
         self.assertIn("""docker logs init 2>&1 | grep -c -F '"event": "DARKROOM_SYNCTHING is no longer supported and is ignored' | grep -Fx 1""", default)
         self.assertIn(""""child": "display" "child": "app" "child": "syncthing" '""", default)
         script = (ROOT / "tests/browser/syncthing_paused.sh").read_text()

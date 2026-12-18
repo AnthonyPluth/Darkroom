@@ -1056,43 +1056,26 @@ def stamp_copy(fd: int, stamp: float | None) -> None:
         os.utime(fd, (stamp, stamp))
 
 
-def place_pixel_copy(photos: Photos, pixel_id: int, person: str, relative: str, sha1: str, now: float, taken: float | None = None) -> str:
+def original_chunks(source: int) -> Iterator[bytes]:
+    os.lseek(source, 0, os.SEEK_SET)
+    while chunk := os.read(source, CHUNK):
+        yield chunk
+
+
+@contextlib.contextmanager
+def staged_original_copy(photos: Photos, person: str, relative: str, sha1: str, now: float) -> Iterator[tuple[str, os.stat_result]]:
     original = photos.original(person, relative)
     if original.is_symlink() or not original.is_file():
         raise NotAPixelCopy("the original is not a file")
-    name = pixel_copy_name(photos, person, relative)
-    photos.pixel_copy(pixel_id, person, name)
-    photos.pixel_incoming()
-    *folders, leaf = name.split("/")
-    with PinnedFolders(photos, [PIXELS, str(pixel_id), photos.person_part(person), *folders], create=True) as destination, \
-            PinnedFolders(photos, [PIXELS, INCOMING], create=True) as incoming:
-        sweep_staging(incoming.fd, now - STALE_STAGING_SECONDS)
-        source = os.open(original, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        try:
-            if not stat.S_ISREG(os.fstat(source).st_mode):
-                raise NotAPixelCopy("the original is not a file")
-            found = existing_copy(leaf, destination.fd, sha1, os.fstat(source), incoming.fd)
-            if found is True:
-                return name
-            temp = f".copy-{secrets.token_hex(8)}"
-            staged = open_no_follow(temp, incoming.fd, os.O_RDWR | os.O_CREAT | os.O_EXCL)
-            try:
-                copy_fd(source, staged)
-                if fd_sha1(staged) != sha1:
-                    raise NotAPixelCopy("the original no longer has the SHA-1 Darkroom recorded")
-                stamp_copy(staged, copy_time(taken, now))
-                if found is False:
-                    publish_staged(temp, incoming.fd, leaf, destination.fd)
-                else:
-                    replace_claim(temp, incoming.fd, leaf, destination.fd, found)
-                os.fsync(destination.fd)
-            finally:
-                os.close(staged)
-                with contextlib.suppress(FileNotFoundError):
-                    os.unlink(temp, dir_fd=incoming.fd)
-        finally:
-            os.close(source)
-    return name
+    source = os.open(original, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        found = os.fstat(source)
+        if not stat.S_ISREG(found.st_mode):
+            raise NotAPixelCopy("the original is not a file")
+        with staged_pixel_copy(photos, original_chunks(source), sha1, found.st_size, now) as staged:
+            yield staged, found
+    finally:
+        os.close(source)
 
 
 def write_chunks(target: int, chunks: Iterable[bytes], size: int) -> int:
@@ -1129,7 +1112,8 @@ def staged_pixel_copy(photos: Photos, chunks: Iterable[bytes], sha1: str, size: 
                 os.unlink(temp, dir_fd=incoming.fd)
 
 
-def publish_pixel_copy(photos: Photos, pixel_id: int, person: str, name: str, staged: str, sha1: str, size: int, taken: float | None = None) -> str:
+def publish_pixel_copy(photos: Photos, pixel_id: int, person: str, name: str, staged: str, sha1: str, size: int, taken: float | None = None,
+                       original: os.stat_result | None = None) -> str:
     if not STAGED_COPY.match(staged):
         raise NotAPixelCopy("not a staged Pixel copy")
     photos.pixel_copy(pixel_id, person, name)
@@ -1143,7 +1127,7 @@ def publish_pixel_copy(photos: Photos, pixel_id: int, person: str, name: str, st
             if (not stat.S_ISREG(found.st_mode) or found.st_nlink != 1 or found.st_size != size or fd_sha1(source) != sha1
                     or not still_at(staged, incoming.fd, found)):
                 raise NotAPixelCopy("the staged copy is not the managed original Darkroom verified")
-            existing = existing_copy(leaf, destination.fd, sha1, found, incoming.fd)
+            existing = existing_copy(leaf, destination.fd, sha1, found if original is None else original, incoming.fd)
             if existing is True:
                 return name
             stamp_copy(source, taken)
