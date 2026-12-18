@@ -1,4 +1,5 @@
 import ast
+import base64
 import contextlib
 import hashlib
 import io
@@ -481,6 +482,161 @@ class SendPathTests(SendWorld):
             opened.get(ManagedImportReceipt, receipt_id).updated_at = NOW + DAY
         self.send(NOW + 300)
         self.assertEqual((self.puts(), self.row()["state"]), ([], "cancelled"))
+
+
+class AssetReads:
+    def __init__(self, test, act):
+        self.test, self.act, self.count = test, act, 0
+
+    def __call__(self, method, path, slug):
+        if method != "GET" or path != f"/api/assets/{ASSET}":
+            return None
+        self.count += 1
+        return self.act(self.count)
+
+
+class EdgeTests(SendWorld):
+    def planned(self):
+        asset = self.immich_asset()
+        receipt_id = self.receipt()
+        self.run_once()
+        return asset, receipt_id
+
+    def test_an_asset_gone_from_immich_before_the_send_is_refused_without_a_put(self):
+        self.planned()
+        self.fake.state.intercept = AssetReads(self, lambda count: 404)
+        self.send(NOW + 300)
+        self.assertEqual((self.row()["state"], self.row()["result"], self.puts()), ("refused", {"row": "unavailable"}, []))
+
+    def test_immich_unreachable_at_the_fresh_read_leaves_the_row_planned(self):
+        self.planned()
+        self.fake.state.intercept = AssetReads(self, lambda count: 500)
+        report = self.send(NOW + 300)
+        self.assertEqual((report.unreachable, self.row()["state"], self.row()["attempts"], self.puts()), (1, "planned", 0, []))
+
+    def test_other_bytes_at_the_fresh_read_are_refused_without_a_put(self):
+        asset, _ = self.planned()
+        asset.checksum = base64.b64encode(bytes.fromhex(OTHER_SHA1)).decode()
+        self.send(NOW + 300)
+        self.assertEqual((self.row()["state"], self.row()["result"], self.puts()), ("refused", {"row": "other_bytes"}, []))
+
+    def test_a_plan_whose_receipt_no_longer_reads_is_refused_without_a_put(self):
+        _, receipt_id = self.planned()
+        with db.session(self.engine) as opened:
+            opened.get(ManagedImportReceipt, receipt_id).expected_metadata = "{}"
+        self.send(NOW + 300)
+        self.assertEqual((self.row()["state"], self.row()["result"], self.puts()), ("refused", {"row": "unusable"}, []))
+
+    def test_immich_unreachable_at_the_writers_own_read_sends_nothing_and_keeps_the_row(self):
+        self.planned()
+        self.fake.state.intercept = AssetReads(self, lambda count: 500 if count == 2 else None)
+        report = self.send(NOW + 300)
+        self.assertEqual((report.unreachable, self.row()["state"], self.row()["attempts"], self.puts()), (1, "planned", 0, []))
+
+    def test_an_asset_trashed_between_the_reads_is_refused_before_the_claim(self):
+        asset, _ = self.planned()
+
+        def trash_on_the_second(count):
+            if count == 2:
+                asset.trashed = True
+            return None
+
+        self.fake.state.intercept = AssetReads(self, trash_on_the_second)
+        self.send(NOW + 300)
+        self.assertEqual((self.row()["state"], self.row()["result"], self.row()["attempts"], self.puts()), ("refused", {"row": "trashed"}, 0, []))
+
+    def test_a_claim_refused_at_the_lock_sends_nothing(self):
+        self.planned()
+        with mock.patch.object(managed_enrich, "claim", return_value=False):
+            report = self.send(NOW + 300)
+        self.assertEqual((report.abandoned, self.row()["state"], self.puts()), (0, "planned", []))
+
+    def test_a_writer_that_cannot_check_its_key_skips_the_person(self):
+        self.planned()
+        with mock.patch.object(immich.EnrichReader, "check_access", side_effect=immich.ImmichFailed("down")):
+            report = self.send(NOW + 300)
+        self.assertEqual((report.unreachable, self.row()["state"], self.puts()), (1, "planned", []))
+
+    def test_a_read_back_of_an_asset_gone_or_trashed_is_collateral_and_pauses(self):
+        for answer, changed in ((404, "unavailable"), ("trash", "trashed")):
+            with self.subTest(changed=changed):
+                self.setUp()
+                asset, _ = self.planned()
+
+                def after_the_put(count, answer=answer, asset=asset):
+                    if not self.fake.updates():
+                        return None
+                    if answer == "trash":
+                        asset.trashed = True
+                        return None
+                    return answer
+
+                self.fake.state.intercept = AssetReads(self, after_the_put)
+                self.send(NOW + 300)
+                found = self.row()
+                self.assertEqual((found["state"], found["result"]["changed"], self.rechecks(), self.enrichment_state()), ("conflict", [changed], [], "paused"))
+
+    def test_a_read_back_showing_other_bytes_is_collateral(self):
+        asset, _ = self.planned()
+
+        def after_the_put(count):
+            if self.fake.updates():
+                asset.checksum = base64.b64encode(bytes.fromhex(OTHER_SHA1)).decode()
+            return None
+
+        self.fake.state.intercept = AssetReads(self, after_the_put)
+        self.send(NOW + 300)
+        self.assertIn("checksum", self.row()["result"]["changed"])
+        self.assertEqual((self.row()["state"], self.rechecks()), ("conflict", []))
+
+    def crashed(self):
+        asset, receipt_id = self.planned()
+        with mock.patch.object(immich.Client, "update_asset", side_effect=Crash), self.assertRaises(Crash):
+            self.send(NOW + 300)
+        return asset, receipt_id
+
+    def test_recovery_of_an_asset_gone_or_trashed_is_a_conflict(self):
+        for answer, changed in ((404, "unavailable"), ("trash", "trashed")):
+            with self.subTest(changed=changed):
+                self.setUp()
+                asset, _ = self.crashed()
+                if answer == "trash":
+                    asset.trashed = True
+                else:
+                    self.fake.state.intercept = AssetReads(self, lambda count: 404)
+                report = self.send(NOW + 1000)
+                found = self.row()
+                self.assertEqual((report.failed, found["state"], found["result"]["changed"], self.puts()), (1, "conflict", [changed], []))
+
+    def test_recovery_waits_while_immich_is_unreachable(self):
+        self.crashed()
+        self.fake.state.intercept = AssetReads(self, lambda count: 500)
+        self.send(NOW + 1000)
+        self.assertEqual((self.row()["state"], self.puts()), ("outcome_unknown", []))
+
+    def test_an_unapplied_send_after_the_last_allowed_try_is_refused(self):
+        self.crashed()
+        with db.session(self.engine) as opened:
+            opened.get(ManagedEnrichment, 1).send_attempts = managed_enrich.MAX_SENDS
+        report = self.send(NOW + 1000)
+        self.assertEqual((report.recovered, self.row()["state"], self.row()["result"], self.puts()), (1, "refused", {"row": "too_many_sends"}, []))
+
+    def test_a_hold_the_owner_already_decided_is_marked_handed_back_without_a_recheck(self):
+        self.planned()
+        with mock.patch.object(hold_resolutions, "chosen_without_a_person", side_effect=hold_resolutions.Conflict("decided")):
+            report = self.send(NOW + 300)
+        self.assertEqual((report.verified, report.handed_back, self.rechecks()), (1, 0, []))
+        self.assertIsNotNone(self.handed()[0][1])
+
+    def test_the_breaker_and_the_hand_back_leave_a_row_or_person_they_do_not_apply_to(self):
+        self.planned()
+        report = managed_enrich.Report()
+        with db.session(self.engine) as opened:
+            self.assertEqual(managed_enrich.hand_back(opened, 1, NOW, report), 0)
+            opened.get(Person, self.person_id).managed_enrichment = "paused"
+            opened.commit()
+            self.assertFalse(managed_enrich.open_breaker(opened, self.settings, self.person_id, managed_enrich.MISMATCH, NOW, report))
+        self.assertEqual((report.paused, self.open_alerts()), (0, []))
 
 
 SENDING_FUNCTIONS = {"send_one"}
