@@ -6,7 +6,7 @@ from typing import Annotated
 from darkroom import validate
 from darkroom.domain import backfill_decisions, exception_thumbs, exceptions, hold_resolutions, review
 from darkroom.server import contract
-from darkroom.server.jobs import RUN_NOW_JOB
+from darkroom.server.job_names import RUN_NOW_JOB
 from darkroom.server.api.review import THUMB_HEADERS, BadQuery, photos_of, who, whole
 from darkroom.server.common import Request, Response, engine_of, error_response, first_query, json_response, now, path_id
 from darkroom.storage import db

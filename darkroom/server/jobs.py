@@ -17,6 +17,7 @@ from darkroom.domain import alert_push, alerts, backfill, browser_jobs, download
 from darkroom.domain.ingest import cleanup, finish_export, heartbeat, part_free, part_ingest, run, run_now, tick_steps
 from darkroom.providers import immich, resend, syncthing
 from darkroom.providers.push_note import Pusher
+from darkroom.server.job_names import CAMERA_MOVE_JOB, RUN_NOW_JOB, TRANSFER_JOB
 from darkroom.storage import db, stored_settings
 from darkroom.storage.models import Person
 from darkroom.storage.paths import Photos
@@ -250,16 +251,13 @@ ENRICH_FIRST_AFTER_SECONDS = 120.0
 IMMICH_RECONCILE_SECONDS = 3600.0
 IMMICH_CHECK_SECONDS = 60.0
 RECONCILE_AGAIN_SECONDS = 60.0
-TRANSFER_JOB = "transfers.tick"
 TRANSFER_TICK_SECONDS = 60.0
 TRANSFER_BUSY_SECONDS = 5.0
-CAMERA_MOVE_JOB = "transfers.camera_moves"
 CAMERA_MOVE_TICK_SECONDS = 60.0
 CAMERA_MOVE_BUSY_SECONDS = 2.0
 SCHEDULE_WATCH_HOUR = 5
 SYNCTHING_RECHECK_SECONDS = 60.0
 SYNCTHING_RECONCILE_SECONDS = 60.0
-RUN_NOW_JOB = "exceptions.run_now"
 RUN_NOW_SECONDS = SCHEDULER_POLL_SECONDS
 
 

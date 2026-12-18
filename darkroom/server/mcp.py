@@ -13,7 +13,7 @@ from darkroom.config import demo_allowed, no_auth_allowed
 from darkroom.domain import app_settings, browser_jobs, diagnostics, exceptions, exports, review
 from darkroom.server.api import logs as logs_api
 from darkroom.server.common import Request, engine_of, now
-from darkroom.server.jobs import RUN_NOW_JOB
+from darkroom.server.job_names import RUN_NOW_JOB
 from darkroom.storage import db, kept_log
 from darkroom.storage.models import Person
 

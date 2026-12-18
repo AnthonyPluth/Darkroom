@@ -9,7 +9,7 @@ from darkroom.providers import immich
 from darkroom.server import contract
 from darkroom.server.api.review import who
 from darkroom.server.common import Request, Response, engine_of, error_response, first_query, header, json_response, now
-from darkroom.server.jobs import CAMERA_MOVE_JOB, TRANSFER_JOB
+from darkroom.server.job_names import CAMERA_MOVE_JOB, TRANSFER_JOB
 from darkroom.storage import db
 from darkroom.storage.models import Person
 from sqlalchemy.orm import Session
