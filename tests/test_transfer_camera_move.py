@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from darkroom.dates import utc_now
-from darkroom.server import jobs
+from darkroom.server import handler, jobs
 from darkroom.domain import transfer_camera_move, transfer_cameras, transfer_engine, transfer_library, transfer_view
 from darkroom.providers import immich
 from darkroom.storage import db
@@ -429,6 +429,44 @@ class SchedulerCadenceTests(MoveCase):
         self.assertLessEqual(seconds, 1200.0)
         with db.session(self.engine) as opened:
             self.assertEqual(opened.execute(select(func.count(), func.count(TransferItem.source_asset_id.distinct())).select_from(TransferItem)).one(), (scaled(10500), scaled(10500)))
+
+
+class WakeTests(MoveCase):
+    def moves(self):
+        with db.session(self.engine) as opened:
+            return opened.execute(select(func.count()).select_from(TransferCameraMove)).scalar_one()
+
+    def test_starting_a_camera_move_wakes_the_camera_move_job_once_the_move_is_saved(self):
+        self.library()
+        woken = []
+        with mock.patch.object(handler.Handler, "wake", staticmethod(lambda name: woken.append((name, self.moves()))), create=True):
+            self.assertEqual(self.begin(self.camera())[0], 201)
+            self.assertEqual(self.begin(self.camera(), recipient=self.jo["id"])[0], 409)
+        self.assertEqual(woken, [(jobs.CAMERA_MOVE_JOB, 1)])
+
+
+class BusyCadenceTests(MoveCase):
+    def scheduled(self, at):
+        scheduler = jobs.build(self.settings, self.engine, now=at)
+        scheduler.jobs = {name: scheduler.jobs[name] for name in (jobs.CAMERA_MOVE_JOB, jobs.TRANSFER_JOB)}
+        scheduler.jobs[jobs.TRANSFER_JOB].next_due = float("inf")
+        return scheduler
+
+    def ran(self, scheduler, at):
+        self.assertEqual(scheduler.run_due(at), [jobs.CAMERA_MOVE_JOB])
+        scheduler.wait()
+        return scheduler.jobs[jobs.CAMERA_MOVE_JOB].next_due, scheduler.jobs[jobs.TRANSFER_JOB].next_due
+
+    def test_an_idle_camera_move_job_waits_its_long_interval_and_leaves_the_transfer_job_alone(self):
+        at = utc_now().timestamp()
+        self.assertEqual(self.ran(self.scheduled(at), at), (at + jobs.CAMERA_MOVE_TICK_SECONDS, float("inf")))
+
+    def test_a_listing_move_keeps_the_camera_move_job_on_its_short_interval_and_brings_the_transfer_job_forward(self):
+        self.library()
+        at = utc_now().timestamp()
+        scheduler = self.scheduled(at)
+        self.assertEqual(self.begin(self.camera())[0], 201)
+        self.assertEqual(self.ran(scheduler, at), (at + jobs.CAMERA_MOVE_BUSY_SECONDS, at + jobs.TRANSFER_BUSY_SECONDS))
 
 
 class ChunkCrashTests(MoveCase):

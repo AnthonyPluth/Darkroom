@@ -13,6 +13,7 @@ from darkroom.config import demo_allowed, no_auth_allowed
 from darkroom.domain import app_settings, browser_jobs, diagnostics, exceptions, exports, review
 from darkroom.server.api import logs as logs_api
 from darkroom.server.common import Request, engine_of, now
+from darkroom.server.jobs import RUN_NOW_JOB
 from darkroom.storage import db, kept_log
 from darkroom.storage.models import Person
 
@@ -274,7 +275,7 @@ def run_all_now(request: Request, person: Person) -> dict[str, object]:
     with db.session(engine_of(request), writing=True) as opened:
         ids, _people, _handed = exceptions.ask_all(opened, person.id, now())
     if request.wake is not None:
-        request.wake()
+        request.wake(RUN_NOW_JOB)
     return {"started": "run_all_now", "runs_queued": len(ids), "ids": ids}
 
 

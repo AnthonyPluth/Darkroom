@@ -161,7 +161,7 @@ class Handler(BaseHTTPRequestHandler):
     settings: Settings
     engine: Engine | None = None
     worker_socket = False
-    wake: Callable[[], None] | None = None
+    wake: Callable[[str], None] | None = None
     tick: Callable[[], Mapping[str, object]] | None = None
     backfill: Callable[[Collection[int], Collection[int]], None] | None = None
     jobs: Callable[[], list[dict[str, object]]] | None = None
@@ -245,7 +245,7 @@ class Server(ThreadingHTTPServer):
 
 
 def make_server(settings: Settings, host: str | None = None, port: int | None = None, engine: Engine | None = None,
-                wake: Callable[[], None] | None = None, tick: Callable[[], Mapping[str, object]] | None = None,
+                wake: Callable[[str], None] | None = None, tick: Callable[[], Mapping[str, object]] | None = None,
                 jobs: Callable[[], list[dict[str, object]]] | None = None,
                 backfill: Callable[[Collection[int], Collection[int]], None] | None = None) -> ThreadingHTTPServer:
     hooks = {name: staticmethod(hook) for name, hook in (("wake", wake), ("tick", tick), ("jobs", jobs), ("backfill", backfill)) if hook is not None}
