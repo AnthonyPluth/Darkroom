@@ -58,32 +58,64 @@ def selected(occurrences, patterns):
     return Counter(test.id() for kind in occurrences for test in loader.loadTestsFromTestCase(kind))
 
 
+def discovered_from_a_to_m_only():
+    return unittest.TestLoader().discover(str(ROOT / "tests"), pattern="test_[a-m]*.py", top_level_dir=str(ROOT))
+
+
+def first_test_module(name):
+    return next(part for part in name.split(".") if part.startswith("test_"))
+
+
+class ShardPartition:
+    def __init__(self):
+        self.found = ci_shard.classes(ci_shard.discover())
+        reference = discovered_as_unittest_parallel_does()
+        self.occurrences = list(class_suites(reference))
+        self.everything = Counter(test.id() for test in every_case(reference))
+        self.loaded_whatever_the_patterns = selected(self.occurrences, ["no test is named this"])
+        self.filtered = self.everything - self.loaded_whatever_the_patterns
+
+    def shards(self, count):
+        return [(patterns, selected(self.occurrences, patterns)) for patterns in (ci_shard.patterns(self.found, index, count) for index in range(1, count + 1))]
+
+    def mismatch(self, shards):
+        union: Counter[str] = Counter()
+        for _, shard in shards:
+            union += shard - self.loaded_whatever_the_patterns
+        return self.filtered - union, union - self.filtered
+
+
 class ShardSelectionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.found = ci_shard.classes(ci_shard.discover())
-        reference = discovered_as_unittest_parallel_does()
-        cls.occurrences = list(class_suites(reference))
-        cls.everything = Counter(test.id() for test in every_case(reference))
-        cls.loaded_whatever_the_patterns = selected(cls.occurrences, ["no test is named this"])
+        cls.partition = ShardPartition()
+        cls.found = cls.partition.found
+        cls.occurrences = cls.partition.occurrences
+        cls.everything = cls.partition.everything
+        cls.loaded_whatever_the_patterns = cls.partition.loaded_whatever_the_patterns
 
     def test_the_workflow_shards_both_suites(self):
         self.assertEqual({name: shard_count(name) > 1 for name in SHARDED}, {name: True for name in SHARDED})
 
     def test_every_test_is_selected_by_exactly_one_shard_for_each_count_the_workflow_uses(self):
         self.assertEqual(sum(self.everything.values()), sum(Counter(test.id() for kind in self.occurrences for test in unittest.TestLoader().loadTestsFromTestCase(kind)).values()))
-        filtered = self.everything - self.loaded_whatever_the_patterns
         for count in sorted({shard_count(name) for name in SHARDED}):
             with self.subTest(count=count):
-                union: Counter[str] = Counter()
-                for index in range(1, count + 1):
-                    patterns = ci_shard.patterns(self.found, index, count)
+                shards = self.partition.shards(count)
+                for patterns, shard in shards:
                     self.assertTrue(all("*" in pattern for pattern in patterns))
-                    shard = selected(self.occurrences, patterns)
                     self.assertTrue(shard - self.loaded_whatever_the_patterns)
                     self.assertEqual(shard & self.loaded_whatever_the_patterns, self.loaded_whatever_the_patterns)
-                    union += shard - self.loaded_whatever_the_patterns
-                self.assertEqual(union, filtered)
+                self.assertEqual(self.partition.mismatch(shards), (Counter(), Counter()))
+
+    def test_the_partition_check_finds_the_tests_no_shard_selects_when_the_selector_discovers_fewer(self):
+        with mock.patch.object(ci_shard, "discover", discovered_from_a_to_m_only):
+            narrowed = ShardPartition()
+        selected_by_none, selected_beyond_the_reference = narrowed.mismatch(narrowed.shards(min(shard_count(name) for name in SHARDED)))
+        self.assertTrue(selected_by_none)
+        self.assertEqual(selected_beyond_the_reference, Counter())
+        self.assertEqual({name for name in selected_by_none if re.fullmatch(r"test_[a-m].*", first_test_module(name))}, set())
+        self.assertTrue({name for name in self.partition.filtered if not re.fullmatch(r"test_[a-m].*", first_test_module(name))} <= set(selected_by_none))
 
     def test_only_a_class_without_test_methods_is_loaded_whatever_the_patterns(self):
         for name in self.loaded_whatever_the_patterns:
