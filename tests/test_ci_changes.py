@@ -220,6 +220,7 @@ class WorkflowTests(unittest.TestCase):
         for name in ("python", "python-postgres", "web"):
             with self.subTest(name):
                 self.assertIn("    needs: changes\n    if: needs.changes.outputs.code == 'true'\n", job(CI, name))
+        self.assertIn("    needs: [changes, python]\n    if: needs.changes.outputs.code == 'true'\n", job(CI, "python-coverage"))
         self.assertIn("    needs: changes\n    if: needs.changes.outputs.docs_only == 'true'\n", job(CI, "python-docs"))
         self.assertIn("python3 -I tools/ci_changes.py docs-tests", job(CI, "python-docs"))
         for name in ("generated", "fleet-checks", "semgrep-rules"):
@@ -252,7 +253,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_the_script_and_its_test_get_the_second_review(self):
         paths = AGENT_REVIEW[AGENT_REVIEW.index("      second-review-paths: |\n"):].split("\n    secrets:")[0]
-        for path in ("tools/ci_changes.py", "tests/test_ci_changes.py"):
+        for path in ("tools/ci_changes.py", "tests/test_ci_changes.py", "tools/ci_shard.py", "tests/test_ci_shard.py"):
             with self.subTest(path):
                 self.assertIn(f"        {path}", paths.splitlines())
 
