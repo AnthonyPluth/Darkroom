@@ -4,8 +4,8 @@ name: Merge gate
 # fleet's reusable merge gate (its .github/scripts/merge-gate.sh, fetched at the pinned commit). The ruleset on main
 # requires that one status and nothing else. It also merges Dependabot's pull requests once it passes, fleet's pin
 # bumps included (automerge-fleet-bumps, the owner's decision in #82), then starts fleet-sync.yml on main, whose
-# "chore: fleet content" pull request the owner still merges by hand. It never marks a draft ready for review
-# (auto-ready: false below, the owner's decision): only the owner marks a pull request ready.
+# "chore: fleet content" pull request the owner still merges by hand. It marks a passing draft ready for review
+# (auto-ready: true below, the owner's decision of Dec 18), unless the draft carries the keep-draft label.
 #
 # This caller keeps the triggers (a called workflow can't declare them): each of the pull request's own workflows
 # finishing, CodeQL's default setup included (the last one to finish decides), other apps' checks finishing, and workflow_dispatch with a pull request
@@ -68,6 +68,6 @@ jobs:
       # (beside fleet's default docker.yml and security.yml) to open the content's pull request, merged by hand.
       automerge-fleet-bumps: true
       after-merge-workflows: docker.yml security.yml fleet-sync.yml
-      # Owner decision: fleet 4.0.0's gate marks a passing draft ready by default; Darkroom turns that off. Stacked and
-      # held drafts must stay drafts with no keep-draft label needed, and only the owner marks a pull request ready.
-      auto-ready: false
+      # Owner decision of Dec 18, replacing the earlier one that turned this off: the gate marks a passing draft ready,
+      # as fleet's gate does by default. A stacked or held draft stays a draft only with the keep-draft label.
+      auto-ready: true
