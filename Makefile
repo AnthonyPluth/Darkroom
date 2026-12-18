@@ -10,7 +10,9 @@ MYPY ?= poetry run mypy
 LINT_IMPORTS ?= poetry run lint-imports
 UNITTEST_PARALLEL_BASE ?= poetry run unittest-parallel -t . -s tests --level class
 UNITTEST_PARALLEL ?= $(UNITTEST_PARALLEL_BASE) -j 4
-SEMGREP ?= semgrep
+# Darkroom's own Semgrep rules run at the version ci.yml's semgrep-rules job pins (change both together), through pipx:
+# Semgrep isn't in the Poetry environment.
+SEMGREP ?= pipx run semgrep==1.146.0
 FLEET ?= tools/fleet
 NPM ?= npm
 
@@ -54,15 +56,15 @@ setup:
 
 # The checks that replaced instructions (`fleet checks`, configured by [tool.fleet] in pyproject.toml, plus Darkroom's own in
 # tools/app_checks.py): one Alembic head, a test for each new migration, the workflows' conventions, the skills, and the
-# Co-Authored-By trailer on your commits since main, as CI checks a pull request's. Then `fleet drift`: the AGENTS.md
-# blocks, the vendored .claude/ files and tools/fleet are fleet's at .fleet/version.
+# Co-Authored-By trailer on your commits since main, as CI checks a pull request's. Then `fleet drift`: fleet's content
+# here is fleet's at .fleet/version (what that covers is in fleet's docs/adopting.md, "AGENTS.md blocks").
 fleet-checks:
 	$(FLEET) checks --commits origin/main..HEAD
 	$(FLEET) drift
 
-# Moves fleet's content here (the AGENTS.md blocks, .claude/skills/fleet-*, .claude/agents/fleet-reviewer.md,
-# .claude/hooks/fleet-session-start.sh, tools/fleet and .fleet/version) to a fleet release: `make fleet-sync version=v1.2.3`.
-# The workflow pins in .github/workflows/ move with Dependabot, and fleet-sync.yml normally runs this after they do.
+# Moves fleet's content here (as fleet's docs/adopting.md, "AGENTS.md blocks", lists it) to a fleet release:
+# `make fleet-sync version=v1.2.3`. The workflow pins in .github/workflows/ move with Dependabot, and fleet-sync.yml
+# normally runs this after they do.
 fleet-sync:
 	@test -n "$(version)" || { echo "Say which release: make fleet-sync version=v1.2.3" >&2; exit 1; }
 	$(FLEET) sync --to $(version)
