@@ -27,6 +27,21 @@ def shard_count(name):
     return len(shards)
 
 
+def discovered_as_unittest_parallel_does():
+    loader = unittest.TestLoader()
+    suite = loader.discover(str(ROOT / "tests"), top_level_dir=str(ROOT))
+    assert not loader.errors, loader.errors
+    return suite
+
+
+def every_case(suite):
+    for test in suite:
+        if isinstance(test, unittest.TestSuite):
+            yield from every_case(test)
+        else:
+            yield test
+
+
 def class_suites(suite):
     for test in suite:
         if isinstance(test, unittest.TestSuite):
@@ -46,10 +61,10 @@ def selected(occurrences, patterns):
 class ShardSelectionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.suite = ci_shard.discover()
-        cls.found = ci_shard.classes(cls.suite)
-        cls.occurrences = list(class_suites(cls.suite))
-        cls.everything = Counter(test.id() for test in ci_shard.cases(cls.suite))
+        cls.found = ci_shard.classes(ci_shard.discover())
+        reference = discovered_as_unittest_parallel_does()
+        cls.occurrences = list(class_suites(reference))
+        cls.everything = Counter(test.id() for test in every_case(reference))
         cls.loaded_whatever_the_patterns = selected(cls.occurrences, ["no test is named this"])
 
     def test_the_workflow_shards_both_suites(self):
