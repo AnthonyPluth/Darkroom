@@ -155,6 +155,10 @@ class NotOwner(ImmichFailed):
     pass
 
 
+class KeyNotAccepted(ImmichFailed):
+    pass
+
+
 QUOTA_ABSENT = "not_reported"
 
 
@@ -986,6 +990,8 @@ class ManagedReader:
 
     def verify_access(self) -> None:
         identity = self.client.call("GET", "/api/users/me", key=self.key)
+        if isinstance(identity, dict) and isinstance(identity.get("id"), str) and identity["id"] != self.owner_id:
+            raise KeyNotAccepted("the Immich key does not belong to the expected person")
         if not isinstance(identity, dict) or identity.get("id") != self.owner_id:
             raise ImmichFailed("the Immich key does not belong to the expected person")
         is_admin = identity.get("isAdmin")
@@ -998,9 +1004,10 @@ class ManagedReader:
         accepted, refusal = MANAGED_GRANTS[self.access]
         if self.form == "all":
             accepted, refusal = (ALL_PERMISSIONS,), ALL_REFUSAL
-        if (not isinstance(permissions, list) or not all(isinstance(p, str) for p in permissions)
-                or frozenset(permissions) not in accepted):
+        if not isinstance(permissions, list) or not all(isinstance(p, str) for p in permissions):
             raise ImmichFailed(refusal)
+        if frozenset(permissions) not in accepted:
+            raise KeyNotAccepted(refusal)
 
     @guarded
     def account(self) -> Account:

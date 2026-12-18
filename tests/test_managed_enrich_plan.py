@@ -238,6 +238,10 @@ class World(unittest.TestCase):
                 managed_enrich.plan_all(opened, self.settings, immich.Client.at(self.settings), at, report)
             return report
 
+    def job(self, at=NOW):
+        with db.session(self.engine) as opened:
+            return managed_enrich.run(opened, self.settings, at, immich.Client.at(self.settings), pause=lambda _: None)
+
     def rows(self):
         with db.session(self.engine) as opened:
             return [(row.state, row.receipt_id, json.loads(row.plan), json.loads(row.result or "{}")) for row in
@@ -347,15 +351,15 @@ class PlanningTests(World):
         self.receipt()
         with db.session(self.engine) as opened:
             opened.get(Person, self.person_id).managed_enrichment = "paused"
-        self.assertEqual((self.run_once().reads, self.fake.requests()), (0, []))
+        self.assertEqual((self.job().reads, self.fake.requests()), (0, []))
         with db.session(self.engine) as opened:
             opened.get(Person, self.person_id).managed_enrichment = "on"
             opened.execute(select(User)).scalar_one().access_ended_at = NOW - 1
-        self.assertEqual((self.run_once().reads, self.fake.requests()), (0, []))
+        self.assertEqual((self.job().reads, self.fake.requests()), (0, []))
         with db.session(self.engine) as opened:
             opened.execute(select(User)).scalar_one().access_ended_at = None
             enrich_gate.opt_out(opened, self.settings, opened.get(Person, self.person_id), NOW, "test")
-        self.assertEqual((self.run_once().reads, self.fake.requests(), self.rows()), (0, [], []))
+        self.assertEqual((self.job().reads, self.fake.requests(), self.rows()), (0, [], []))
 
     def test_no_immich_address_settles_but_plans_nothing(self):
         self.receipt()
@@ -497,16 +501,22 @@ class JobTests(World):
 
 PLANNING = ("plan_all", "plan_person", "look", "record", "link_to_kept", "candidates_of", "blocked", "settle", "decide", "code_of", "date_code", "plan_of",
             "entry_of", "reader_of")
+SEND_PATH = ("send_one", "read_back", "recover", "claim", "hand_back", "finish_all", "send_all", "key_of", "still_linked", "receipts_of", "enricher_of")
+WRITES = frozenset({"EnrichReader", "fill", "update_asset", "upload", "transfer_trash", "trash_asset", "open", "call", "enriching"})
+ALLOWED_WRITES = {"enricher_of": frozenset({"EnrichReader"}), "send_one": frozenset({"fill", "EnrichReader"})}
 
 
 class ReadsOnlyTests(unittest.TestCase):
     def test_the_planner_builds_no_enrich_reader_and_calls_nothing_that_writes_to_immich(self):
         tree = ast.parse(Path(managed_enrich.__file__).read_text())
-        planning = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in PLANNING]
-        self.assertEqual(len(planning), len(PLANNING))
-        names = {node.attr if isinstance(node, ast.Attribute) else node.id for function in planning for node in ast.walk(function)
-                 if isinstance(node, ast.Attribute | ast.Name)}
-        self.assertEqual(names & {"EnrichReader", "fill", "update_asset", "upload", "transfer_trash", "trash_asset", "open", "call", "enriching"}, set())
+        functions = {node.name for node in tree.body if isinstance(node, ast.FunctionDef)}
+        self.assertEqual(set(PLANNING + SEND_PATH) - functions, set())
+        self.assertEqual(set(ALLOWED_WRITES) & set(PLANNING), set())
+        for node in tree.body:
+            name = getattr(node, "name", None)
+            names = {found.attr if isinstance(found, ast.Attribute) else found.id for found in ast.walk(node) if isinstance(found, ast.Attribute | ast.Name)}
+            with self.subTest(name=name):
+                self.assertEqual(names & WRITES - ALLOWED_WRITES.get(name or "", frozenset()), set())
         readers = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "ManagedReader"]
         self.assertEqual(len(readers), 1)
         self.assertEqual({(word.arg, ast.literal_eval(word.value)) for word in readers[0].keywords}, {("access", "read")})
