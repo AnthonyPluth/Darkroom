@@ -186,6 +186,36 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("needs:", job(DOCKER, "build"))
         self.assertNotIn("\n    if:", job(DOCKER, "build"))
 
+    def test_single_runs_its_checks_side_by_side_with_every_check_in_exactly_the_legs_it_names(self):
+        single = job(DOCKER, "single")
+        self.assertIn("    strategy:\n      fail-fast: false\n      matrix:\n", single)
+        legs = re.search(r"\n        leg: \[([a-z, -]+)\]\n", single).group(1).split(", ")
+        self.assertEqual(len(legs), len(set(legs)))
+        steps = single[single.index("    steps:\n"):].split("\n      - ")[1:]
+        self.assertTrue(steps[2].startswith("name: Build the image for the one container's checks\n"))
+        self.assertNotIn("\n        if:", "".join(steps[:3]))
+        named = []
+        for step in steps[3:]:
+            with self.subTest(step[:60]):
+                condition = re.search(r"\n        if: (.+)\n", step).group(1)
+                chosen = re.findall(r"matrix\.leg == '([a-z-]+)'", condition)
+                self.assertEqual(condition, " || ".join(f"matrix.leg == '{leg}'" for leg in chosen))
+                self.assertLessEqual(set(chosen), set(legs))
+                named += chosen
+        self.assertEqual(set(named), set(legs))
+
+    def test_build_writes_the_image_cache_on_runs_that_may_publish_and_publish_reads_it(self):
+        build, publish = job(DOCKER, "build"), job(DOCKER, "publish")
+        self.assertIn("          cache-from: type=gha\n", build)
+        self.assertIn("          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max' || '' }}\n", build)
+        self.assertIn("          cache-from: type=gha\n", publish)
+        self.assertNotIn("cache-to:", publish)
+        self.assertNotIn("cache-to:", job(DOCKER, "single"))
+        self.assertIn("    needs: [build, single]\n", publish)
+        args = "          build-args: |\n            DARKROOM_VERSION=${{ %s.version }}\n            DARKROOM_COMMIT=${{ github.sha }}\n"
+        self.assertIn(args % "steps.next.outputs", build)
+        self.assertIn(args % "needs.build.outputs", publish)
+
     def test_the_test_suites_run_unless_the_change_is_only_documentation(self):
         for name in ("python", "python-postgres", "web"):
             with self.subTest(name):

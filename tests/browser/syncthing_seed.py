@@ -7,6 +7,7 @@ from sqlalchemy import select
 from darkroom import config
 from darkroom.dates import utc_now
 from darkroom.domain import accounts, index, people, pixel_folder, pixels, transport
+from darkroom.server import jobs
 from darkroom.storage import db
 from darkroom.storage.models import Event, MediaItem, Person, PixelCopy
 from darkroom.storage.paths import PIXELS, Photos
@@ -73,6 +74,8 @@ def run(opened, photos, command, args, now):
         print(sum(row["state"] == "placed" for row in copies(opened)))
     elif command == "removed":
         return 0 if folder_removed(opened, int(args[0])) else 1
+    elif command == "reconcile-seconds":
+        print(int(jobs.SYNCTHING_RECONCILE_SECONDS))
     else:
         raise SystemExit(f"unknown command {command}")
     return 0
