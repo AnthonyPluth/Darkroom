@@ -111,8 +111,6 @@
             <Logs />
           {:else if page?.path === MANAGE_PATH}
             <Manage />
-          {:else if page}
-            <Placeholder title={page.label} />
           {:else}
             <Placeholder title="Page not found" note="There is no page at this address." />
           {/if}
