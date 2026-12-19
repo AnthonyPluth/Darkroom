@@ -1,14 +1,20 @@
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
+from sqlalchemy import event as engine_events
+
+from darkroom import dates
 from darkroom.domain import backfill, managed_metadata, people
+from darkroom.domain.ingest import offset_release, tick_steps
 from darkroom.server import jobs, mcp
 from darkroom.server.common import Request
 from darkroom.storage import db, kept_log
-from darkroom.storage.models import Event, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, Person
+from darkroom.storage.models import (Event, ManagedBackfillDecision, ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution,
+                                     ManagedImportIntent, ManagedImportReceipt, MediaItem, Person)
 from tests.api_world import SECRET_KEY, ApiCase
 from tests.privacy import no_leaks
 from tests.shared import settings_from
@@ -26,12 +32,22 @@ HELD_ASSET_CANARY = "44444444-canary-4444-8444-444444444444"
 HELD_TIME_CANARY = "2011-11-11T11:11:11+05:00"
 HELD_LATITUDE_CANARY = 48.8583701
 HELD_LONGITUDE_CANARY = 2.2944813
+HELD_PATH_CANARY = "jo/google-only/held-path-canary/IMG_HELD_CANARY.HEIC"
+HELD_CLOCK_CANARY = "2013-03-13T13:13:13"
+PLACEHOLDER = r"(?:\?|%\(\w+\)s|%s|\$\d+)(?:::\w+)?"
+BREAKDOWNS = ("not_settled_differences", "not_settled_none_recorded", "backfill_not_settled_items", "unknown_offset_holds", "unusable_holds", "compound_conflicts")
 
 
 def sent(place, description):
     latitude, longitude = (HELD_LATITUDE_CANARY, HELD_LONGITUDE_CANARY) if place else (None, None)
     return managed_metadata.snapshot(managed_metadata.Intended("single", "IMAGE", 1_300_000_000.0, 0, "sidecar", latitude, longitude, "sidecar" if place else None,
                                                                description, "sidecar" if description is not None else None, (), None))
+
+
+def planned(kind="IMAGE", role="single", hold="unknown_offset"):
+    taken, offset, source = (None, None, None) if hold is not None else (1_300_000_000.0, 0, "sidecar")
+    return managed_metadata.snapshot(managed_metadata.Intended(role, kind, taken, offset, source, HELD_LATITUDE_CANARY, HELD_LONGITUDE_CANARY, "sidecar",
+                                                               HELD_CAPTION_CANARY, "sidecar", (), hold))
 
 
 def snapshot():
@@ -173,8 +189,8 @@ class AreaToolTests(ToolCase):
         self.assertEqual((jo["key_saved"], jo["last_reconcile"]), (False, {"time": "1970-01-01T00:00:05Z", "outcome": "reconciled", "detail": "matched 3, new 1"}))
         self.assertEqual(immich["minute_check"]["last_run"], "running")
         exceptions = self.found("exceptions")
-        self.assertEqual(set(exceptions), {"total", "by_state", "groups", "not_settled_differences"})
-        self.assertEqual(exceptions["not_settled_differences"], [])
+        self.assertEqual(set(exceptions), {"total", "by_state", "groups", *BREAKDOWNS})
+        self.assertEqual([exceptions[name] for name in BREAKDOWNS], [[] for _ in BREAKDOWNS])
 
     def held(self, opened, number, hold, facts, raw=None, expected=None):
         opened.add(ManagedImportReceipt(id=number, intent_id=1, resource_key=f"backfill:media-item:{number}", compound_key=f"backfill:media-item:{number}",
@@ -268,6 +284,217 @@ class AreaToolTests(ToolCase):
         result, text = self.tool("delete_everything")
         self.assertTrue(result["isError"])
         self.assertIn("Unknown tool", text)
+
+
+class ExceptionBreakdownTests(ToolCase):
+    def setUp(self):
+        super().setUp()
+        self.jo = self.person("Jo Example")
+        self.now = dates.utc_now().timestamp()
+        with db.session(self.engine, writing=True) as opened:
+            opened.add(ManagedImportIntent(id=1, person_id=self.jo["id"], export_id=None, kind="backfill", owner_id="11111111-1111-4111-8111-111111111111",
+                                           resource_manifest="{}", created_at=1.0))
+
+    def receipt(self, opened, number, hold, facts, expected=None, half=False, sent=False, attempts=0):
+        key = f"media-item:{number}" if half else f"backfill:media-item:{number}"
+        shape = ({"state": "bytes_verified", "asset_id": HELD_ASSET_CANARY, "upload_outcome": "created", "verified_sha1": "a" * 40, "verified_bytes": 5,
+                  "bytes_verified_at": 3.0} if sent else {"state": "prepared"})
+        opened.add(ManagedImportReceipt(id=number, intent_id=1, resource_key=key, compound_key=f"backfill-live:{number}" if half else key, source_sha1="a" * 40,
+                                        expected_bytes=5, expected_metadata=planned() if expected is None else expected, metadata_hold=hold, send_attempts=attempts,
+                                        hold_facts=facts if facts is None or isinstance(facts, str) else json.dumps(facts), updated_at=float(number), **shape))
+
+    def decided(self, opened, receipt, hold, action, state, result=None, by=None):
+        opened.add(ManagedHoldResolution(receipt_id=receipt, hold=hold, action=action, decided_at=4.0, state=state, result=result,
+                                         applied_at=5.0 if state == "applied" else None, undone_at=6.0 if state == "undone" else None, decided_by_person_id=by))
+
+    def item(self, opened, number, reason, receipt=None):
+        opened.add(MediaItem(id=number, person_id=self.jo["id"], source="takeout", path=f"{HELD_PATH_CANARY}-{number}", sha1="a" * 40, bytes=5, indexed_at=1.0))
+        opened.flush()
+        opened.add(ManagedBackfillItem(id=number, person_id=self.jo["id"], item_id=number, outcome="exception", reason=reason, receipt_id=receipt,
+                                       checked_at=2.0, since=2.0))
+
+    def exceptions(self):
+        canaries = (HELD_CAPTION_CANARY, HELD_ASSET_CANARY, HELD_CLOCK_CANARY, HELD_PATH_CANARY, "48.85837", "2.294481", "media-item", "backfill-live")
+        with no_leaks(self, *canaries, replies=self.replies):
+            return self.found("exceptions")
+
+    def assertSumsToItsGroup(self, exceptions, breakdown, kind):
+        listed = sum(group["count"] for group in exceptions["groups"] if group["type"] == kind and group["state"] == "needs_you")
+        self.assertEqual(sum(row["count"] for row in exceptions[breakdown]), listed)
+
+    def test_unknown_offset_holds_are_counted_by_their_facts_and_by_whether_the_offset_release_selects_them(self):
+        clock = {"wall_clock": HELD_CLOCK_CANARY, "place_known": False}
+        with db.session(self.engine, writing=True) as opened:
+            self.receipt(opened, 1, "unknown_offset", clock | {"file_utc": 1_300_000_000, "google_utc": 0})
+            self.receipt(opened, 2, "unknown_offset", clock | {"file_utc": 1_300_000_000.5, "google_utc": 0})
+            self.receipt(opened, 3, "unknown_offset", {"wall_clock": HELD_CLOCK_CANARY, "place_known": True, "google_utc": -3_000_000_000.0})
+            self.receipt(opened, 4, "unknown_offset", {"wall_clock": None, "google_utc": self.now + 10 * 86400}, half=True, attempts=1)
+            self.receipt(opened, 5, "unknown_offset", {"wall_clock": None, "google_utc": 1_300_000_000.0}, expected=planned("VIDEO"))
+            self.receipt(opened, 6, "unknown_offset", {"google_utc": HELD_CLOCK_CANARY}, expected="not json")
+            self.receipt(opened, 7, "unknown_offset", None)
+            self.receipt(opened, 8, "unknown_offset", "[1, 2]")
+            self.receipt(opened, 9, "unknown_offset", {"wall_clock": HELD_CLOCK_CANARY, "google_utc": None, "place_known": "yes"})
+            self.receipt(opened, 10, "unknown_offset", clock | {"file_utc": 1_300_000_000})
+            self.receipt(opened, 11, "no_instant", {})
+            opened.flush()
+            self.decided(opened, 5, "unknown_offset", "use_google", "undone")
+            self.decided(opened, 10, "unknown_offset", "use_google", "recorded")
+            opened.add(Event(time=self.now - 1, type=offset_release.UNREADABLE_EVENT, subject="receipt 2", detail=offset_release.UNREADABLE_TEXT))
+        exceptions = self.exceptions()
+        stored = {"facts": "stored", "media_kind": "image", "role": "single", "sent_before": False, "newest_decision": "none"}
+        unread = {"facts": "unreadable", "wall_clock": None, "file_utc": None, "google_time": None, "place_known": None, "media_kind": "image", "role": "single",
+                  "sent_before": False, "newest_decision": "none", "offset_release": "not_due"}
+        self.assertCountEqual(exceptions["unknown_offset_holds"], [
+            stored | {"wall_clock": True, "file_utc": True, "google_time": "zero", "place_known": False, "offset_release": "due", "count": 1},
+            stored | {"wall_clock": True, "file_utc": True, "google_time": "zero", "place_known": False, "offset_release": "resting", "count": 1},
+            stored | {"wall_clock": True, "file_utc": False, "google_time": "before_1900", "place_known": True, "offset_release": "not_due", "count": 1},
+            stored | {"wall_clock": False, "file_utc": False, "google_time": "in_the_future", "place_known": None, "role": "live_half", "sent_before": True,
+                      "offset_release": "not_due", "count": 1},
+            stored | {"wall_clock": False, "file_utc": False, "google_time": "usable", "place_known": None, "media_kind": "video", "newest_decision": "undone",
+                      "offset_release": "due", "count": 1},
+            stored | {"wall_clock": False, "file_utc": False, "google_time": "unreadable", "place_known": None, "media_kind": "unreadable",
+                      "offset_release": "not_due", "count": 1},
+            unread | {"facts": "none_stored", "count": 1}, unread | {"count": 1},
+            stored | {"wall_clock": True, "file_utc": False, "google_time": "none", "place_known": None, "offset_release": "not_due", "count": 1}])
+        self.assertSumsToItsGroup(exceptions, "unknown_offset_holds", "unknown_offset")
+
+    def test_unusable_holds_are_counted_by_what_immich_said_and_by_their_newest_decision(self):
+        with db.session(self.engine, writing=True) as opened:
+            for number, kind in enumerate(("other_owner", "external", "offline", "unavailable", "not_visible", "other_bytes", HELD_CAPTION_CANARY), start=1):
+                self.receipt(opened, number, "unusable", {"kind": kind}, expected=planned(hold=None), sent=True)
+            self.receipt(opened, 8, "unusable", {}, expected=planned(hold=None), sent=True)
+            self.receipt(opened, 9, "unusable", None, expected=planned("VIDEO", "live_video", None), half=True, sent=True)
+            self.receipt(opened, 10, "unusable", "not json", expected=planned(hold=None), sent=True)
+            self.receipt(opened, 11, "unusable", {"kind": "other_owner"}, expected=planned(hold=None), sent=True)
+            self.receipt(opened, 12, "unusable", {"kind": "other_owner"}, expected=planned(hold=None), sent=True)
+            self.receipt(opened, 13, "unusable", {"kind": "offline"}, expected=planned(hold=None), sent=True)
+            self.receipt(opened, 14, "unusable", {"kind": "offline"}, expected=planned(hold=None), sent=True)
+            opened.flush()
+            self.decided(opened, 11, "unusable", "recheck", "superseded", "still_unusable", by=self.jo["id"])
+            self.decided(opened, 12, "unusable", "skip", "undone")
+            self.decided(opened, 12, "unusable", "recheck", "superseded", "rehold:declined")
+            self.decided(opened, 14, "unusable", "recheck", "recorded")
+        exceptions = self.exceptions()
+        plain = {"role": "single", "media_kind": "image", "decided_by": "none", "action": None, "result": None, "count": 1}
+        self.assertCountEqual(exceptions["unusable_holds"], [
+            *(plain | {"custody": kind} for kind in ("external", "unavailable", "not_visible", "other_bytes", "other", "unreadable")),
+            plain | {"custody": "offline", "count": 2},
+            plain | {"custody": "other_owner"}, plain | {"custody": "none_recorded"},
+            plain | {"custody": "none_recorded", "role": "live_half", "media_kind": "video"},
+            plain | {"custody": "other_owner", "decided_by": "person", "action": "recheck", "result": "still_unusable"},
+            plain | {"custody": "other_owner", "decided_by": "automatic", "action": "recheck", "result": "rehold"}])
+        self.assertSumsToItsGroup(exceptions, "unusable_holds", "unusable")
+
+    def test_not_settled_holds_with_no_difference_recorded_say_whether_any_facts_were_stored_and_backfill_items_name_their_receipt(self):
+        with db.session(self.engine, writing=True) as opened:
+            for number, facts in enumerate((None, "not json", {}, {"differs": []}, {"differs": HELD_CAPTION_CANARY}, {"differs": ["place"]}), start=1):
+                self.receipt(opened, number, "not_settled", facts, sent=True)
+            self.receipt(opened, 7, "not_settled", {"differs": []}, half=True, sent=True)
+            self.receipt(opened, 20, None, None, sent=True)
+            self.receipt(opened, 21, "mismatch", None, sent=True)
+            self.receipt(opened, 22, "not_linked_later", None, sent=True)
+            self.receipt(opened, 23, "not_settled", {"differs": ["place"]}, sent=True)
+            opened.flush()
+            for number, receipt in ((30, None), (31, 20), (32, 21), (33, 22), (34, 23), (35, None)):
+                self.item(opened, number, "not_settled", receipt)
+            self.item(opened, 36, "pending")
+        exceptions = self.exceptions()
+        self.assertCountEqual(exceptions["not_settled_none_recorded"], [
+            {"facts": "none_stored", "role": "single", "count": 1}, {"facts": "unreadable", "role": "single", "count": 2},
+            {"facts": "no_differs", "role": "single", "count": 1}, {"facts": "empty_differs", "role": "single", "count": 1},
+            {"facts": "empty_differs", "role": "live_half", "count": 1}])
+        unrecorded = sum(row["count"] for row in exceptions["not_settled_differences"] if row["differs"] == "none_recorded")
+        self.assertEqual(sum(row["count"] for row in exceptions["not_settled_none_recorded"]), unrecorded)
+        self.assertCountEqual(exceptions["backfill_not_settled_items"], [
+            {"receipt_state": "no_receipt", "receipt_hold": None, "count": 2}, {"receipt_state": "bytes_verified", "receipt_hold": None, "count": 1},
+            {"receipt_state": "bytes_verified", "receipt_hold": "mismatch", "count": 1}, {"receipt_state": "bytes_verified", "receipt_hold": "other", "count": 1}])
+        self.assertSumsToItsGroup(exceptions, "backfill_not_settled_items", "backfill_not_settled")
+
+    def test_compound_conflicts_are_counted_by_the_path_that_wrote_them_their_compound_what_was_sent_and_the_owners_choice(self):
+        with db.session(self.engine, writing=True) as opened:
+            self.receipt(opened, 40, None, None, sent=True)
+            for number, attempts in ((42, 0), (43, 0), (44, 1), (45, 0)):
+                opened.add(ManagedImportReceipt(id=number, intent_id=1, resource_key=f"media-item:{number}", compound_key=f"backfill-live:{number // 2}",
+                                                source_sha1="a" * 40, expected_bytes=5, expected_metadata=planned(hold=None), state="prepared", send_attempts=attempts,
+                                                updated_at=1.0))
+            for number, hold in ((1, "compound_conflict"), (2, None)):
+                opened.add(ManagedCompound(id=number, intent_id=1, compound_key=f"backfill-live:{20 + number}", kind="live_photo", hold=hold, frozen_at=1.0))
+            opened.flush()
+            for compound, number, role in ((1, 42, "live_still"), (1, 43, "live_video"), (2, 44, "live_still"), (2, 45, "live_video")):
+                opened.add(ManagedCompoundMember(compound_id=compound, intent_id=1, resource_key=f"media-item:{number}", role=role, source_sha1="a" * 40,
+                                                 expected_bytes=5))
+            for number, receipt in ((40, 40), (41, 40), (42, 42), (43, 43), (44, 44), (45, 45), (46, None)):
+                self.item(opened, number, "compound_conflict", receipt)
+            opened.flush()
+            for number, action in ((42, "new_live"), (43, "accept_parts")):
+                opened.add(ManagedBackfillDecision(backfill_item_id=number, action=action, prior_reason="compound_conflict", prior_since=2.0, decided_at=3.0))
+        exceptions = self.exceptions()
+        self.assertCountEqual(exceptions["compound_conflicts"], [
+            {"written_by": "copied_pair", "compound_held_as_conflict": False, "sent_before": True, "owner_choice": "none", "count": 2},
+            {"written_by": "pair_preflight", "compound_held_as_conflict": True, "sent_before": False, "owner_choice": "new_live", "count": 1},
+            {"written_by": "pair_preflight", "compound_held_as_conflict": True, "sent_before": False, "owner_choice": "accept_parts", "count": 1},
+            {"written_by": "pair_preflight", "compound_held_as_conflict": False, "sent_before": True, "owner_choice": "none", "count": 2}])
+        self.assertSumsToItsGroup(exceptions, "compound_conflicts", "backfill_compound_conflict")
+        self.assertIn({"kind": "backfill", "type": "backfill_compound_conflict", "state": "on_it", "source": "backfill", "count": 1}, exceptions["groups"])
+
+
+    def crowd(self, opened, start, count):
+        for number in range(start, start + 10 * count, 10):
+            self.receipt(opened, number + 1, "unknown_offset", {"wall_clock": None, "google_utc": None})
+            self.receipt(opened, number + 2, "unusable", {"kind": "offline"}, expected=planned(hold=None), sent=True)
+            self.receipt(opened, number + 3, "mismatch", None, sent=True)
+            for half, attempts in ((number + 4, 0), (number + 5, 1)):
+                opened.add(ManagedImportReceipt(id=half, intent_id=1, resource_key=f"media-item:{half}", compound_key=f"backfill-live:{number}", source_sha1="a" * 40,
+                                                expected_bytes=5, expected_metadata=planned(hold=None), state="prepared", send_attempts=attempts, updated_at=1.0))
+            opened.add(ManagedCompound(id=number, intent_id=1, compound_key=f"backfill-live:{number}", kind="live_photo", hold="compound_conflict", frozen_at=1.0))
+            opened.flush()
+            for half, role in ((number + 4, "live_still"), (number + 5, "live_video")):
+                opened.add(ManagedCompoundMember(compound_id=number, intent_id=1, resource_key=f"media-item:{half}", role=role, source_sha1="a" * 40, expected_bytes=5))
+            self.decided(opened, number + 1, "unknown_offset", "use_google", "undone")
+            self.decided(opened, number + 1, "unknown_offset", "use_google", "superseded")
+            self.decided(opened, number + 2, "unusable", "skip", "undone")
+            self.decided(opened, number + 2, "unusable", "recheck", "superseded", "still_unusable")
+            self.item(opened, number + 3, "not_settled", number + 3)
+            self.item(opened, number + 4, "compound_conflict", number + 4)
+            self.item(opened, number + 5, "compound_conflict", number + 5)
+            opened.flush()
+            opened.add(ManagedBackfillDecision(backfill_item_id=number + 4, action="accept_parts", prior_reason="compound_conflict", prior_since=2.0, decided_at=3.0))
+            opened.add(ManagedBackfillDecision(backfill_item_id=number + 4, action="new_live", prior_reason="compound_conflict", prior_since=2.0, decided_at=3.0))
+
+    def looked_up_a_few_at_a_time(self):
+        widest: dict[str, int] = {}
+
+        def remember(_connection, _cursor, statement, *_rest):
+            for column, listed in re.findall(rf"([\w.]+) IN \(({PLACEHOLDER}(?:, {PLACEHOLDER})*)\)", statement):
+                widest[column] = max(widest.get(column, 0), listed.count(", ") + 1)
+        engine_events.listen(self.engine, "before_cursor_execute", remember)
+        try:
+            with mock.patch.object(tick_steps, "ROWS_AT_A_TIME", 2):
+                found = self.exceptions()
+        finally:
+            engine_events.remove(self.engine, "before_cursor_execute", remember)
+        return {name: found[name] for name in BREAKDOWNS}, widest
+
+    def test_the_breakdowns_look_their_rows_up_a_few_at_a_time_however_many_are_listed(self):
+        with db.session(self.engine, writing=True) as opened:
+            self.crowd(opened, 100, 3)
+        whole = self.exceptions()
+        few, widest = self.looked_up_a_few_at_a_time()
+        self.assertEqual(few, {name: whole[name] for name in BREAKDOWNS})
+        with db.session(self.engine, writing=True) as opened:
+            self.crowd(opened, 200, 4)
+        more, widest_with_more = self.looked_up_a_few_at_a_time()
+        self.maxDiff = None
+        self.assertEqual(widest_with_more, widest)
+        self.assertEqual(more["unknown_offset_holds"], [{"facts": "stored", "wall_clock": False, "file_utc": False, "google_time": "none", "place_known": None,
+                                                         "media_kind": "image", "role": "single", "sent_before": False, "newest_decision": "superseded",
+                                                         "offset_release": "not_due", "count": 7}])
+        self.assertEqual(more["unusable_holds"], [{"custody": "offline", "role": "single", "media_kind": "image", "decided_by": "automatic", "action": "recheck",
+                                                   "result": "still_unusable", "count": 7}])
+        self.assertEqual(more["backfill_not_settled_items"], [{"receipt_state": "bytes_verified", "receipt_hold": "mismatch", "count": 7}])
+        self.assertCountEqual(more["compound_conflicts"], [
+            {"written_by": "pair_preflight", "compound_held_as_conflict": True, "sent_before": True, "owner_choice": "new_live", "count": 7},
+            {"written_by": "pair_preflight", "compound_held_as_conflict": True, "sent_before": True, "owner_choice": "none", "count": 7}])
 
 
 class SettingsToolTests(ToolCase):

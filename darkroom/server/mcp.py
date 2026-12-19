@@ -337,7 +337,19 @@ TOOLS: list[dict[str, Any]] = [
      "and the offset shift in buckets, and split by whether the metadata Darkroom sent (google_has_place, google_has_description: Google's, or the file's "
      "own where Google had none) had a place and a description, null when that record can't be read. Immich's side isn't recorded, only inferable: "
      "a place difference where Darkroom sent a place means Immich shows none or another one, and where it sent none, that Immich shows one. "
-     "Counts only.",
+     "Each of the following counts only photos that need you, in groups with a count: not_settled_none_recorded, the Metadata still differs holds with "
+     "no difference recorded, by what was stored (none_stored, unreadable, no_differs, empty_differs) and role (single or live_half, one half of a "
+     "Live Photo); backfill_not_settled_items, the backfill photos listed as not settled, by their receipt's state (or no_receipt) and its hold; "
+     "unknown_offset_holds, the Missing UTC offset holds, by whether the stored facts (stored, none_stored or unreadable; the facts below are null when "
+     "none can be read) have the file's clock (wall_clock) and its own UTC time (file_utc), Google's time (none, zero, before_1900, in_the_future, "
+     "usable or unreadable), place_known, media_kind, role, sent_before (tried or sent to Immich already), the newest decision on it (none, open, "
+     "undone or superseded) and offset_release (due when the automatic release would take it now, resting when it would but waits after a failed "
+     "try, not_due when it never selects it); unusable_holds, the Copy unavailable in Immich holds, by what Immich said of its copy (custody: other_owner, external, offline, unavailable, "
+     "not_visible, other_bytes, other, none_recorded or unreadable), role, media_kind and the newest decision (decided_by none, person or automatic, "
+     "with its action and result); and compound_conflicts, the backfill photos listed as Live Photo conflicts in Immich, by which step wrote them (written_by: "
+     "copied_pair, two copies already sent alone sharing one receipt, or pair_preflight, the pair's own check, or no_receipt), whether the pair's "
+     "Live Photo is held as a conflict (compound_held_as_conflict), whether any of its receipts was sent before, and the owner's choice (none, "
+     "new_live or accept_parts). Counts only.",
      "inputSchema": schema(), "run": read_exceptions},
     {"name": "settings", "description": "The Settings page's values and Darkroom's configuration. Keys, secrets and email addresses show only whether "
      "they are set.",

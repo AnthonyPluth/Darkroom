@@ -1,6 +1,7 @@
 import unittest
 
-from darkroom.domain import diagnostics, managed_metadata
+from darkroom.domain import diagnostics, exception_breakdowns, managed_metadata
+from darkroom.storage.models import ManagedHoldResolution, ManagedImportReceipt
 
 
 class HoldDifferenceBucketTests(unittest.TestCase):
@@ -42,3 +43,42 @@ class HoldDifferenceBucketTests(unittest.TestCase):
                                 (intended(None, None, " \n "), (False, False)), (intended(None, None, "made up"), (False, True)), (None, (None, None))):
             with self.subTest(expected):
                 self.assertEqual(diagnostics.sent_has(found), expected)
+
+
+class ExceptionBreakdownBucketTests(unittest.TestCase):
+    def test_googles_time_is_named_by_the_automatic_release_rule(self):
+        now = 1_700_000_000.0
+        for value, bucket in ((None, "none"), (0, "zero"), (0.0, "zero"), (-2_208_988_801.0, "before_1900"), (now + 2 * 86400, "in_the_future"),
+                              (1_300_000_000, "usable"), (-2_208_988_800.0, "usable"), (now + 86400, "usable"), ("2011-03-13", "unreadable"), (True, "unreadable"),
+                              (float("nan"), "unreadable"), ([1], "unreadable")):
+            with self.subTest(value):
+                self.assertEqual(exception_breakdowns.google_time(value, now), bucket)
+                self.assertEqual(bucket == "usable", managed_metadata.automatic_google_instant(value, now) is not None)
+
+    def test_what_immich_said_about_an_unusable_copy_is_a_fixed_name(self):
+        for raw, bucket in ((None, "none_recorded"), ("{}", "none_recorded"), ('{"kind": null}', "none_recorded"), ("not json", "unreadable"), ("[]", "unreadable"),
+                            ('{"kind": "external"}', "external"), ('{"kind": "a made-up canary"}', "other"), ('{"kind": 3}', "other")):
+            with self.subTest(raw):
+                self.assertEqual(exception_breakdowns.custody_of(raw), bucket)
+
+    def test_a_not_settled_hold_with_no_difference_says_what_was_stored(self):
+        for raw, bucket in ((None, "none_stored"), ("nope", "unreadable"), ('"text"', "unreadable"), ("{}", "no_differs"), ('{"differs": []}', "empty_differs"),
+                            ('{"differs": "place"}', "unreadable"), ('{"differs": null}', "unreadable")):
+            with self.subTest(raw):
+                self.assertEqual(exception_breakdowns.unrecorded_facts(raw), bucket)
+
+    def test_a_decisions_result_is_a_fixed_name(self):
+        def decision(result):
+            return ManagedHoldResolution(receipt_id=1, hold="unusable", action="recheck", decided_at=1.0, state="superseded", result=result)
+        for row, bucket in ((None, None), (decision(None), None), (decision("still_unusable"), "still_unusable"), (decision("rehold:declined"), "rehold"),
+                            (decision("something new"), "other")):
+            with self.subTest(bucket):
+                self.assertEqual(exception_breakdowns.result_of(row), bucket)
+
+    def test_the_path_that_wrote_a_conflict_is_read_from_its_receipts_key(self):
+        def receipt(key):
+            return ManagedImportReceipt(resource_key=key, compound_key=key)
+        for found, bucket in ((None, "no_receipt"), (receipt("backfill:media-item:7"), "copied_pair"), (receipt("media-item:7"), "pair_preflight"),
+                              (receipt("takeout-entry:7"), "other")):
+            with self.subTest(bucket):
+                self.assertEqual(exception_breakdowns.written_by(found), bucket)
