@@ -8,7 +8,7 @@ from unittest import mock
 from sqlalchemy import event as engine_events
 
 from darkroom import dates
-from darkroom.domain import managed_metadata, people
+from darkroom.domain import backfill, managed_metadata, people
 from darkroom.domain.ingest import offset_release, tick_steps
 from darkroom.server import jobs, mcp
 from darkroom.server.common import Request
@@ -267,6 +267,18 @@ class AreaToolTests(ToolCase):
         self.assertEqual(people[sam["id"]]["pending_age"], {"at": "1970-01-01T00:00:05Z", "items": 2, "oldest_hours": 50, "under_3d": 2})
         self.assertEqual(people[sam["id"]]["immich_account"], {"at": "1970-01-01T00:00:06Z", "read": "failed_http_403"})
         self.assertEqual(set(people[sam["id"]]), set(mcp.BACKFILL_DIAGNOSTICS.values()))
+
+    def test_immich_gives_the_newest_count_of_held_live_photo_halves_and_says_what_each_cause_means(self):
+        jo = self.person("Jo Example")
+        held = {"items": 3, "live_partial__takeout__video__represented_by_phone_match": 2, "live_ambiguous__takeout__still__ambiguous_several_videos": 1}
+        with no_leaks(self, FILE_CANARY, PERSON_KEY_CANARY, IMMICH_ADMIN_CANARY, replies=self.replies):
+            self.keeper.keep(1.0, backfill.HELD_EVENT, {"person": jo["id"], "items": 9})
+            self.keeper.keep(2.0, backfill.HELD_EVENT, {"person": jo["id"], **held})
+            people = {person["person_id"]: person["backfill_diagnostics"] for person in self.found("immich")["people"]}
+        self.assertEqual(people[jo["id"]]["held_live_halves"], {"at": "1970-01-01T00:00:02Z", **held})
+        described = next(tool["description"] for tool in mcp.listed_tools() if tool["name"] == "immich")
+        for code in ("held_live_halves", "<reason>__<source>__<half>__<cause>", *backfill.HELD_CAUSES):
+            self.assertIn(code, described)
 
     def test_an_unknown_tool_is_a_tool_error(self):
         result, text = self.tool("delete_everything")

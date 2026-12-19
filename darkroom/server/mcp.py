@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from darkroom import monitoring, oidc
 from darkroom.config import demo_allowed, no_auth_allowed
-from darkroom.domain import app_settings, browser_jobs, diagnostics, exceptions, exports, review
+from darkroom.domain import app_settings, backfill, browser_jobs, diagnostics, exceptions, exports, review
 from darkroom.server.api import logs as logs_api
 from darkroom.server.common import Request, engine_of, now
 from darkroom.server.job_names import RUN_NOW_JOB
@@ -48,7 +48,11 @@ JOBS = {
 }
 BACKFILL_DIAGNOSTICS = {"backfill pending causes": "causes", "backfill pending by kind": "by_kind", "backfill pending by size": "by_size",
                         "backfill pending bytes": "bytes_by_cause", "backfill pending age": "pending_age", "backfill pending outside the batch": "outside_batch",
-                        "backfill immich account": "immich_account"}
+                        "backfill immich account": "immich_account", backfill.HELD_EVENT: "held_live_halves"}
+HELD_LIVE_HALVES = ("held_live_halves counts the person's photos held in Needs you as live_partial or live_ambiguous, as the newest batch found them: items (how many), "
+                    "and one count per <reason>__<source>__<half>__<cause>, where reason is live_partial or live_ambiguous, source is phone, takeout or other, "
+                    "half is still, video or other (from the file's kind), and cause is the first thing, in the order the backfill applies them, that keeps it held, "
+                    "so the counts add up to items: " + "; ".join(f"{code} ({text})" for code, text in backfill.HELD_CAUSES.items()) + ". ")
 NEVER = ("cleanup", "third_copies", "immich.check", "immich.reconcile", "pixels.tend", "enrichment")
 INSTRUCTIONS = (
     "A Darkroom photo service, used as the member who connected you. You can read its kept logs, its scheduled jobs, each Pixel's queue and "
@@ -325,8 +329,8 @@ TOOLS: list[dict[str, Any]] = [
     {"name": "immich", "description": "Per person: whether an Immich key is saved, the import state, how far the reconcile has read, the last reconcile "
      "(time and counts) and last failure, and backfill progress (mapped, left, exceptions by reason, last run); its newest backfill diagnostics "
      "(photos left pending by cause, by cause and file kind, by cause and size, their bytes, how long they have been pending, how many photos Darkroom says it is on "
-     "that the batch no longer selects, by reason and by why, and the person's Immich quota, usage and server version, or the fixed class of why that read failed); plus the reconcile job, the minute check "
-     "and when it last saw a change.",
+     "that the batch no longer selects, by reason and by why, and the person's Immich quota, usage and server version, or the fixed class of why that read failed); "
+     + HELD_LIVE_HALVES + "Plus the reconcile job, the minute check and when it last saw a change.",
      "inputSchema": schema(), "run": read_immich},
     {"name": "exceptions", "description": "How many photos are on the Exceptions page, by kind, type, state (needs_you or on_it) and source, "
      "and the open Metadata still differs holds counted by which details differ (capture time, offset, place, description), with the capture-time gap "

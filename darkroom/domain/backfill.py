@@ -83,6 +83,50 @@ MOVES_COPIES: Final = ("pixel_refused", "no_source_account")
 EXPIRED: Final = "expired"
 CHUNK: Final = 1024 * 1024
 LIVE_SECONDS: Final = 1.0
+BY_PHONE: Final = "phone"
+BY_MATCH: Final = "match"
+BY_PHONE_MATCH: Final = "phone_match"
+REPRESENTED_BY: Final = (BY_PHONE, BY_MATCH)
+REPRESENTED: Final = "represented"
+MOTION_RECORDED: Final = "motion_recorded"
+NO_LONGER_A_HALF: Final = "no_longer_a_half"
+HELD_REASONS: Final = (LIVE_DEAD_END, "live_ambiguous")
+SEPARATOR: Final = backfill_diagnostics.SEPARATOR
+SOURCES: Final = ("phone", "takeout")
+HELD_EVENT: Final = "backfill held live photo halves"
+HELD_CAUSES: Final[dict[str, str]] = {
+    "other_person": "the photo now belongs to another person",
+    "unknown_contents": "its file changed and could not be fingerprinted",
+    "outside_folders": "it is no longer in the person's google-only/ or originals/immich/ folder",
+    "transferred": "it was moved to another person in Immich",
+    MOTION_RECORDED: "its row records a motion-photo outcome, which the lone-half step never looks at",
+    "export_missing": "its export's record is gone",
+    **{f"export_{status}": f"its export is {status}, not imported, so the lone-half step skips it" for status in
+       ("announced", "downloading", "downloaded", "unpacking", "importing", "failed", "expired")},
+    "phone_partner_unrecorded": "a phone original whose linked Immich asset is not recorded, or not as another phone original",
+    "phone_partner_not_original": "a phone original whose linked partner is not this person's phone original in originals/immich/",
+    "phone_pair_changed": "a phone Live Photo whose recorded pair no longer stands (its files, Immich rows or export changed)",
+    "phone_pair_not_retried": "a phone Live Photo whose pair stands now; only Check again maps it",
+    "phone_live_unlinked": "a phone original recorded as part of a Live Photo in Immich, but not as one linked pair",
+    NO_LONGER_A_HALF: "no companion is found any more, so the lone-half step skips it; Check again would treat it as a single photo",
+    "frozen_compound": "it is a member of a Live Photo frozen for sending",
+    "live_choice_recorded": "an owner's Live Photo choice is recorded for it",
+    "partner_chose_alone": "its recorded pair's other half was chosen to go alone",
+    "partner_left_out": "its pair's other half was left out",
+    "paired_not_retried": "its Takeout paths pair it now; only Check again sends the pair",
+    **{f"ambiguous_{cause}": text for cause, text in (
+        (backfill_live.SEVERAL_STILLS, "its Takeout paths give one video two or more stills"),
+        (backfill_live.SEVERAL_VIDEOS, "its Takeout paths give one still two or more videos"),
+        (backfill_live.CONFLICTING_PAIRS, "its Takeout paths put it in two or more different pairs, in one export or across exports"))},
+    f"{REPRESENTED}_by_{BY_PHONE}": "its companion's Takeout entry is recorded as a phone original Darkroom holds",
+    f"{REPRESENTED}_by_{BY_PHONE_MATCH}": "its companion matched a phone original through a dedupe decision",
+    f"{REPRESENTED}_by_{BY_MATCH}": "its companion matched another photo through a dedupe decision, or a tier other than Takeout-only",
+    "may_be_in_immich": "a receipt or mapping says it may already be in Immich",
+    "copy_being_removed": "a copy of it is being removed",
+    "left_out": "it was left out",
+    "nothing_refuses": "nothing refuses it: the next batch should send it alone",
+    "ambiguity_gone_not_retried": "held as ambiguous, but nothing refuses it now; only Check again retries it",
+}
 MOVED: Final = "moved"
 IMPORTED: Final = "imported"
 ENDED: Final = ("failed", "expired")
@@ -477,6 +521,7 @@ class Backfill:
         self.unpaired: set[int] = set()
         self.chosen: dict[int, backfill_live.Pair] = {}
         self.stalled: dict[int, backfill_diagnostics.Stalled] = {}
+        self.sources: Sequence[MediaItem] | None = None
         self.base, self.began = now, tools.clock()
 
     def mapped(self, item: MediaItem, version: ManagedAssetVersion, reason: str | None, receipt_id: int | None, queue: bool) -> None:
@@ -569,35 +614,43 @@ class Backfill:
                                                                 ImmichAsset.original_item_id == item_id)
                                         .order_by(ImmichAsset.id).execution_options(populate_existing=True)))
 
-    def phone_pair(self, item: MediaItem, first: ImmichAsset) -> None:
+    def phone_partner(self, item: MediaItem, first: ImmichAsset) -> tuple[tuple[MediaItem, MediaItem], tuple[str, str]] | str:
         query = select(ImmichAsset).where(ImmichAsset.person_id == self.person.id, ImmichAsset.asset_id == first.linked_asset_id)
         linked = self.opened.execute(query.execution_options(populate_existing=True)).scalar_one_or_none()
         if linked is None or linked.original_item_id is None or linked.original_item_id == item.id:
-            self.exception(item, "live_partial")
-            return
+            return "phone_partner_unrecorded"
         other = self.opened.get(MediaItem, linked.original_item_id, populate_existing=True)
         if other is None or other.person_id != self.person.id or other.source != "phone" or not other.path.startswith(f"{self.person.slug}/originals/{IMMICH_FOLDER}/"):
-            self.exception(item, "live_partial")
-            return
+            return "phone_partner_not_original"
         items, records = ((other, item), (linked, first)) if first.kind == "live_video" else ((item, other), (first, linked))
         still, video = records
+        return items, (still.asset_id, video.asset_id)
+
+    def phone_pair_stands(self, ids: tuple[int, int], asset_ids: tuple[str, str], saved: list[tuple[str, str, int, str, int | None]]) -> bool:
+        if not self.current(ids, saved):
+            return False
+        live = [self.stored_phone(half) for half in ids]
+        if any(len(rows) != 1 for rows in live):
+            return False
+        still_row, video_row = live[0][0], live[1][0]
+        return (still_row.kind == "photo" and video_row.kind == "live_video" and still_row.status == video_row.status == "stored"
+                and (still_row.asset_id, video_row.asset_id) == asset_ids and (video_row.linked_asset_id, still_row.linked_asset_id) == asset_ids
+                and all(expected[2] > 0 and expected[1] == row.sha1 for expected, row in zip(saved, (still_row, video_row), strict=True)))
+
+    def phone_pair(self, item: MediaItem, first: ImmichAsset) -> None:
+        found = self.phone_partner(item, first)
+        if isinstance(found, str):
+            self.exception(item, "live_partial")
+            return
+        items, asset_ids = found
         ids = items[0].id, items[1].id
         self.handled.update(ids)
         if self.half_left_out(items):
             return
-        asset_ids = still.asset_id, video.asset_id
         saved = [contents(half) for half in items]
 
         def wanted() -> bool:
-            if not self.current(ids, saved):
-                return False
-            live = [self.stored_phone(half) for half in ids]
-            if any(len(rows) != 1 for rows in live):
-                return False
-            still_row, video_row = live[0][0], live[1][0]
-            return (still_row.kind == "photo" and video_row.kind == "live_video" and still_row.status == video_row.status == "stored"
-                    and (still_row.asset_id, video_row.asset_id) == asset_ids and (video_row.linked_asset_id, still_row.linked_asset_id) == asset_ids
-                    and all(expected[2] > 0 and expected[1] == row.sha1 for expected, row in zip(saved, (still_row, video_row), strict=True)))
+            return self.phone_pair_stands(ids, asset_ids, saved)
 
         if not wanted():
             self.pair_exception(items, "live_partial")
@@ -961,11 +1014,14 @@ class Backfill:
                  and recorded.holds.get(item.id, LIVE_DEAD_END) == LIVE_DEAD_END and placed(self.person, item)]
         if not found:
             return set()
+        return {item.id for item in found} - set().union(*(refused for _cause, refused in self.lone_refusals(found)))
+
+    def lone_refusals(self, found: Sequence[MediaItem]) -> list[tuple[str, set[int]]]:
         ids = [item.id for item in found]
         moving = set(self.opened.scalars(select(ManagedBackfillItem.item_id).where(ManagedBackfillItem.item_id.in_(ids), ManagedBackfillItem.motion.is_not(None))))
-        refused = (represented_companions(self.opened, found) | copied_of(self.opened, ids) | copy_removals.removing(self.opened, ids)
-                   | set(live_choices(self.opened, ids)) | left_out(self.opened, ids) | moving)
-        return set(ids) - refused
+        return [(REPRESENTED, represented_companions(self.opened, found)), ("may_be_in_immich", copied_of(self.opened, ids)),
+                ("copy_being_removed", copy_removals.removing(self.opened, ids)), ("live_choice_recorded", set(live_choices(self.opened, ids))),
+                ("left_out", left_out(self.opened, ids)), (MOTION_RECORDED, moving)]
 
     def decide_alone(self, item: MediaItem, then: str) -> bool:
         self.opened.commit()
@@ -1004,7 +1060,7 @@ class Backfill:
         found = self.opened.scalars(query).all()
         if not found:
             return
-        takeouts = takeout_sources(self.opened, self.person)
+        takeouts = self.sources = takeout_sources(self.opened, self.person)
         halves = live_halves(self.opened, self.person, takeouts, found)
         ids = {item.id for item in found}
         frozen = backfill_live.frozen(self.opened, self.person.id, self.owner_id, ids)
@@ -1561,6 +1617,87 @@ class Backfill:
         self.report.handled = 1
         return True
 
+    def held_halves(self) -> dict[str, int]:
+        row = ManagedBackfillItem
+        found = self.opened.execute(select(row, MediaItem).join(MediaItem, MediaItem.id == row.item_id)
+                                    .where(row.person_id == self.person.id, row.outcome == "exception", row.reason.in_(HELD_REASONS))
+                                    .order_by(MediaItem.id)).all()
+        if not found:
+            return {"items": 0}
+        causes = {item.id: cause for held, item in found if (cause := self.outside_lone(held, item)) is not None}
+        phones = [item for _held, item in found if item.id not in causes and phone_original(self.person, item)]
+        causes |= {item.id: self.phone_cause(item) for item in phones}
+        takeouts = [item for _held, item in found if item.id not in causes]
+        if takeouts:
+            causes |= self.takeout_causes(takeouts, {held.item_id: str(held.reason) for held, _item in found})
+        counted = Counter(SEPARATOR.join((str(held.reason), item.source if item.source in SOURCES else "other", half_of(PurePosixPath(item.path)), causes[item.id]))
+                          for held, item in found)
+        return {"items": len(found), **dict(sorted(counted.items()))}
+
+    def outside_lone(self, held: ManagedBackfillItem, item: MediaItem) -> str | None:
+        found = outside_cause(self.opened, self.person, item, None)
+        if found != "other":
+            return found
+        if held.motion is not None:
+            return MOTION_RECORDED
+        if phone_original(self.person, item) or item.export_id is None:
+            return None
+        status = self.opened.scalar(select(Export.status).where(Export.id == item.export_id))
+        return None if status == IMPORTED else f"export_{status or 'missing'}"
+
+    def phone_cause(self, item: MediaItem) -> str:
+        assets = self.stored_phone(item.id)
+        if len(assets) == 1 and assets[0].linked_asset_id is not None:
+            found = self.phone_partner(item, assets[0])
+            if isinstance(found, str):
+                return found
+            items, asset_ids = found
+            ids = items[0].id, items[1].id
+            if left_out(self.opened, list(ids)):
+                return "partner_left_out"
+            return "phone_pair_not_retried" if self.phone_pair_stands(ids, asset_ids, [contents(half) for half in items]) else "phone_pair_changed"
+        if any(asset.kind == "live_video" or asset.linked_asset_id is not None for asset in assets):
+            return "phone_live_unlinked"
+        return NO_LONGER_A_HALF
+
+    def takeout_causes(self, items: Sequence[MediaItem], reasons: dict[int, str]) -> dict[int, str]:
+        takeouts = self.sources if self.sources is not None else takeout_sources(self.opened, self.person)
+        halves = live_halves(self.opened, self.person, takeouts, items)
+        ids = {item.id for item in items}
+        frozen = backfill_live.frozen(self.opened, self.person.id, self.owner_id, ids)
+        recorded = backfill_live.recorded(self.opened, self.person.id, halves - frozen.holds.keys(), {item.id for item in takeouts})
+        causes: dict[int, str] = {}
+        for item in items:
+            if item.id not in halves:
+                causes[item.id] = NO_LONGER_A_HALF
+            elif item.id in frozen.holds:
+                causes[item.id] = "frozen_compound"
+            elif (pair := recorded.pairs.get(item.id)) is not None:
+                causes[item.id] = self.paired_cause(item, pair)
+            elif recorded.holds.get(item.id, LIVE_DEAD_END) != LIVE_DEAD_END:
+                causes[item.id] = f"ambiguous_{recorded.causes[item.id]}"
+        lone = [item for item in items if item.id not in causes]
+        for cause, refused in self.lone_refusals(lone) if lone else []:
+            if cause == REPRESENTED:
+                these = [item for item in lone if item.id in refused and item.id not in causes]
+                ways = [(way, represented_companions(self.opened, these, (way,))) for way in (BY_PHONE, BY_PHONE_MATCH)]
+                causes |= {item.id: f"{REPRESENTED}_by_{next((way for way, found in ways if item.id in found), BY_MATCH)}" for item in these}
+            else:
+                causes |= {item_id: cause for item_id in sorted(refused) if item_id not in causes}
+        for item in lone:
+            causes.setdefault(item.id, "nothing_refuses" if reasons.get(item.id) == LIVE_DEAD_END else "ambiguity_gone_not_retried")
+        return causes
+
+    def paired_cause(self, item: MediaItem, pair: backfill_live.Pair) -> str:
+        choices = live_choices(self.opened, pair.items)
+        if item.id in choices:
+            return "live_choice_recorded"
+        if any(choice.action in OWNER_ALONE for choice in choices.values()):
+            return "partner_chose_alone"
+        if left_out(self.opened, list(pair.items)):
+            return "partner_left_out"
+        return "paired_not_retried"
+
     def left(self) -> int:
         return int(self.opened.scalar(select(func.count()).select_from(MediaItem).where(*left_to_do(self.person))) or 0)
 
@@ -1587,6 +1724,8 @@ class Backfill:
         exports = {item.export_id for item in pending if item.export_id is not None}
         status = dict(self.opened.execute(select(Export.id, Export.status).where(Export.id.in_(exports))).tuples().all()) if exports else {}
         takeouts = takeout_sources(self.opened, self.person) if pending else []
+        if pending:
+            self.sources = takeouts
         halves = live_halves(self.opened, self.person, takeouts, pending) if pending else set()
         sources = {item.id: item for item in takeouts}
         pending_ids = {item.id for item in pending}
@@ -1697,6 +1836,10 @@ def left_to_do(person: Person, again: int | None = None) -> tuple[ColumnElement[
     unsettled = ~exists(select(row.id).where(mine, or_(row.reason.is_(None), ~retried()), ~checked_again))
     finished = ~exists(select(Export.id).where(Export.id == MediaItem.export_id, Export.status.not_in((IMPORTED, *ENDED))))
     return MediaItem.person_id == person.id, known_contents(), or_(immich_originals(person), google_only(person)), unsettled, finished, transfer_ledger.not_transferred(person.id, MediaItem.sha1)
+
+
+def half_of(path: PurePosixPath) -> str:
+    return "still" if is_still(path) else "video" if is_video(path) else "other"
 
 
 def outside_cause(opened: Session, person: Person, item: MediaItem, status: str | None) -> str:
@@ -2049,7 +2192,7 @@ def live_halves(opened: Session, person: Person, items: Sequence[MediaItem], can
     return halves
 
 
-def represented_companions(opened: Session, candidates: Sequence[MediaItem]) -> set[int]:
+def represented_companions(opened: Session, candidates: Sequence[MediaItem], by: Collection[str] = REPRESENTED_BY) -> set[int]:
     wanted = {item.id for item in candidates}
     sources: dict[int, list[tuple[int, PurePosixPath]]] = defaultdict(list)
     for item_id, export_id, source in opened.execute(select(DedupeDecision.takeout_item_id, DedupeDecision.export_id, DedupeDecision.source_path)
@@ -2064,14 +2207,19 @@ def represented_companions(opened: Session, candidates: Sequence[MediaItem]) -> 
     if not exports:
         return set()
     matched = and_(DedupeDecision.reversed_at.is_(None), or_(DedupeDecision.tier != TAKEOUT_ONLY_TIER, DedupeDecision.matched_item_id.is_not(None)))
+    if BY_MATCH not in by:
+        kept = aliased(MediaItem)
+        matched = and_(matched, exists(select(kept.id).where(kept.id == DedupeDecision.matched_item_id, kept.source == "phone")))
     found = Companions()
-    for export_id, source in opened.execute(select(DedupeDecision.export_id, DedupeDecision.source_path)
-                                            .where(DedupeDecision.export_id.in_(exports), DedupeDecision.source_path.is_not(None), matched)):
-        found.add(export_id, PurePosixPath(str(source)), None)
+    if BY_MATCH in by or BY_PHONE_MATCH in by:
+        for export_id, source in opened.execute(select(DedupeDecision.export_id, DedupeDecision.source_path)
+                                                .where(DedupeDecision.export_id.in_(exports), DedupeDecision.source_path.is_not(None), matched)):
+            found.add(export_id, PurePosixPath(str(source)), None)
     phone = exists(select(MediaItem.id).where(MediaItem.id == TakeoutEntry.item_id, MediaItem.source == "phone"))
     decided = exists(select(DedupeDecision.id).where(DedupeDecision.id == TakeoutEntry.decision_id, matched))
+    ways = [way for names, way in (((BY_PHONE,), phone), ((BY_MATCH, BY_PHONE_MATCH), decided)) if set(names) & set(by)]
     for export_id, name, captured in opened.execute(select(TakeoutEntry.export_id, TakeoutEntry.name, TakeoutEntry.captured_utc)
-                                                    .where(TakeoutEntry.export_id.in_(exports), TakeoutEntry.kind == "media", or_(phone, decided))):
+                                                    .where(TakeoutEntry.export_id.in_(exports), TakeoutEntry.kind == "media", or_(false(), *ways))):
         found.add(export_id, PurePosixPath(name), None)
         found.add(("ledger", export_id), PurePosixPath(name), captured)
     represented = set()
@@ -2125,7 +2273,8 @@ def run_held(opened: Session, settings: config.Settings, photos: Photos, person:
     reader = immich.ManagedReader(client or immich.Client.at(settings), key, str(person.immich_user_id), access="import")
     started = time.monotonic()
     monitoring.log("backfill batch started", person=person.id, limit=limit)
-    report = Backfill(opened, settings, photos, person, reader, now, tools or Tools()).run(limit, only)
+    batch = Backfill(opened, settings, photos, person, reader, now, tools or Tools())
+    report = batch.run(limit, only)
     events.record(opened, now, "managed_backfill_run", person.slug, f"mapped {report.mapped}, covered {report.covered}, exceptions {sum(report.exceptions.values())}")
     opened.commit()
     alert(opened, settings, person, now, notifier)
@@ -2146,6 +2295,8 @@ def run_held(opened: Session, settings: config.Settings, photos: Photos, person:
         monitoring.log("backfill pending outside the batch", person=person.id, **outside)
     if report.exceptions:
         monitoring.log("backfill exceptions", person=person.id, **{reason: count for reason, count in sorted(report.exceptions.items()) if reason in REASONS})
+    if only is None:
+        monitoring.log(HELD_EVENT, person=person.id, **batch.held_halves())
     return report
 
 
