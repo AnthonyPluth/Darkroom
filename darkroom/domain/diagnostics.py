@@ -6,8 +6,8 @@ from typing import Final
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
-from darkroom import monitoring
-from darkroom.domain import exceptions, holds, managed_backfill_command, managed_ingest, managed_metadata, managed_switch, pixels, transport_status
+from darkroom import dates, monitoring
+from darkroom.domain import exception_breakdowns, exceptions, holds, managed_backfill_command, managed_ingest, managed_metadata, managed_switch, pixels, transport_status
 from darkroom.storage.models import Event, ManagedImportReceipt, Person, PixelTransport
 
 RECONCILE_EVENTS: Final = ("immich_reconciled", "immich_reconcile_failed")
@@ -22,7 +22,8 @@ def told(detail: str | None) -> str | None:
     return None if detail is None else monitoring.scrub(detail)[:LONGEST_DETAIL]
 
 
-def exception_counts(opened: Session) -> dict[str, object]:
+def exception_counts(opened: Session, now: float | None = None) -> dict[str, object]:
+    at = dates.utc_now().timestamp() if now is None else now
     items = exceptions.everything()
     found = opened.execute(select(items.c.kind, items.c.type, items.c.state, items.c.source, func.count())
                            .group_by(items.c.kind, items.c.type, items.c.state, items.c.source)
@@ -31,7 +32,11 @@ def exception_counts(opened: Session) -> dict[str, object]:
     totals: dict[str, int] = {}
     for group in groups:
         totals[str(group["state"])] = totals.get(str(group["state"]), 0) + int(str(group["count"]))
-    return {"total": sum(totals.values()), "by_state": totals, "groups": groups, "not_settled_differences": hold_differences(opened)}
+    return {"total": sum(totals.values()), "by_state": totals, "groups": groups, "not_settled_differences": hold_differences(opened),
+            "not_settled_none_recorded": exception_breakdowns.not_settled_none_recorded(unrecorded_not_settled(opened)),
+            "backfill_not_settled_items": exception_breakdowns.backfill_not_settled_items(opened),
+            "unknown_offset_holds": exception_breakdowns.unknown_offset_holds(opened, at), "unusable_holds": exception_breakdowns.unusable_holds(opened),
+            "compound_conflicts": exception_breakdowns.compound_conflicts(opened)}
 
 
 DIFFERENCES: Final = ("capture_time", "offset", "place", "description")
@@ -98,6 +103,11 @@ def hold_differences(opened: Session) -> list[dict[str, object]]:
     return [{"differs": differs, "time_gap": gap or None, "offset_shift": shift or None, "google_has_place": TRISTATE[place],
              "google_has_description": TRISTATE[description], "count": number}
             for (differs, gap, shift, place, description), number in sorted(counts.items())]
+
+
+def unrecorded_not_settled(opened: Session) -> list[ManagedImportReceipt]:
+    return [receipt for receipt in exception_breakdowns.listed_holds(opened, managed_ingest.NOT_SETTLED)
+            if not difference_names(holds.facts_of(receipt.hold_facts) or {})]
 
 
 def pixel_summaries(opened: Session, now: float) -> list[dict[str, object]]:
