@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from typing import Final
 
 from sqlalchemy import and_, select
@@ -71,11 +71,19 @@ def google_time(value: object, now: float) -> str:
     return "before_1900" if found < managed_metadata.EARLIEST_INSTANT else "in_the_future"
 
 
+def in_batches[T: (int, str, tuple[int, str])](values: Iterable[T]) -> Iterator[list[T]]:
+    wanted = sorted(set(values))
+    size = tick_steps.ROWS_AT_A_TIME
+    for start in range(0, len(wanted), size):
+        yield wanted[start:start + size]
+
+
 def newest_decisions(opened: Session, receipt_ids: Sequence[int]) -> dict[int, ManagedHoldResolution]:
-    if not receipt_ids:
-        return {}
-    rows = opened.scalars(select(ManagedHoldResolution).where(ManagedHoldResolution.receipt_id.in_(receipt_ids)).order_by(ManagedHoldResolution.id))
-    return {row.receipt_id: row for row in rows}
+    found: dict[int, ManagedHoldResolution] = {}
+    for batch in in_batches(receipt_ids):
+        rows = opened.scalars(select(ManagedHoldResolution).where(ManagedHoldResolution.receipt_id.in_(batch)).order_by(ManagedHoldResolution.id))
+        found.update({row.receipt_id: row for row in rows})
+    return found
 
 
 def decision_state(row: ManagedHoldResolution | None) -> str:
@@ -180,9 +188,8 @@ def backfill_not_settled_items(opened: Session) -> list[dict[str, object]]:
 
 
 def receipts_by_id(opened: Session, receipt_ids: Sequence[int]) -> dict[int, ManagedImportReceipt]:
-    if not receipt_ids:
-        return {}
-    return {receipt.id: receipt for receipt in opened.scalars(select(ManagedImportReceipt).where(ManagedImportReceipt.id.in_(sorted(set(receipt_ids)))))}
+    return {receipt.id: receipt for batch in in_batches(receipt_ids)
+            for receipt in opened.scalars(select(ManagedImportReceipt).where(ManagedImportReceipt.id.in_(batch)))}
 
 
 def written_by(receipt: ManagedImportReceipt | None) -> str:
@@ -198,38 +205,39 @@ def was_sent(receipt: ManagedImportReceipt) -> bool:
 
 
 def compounds_of(opened: Session, item_ids: Sequence[int]) -> dict[int, list[ManagedCompound]]:
-    if not item_ids:
-        return {}
     keys = {f"{backfill.SOURCE}{item_id}": item_id for item_id in item_ids}
     found: dict[int, list[ManagedCompound]] = {}
-    rows = opened.execute(select(ManagedCompoundMember.resource_key, ManagedCompound)
-                          .join(ManagedCompound, and_(ManagedCompound.id == ManagedCompoundMember.compound_id, ManagedCompound.intent_id == ManagedCompoundMember.intent_id))
-                          .where(ManagedCompoundMember.resource_key.in_(sorted(keys))).order_by(ManagedCompound.id)).all()
-    for key, compound in rows:
-        found.setdefault(keys[key], []).append(compound)
+    for batch in in_batches(keys):
+        rows = opened.execute(select(ManagedCompoundMember.resource_key, ManagedCompound)
+                              .join(ManagedCompound, and_(ManagedCompound.id == ManagedCompoundMember.compound_id,
+                                                          ManagedCompound.intent_id == ManagedCompoundMember.intent_id))
+                              .where(ManagedCompoundMember.resource_key.in_(batch)).order_by(ManagedCompound.id)).all()
+        for key, compound in rows:
+            found.setdefault(keys[key], []).append(compound)
     return found
 
 
 def member_receipts(opened: Session, compounds: Iterable[ManagedCompound]) -> dict[tuple[int, str], list[ManagedImportReceipt]]:
-    wanted = {(compound.intent_id, compound.compound_key) for compound in compounds}
-    if not wanted:
-        return {}
     found: dict[tuple[int, str], list[ManagedImportReceipt]] = {}
-    query = select(ManagedImportReceipt).where(ManagedImportReceipt.intent_id.in_(sorted({intent for intent, _ in wanted})),
-                                               ManagedImportReceipt.compound_key.in_(sorted({key for _, key in wanted})))
-    for receipt in opened.scalars(query):
-        if (receipt.intent_id, receipt.compound_key) in wanted:
-            found.setdefault((receipt.intent_id, receipt.compound_key), []).append(receipt)
+    for batch in in_batches((compound.intent_id, compound.compound_key) for compound in compounds):
+        wanted = set(batch)
+        query = select(ManagedImportReceipt).where(ManagedImportReceipt.intent_id.in_(sorted({intent for intent, _ in wanted})),
+                                                   ManagedImportReceipt.compound_key.in_(sorted({key for _, key in wanted})))
+        for receipt in opened.scalars(query):
+            if (receipt.intent_id, receipt.compound_key) in wanted:
+                found.setdefault((receipt.intent_id, receipt.compound_key), []).append(receipt)
     return found
 
 
 def live_choices(opened: Session, row_ids: Sequence[int]) -> dict[int, str]:
-    if not row_ids:
-        return {}
-    query = (select(ManagedBackfillDecision.backfill_item_id, ManagedBackfillDecision.action)
-             .where(ManagedBackfillDecision.backfill_item_id.in_(row_ids), ManagedBackfillDecision.undone_at.is_(None), ManagedBackfillDecision.action.in_(LIVE_CHOICES))
-             .order_by(ManagedBackfillDecision.id))
-    return {int(row_id): str(action) for row_id, action in opened.execute(query).all()}
+    found: dict[int, str] = {}
+    for batch in in_batches(row_ids):
+        query = (select(ManagedBackfillDecision.backfill_item_id, ManagedBackfillDecision.action)
+                 .where(ManagedBackfillDecision.backfill_item_id.in_(batch), ManagedBackfillDecision.undone_at.is_(None),
+                        ManagedBackfillDecision.action.in_(LIVE_CHOICES))
+                 .order_by(ManagedBackfillDecision.id))
+        found.update({int(row_id): str(action) for row_id, action in opened.execute(query).all()})
+    return found
 
 
 def compound_conflicts(opened: Session) -> list[dict[str, object]]:

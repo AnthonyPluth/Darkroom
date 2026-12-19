@@ -1,12 +1,15 @@
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
+from sqlalchemy import event as engine_events
+
 from darkroom import dates
 from darkroom.domain import managed_metadata, people
-from darkroom.domain.ingest import offset_release
+from darkroom.domain.ingest import offset_release, tick_steps
 from darkroom.server import jobs, mcp
 from darkroom.server.common import Request
 from darkroom.storage import db, kept_log
@@ -31,6 +34,7 @@ HELD_LATITUDE_CANARY = 48.8583701
 HELD_LONGITUDE_CANARY = 2.2944813
 HELD_PATH_CANARY = "jo/google-only/held-path-canary/IMG_HELD_CANARY.HEIC"
 HELD_CLOCK_CANARY = "2013-03-13T13:13:13"
+PLACEHOLDER = r"(?:\?|%\(\w+\)s|%s|\$\d+)(?:::\w+)?"
 BREAKDOWNS = ("not_settled_differences", "not_settled_none_recorded", "backfill_not_settled_items", "unknown_offset_holds", "unusable_holds", "compound_conflicts")
 
 
@@ -420,6 +424,65 @@ class ExceptionBreakdownTests(ToolCase):
             {"written_by": "pair_preflight", "compound_held_as_conflict": False, "sent_before": True, "owner_choice": "none", "count": 2}])
         self.assertSumsToItsGroup(exceptions, "compound_conflicts", "backfill_compound_conflict")
         self.assertIn({"kind": "backfill", "type": "backfill_compound_conflict", "state": "on_it", "source": "backfill", "count": 1}, exceptions["groups"])
+
+
+    def crowd(self, opened, start, count):
+        for number in range(start, start + 10 * count, 10):
+            self.receipt(opened, number + 1, "unknown_offset", {"wall_clock": None, "google_utc": None})
+            self.receipt(opened, number + 2, "unusable", {"kind": "offline"}, expected=planned(hold=None), sent=True)
+            self.receipt(opened, number + 3, "mismatch", None, sent=True)
+            for half, attempts in ((number + 4, 0), (number + 5, 1)):
+                opened.add(ManagedImportReceipt(id=half, intent_id=1, resource_key=f"media-item:{half}", compound_key=f"backfill-live:{number}", source_sha1="a" * 40,
+                                                expected_bytes=5, expected_metadata=planned(hold=None), state="prepared", send_attempts=attempts, updated_at=1.0))
+            opened.add(ManagedCompound(id=number, intent_id=1, compound_key=f"backfill-live:{number}", kind="live_photo", hold="compound_conflict", frozen_at=1.0))
+            opened.flush()
+            for half, role in ((number + 4, "live_still"), (number + 5, "live_video")):
+                opened.add(ManagedCompoundMember(compound_id=number, intent_id=1, resource_key=f"media-item:{half}", role=role, source_sha1="a" * 40, expected_bytes=5))
+            self.decided(opened, number + 1, "unknown_offset", "use_google", "undone")
+            self.decided(opened, number + 1, "unknown_offset", "use_google", "superseded")
+            self.decided(opened, number + 2, "unusable", "skip", "undone")
+            self.decided(opened, number + 2, "unusable", "recheck", "superseded", "still_unusable")
+            self.item(opened, number + 3, "not_settled", number + 3)
+            self.item(opened, number + 4, "compound_conflict", number + 4)
+            self.item(opened, number + 5, "compound_conflict", number + 5)
+            opened.flush()
+            opened.add(ManagedBackfillDecision(backfill_item_id=number + 4, action="accept_parts", prior_reason="compound_conflict", prior_since=2.0, decided_at=3.0))
+            opened.add(ManagedBackfillDecision(backfill_item_id=number + 4, action="new_live", prior_reason="compound_conflict", prior_since=2.0, decided_at=3.0))
+
+    def looked_up_a_few_at_a_time(self):
+        widest: dict[str, int] = {}
+
+        def remember(_connection, _cursor, statement, *_rest):
+            for column, listed in re.findall(rf"([\w.]+) IN \(({PLACEHOLDER}(?:, {PLACEHOLDER})*)\)", statement):
+                widest[column] = max(widest.get(column, 0), listed.count(", ") + 1)
+        engine_events.listen(self.engine, "before_cursor_execute", remember)
+        try:
+            with mock.patch.object(tick_steps, "ROWS_AT_A_TIME", 2):
+                found = self.exceptions()
+        finally:
+            engine_events.remove(self.engine, "before_cursor_execute", remember)
+        return {name: found[name] for name in BREAKDOWNS}, widest
+
+    def test_the_breakdowns_look_their_rows_up_a_few_at_a_time_however_many_are_listed(self):
+        with db.session(self.engine, writing=True) as opened:
+            self.crowd(opened, 100, 3)
+        whole = self.exceptions()
+        few, widest = self.looked_up_a_few_at_a_time()
+        self.assertEqual(few, {name: whole[name] for name in BREAKDOWNS})
+        with db.session(self.engine, writing=True) as opened:
+            self.crowd(opened, 200, 4)
+        more, widest_with_more = self.looked_up_a_few_at_a_time()
+        self.maxDiff = None
+        self.assertEqual(widest_with_more, widest)
+        self.assertEqual(more["unknown_offset_holds"], [{"facts": "stored", "wall_clock": False, "file_utc": False, "google_time": "none", "place_known": None,
+                                                         "media_kind": "image", "role": "single", "sent_before": False, "newest_decision": "superseded",
+                                                         "offset_release": "not_due", "count": 7}])
+        self.assertEqual(more["unusable_holds"], [{"custody": "offline", "role": "single", "media_kind": "image", "decided_by": "automatic", "action": "recheck",
+                                                   "result": "still_unusable", "count": 7}])
+        self.assertEqual(more["backfill_not_settled_items"], [{"receipt_state": "bytes_verified", "receipt_hold": "mismatch", "count": 7}])
+        self.assertCountEqual(more["compound_conflicts"], [
+            {"written_by": "pair_preflight", "compound_held_as_conflict": True, "sent_before": True, "owner_choice": "new_live", "count": 7},
+            {"written_by": "pair_preflight", "compound_held_as_conflict": True, "sent_before": True, "owner_choice": "none", "count": 7}])
 
 
 class SettingsToolTests(ToolCase):
