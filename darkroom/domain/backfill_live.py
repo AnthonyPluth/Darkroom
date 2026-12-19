@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
@@ -15,6 +15,10 @@ from darkroom.storage.models import DedupeDecision, Export, ManagedCompound, Man
 
 LIVE_KEY: Final = "backfill-live:"
 MEDIA_KEY: Final = "media-item:"
+SEVERAL_STILLS: Final = "several_stills"
+SEVERAL_VIDEOS: Final = "several_videos"
+CONFLICTING_PAIRS: Final = "conflicting_pairs"
+OTHER_HALF_NOT_A_SOURCE: Final = "other_half_not_a_source"
 
 
 @dataclass(frozen=True)
@@ -36,6 +40,7 @@ class Pair:
 class Groups:
     pairs: dict[int, Pair]
     holds: dict[int, str]
+    causes: dict[int, str] = field(default_factory=dict)
 
 
 def item_id(key: str) -> int | None:
@@ -82,6 +87,13 @@ def recorded(opened: Session, person_id: int, candidates: Collection[int], sourc
         names[owner].add(Path(name))
     proposals: dict[int, set[Pair]] = defaultdict(set)
     holds: dict[int, str] = {}
+    causes: dict[int, str] = {}
+
+    def hold(items: Collection[int], reason: str, cause: str, replace: bool = True) -> None:
+        for item in items:
+            if replace or item not in holds:
+                holds[item], causes[item] = reason, cause
+
     for export, entries in decisions.items():
         by_path = {path: pairing.TakeoutItem(path, "", (path,), None) for path in sorted(set(entries) | names[export])
                    if pairing.special_of(path.parent) != "trash"}
@@ -94,16 +106,13 @@ def recorded(opened: Session, person_id: int, candidates: Collection[int], sourc
                 continue
             stills = pairing.live_candidates(video, index)
             if len(stills) > 1:
-                for ambiguous in (*stills, path):
-                    item = roles.get(ambiguous)
-                    if item is not None:
-                        holds[item] = "live_ambiguous"
+                hold([item for ambiguous in (*stills, path) if (item := roles.get(ambiguous)) is not None], "live_ambiguous", SEVERAL_STILLS)
             for still in stills:
                 claims[still].append(path)
         for still, videos in claims.items():
             ids = [roles[path] for path in (still, *videos) if path in roles]
             if len(videos) != 1:
-                holds.update(dict.fromkeys(ids, "live_ambiguous"))
+                hold(ids, "live_ambiguous", SEVERAL_VIDEOS)
             elif len(ids) == 2:
                 still_id, video_id = roles[still], roles[videos[0]]
                 if still_id != video_id:
@@ -111,15 +120,14 @@ def recorded(opened: Session, person_id: int, candidates: Collection[int], sourc
                     for item in pair.items:
                         proposals[item].add(pair)
             elif still in entries and videos[0] in entries:
-                for item in ids:
-                    holds.setdefault(item, "live_partial")
+                hold(ids, "live_partial", OTHER_HALF_NOT_A_SOURCE, replace=False)
     result = {}
     for item, possibilities in proposals.items():
         if len({pair.items for pair in possibilities}) != 1:
-            holds[item] = "live_ambiguous"
+            hold([item], "live_ambiguous", CONFLICTING_PAIRS)
     for item, possibilities in proposals.items():
         pair = min(possibilities, key=lambda candidate: candidate.export)
         if any(holds.get(half) == "live_ambiguous" for half in pair.items):
             continue
         result[item] = pair
-    return Groups(result, holds)
+    return Groups(result, holds, causes)
