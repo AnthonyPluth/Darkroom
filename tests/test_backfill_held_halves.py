@@ -213,19 +213,19 @@ class PhoneCauseTests(unittest.TestCase):
         self.assertEqual(held(self, world), {"items": 2, **counted("live_partial", "phone", "phone_pair_changed", 1, 1)})
 
     def test_a_phone_half_whose_partner_is_not_recorded_or_not_an_original_is_counted_by_which(self):
-        world, _still, video, (still_item, video_item) = phone_halves(self)
+        world, _still, video, _items = phone_halves(self)
         world.opened.execute(delete(ImmichAsset).where(ImmichAsset.asset_id == video.id))
         world.opened.commit()
         self.assertEqual(held(self, world), {"items": 2, **counted("live_partial", "phone", "phone_partner_unrecorded", still=1),
                                              **counted("live_partial", "phone", "no_longer_a_half", video=1)})
-        world, _still, _video, (still_item, video_item) = phone_halves(self)
+        world, _still, _video, (still_item, _video_item) = phone_halves(self)
         world.opened.execute(update(MediaItem).where(MediaItem.id == still_item.id).values(path="jo/originals/legacy/IMG_7002.JPG"))
         world.opened.commit()
         self.assertEqual(held(self, world), {"items": 2, **counted("live_partial", "phone", "outside_folders", still=1),
                                              **counted("live_partial", "phone", "phone_partner_not_original", video=1)})
 
     def test_a_phone_half_whose_partner_was_left_out_is_counted_as_such(self):
-        world, _still, _video, (still_item, video_item) = phone_halves(self)
+        world, _still, _video, (_still_item, video_item) = phone_halves(self)
         row = row_of(world, video_item.id)
         row.outcome, row.reason = backfill.OWNER_DECLINED, None
         world.opened.commit()
