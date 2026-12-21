@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring
 from darkroom.domain import alerts, dedupe, events, exports, hold_automatic, holds, managed_compound, managed_ingest, managed_switch, same_shot, same_shot_resolution
-from darkroom.domain.ingest import finish_progress, hold_apply, offset_release, pairing, part_ingest, part_pairing, run, same_shot_apply, tick_steps
+from darkroom.domain.ingest import finish_progress, hold_apply, offset_release, pairing, part_ingest, part_pairing, run, same_shot_apply, tick_steps, vanished_copies
 from darkroom.providers import immich
 from darkroom.storage import db, paths
 from darkroom.storage.models import Alert, DedupeDecision, Export, ExportPart, ImportRun, ManagedImportReceipt, Person, TakeoutEntry, TakeoutSidecar
@@ -799,6 +799,7 @@ def finish_ready(opened: Session, settings: config.Settings, now: float, tools: 
         ("automatic hold resolutions", recorded),
         ("hold resolutions", lambda step: hold_apply.apply(opened, settings, photos, now, chosen, source, step, resting)),
         ("offset releases", lambda step: offset_release.apply(opened, settings, photos, now, chosen, source, step, resting)),
+        ("vanished copies", lambda step: vanished_copies.apply(opened, settings, now, chosen, step, resting)),
         ("same-shot releases", released),
         ("same-shot uploads", lambda step: same_shot_apply.send_released(opened, settings, photos, now, chosen, source, step, resting)),
         ("finish exports", lambda step: done.extend(finish_exports(opened, settings, now, chosen, step, resting))),

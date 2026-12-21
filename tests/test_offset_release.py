@@ -26,6 +26,8 @@ from tests.test_managed_ingest import KEY, OWNER, SECRET, ManagedWorld
 NAME = "IMG_4101.JPG"
 CLOCK = "2016:04:24 12:01:08"
 GOOGLE = datetime(2016, 4, 24, 17, 1, 8, tzinfo=UTC).timestamp()
+FAR_FUTURE = 4_000_000_000
+CLOCK_AS_READ = datetime(2016, 4, 24, 12, 1, 8, tzinfo=UTC).timestamp()
 OLD_RULE = mock.patch.multiple(managed_metadata, agreed_offset=mock.Mock(return_value=None), google_time=mock.Mock(return_value=None),
                                file_instant=mock.Mock(return_value=None))
 
@@ -118,8 +120,9 @@ class ReleaseTests(unittest.TestCase):
         self.tick(world, NOW + 200)
         self.assertEqual((self.receipt(world, receipt_id).state, self.released(world)), ("committed", [f"receipt {receipt_id}"]))
 
-    def test_a_photo_without_googles_time_stays_held(self):
-        world, _, receipt_id = self.held(clock_photo_without_google_time)
+    def test_a_photo_whose_google_time_is_unusable_stays_held(self):
+        world, _, receipt_id = self.held(lambda builder: clock_photo(builder, google=FAR_FUTURE))
+        self.assertEqual(offset_release.held_due(world.opened, NOW), [])
         self.tick(world)
         receipt = self.receipt(world, receipt_id)
         self.assertEqual((receipt.state, receipt.metadata_hold, self.released(world), world.fake.state.assets), ("prepared", "unknown_offset", [], []))
@@ -454,9 +457,7 @@ class BackfillReleaseTests(unittest.TestCase):
 
 def two_photos(builder):
     clock_photo(builder, "IMG_4101.JPG")
-    clock_photo(builder, "IMG_4102.JPG", google=None)
-    builder.items[-1].sidecar_data = None
-    builder.items[-1].sidecar_name = None
+    clock_photo(builder, "IMG_4102.JPG", google=FAR_FUTURE)
 
 
 class AlertSetTests(unittest.TestCase):
@@ -723,18 +724,20 @@ class EditedOriginalTests(unittest.TestCase):
                 events = world.opened.execute(select(Event.subject, Event.detail).where(Event.type == offset_release.RELEASED_EVENT)).all()
                 self.assertEqual([tuple(row) for row in events], [(f"receipt {held.id}", offset_release.ORIGINAL_TEXT)])
 
-    def test_an_edited_copy_with_no_original_or_two_that_could_be_it_stays_held(self):
+    def test_an_edited_copy_with_no_original_or_two_that_could_be_it_takes_no_originals_time_and_goes_with_its_own_clock(self):
         for name, originals in (("no original", ()), ("two originals told apart only by the extension's case", (NAME, "IMG_4101.jpg")),
                                 ("an original with another name", ("IMG_4101-other.JPG",))):
             with self.subTest(name):
                 world, held = self.ticked(edit_of(originals))
+                self.assertEqual(held.metadata_hold, "unknown_offset")
                 edit = self.receipts(world)[EDITED]
-                self.assertEqual((edit.state, edit.metadata_hold, edit.expected_metadata, edit.send_attempts), ("prepared", "unknown_offset", held.expected_metadata, 0))
-                self.assertNotIn(EDITED, [asset.name for asset in world.fake.state.assets])
+                intended = managed_metadata.intended_of(edit.expected_metadata)
+                self.assertEqual((edit.state, edit.metadata_hold, intended.taken_from, intended.offset), ("committed", None, managed_metadata.CLOCK, None))
+                self.assertEqual(intended.taken_utc, CLOCK_AS_READ)
                 self.assertEqual(offset_release.held_due(world.opened, NOW + 300), [])
 
-    def test_a_backfilled_edited_copy_takes_its_originals_time_and_one_with_two_candidates_stays_held(self):
-        for name, originals, expected in (("one original", (NAME,), ({}, "original")), ("two candidates", (NAME, "IMG_4101.jpg"), ({"unknown_offset": [EDITED]}, None))):
+    def test_a_backfilled_edited_copy_takes_its_originals_time_and_one_with_two_candidates_goes_with_its_own_clock(self):
+        for name, originals, expected in (("one original", (NAME,), ({}, "original")), ("two candidates", (NAME, "IMG_4101.jpg"), ({}, None))):
             with self.subTest(name):
                 world = BackfillWorld(self)
                 world.run_managed(edit_of(originals), parts=1)
@@ -767,8 +770,8 @@ class EditedOriginalTests(unittest.TestCase):
         world.opened.expire_all()
         edited = world.google_only_item(EDITED)
         receipt = world.opened.scalars(select(ManagedImportReceipt).where(ManagedImportReceipt.resource_key == f"{holds.BACKFILL_SINGLE}{edited.id}")).one()
-        self.assertEqual((receipt.state, receipt.metadata_hold, managed_metadata.intended_of(receipt.expected_metadata).taken_from), ("prepared", "unknown_offset", None))
-        self.assertNotIn(EDITED, [asset.name for asset in world.fake.state.assets])
+        self.assertEqual((receipt.state, receipt.metadata_hold, managed_metadata.intended_of(receipt.expected_metadata).taken_from),
+                         ("committed", None, managed_metadata.CLOCK))
         self.assertEqual((world.library(), any(asset.trashed for asset in world.fake.state.assets)), (before, False))
 
     def test_an_original_held_again_while_its_edited_copy_is_released_leaves_the_copy_held(self):
@@ -805,9 +808,7 @@ class EditedOriginalTests(unittest.TestCase):
 
     def test_an_edited_copy_whose_original_is_held_too_stays_held(self):
         def build(builder):
-            clock_photo(builder, google=0)
-            builder.items[-1].sidecar_data = None
-            builder.items[-1].sidecar_name = None
+            clock_photo(builder, google=FAR_FUTURE)
             edit_of(())(builder)
         world, _held = self.ticked(build)
         rows = self.receipts(world)
@@ -1592,15 +1593,148 @@ class FileUtcInstantTests(unittest.TestCase):
         self.tick(world, NOW + 200)
         self.assert_sent_at_its_own_instant(world, self.receipt(world))
 
-    def test_a_wall_clock_with_no_zone_and_a_file_with_no_clock_stay_held_without_a_google_time(self):
-        world = ManagedWorld(self)
-        world.run_managed(clock_photo_without_google_time, parts=1)
-        receipt = self.receipt(world)
-        self.assertEqual((receipt.state, receipt.metadata_hold), ("prepared", "unknown_offset"))
-        self.assertEqual(offset_release.held_due(world.opened, NOW), [])
-        self.tick(world)
-        self.assertEqual((self.receipt(world).metadata_hold, world.fake.state.assets, self.released(world)), ("unknown_offset", [], []))
+    def test_a_file_with_no_clock_stays_held_without_a_google_time(self):
         world = ManagedWorld(self)
         world.run_managed(lambda builder: builder.photo(UNDATED, form=None), parts=1)
         self.tick(world)
         self.assertEqual((self.receipt(world).metadata_hold, world.fake.state.assets), ("no_instant", []))
+
+
+def clock_photo_with_googles_place_only(builder):
+    clock_photo(builder, google=0)
+    builder.items[-1].sidecar_data = builder.sidecar_json(NAME, 0, (40.7, -74.0), "")
+
+
+class ClockOnlyTests(unittest.TestCase):
+    def receipt(self, world):
+        world.opened.expire_all()
+        return world.opened.scalars(select(ManagedImportReceipt)).one()
+
+    def released(self, world):
+        world.opened.expire_all()
+        return [tuple(row) for row in world.opened.execute(select(Event.subject, Event.detail).where(Event.type == offset_release.RELEASED_EVENT)).all()]
+
+    def tick(self, world, now=NOW + 100):
+        finish_export.finish_ready(world.opened, world.settings, now, world.tools)
+        world.opened.expire_all()
+
+    def assert_sent_with_its_clock(self, world, receipt):
+        intended = managed_metadata.intended_of(receipt.expected_metadata)
+        self.assertEqual((receipt.state, receipt.metadata_hold, receipt.hold_facts), ("committed", None, None))
+        self.assertEqual((intended.taken_from, intended.offset, intended.taken_utc, intended.hold), (managed_metadata.CLOCK, None, CLOCK_AS_READ, None))
+        self.assertEqual(len(world.fake.state.assets), 1)
+        asset = world.fake.state.assets[0]
+        self.assertNotIn(b"DateTimeOriginal", asset.sidecar or b"")
+        self.assertNotIn(b"DateCreated", asset.sidecar or b"")
+        self.assertEqual((asset.exif["dateTimeOriginal"], asset.exif["timeZone"]), ("2016-04-24T12:01:08Z", None))
+        self.assertEqual(asset.json()["localDateTime"], "2016-04-24T12:01:08Z")
+
+    def test_a_held_photo_with_only_a_clock_goes_to_immich_with_that_clock_and_no_zone_on_the_next_tick(self):
+        world = ManagedWorld(self)
+        world.run_managed(clock_photo_without_google_time, parts=1)
+        held = self.receipt(world)
+        facts = holds.facts_of(held.hold_facts)
+        self.assertEqual((held.state, held.metadata_hold, world.fake.state.assets), ("prepared", "unknown_offset", []))
+        self.assertEqual((facts["wall_clock"], facts["file_utc"], facts["google_utc"], facts["place_known"]), ("2016-04-24T12:01:08", None, None, False))
+        self.assertEqual(offset_release.held_due(world.opened, NOW), [held.id])
+        before = world.files()
+        with no_leaks(self, NAME, KEY, SECRET, world.fake.url):
+            self.tick(world)
+        self.assert_sent_with_its_clock(world, self.receipt(world))
+        self.assertEqual(self.released(world), [(f"receipt {held.id}", offset_release.CLOCK_TEXT)])
+        self.assertEqual(world.files(), before)
+        self.assertEqual(holds.listing(world.opened, None, None, None, NOW + 300)[0], [])
+        self.tick(world, NOW + 200)
+        self.assertEqual((len(world.fake.state.assets), len(self.released(world)), offset_release.held_due(world.opened)), (1, 1, []))
+
+    def test_a_backfilled_photo_with_only_a_clock_is_released_by_the_tick_and_mapped_by_the_next_backfill(self):
+        world = BackfillWorld(self)
+        world.run_managed(clock_photo_without_google_time, parts=1)
+        world.backfill()
+        self.assertEqual((world.report(), world.uploads()), ({"unknown_offset": [NAME]}, []))
+        held = self.receipt(world)
+        self.assertEqual(offset_release.held_due(world.opened, NOW + 150), [held.id])
+        before = world.files()
+        with no_leaks(self, NAME, KEY, SECRET, world.fake.url):
+            self.tick(world, NOW + 150)
+            world.backfill(at=NOW + 200)
+        self.assertEqual((world.opened.scalars(select(ManagedBackfillItem)).one().outcome, world.report()), ("mapped", {}))
+        self.assert_sent_with_its_clock(world, self.receipt(world))
+        self.assertEqual(world.files(), before)
+
+    def test_a_release_whose_upload_did_not_finish_is_resumed_by_a_later_tick(self):
+        world = ManagedWorld(self)
+        world.run_managed(clock_photo_without_google_time, parts=1)
+        held = self.receipt(world)
+        with mock.patch.object(hold_apply, "send", return_value=False):
+            self.tick(world)
+        self.assertEqual((self.receipt(world).metadata_hold, world.fake.state.assets, offset_release.unsent_due(world.opened)), (None, [], [held.id]))
+        self.tick(world, NOW + 200)
+        self.assert_sent_with_its_clock(world, self.receipt(world))
+
+    def test_a_photo_with_a_place_or_a_google_time_or_an_owners_decision_is_not_sent_with_its_clock(self):
+        cases = (("Google's time is decades ahead", lambda builder: clock_photo(builder, google=FAR_FUTURE), None),
+                 ("Google gives a place", clock_photo_with_googles_place_only, None),
+                 ("the owner skipped it", clock_photo_without_google_time, "skip"))
+        for name, build, action in cases:
+            with self.subTest(name):
+                world = ManagedWorld(self)
+                world.run_managed(build, parts=1)
+                held = self.receipt(world)
+                self.assertEqual((held.state, held.metadata_hold), ("prepared", "unknown_offset"))
+                if action is not None:
+                    hold_resolutions.resolve(world.opened, held.id, action, None, None, None, NOW + 50)
+                    world.opened.commit()
+                self.assertEqual(offset_release.held_due(world.opened, NOW), [])
+                self.tick(world)
+                after = self.receipt(world)
+                self.assertEqual((after.state, after.metadata_hold, world.fake.state.assets, self.released(world)), ("prepared", "unknown_offset", [], []))
+
+    def test_a_half_a_video_a_place_or_a_google_time_never_takes_the_clock_alone(self):
+        tags = {"ExifIFD:DateTimeOriginal": CLOCK}
+        nothing = xmp.GoogleMetadata(None, None, None, None)
+        intended = managed_metadata.intend(tags, nothing, "IMAGE")
+        self.assertEqual(intended.hold, "unknown_offset")
+        found = managed_metadata.clock_only(tags, nothing, intended)
+        self.assertEqual((found.taken_from, found.offset, found.taken_utc, found.hold), (managed_metadata.CLOCK, None, CLOCK_AS_READ, None))
+        refused = {
+            "a Live Photo half": (tags, nothing, replace(intended, role="live_still")),
+            "a video": (tags, nothing, replace(intended, kind="VIDEO")),
+            "a place": (tags, nothing, replace(intended, latitude=40.7, longitude=-74.0)),
+            "a Google time": (tags, xmp.GoogleMetadata(None, None, 0.0, None), intended),
+            "another hold": (tags, nothing, replace(intended, hold="no_instant")),
+            "a clock with its own offset": (tags | {"ExifIFD:OffsetTimeOriginal": "-05:00"}, nothing, intended),
+            "no clock": ({}, nothing, intended),
+        }
+        for name, (own, google, held) in refused.items():
+            with self.subTest(name):
+                self.assertIsNone(managed_metadata.clock_only(own, google, held))
+
+    def test_immich_must_show_the_clock_with_no_zone_whatever_its_own_time_zone(self):
+        intended = managed_metadata.clock_only({"ExifIFD:DateTimeOriginal": CLOCK}, xmp.GoogleMetadata(None, None, None, None),
+                                               managed_metadata.intend({"ExifIFD:DateTimeOriginal": CLOCK}, xmp.GoogleMetadata(None, None, None, None), "IMAGE"))
+        cases = (
+            ("Immich in UTC", immich.Extracted("2016-04-24T12:01:08.000Z", None, None, None, None, "2016-04-24T12:01:08.000Z"), (True, True)),
+            ("Immich in another zone keeps the clock as local time", immich.Extracted("2016-04-24T17:01:08.000Z", None, None, None, None, "2016-04-24T12:01:08.000Z"), (True, True)),
+            ("no local time read", immich.Extracted("2016-04-24T12:01:08.000Z", None, None, None, None), (True, True)),
+            ("another clock", immich.Extracted("2016-04-24T13:01:08.000Z", None, None, None, None, "2016-04-24T13:01:08.000Z"), (False, True)),
+            ("a zone", immich.Extracted("2016-04-24T10:01:08.000Z", "UTC+02:00", None, None, None, "2016-04-24T12:01:08.000Z"), (True, False)),
+            ("nothing readable", immich.Extracted("not a time", None, None, None, None, "neither"), (False, True)),
+        )
+        for name, seen, expected in cases:
+            with self.subTest(name):
+                self.assertEqual((managed_metadata.same_time(intended, seen), managed_metadata.same_offset(intended, seen)), expected)
+                differs = json.loads(managed_metadata.differences(intended, seen))
+                self.assertEqual(differs["intended_taken"], "2016-04-24T12:01:08")
+                self.assertEqual(("capture_time" in differs["differs"], "offset" in differs["differs"]), (not expected[0], not expected[1]))
+        self.assertEqual((managed_metadata.file_time_text(intended), managed_metadata.taken_text(intended)), ("2016-04-24T12:01:08+00:00", "2016-04-24T12:01:08"))
+
+    def test_a_clock_only_snapshot_reads_back_and_a_clock_with_an_offset_or_a_zone_with_none_does_not(self):
+        intended = managed_metadata.clock_only({"ExifIFD:DateTimeOriginal": CLOCK}, xmp.GoogleMetadata(None, None, None, None),
+                                               managed_metadata.intend({"ExifIFD:DateTimeOriginal": CLOCK}, xmp.GoogleMetadata(None, None, None, None), "IMAGE"))
+        self.assertEqual(managed_metadata.intended_of(managed_metadata.snapshot(intended)), intended)
+        for name, changed in (("a clock with an offset", replace(intended, offset=0)), ("an instant with no offset", replace(intended, taken_from="media"))):
+            with self.subTest(name):
+                self.assertIsNone(managed_metadata.intended_of(managed_metadata.snapshot(changed)))
+        with self.assertRaises(ValueError):
+            managed_metadata.clock_reading(replace(intended, taken_from="media"))
