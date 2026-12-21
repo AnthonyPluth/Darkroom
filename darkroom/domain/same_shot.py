@@ -6,13 +6,13 @@ from typing import Final
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from darkroom.domain import alerts, managed_upload
+from darkroom.domain import alerts, managed_upload, trashed_pairs
 from darkroom.storage import db
 from darkroom.storage.models import DedupeDecision, Export, ManagedImportReceipt, ManagedSameShotHold, Person, TakeoutEntry
 
 HOLD: Final = managed_upload.SAME_SHOT_HOLD
 DECISION_PREFIX: Final = "same-shot:"
-BACKFILL_KEY: Final = "backfill:media-item:"
+BACKFILL_KEY: Final = trashed_pairs.SINGLE_KEY
 WAITS_FOR_REVERSAL: Final = "this photo looks like one already in Immich and waits for the owner's decision, so its decision stays as it is"
 WAITS_FOR_REASSIGNMENT: Final = "this photo looks like one already in Immich and waits for the owner's decision, so it stays with its person"
 

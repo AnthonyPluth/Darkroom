@@ -8,7 +8,7 @@ from sqlalchemy import String, and_, cast, exists, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from darkroom import config, dates, monitoring
-from darkroom.domain import alerts, backfill, events, hold_resolutions, holds, managed_ingest, managed_metadata, xmp
+from darkroom.domain import alerts, backfill, events, hold_resolutions, holds, managed_ingest, managed_metadata, trashed_pairs, xmp
 from darkroom.domain.ingest import edited_original, hold_apply, run, tick_steps
 from darkroom.providers import immich
 from darkroom.storage import db
@@ -128,13 +128,14 @@ def unsent_due(opened: Session, only: int | None = None) -> list[int]:
                               Event.subject == "receipt " + cast(receipt.id, String))
     imported = and_(intent.kind == "import", Export.status == IMPORTED, receipt.resource_key.startswith("takeout-entry:"))
     backfilled = and_(intent.kind == backfill.KIND, receipt.resource_key.startswith(backfill.KEY))
-    query = (select(receipt.id, receipt.expected_metadata, released).join(intent, intent.id == receipt.intent_id).outerjoin(Export, Export.id == intent.export_id)
+    query = (select(receipt.id, receipt.expected_metadata, receipt.state, receipt.resource_key, released).join(intent, intent.id == receipt.intent_id).outerjoin(Export, Export.id == intent.export_id)
              .where(or_(imported, backfilled), receipt.resource_key == receipt.compound_key,
                     receipt.state != "committed", or_(receipt.metadata_hold.is_(None), receipt.metadata_hold.not_in(managed_ingest.TERMINAL)),
                     ~exists().where(ManagedHoldResolution.receipt_id == receipt.id, ManagedHoldResolution.state.in_(hold_resolutions.OPEN)),
                     ~exists().where(ManagedSameShotHold.receipt_id == receipt.id), *(() if only is None else (receipt.id == only,)))
              .order_by(receipt.id))
-    return [receipt_id for receipt_id, snapshot, was_released in opened.execute(query).all() if derived_unsent(snapshot, bool(was_released))]
+    return [receipt_id for receipt_id, snapshot, state, key, was_released in opened.execute(query).all()
+            if derived_unsent(snapshot, bool(was_released)) and not (state == "prepared" and trashed_pairs.matched_only(opened, key))]
 
 
 def released_text(source: str | None) -> str:

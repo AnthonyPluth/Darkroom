@@ -9,6 +9,7 @@ from typing import Literal
 from sqlalchemy import ColumnElement, exists, or_, update
 from sqlalchemy.orm import Session, aliased
 
+from darkroom.domain import trashed_pairs
 from darkroom.providers import immich
 from darkroom.storage import db
 from darkroom.storage.models import HOLD_ACTIONS, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt
@@ -105,6 +106,7 @@ def compound_held(row: ManagedImportReceipt) -> ColumnElement[bool]:
 def claim(opened: Session, row: ManagedImportReceipt, now: float) -> int:
     attempt, lease = row.send_attempts + 1, ManagedImportReceipt.send_lease_until
     if not move(opened, row, (row.state,), now, ManagedImportReceipt.send_attempts == row.send_attempts, or_(lease.is_(None), lease <= now), compound_held(row),
+                ~trashed_pairs.match_only(row.resource_key),
                 ManagedImportReceipt.metadata_hold == row.metadata_hold, ManagedImportReceipt.expected_metadata == row.expected_metadata,
                 state="outcome_unknown", send_attempts=attempt, send_lease_until=now + LEASE_SECONDS):
         raise Moved
@@ -129,7 +131,7 @@ def recovered(reader: immich.ManagedReader, row: ManagedImportReceipt) -> str | 
 
 def returned(opened: Session, reader: immich.ManagedReader, row: ManagedImportReceipt, asset_id: str, outcome: str, now: float,
              pause: Pause = time.sleep, polls: int = POLLS) -> Report:
-    move(opened, row, ("outcome_unknown",), now, state="returned", asset_id=asset_id, upload_outcome=outcome, send_lease_until=None)
+    move(opened, row, ("prepared", "outcome_unknown"), now, state="returned", asset_id=asset_id, upload_outcome=outcome, send_lease_until=None)
     row = fresh(opened, row.id)
     if row.asset_id != asset_id:
         return Report("pending", "the receipt already names another Immich asset")
@@ -199,13 +201,17 @@ def upload_receipt(opened: Session, reader: immich.ManagedReader, receipt_id: in
             return read_back(opened, reader, row, now, pause, polls)
         if in_flight(row, now):
             return Report("pending", "another upload attempt for this receipt is in flight", "in_flight")
-        if row.state == "outcome_unknown":
+        only_matched = trashed_pairs.matched_only(opened, row.resource_key)
+        opened.commit()
+        if row.state == "outcome_unknown" or only_matched:
             try:
                 found = recovered(reader, row)
             except immich.ImmichFailed as error:
                 return Report("pending", "the uncertain upload could not be checked by checksum", cause_of("recheck_failed", error))
             if found is not None:
                 return returned(opened, reader, row, found, "duplicate", now, pause, polls)
+        if only_matched:
+            return Report("pending", "a half of a left-out Live Photo is only matched with Immich's copy, never uploaded", "match_only")
         report = send(opened, reader, row, body, now, pause, polls, uncertain)
         if report is not None:
             return report
