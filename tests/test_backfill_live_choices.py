@@ -44,12 +44,19 @@ def ambiguous_world(test):
     return world
 
 
+EARLIER_VERSION = mock.patch.object(backfill.Backfill, "leave_trashed_pair", return_value=managed_compound.CONFLICT)
+
+
 def trashed_world(test):
     world = BackfillWorld.ran(test, live_only, 1)[0]
     video = world.google_only_item(VIDEO)
     asset = FakeAsset(str(uuid.uuid4()), OWNER, world.data(video), kind="VIDEO", trashed=True)
     world.fake.add_asset(asset)
-    world.backfill()
+    with EARLIER_VERSION:
+        world.backfill()
+    tried = update(ManagedImportReceipt).where(ManagedImportReceipt.resource_key.startswith(backfill.SOURCE)).values(send_attempts=1)
+    world.opened.execute(tried)
+    world.opened.commit()
     test.assertEqual(world.report(), {"compound_conflict": [STILL, VIDEO]})
     return world, asset
 
@@ -976,14 +983,14 @@ class NewLiveAtRunTests(unittest.TestCase):
 
 
 def chosen_during_the_check(world, choose):
-    asked = managed_upload.any_trashed
+    asked = managed_upload.matches
 
     def check(reader, sha1s):
         found = asked(reader, sha1s)
         choose()
         world.opened.commit()
         return found
-    return mock.patch.object(managed_upload, "any_trashed", side_effect=check)
+    return mock.patch.object(managed_upload, "matches", side_effect=check)
 
 
 class NewLiveDuringSinglesTests(unittest.TestCase):

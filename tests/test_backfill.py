@@ -10,7 +10,7 @@ from unittest import mock
 
 from sqlalchemy import delete, func, select, update
 
-from darkroom.domain import backfill, dedupe, hold_automatic, holds, managed_backfill_command, managed_metadata, managed_upload, pixel_folder, review, same_shot, xmp
+from darkroom.domain import backfill, dedupe, hold_automatic, holds, managed_backfill_command, managed_metadata, managed_upload, pixel_folder, review, same_shot, trashed_pairs, xmp
 from darkroom.domain.ingest import finish_export, hold_apply, hold_readback, offset_release, place
 from darkroom.providers import exiftool, immich
 from darkroom.server import jobs
@@ -547,24 +547,27 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual((asset.visibility, asset.trashed, world.library()), ("timeline", False, before))
         self.assertEqual([method for method, _ in world.fake.requests() if method in ("DELETE", "PUT", "PATCH")], [])
 
-    def test_a_conflict_recorded_by_an_earlier_version_that_stays_held_is_checked_once_and_not_again(self):
+    def test_a_trashed_pair_recorded_by_an_earlier_version_is_checked_once_more_left_out_and_not_checked_again(self):
         world = BackfillWorld.ran(self, live_only, 1)[0]
         video = world.google_only_item("IMG_3001.MOV")
         asset = FakeAsset(str(uuid.uuid4()), OWNER, world.data(video), kind="VIDEO", trashed=True)
         world.fake.add_asset(asset)
-        world.backfill()
+        with mock.patch.object(backfill.Backfill, "leave_trashed_pair", return_value="compound_conflict"):
+            world.backfill()
         self.recorded_before(world)
         self.assertEqual(managed_backfill_command.progress(world.opened, world.jo()).left, 2)
         checks = self.bulk_checks(world)
         world.backfill(at=NOW + 400)
         self.assertGreater(self.bulk_checks(world), checks)
-        self.assertEqual((world.report(), managed_backfill_command.progress(world.opened, world.jo()).left), ({"compound_conflict": ["IMG_3001.HEIC", "IMG_3001.MOV"]}, 0))
+        self.assertEqual((world.report(), managed_backfill_command.progress(world.opened, world.jo()).left), ({}, 0))
+        outcomes = world.opened.execute(select(ManagedBackfillItem.outcome, ManagedBackfillItem.reason)).all()
+        self.assertEqual(sorted(tuple(row) for row in outcomes), [("declined", None), ("declined", None)])
         checks = self.bulk_checks(world)
         world.backfill(at=NOW + 500)
         self.assertEqual((self.bulk_checks(world), world.uploads(), asset.trashed), (checks, [], True))
         self.assertEqual([method for method, _ in world.fake.requests() if method in ("DELETE", "PUT", "PATCH")], [])
 
-    def test_a_live_photo_whose_half_is_in_immichs_trash_stays_held_and_nothing_is_sent(self):
+    def test_a_live_photo_whose_half_is_in_immichs_trash_is_left_out_and_nothing_is_sent(self):
         world = BackfillWorld.ran(self, live_only, 1)[0]
         video = world.google_only_item("IMG_3001.MOV")
         asset = FakeAsset(str(uuid.uuid4()), OWNER, world.data(video), kind="VIDEO", trashed=True)
@@ -572,8 +575,134 @@ class BackfillTests(unittest.TestCase):
         before = world.library()
         world.backfill()
         world.backfill(at=NOW + 400)
-        self.assertEqual((world.report(), world.uploads(), asset.trashed, world.library()), ({"compound_conflict": ["IMG_3001.HEIC", "IMG_3001.MOV"]}, [], True, before))
+        self.assertEqual((world.report(), world.uploads(), asset.trashed, world.library()), ({}, [], True, before))
         self.assertEqual([method for method, _ in world.fake.requests() if method in ("DELETE", "PUT", "PATCH")], [])
+
+    def trashed_pair_world(self, still_in_immich):
+        world = BackfillWorld.ran(self, live_only, 1)[0]
+        trashed = FakeAsset(str(uuid.uuid4()), OWNER, world.data(world.google_only_item("IMG_3001.MOV")), kind="VIDEO", trashed=True)
+        world.fake.add_asset(trashed)
+        kept = None
+        if still_in_immich:
+            kept = FakeAsset(str(uuid.uuid4()), OWNER, world.data(world.google_only_item("IMG_3001.HEIC")))
+            world.fake.add_asset(kept)
+        return world, trashed, kept
+
+    def outcomes(self, world):
+        return sorted(tuple(row) for row in world.opened.execute(select(ManagedBackfillItem.outcome, ManagedBackfillItem.reason)).all())
+
+    def settle(self, world):
+        with mock.patch.object(hold_readback.time, "sleep"):
+            finish_export.finish_ready(world.opened, world.settings, NOW + 500, world.tools)
+        world.backfill(at=NOW + 600)
+
+    def trashed_pair_events(self, world):
+        return world.opened.scalar(select(func.count()).select_from(Event).where(Event.type == trashed_pairs.EVENT[0]))
+
+    def test_a_trashed_live_photo_half_stays_in_the_trash_and_the_half_immich_still_has_is_matched_as_it_is(self):
+        world, trashed, kept = self.trashed_pair_world(True)
+        before = world.library()
+        world.backfill()
+        self.settle(world)
+        self.assertEqual((world.report(), world.uploads(), trashed.trashed, kept.trashed, world.library()), ({}, [], True, False, before))
+        self.assertEqual(self.outcomes(world), [("declined", None), ("mapped", None)])
+        self.assertEqual(self.trashed_pair_events(world), 2)
+        self.assertEqual([method for method, _ in world.fake.requests() if method in ("DELETE", "PUT", "PATCH")], [])
+
+    def test_a_trashed_pair_held_by_an_earlier_version_with_its_receipts_clears_on_the_next_run(self):
+        world, trashed, kept = self.trashed_pair_world(True)
+        with mock.patch.object(backfill.Backfill, "leave_trashed_pair", return_value="compound_conflict"):
+            world.backfill()
+        self.assertEqual(world.report(), {"compound_conflict": ["IMG_3001.HEIC", "IMG_3001.MOV"]})
+        held = world.opened.scalars(select(ManagedBackfillItem).where(ManagedBackfillItem.reason == "compound_conflict")).all()
+        self.assertTrue(held and all(row.receipt_id is not None for row in held))
+        self.assertEqual(backfill.retried_of(world.opened, [row.id for row in held]), {row.id for row in held})
+        world.backfill(at=NOW + 400)
+        self.settle(world)
+        self.assertEqual((world.report(), world.uploads(), trashed.trashed, kept.trashed), ({}, [], True, False))
+        self.assertEqual(self.outcomes(world), [("declined", None), ("mapped", None)])
+        self.assertEqual([method for method, _ in world.fake.requests() if method in ("DELETE", "PUT", "PATCH")], [])
+
+    def test_a_trashed_pair_that_cannot_be_checked_waits_and_changes_nothing(self):
+        world, trashed, _ = self.trashed_pair_world(False)
+        with mock.patch.object(managed_upload, "matches", side_effect=immich.ImmichFailed("down", status=503)):
+            world.backfill()
+        self.assertNotIn("declined", [outcome for outcome, _ in self.outcomes(world)])
+        self.assertEqual((world.uploads(), trashed.trashed, self.trashed_pair_events(world)), ([], True, 0))
+        world.backfill(at=NOW + 400)
+        self.assertEqual((world.report(), world.uploads(), trashed.trashed), ({}, [], True))
+
+    def test_the_half_of_a_trashed_pair_that_immich_stops_showing_is_never_uploaded(self):
+        world, trashed, _ = self.trashed_pair_world(False)
+        shown = immich.BulkMatch(str(uuid.uuid4()), False)
+        with mock.patch.object(managed_upload, "matches", return_value=[shown, immich.BulkMatch(trashed.id, True)]):
+            world.backfill()
+        self.assertEqual((world.uploads(), trashed.trashed), ([], True))
+        self.assertEqual([method for method, _ in world.fake.requests() if method in ("DELETE", "PUT", "PATCH")], [])
+        self.assertEqual(self.trashed_pair_events(world), 2)
+
+    def vanished_half_world(self):
+        world = BackfillWorld(self)
+        world.run_managed(live_pair_with_a_utc_clip, parts=1)
+        trashed = FakeAsset(str(uuid.uuid4()), OWNER, world.data(world.google_only_item("IMG_3001.JPG")), trashed=True)
+        world.fake.add_asset(trashed)
+        with mock.patch.object(managed_upload, "matches", return_value=[immich.BulkMatch(trashed.id, True), immich.BulkMatch(str(uuid.uuid4()), False)]):
+            world.backfill()
+        video = world.google_only_item("IMG_3001.MOV")
+        receipt = world.opened.scalars(select(ManagedImportReceipt).where(ManagedImportReceipt.resource_key == f"{backfill.KEY}{video.id}")).one()
+        self.assertEqual((receipt.state, receipt.metadata_hold, managed_metadata.intended_of(receipt.expected_metadata).taken_from), ("prepared", None, "file_utc"))
+        return world, trashed, video, receipt.id
+
+    def test_a_vanished_half_of_a_trashed_pair_is_not_uploaded_by_the_next_import_tick_either(self):
+        world, trashed, _, receipt_id = self.vanished_half_world()
+        self.settle(world)
+        self.assertEqual((world.uploads(), trashed.trashed), ([], True))
+        self.assertEqual(self.outcomes(world), [("declined", None), ("declined", None)])
+        self.assertEqual(world.opened.get(ManagedImportReceipt, receipt_id, populate_existing=True).state, "prepared")
+
+    def test_a_vanished_half_of_a_trashed_pair_is_never_uploaded_by_the_shared_send(self):
+        world, _, _, receipt_id = self.vanished_half_world()
+
+        def no_import(*args):
+            raise AssertionError("a backfill receipt never reads an import")
+
+        self.assertNotIn(receipt_id, offset_release.unsent_due(world.opened))
+        with mock.patch.object(hold_readback.time, "sleep"):
+            self.assertEqual(offset_release.resume_one(world.opened, world.settings, world.photos, receipt_id, NOW + 300, world.tools, no_import), "unsent")
+        receipt = managed_upload.fresh(world.opened, receipt_id)
+        self.assertEqual((world.uploads(), receipt.state, receipt.send_attempts), ([], "prepared", 0))
+        with self.assertRaises(managed_upload.Moved):
+            managed_upload.claim(world.opened, receipt, NOW + 300)
+
+    def test_a_vanished_half_of_a_trashed_pair_is_matched_once_immich_shows_it_again(self):
+        world, trashed, video, _ = self.vanished_half_world()
+        shown = FakeAsset(str(uuid.uuid4()), OWNER, world.data(video), kind="VIDEO")
+        world.fake.add_asset(shown)
+        world.backfill(at=NOW + 400)
+        self.settle(world)
+        self.assertEqual((world.uploads(), trashed.trashed, shown.trashed, self.outcomes(world)), ([], True, False, [("declined", None), ("mapped", None)]))
+
+    def test_a_vanished_half_of_a_trashed_pair_stays_left_out_once_immichs_trash_is_emptied(self):
+        world, trashed, _, _ = self.vanished_half_world()
+        world.fake.state.assets.remove(trashed)
+        world.backfill(at=NOW + 400)
+        self.settle(world)
+        self.assertEqual((world.uploads(), self.outcomes(world)), ([], [("declined", None), ("declined", None)]))
+
+    def test_only_its_owners_choice_to_send_it_alone_lets_a_half_of_a_left_out_pair_be_uploaded(self):
+        world, _, video, _ = self.vanished_half_world()
+        row = world.opened.scalars(select(ManagedBackfillItem).where(ManagedBackfillItem.item_id == video.id)).one()
+        key, jo = f"{backfill.KEY}{video.id}", world.jo().id
+        for action, by, held in (("half_alone", None, True), ("half_alone", jo, False), ("split", None, False)):
+            with self.subTest(action=action, by=by):
+                decision = ManagedBackfillDecision(backfill_item_id=row.id, action=action, prior_reason="live_partial", prior_since=NOW, decided_by_person_id=by,
+                                                   decided_at=NOW)
+                world.opened.add(decision)
+                world.opened.commit()
+                self.assertEqual(trashed_pairs.matched_only(world.opened, key), held)
+                world.opened.delete(decision)
+                world.opened.commit()
+        self.assertFalse(trashed_pairs.matched_only(world.opened, "takeout-entry:1"))
 
     def test_a_changed_live_photo_half_blocks_both_uploads(self):
         world = BackfillWorld.ran(self, live_only, 1)[0]
@@ -1727,6 +1856,15 @@ def live_mp(builder):
 
 def single_photo(builder):
     builder.photo("IMG_5001.JPG", gps=(45.4, 12.3), description="A made-up quay", part=0)
+
+
+def live_pair_with_a_utc_clip(builder):
+    clip = fixtures.make_video(builder.root / "scratch-live.mov", quicktime_utc="2016:04:24 17:01:08")
+    unusable = int(datetime(2999, 4, 24, 17, 1, 8, tzinfo=UTC).timestamp())
+    zoned = fixtures.make_jpeg(builder.root / "scratch-live.jpg", colour=(10, 90, 30), **MOMENT)
+    still = builder.photo("IMG_3001.JPG", part=0, gps=None, taken=unusable, data=zoned.read_bytes())
+    video = builder.add("IMG_3001.MOV", clip.read_bytes(), "Photos from 2019", 0, None, None, None, "")
+    builder.manifest.live_pairs[video.media_name] = still.media_name
 
 
 def live_only(builder):

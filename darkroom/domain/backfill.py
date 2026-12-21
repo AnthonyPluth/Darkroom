@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session, aliased
 
 from darkroom import config, monitoring
 from darkroom.domain import (accounts, alerts, backfill_diagnostics, backfill_live, copy_removals, events, hold_resolutions, immich_reconcile, managed_compound, managed_ingest, managed_manifest, managed_metadata,
-                             managed_upload, media, pixel_folder, pixel_source, run_requests, same_shot, transfer_ledger, xmp)
+                             managed_upload, media, pixel_folder, pixel_source, run_requests, same_shot, transfer_ledger, trashed_pairs, xmp)
 from darkroom.domain.ingest import pairing, tick_steps
 from darkroom.domain.managed_upload import Report
 from darkroom.providers import exiftool, immich
@@ -1519,17 +1519,57 @@ class Backfill:
         if len(members) != 2 or any(row.state != "prepared" or row.send_attempts or row.asset_id is not None for row in members):
             return managed_compound.CONFLICT
         try:
-            trashed = managed_upload.any_trashed(self.reader, [row.source_sha1 for row in members])
+            seen = managed_upload.matches(self.reader, [item.sha1 for item in items])
         except immich.ImmichFailed:
+            self.opened.rollback()
             return "pending"
-        if trashed:
-            return managed_compound.CONFLICT
+        left_out_before = any([trashed_pairs.matched_only(self.opened, f"{KEY}{item.id}") for item in items])
+        self.opened.commit()
+        if left_out_before or any(found is not None and found.trashed for found in seen):
+            return self.leave_trashed_pair(pair, items, seen)
         self.unpaired.update(pair.items)
         try:
             self.alone(items, items)
         finally:
             self.unpaired.difference_update(pair.items)
         return None
+
+    def leave_trashed_pair(self, pair: backfill_live.Pair, items: tuple[MediaItem, MediaItem], seen: list[immich.BulkMatch | None]) -> str | None:
+        still, video = items
+        if video.sidecar_json is None and still.sidecar_json is not None:
+            self.borrowed[video.id] = still.sidecar_json
+        self.unpaired.update(pair.items)
+        try:
+            for item, found in zip(items, seen, strict=True):
+                row = self.row_of(item.id)
+                if row is not None and row.outcome in (*SETTLED, DECLINED, OWNER_DECLINED):
+                    continue
+                if not self.only_matched(item):
+                    continue
+                if found is None or found.trashed:
+                    self.exception(item, DECLINED)
+                else:
+                    self.takeout(item)
+        finally:
+            self.unpaired.difference_update(pair.items)
+        return None
+
+    def only_matched(self, item: MediaItem) -> bool:
+        self.opened.commit()
+        db.write_lock(self.opened)
+        current = self.opened.get(MediaItem, item.id, populate_existing=True)
+        if current is None or current.person_id != self.person.id:
+            self.opened.commit()
+            return False
+        if self.row_of(item.id) is None:
+            record(self.opened, self.person, item.id, "pending", self.now, None, None)
+            self.opened.flush()
+        row = self.row_of(item.id)
+        kind, text = trashed_pairs.EVENT
+        if row is not None and not trashed_pairs.recorded(self.opened, row.id):
+            events.record(self.opened, self.now, kind, f"backfill {row.id}", text)
+        self.opened.commit()
+        return row is not None
 
     def motion_pair(self, items: tuple[MediaItem, MediaItem], motion: str) -> None:
         if motion not in MOTIONS:
@@ -1959,7 +1999,13 @@ def asked_left(opened: Session, person: Person, at: float, tried: Collection[int
 
 
 def recheck_conflict() -> ColumnElement[bool]:
-    return and_(ManagedBackfillItem.reason == managed_compound.CONFLICT, ManagedBackfillItem.receipt_id.is_(None))
+    row, receipt, member = ManagedBackfillItem, ManagedImportReceipt, aliased(ManagedImportReceipt)
+    sent_member = exists(select(member.id).where(member.intent_id == receipt.intent_id, member.compound_key == receipt.compound_key,
+                                                 or_(member.state != "prepared", member.send_attempts != 0, member.asset_id.is_not(None))))
+    unsent = exists(select(receipt.id).where(receipt.id == row.receipt_id, receipt.resource_key.startswith(SOURCE), receipt.resource_key != receipt.compound_key,
+                                             receipt.state == "prepared", receipt.send_attempts == 0, receipt.asset_id.is_(None), ~sent_member))
+    unchosen = and_(unsent, ~owner_chose(OWNER_NEW_LIVE), ~owner_chose("accept_parts"))
+    return and_(row.reason == managed_compound.CONFLICT, or_(row.receipt_id.is_(None), unchosen))
 
 
 def owner_chose(action: str) -> ColumnElement[bool]:

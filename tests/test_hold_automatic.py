@@ -426,8 +426,7 @@ class AutomaticRecordTests(Duplicates, unittest.TestCase):
         for name, change, kind in (("other bytes", lambda asset: setattr(asset, "data", asset.data + b"changed in Immich"), "other_bytes"),
                                    ("another kind", lambda asset: setattr(asset, "kind", "VIDEO"), "unavailable"),
                                    ("offline", lambda asset: setattr(asset, "offline", True), "offline"),
-                                   ("in an external library", lambda asset: setattr(asset, "library_id", str(uuid.uuid4())), "external"),
-                                   ("another person's", lambda asset: setattr(asset, "owner_id", str(uuid.uuid4())), "not_visible")):
+                                   ("in an external library", lambda asset: setattr(asset, "library_id", str(uuid.uuid4())), "external")):
             with self.subTest(name):
                 world, _, asset, _receipt = self.held()
                 before = world.files()
@@ -442,14 +441,20 @@ class AutomaticRecordTests(Duplicates, unittest.TestCase):
                                  ([("record_offset", "superseded", "still_unusable")], [], before))
                 self.assertIn(asset, world.fake.state.assets)
 
-    def test_an_immich_copy_that_went_to_the_trash_is_declined_neither_shown_nor_recorded_again_and_nothing_is_deleted(self):
+    def test_an_immich_copy_that_went_to_the_trash_or_that_immich_no_longer_shows_is_declined_neither_shown_nor_recorded_again_and_nothing_is_deleted(self):
+        for name, change, kind in (("trashed", lambda asset: setattr(asset, "trashed", True), "trashed"),
+                                   ("another person's", lambda asset: setattr(asset, "owner_id", str(uuid.uuid4())), "not_visible")):
+            with self.subTest(name):
+                self.declined_after(change, kind)
+
+    def declined_after(self, change, kind):
         world, export, asset, _receipt = self.held()
         before = world.files()
-        asset.trashed = True
+        change(asset)
         requests = self.tick(world)
         requests += self.tick(world, NOW + 240)
         receipt = self.receipt(world)
-        self.assertEqual((receipt.state, receipt.metadata_hold, json.loads(receipt.hold_facts)), ("bytes_verified", "declined", {"kind": "trashed"}))
+        self.assertEqual((receipt.state, receipt.metadata_hold, json.loads(receipt.hold_facts)), ("bytes_verified", "declined", {"kind": kind}))
         self.assertEqual([(row[1], row[3], row[4]) for row in self.rows(world)], [("record_offset", "superseded", "still_unusable")])
         self.assertEqual((holds.listing(world.opened, None, None, None, NOW), hold_automatic.due(world.opened), self.gaps(world)), (([], 0), [], []))
         self.assertIsNotNone(world.alert(f"managed:held:{export.id}").closed)
@@ -458,7 +463,7 @@ class AutomaticRecordTests(Duplicates, unittest.TestCase):
             hold_resolutions.resolve(world.opened, receipt.id, "recheck", None, None, 1, NOW + 300)
         world.opened.rollback()
         self.assertTrue(all(method == "GET" for method, _ in requests), requests)
-        self.assertEqual((world.files(), asset.trashed, asset in world.fake.state.assets), (before, True, True))
+        self.assertEqual((world.files(), asset in world.fake.state.assets), (before, True))
 
 
 class AcceptOnFindingTests(Duplicates, unittest.TestCase):

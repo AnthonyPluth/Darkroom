@@ -414,9 +414,10 @@ class Extracted:
     latitude: float | None = field(repr=False)
     longitude: float | None = field(repr=False)
     description: str | None = field(repr=False)
+    local: str | None = field(default=None, repr=False)
 
 
-def extracted_of(info: object) -> Extracted | None:
+def extracted_of(info: object, local: object = None) -> Extracted | None:
     if not isinstance(info, dict):
         return None
 
@@ -427,7 +428,8 @@ def extracted_of(info: object) -> Extracted | None:
     def degrees(name: str) -> float | None:
         value = info.get(name)
         return float(value) if isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value) else None
-    return Extracted(text("dateTimeOriginal"), text("timeZone"), degrees("latitude"), degrees("longitude"), text("description"))
+    return Extracted(text("dateTimeOriginal"), text("timeZone"), degrees("latitude"), degrees("longitude"), text("description"),
+                     local if isinstance(local, str) else None)
 
 
 def stored_size(info: object) -> int | None:
@@ -1026,7 +1028,7 @@ class ManagedReader:
     @guarded
     def extracted(self, asset_id: str) -> tuple[Asset, Extracted | None]:
         found = self.custody(asset_id)
-        return asset_of(found), extracted_of(found.get("exifInfo"))
+        return asset_of(found), extracted_of(found.get("exifInfo"), found.get("localDateTime"))
 
     @guarded
     def upload(self, body: MultipartUpload, sending: Callable[[], None]) -> UploadResult:
