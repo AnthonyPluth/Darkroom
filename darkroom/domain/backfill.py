@@ -193,6 +193,8 @@ MAPPED_STILL: Final = "mapped"
 STILL_WAITING: Final = "waiting"
 NOT_FOUND: Final = "not_found"
 AMBIGUOUS: Final = "ambiguous"
+UNRECORDED: Final = "unrecorded"
+OTHER_EXPORT: Final = "other_export"
 HELD_OTHER: Final = "held_other"
 MOTION_STILLS: Final[dict[str, str]] = {
     MAPPED_STILL: "the still is mapped to a verified Immich version of its bytes",
@@ -204,18 +206,20 @@ MOTION_STILLS: Final[dict[str, str]] = {
     COVERED: "the still is itself covered by another photo",
     DECLINED: "the still was declined: Immich has it only in its trash",
     OWNER_DECLINED: "the still was left out",
-    NOT_FOUND: "no still is identified",
-    AMBIGUOUS: "two or more stills could be its still",
+    UNRECORDED: ("a differing clip's one still of its export in its folder, named with it, whose row does not record the clip's motion outcome "
+                 "(no row, or the motion outcome was never written to it)"),
+    OTHER_EXPORT: "a differing clip's one still in its folder, named with it, is of another export of the person's",
+    NOT_FOUND: "no still is found: a covered clip's recorded still is gone, another person's or not a still, or no still in a differing clip's folder is named with it",
+    AMBIGUOUS: "two or more stills in a differing clip's folder are named with it (of its export, or of other exports when its export has none)",
 }
 MOTION_CAUSES: Final[dict[str, str]] = {
     **{cause: HELD_CAUSES[cause] for cause in ("other_person", "unknown_contents", "outside_folders", "transferred", "export_missing")},
     **{f"export_{status}": f"its export is {status}, not imported, so the motion-clip step skips it" for status in
        ("announced", "downloading", "downloaded", "unpacking", "importing", "failed", "expired")},
-    "still_not_found": ("no still is identified for it: a covered clip's recorded still is gone, another person's or not a still, or no still of its "
-                        "export in its folder is named with it and records the same motion outcome"),
-    "still_ambiguous": "two or more stills of its export in its folder are named with it and record the same motion outcome",
+    "still_not_found": "it is covered, and its recorded still is gone, another person's or not a still",
     "still_not_mapped": "it is covered by its still, which is not mapped to a verified Immich version yet; it is marked covered once the still is",
-    "still_waiting": "the backfill has still to try its still; it goes alone once the still is mapped or held",
+    "still_waiting": ("the backfill has still to try the one still found for it; it goes alone once the still is mapped or held (a differing clip with no "
+                      "still, or several, goes alone on its recorded result)"),
     "may_be_in_immich": "a receipt other than its own single upload's, or a mapping, says it may already be in Immich",
     "copy_being_removed": "a copy of it is being removed",
     "live_choice_recorded": "an owner's Live Photo choice is recorded for it",
@@ -339,8 +343,8 @@ class Planned:
     clip: int
     clip_contents: tuple[str, str, int, str, int | None]
     motion: str
-    still: int
-    still_contents: tuple[str, str, int, str, int | None]
+    still: int | None
+    still_contents: tuple[str, str, int, str, int | None] | None
 
 
 @dataclass(frozen=True)
@@ -1128,23 +1132,29 @@ class Backfill:
         imported = or_(MediaItem.export_id.is_(None), exists(select(Export.id).where(Export.id == MediaItem.export_id, Export.status == IMPORTED)))
         found = self.held_clips(only, MediaItem.person_id == self.person.id, known_contents(), google_only(self.person), imported,
                                 transfer_ledger.not_transferred(self.person.id, MediaItem.sha1))
-        planned = [Planned(clip.id, contents(clip), str(held.motion), still.id, contents(still)) for held, clip in found
-                   if (plan := self.clip_plan(clip, held))[2] is None and (still := plan[0]) is not None]
+        planned = [Planned(clip.id, contents(clip), str(held.motion), *self.planned_still(held, plan[0])) for held, clip in found
+                   if (plan := self.clip_plan(clip, held))[2] is None and (held.motion != COVERED or plan[0] is not None)]
         for one in planned:
             if one.motion == COVERED:
                 self.cover_clip(one)
             else:
                 self.clip_alone(one)
 
+    def planned_still(self, held: ManagedBackfillItem, still: MediaItem | None) -> tuple[int | None, tuple[str, str, int, str, int | None] | None]:
+        return (still.id, contents(still)) if held.motion == COVERED and still is not None else (None, None)
+
     def clip_plan(self, clip: MediaItem, held: ManagedBackfillItem) -> tuple[MediaItem | None, str, str | None]:
-        still = self.clip_still(clip, held)
-        if isinstance(still, str):
-            return None, still, f"still_{still}"
-        state = self.still_state(still)
-        if held.motion == COVERED and state != MAPPED_STILL:
-            return still, state, "still_not_mapped"
-        if held.motion != COVERED and state == STILL_WAITING:
-            return still, state, "still_waiting"
+        if held.motion == COVERED:
+            still = self.covering_still(held)
+            if still is None:
+                return None, NOT_FOUND, "still_not_found"
+            state = self.still_state(still)
+            if state != MAPPED_STILL:
+                return still, state, "still_not_mapped"
+        else:
+            still, state = self.nearby_still(clip, held)
+            if still is not None and (self.still_state(still) if state in (UNRECORDED, OTHER_EXPORT) else state) == STILL_WAITING:
+                return still, state, "still_waiting"
         mine = None if held.motion == COVERED else own_receipt(self.opened, self.person, clip)
         if clip.id in copied_of(self.opened, [clip.id], mine):
             return still, state, "may_be_in_immich"
@@ -1154,20 +1164,26 @@ class Backfill:
             return still, state, "live_choice_recorded"
         return still, state, None
 
-    def clip_still(self, clip: MediaItem, held: ManagedBackfillItem) -> MediaItem | str:
-        if held.motion == COVERED:
-            found = None if held.covered_by_item_id is None else self.opened.get(MediaItem, held.covered_by_item_id, populate_existing=True)
-            return found if found is not None and found.person_id == self.person.id and is_still(PurePosixPath(found.path)) else NOT_FOUND
+    def covering_still(self, held: ManagedBackfillItem) -> MediaItem | None:
+        found = None if held.covered_by_item_id is None else self.opened.get(MediaItem, held.covered_by_item_id, populate_existing=True)
+        return found if found is not None and found.person_id == self.person.id and is_still(PurePosixPath(found.path)) else None
+
+    def nearby_still(self, clip: MediaItem, held: ManagedBackfillItem) -> tuple[MediaItem | None, str]:
         path = PurePosixPath(clip.path)
         row = ManagedBackfillItem
-        export = MediaItem.export_id.is_(None) if clip.export_id is None else MediaItem.export_id == clip.export_id
-        nearby = self.opened.scalars(select(MediaItem).join(row, row.item_id == MediaItem.id)
-                                     .where(row.person_id == self.person.id, row.motion == held.motion, MediaItem.person_id == self.person.id,
-                                            MediaItem.id != clip.id, MediaItem.source == "takeout", export,
+        nearby = self.opened.execute(select(MediaItem, row.motion).outerjoin(row, and_(row.item_id == MediaItem.id, row.person_id == self.person.id))
+                                     .where(MediaItem.person_id == self.person.id, MediaItem.id != clip.id, MediaItem.source == "takeout",
                                             MediaItem.path.startswith(f"{path.parent}/", autoescape=True))
-                                     .order_by(MediaItem.id)).all()
-        stills = [item for item in nearby if named_together(path, PurePosixPath(item.path))]
-        return stills[0] if len(stills) == 1 else AMBIGUOUS if stills else NOT_FOUND
+                                     .order_by(MediaItem.id).execution_options(populate_existing=True)).tuples().all()
+        stills = [(item, motion) for item, motion in nearby if named_together(path, PurePosixPath(item.path))]
+        same = [(item, motion) for item, motion in stills if item.export_id == clip.export_id]
+        chosen = same or stills
+        if len(chosen) != 1:
+            return None, AMBIGUOUS if chosen else NOT_FOUND
+        still, motion = chosen[0]
+        if not same:
+            return still, OTHER_EXPORT
+        return still, self.still_state(still) if motion == held.motion else UNRECORDED
 
     def still_state(self, still: MediaItem) -> str:
         if self.still_version(still.id) is not None:
@@ -1195,12 +1211,12 @@ class Backfill:
         if current.export_id is not None and (export is None or export.status != IMPORTED):
             return False
         found, _state, refused = self.clip_plan(current, held)
-        return refused is None and found is not None and found.id == one.still and contents(found) == one.still_contents
+        return refused is None and (one.motion != COVERED or (found is not None and found.id == one.still and contents(found) == one.still_contents))
 
     def cover_clip(self, one: Planned) -> None:
         self.opened.commit()
         db.write_lock(self.opened)
-        kept = self.still_version(one.still) if self.clip_stands(one) else None
+        kept = self.still_version(one.still) if one.still is not None and self.clip_stands(one) else None
         held = self.row_of(one.clip)
         if kept is None or held is None:
             self.opened.commit()

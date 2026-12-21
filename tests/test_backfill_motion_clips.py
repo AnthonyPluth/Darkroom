@@ -255,27 +255,82 @@ class DifferingClipTests(unittest.TestCase):
         batch(world).motion_backlog(None)
         self.assertEqual((row_of(world, clip.id).reason, len(decisions(world))), ("pending", 1))
 
-    def test_a_clip_whose_still_cannot_be_named_reliably_stays_held(self):
+    def test_a_clip_whose_still_is_not_found_with_its_motion_result_goes_alone_on_its_recorded_result(self):
         cases = {
-            "not_found": lambda world, still, clip: setattr(world.opened.get(MediaItem, still.id), "path", still.path.replace("PXL_20190705", "PXL_20190706")),
-            "other_motion": lambda world, still, clip: setattr(row_of(world, still.id), "motion", backfill.NOT_EXTRACTED),
-            "other_export": lambda world, still, clip: setattr(world.opened.get(MediaItem, still.id), "export_id", None),
-            "ambiguous": lambda world, still, clip: twin(world, still),
+            "not_found": (lambda world, still: rename(world, still), "not_found"),
+            "unrecorded": (lambda world, still: setattr(row_of(world, still.id), "motion", None), "unrecorded"),
+            "other_motion": (lambda world, still: setattr(row_of(world, still.id), "motion", backfill.NOT_EXTRACTED), "unrecorded"),
+            "other_export": (lambda world, still: setattr(world.opened.get(MediaItem, still.id), "export_id", None), "other_export"),
+            "ambiguous": (lambda world, still: twin(world, still), "ambiguous"),
+            "ambiguous_other_exports": (lambda world, still: (setattr(world.opened.get(MediaItem, still.id), "export_id", None), twin(world, still, None)),
+                                        "ambiguous"),
+            "same_export_first": (lambda world, still: twin(world, still, None), "mapped"),
         }
-        for case, change in cases.items():
+        for case, (change, found) in cases.items():
             with self.subTest(case=case):
                 world, still, clip = held_clip(self, backfill.DIFFERS)
-                change(world, still, clip)
+                change(world, still)
                 world.opened.commit()
-                expected = "differs__ambiguous__still_ambiguous" if case == "ambiguous" else "differs__not_found__still_not_found"
-                self.assertEqual(counted(self, world), {"items": 1, expected: 1})
-                world.backfill(at=NOW + 200)
-                self.assertEqual((row_of(world, clip.id).reason, decisions(world), len(world.uploads())), (backfill.LIVE_DEAD_END, [], 1))
+                self.assertEqual(counted(self, world), {"items": 1, f"differs__{found}__nothing_refuses": 1})
+                summary = world.backfill(at=NOW + 200)
+                row = row_of(world, clip.id)
+                self.assertEqual((row.outcome, row.reason, row.motion, summary.sent, len(world.uploads())), ("mapped", None, backfill.DIFFERS, 1, 2))
+                self.assertEqual(world.opened.get(ManagedAssetVersion, row.version_id).sha1, clip.sha1)
+                self.assertEqual(decisions(world), [(clip.id, backfill.OWNER_HALF_ALONE, backfill.LIVE_DEAD_END, None)])
+                self.assertEqual(counted(self, world), {"items": 0})
+
+    def test_a_clip_whose_still_has_no_row_waits_while_the_backfill_has_still_to_try_it(self):
+        world, still, clip = held_clip(self, backfill.DIFFERS)
+        world.opened.execute(delete(ManagedBackfillItem).where(ManagedBackfillItem.item_id == still.id))
+        world.opened.commit()
+        self.assertEqual(counted(self, world), {"items": 1, "differs__unrecorded__still_waiting": 1})
+        batch(world).motion_backlog(None)
+        self.assertEqual((row_of(world, clip.id).reason, decisions(world)), (backfill.LIVE_DEAD_END, []))
+        world.backfill(at=NOW + 200)
+        self.assertEqual((row_of(world, still.id).outcome, row_of(world, still.id).reason, row_of(world, still.id).motion),
+                         ("exception", backfill.LIVE_DEAD_END, None))
+        self.assertEqual(row_of(world, clip.id).reason, backfill.LIVE_DEAD_END)
+        self.assertEqual(counted(self, world), {"items": 1, "differs__unrecorded__nothing_refuses": 1})
+        world.backfill(at=NOW + 300)
+        self.assertEqual((row_of(world, clip.id).outcome, len(decisions(world)), len(world.uploads())), ("mapped", 1, 2))
+
+    def test_a_clip_with_no_still_found_keeps_its_own_refusals(self):
+        world, still, clip = held_clip(self, backfill.DIFFERS)
+        rename(world, still)
+        world.opened.add(DuplicateRemoval(person_id=clip.person_id, kept_item_id=clip.id, removed_item_id=None, kept_path=clip.path, kept_sha1=clip.sha1,
+                                          removed_path="jo/originals/immich/gone.mp4", removed_sha1="b" * 40, removed_source="phone",
+                                          rule="takeout_better", tier=2, state="pending", created_at=NOW))
+        world.opened.commit()
+        self.assertEqual(counted(self, world), {"items": 1, "differs__not_found__copy_being_removed": 1})
+        world.backfill(at=NOW + 200)
+        self.assertEqual((row_of(world, clip.id).reason, decisions(world), len(world.uploads())), (backfill.LIVE_DEAD_END, [], 1))
+
+    def test_a_clip_whose_still_waits_is_not_sent_when_a_still_turns_up_under_the_lock(self):
+        world, still, clip = held_clip(self, backfill.DIFFERS)
+        named = still.path
+        rename(world, still)
+        world.opened.commit()
+        alone = backfill.Backfill.clip_alone
+
+        def still_back(runner, one):
+            with world.engine.begin() as connection:
+                connection.execute(update(MediaItem).where(MediaItem.id == still.id).values(path=named))
+                connection.execute(delete(ManagedBackfillItem).where(ManagedBackfillItem.item_id == still.id))
+            return alone(runner, one)
+
+        with mock.patch.object(backfill.Backfill, "clip_alone", still_back):
+            batch(world).motion_backlog(None)
+        self.assertEqual((row_of(world, clip.id).reason, decisions(world), len(world.uploads())), (backfill.LIVE_DEAD_END, [], 1))
 
 
-def twin(world, still):
+def rename(world, still):
+    item = world.opened.get(MediaItem, still.id)
+    item.path = still.path.replace("PXL_20190705", "PXL_20190706")
+
+
+def twin(world, still, export_id=-1):
     other = MediaItem(person_id=still.person_id, source="takeout", path=still.path.replace(".jpg", ".jpeg"), sha1="c" * 40, bytes=5, indexed_at=NOW,
-                      export_id=still.export_id)
+                      export_id=still.export_id if export_id == -1 else export_id)
     world.opened.add(other)
     world.opened.flush()
     world.opened.add(ManagedBackfillItem(person_id=still.person_id, item_id=other.id, outcome="exception", reason="unknown_offset", checked_at=NOW, since=NOW,

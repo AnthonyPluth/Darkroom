@@ -55,7 +55,10 @@ HELD_LIVE_HALVES = ("held_live_halves counts the person's photos held in Needs y
                     "so the counts add up to items: " + "; ".join(f"{code} ({text})" for code, text in backfill.HELD_CAUSES.items()) + ". ")
 HELD_MOTION_CLIPS = ("held_motion_clips counts the person's motion-photo video clips held in Needs you as live_partial with a recorded motion outcome "
                      "(covered, differs or not_extracted), as the newest batch left them after its motion-clip step: items (how many), and one count per "
-                     "<motion>__<still>__<cause>, where motion is the recorded outcome, still is the state of the clip's still (" +
+                     "<motion>__<still>__<cause>, where motion is the recorded outcome, still is the state of the still a covered clip's row names, or, "
+                     "for a differs or not_extracted clip, of the one still of its export in its folder named with it whose row records the same outcome, "
+                     "or else how its still was found; a differs or not_extracted clip goes alone on its recorded result whether or not a still is found, and waits only "
+                     "while the backfill has still to try the one still found (" +
                      "; ".join(f"{code}: {text}" for code, text in backfill.MOTION_STILLS.items() if not code.startswith("held_")) +
                      "; held_<reason>: the still is held with that reason), and cause is the first thing that keeps the clip held, so the counts add up to items: " +
                      "; ".join(f"{code} ({text})" for code, text in backfill.MOTION_CAUSES.items()) + ". ")
