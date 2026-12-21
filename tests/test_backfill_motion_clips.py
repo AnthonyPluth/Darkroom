@@ -294,6 +294,20 @@ class DifferingClipTests(unittest.TestCase):
         world.backfill(at=NOW + 300)
         self.assertEqual((row_of(world, clip.id).outcome, len(decisions(world)), len(world.uploads())), ("mapped", 1, 2))
 
+    def test_a_clip_whose_still_of_another_export_the_backfill_has_still_to_try_waits_for_it(self):
+        world, still, clip = held_clip(self, backfill.DIFFERS)
+        world.opened.get(MediaItem, still.id).export_id = None
+        world.opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.item_id == still.id).values(outcome="exception", reason="pending", version_id=None))
+        world.opened.commit()
+        self.assertEqual(counted(self, world), {"items": 1, "differs__other_export__still_waiting": 1})
+        batch(world).motion_backlog(None)
+        self.assertEqual((row_of(world, clip.id).reason, decisions(world)), (backfill.LIVE_DEAD_END, []))
+        world.opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.item_id == still.id).values(reason="unknown_offset"))
+        world.opened.commit()
+        self.assertEqual(counted(self, world), {"items": 1, "differs__other_export__nothing_refuses": 1})
+        batch(world).motion_backlog(None)
+        self.assertEqual((row_of(world, clip.id).reason, len(decisions(world))), ("pending", 1))
+
     def test_a_clip_with_no_still_found_keeps_its_own_refusals(self):
         world, still, clip = held_clip(self, backfill.DIFFERS)
         rename(world, still)
