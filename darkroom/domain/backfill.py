@@ -101,7 +101,8 @@ HELD_CAUSES: Final[dict[str, str]] = {
     "unknown_contents": "its file changed and could not be fingerprinted",
     "outside_folders": "it is no longer in the person's google-only/ or originals/immich/ folder",
     "transferred": "it was moved to another person in Immich",
-    MOTION_RECORDED: "its row records a motion-photo outcome, which the lone-half step never looks at",
+    MOTION_RECORDED: ("its row records a motion-photo outcome, which the lone-half step never looks at; the motion-clip step covers or sends a video half "
+                      "of a motion photo, and held_motion_clips says why one stays"),
     "export_missing": "its export's record is gone",
     **{f"export_{status}": f"its export is {status}, not imported, so the lone-half step skips it" for status in
        ("announced", "downloading", "downloaded", "unpacking", "importing", "failed", "expired")},
@@ -188,6 +189,39 @@ REASONS: Final[dict[str, str]] = {
     "pixel_refused": "mapped, but its Pixel copies could not be moved to the Immich original",
     **{hold: text for hold, text in managed_metadata.REASONS.items() if hold != "not_extracted"},
     managed_ingest.NOT_SETTLED: "Immich's metadata did not match for a day",
+}
+MOTION_EVENT: Final = "backfill held motion clips"
+MAPPED_STILL: Final = "mapped"
+STILL_WAITING: Final = "waiting"
+NOT_FOUND: Final = "not_found"
+AMBIGUOUS: Final = "ambiguous"
+HELD_OTHER: Final = "held_other"
+MOTION_STILLS: Final[dict[str, str]] = {
+    MAPPED_STILL: "the still is mapped to a verified Immich version of its bytes",
+    STILL_WAITING: "the backfill has still to try the still",
+    **{f"held_{reason}": f"the still is held as {reason}" for reason in REASONS},
+    HELD_OTHER: "the still is held for a reason the backfill no longer gives",
+    "mapped_unverified": "the still is mapped, but not to a verified Immich version of its current bytes",
+    "no_row": "the still has no backfill row and the backfill does not select it",
+    COVERED: "the still is itself covered by another photo",
+    DECLINED: "the still was declined: Immich has it only in its trash",
+    OWNER_DECLINED: "the still was left out",
+    NOT_FOUND: "no still is identified",
+    AMBIGUOUS: "two or more stills could be its still",
+}
+MOTION_CAUSES: Final[dict[str, str]] = {
+    **{cause: HELD_CAUSES[cause] for cause in ("other_person", "unknown_contents", "outside_folders", "transferred", "export_missing")},
+    **{f"export_{status}": f"its export is {status}, not imported, so the motion-clip step skips it" for status in
+       ("announced", "downloading", "downloaded", "unpacking", "importing", "failed", "expired")},
+    "still_not_found": ("no still is identified for it: a covered clip's recorded still is gone, another person's or not a still, or no still of its "
+                        "export in its folder is named with it and records the same motion outcome"),
+    "still_ambiguous": "two or more stills of its export in its folder are named with it and record the same motion outcome",
+    "still_not_mapped": "it is covered by its still, which is not mapped to a verified Immich version yet; it is marked covered once the still is",
+    "still_waiting": "the backfill has still to try its still; it goes alone once the still is mapped or held",
+    "may_be_in_immich": "a receipt other than its own single upload's, or a mapping, says it may already be in Immich",
+    "copy_being_removed": "a copy of it is being removed",
+    "live_choice_recorded": "an owner's Live Photo choice is recorded for it",
+    "nothing_refuses": "nothing refuses it: the next batch should mark it covered or send it alone",
 }
 
 
@@ -300,6 +334,15 @@ def decided(opened: Session, item_id: int, action: str) -> ManagedBackfillDecisi
                           .where(ManagedBackfillItem.item_id == item_id, ManagedBackfillDecision.action == action, ManagedBackfillDecision.undone_at.is_(None),
                                  made_for(MediaItem.sha1, MediaItem.bytes))
                           .order_by(ManagedBackfillDecision.id.desc()).limit(1).execution_options(populate_existing=True)).first()
+
+
+@dataclass(frozen=True)
+class Planned:
+    clip: int
+    clip_contents: tuple[str, str, int, str, int | None]
+    motion: str
+    still: int
+    still_contents: tuple[str, str, int, str, int | None]
 
 
 @dataclass(frozen=True)
@@ -1036,6 +1079,9 @@ class Backfill:
                 or copied(self.opened, item.id) or copy_removals.removing(self.opened, [item.id])):
             self.opened.commit()
             return False
+        return self.alone_recorded(item, then, "a Live Photo half Darkroom cannot pair goes to Immich alone")
+
+    def alone_recorded(self, item: MediaItem, then: str, said: str) -> bool:
         record(self.opened, self.person, item.id, LIVE_DEAD_END, self.now, None, None)
         self.opened.flush()
         row = self.row_of(item.id)
@@ -1049,7 +1095,7 @@ class Backfill:
         if then != LIVE_DEAD_END:
             record(self.opened, self.person, item.id, then, self.now, None, None)
         self.opened.commit()
-        monitoring.log("a Live Photo half Darkroom cannot pair goes to Immich alone", item=item.id)
+        monitoring.log(said, item=item.id)
         return True
 
     def lone_backlog(self, only: int | None) -> None:
@@ -1072,6 +1118,126 @@ class Backfill:
         for item in found:
             if item.id in lone:
                 self.decide_alone(item, "pending")
+
+    def held_clips(self, only: int | None, *selected: ColumnElement[bool]) -> list[tuple[ManagedBackfillItem, MediaItem]]:
+        row = ManagedBackfillItem
+        found = self.opened.execute(select(row, MediaItem).join(MediaItem, MediaItem.id == row.item_id)
+                                    .where(row.person_id == self.person.id, row.outcome == "exception", row.reason == LIVE_DEAD_END, row.motion.in_(MOTIONS),
+                                           *selected, *(() if only is None else (MediaItem.id == only,)))
+                                    .order_by(MediaItem.id)).all()
+        return [(held, item) for held, item in found if is_video(PurePosixPath(item.path))]
+
+    def motion_backlog(self, only: int | None) -> None:
+        imported = or_(MediaItem.export_id.is_(None), exists(select(Export.id).where(Export.id == MediaItem.export_id, Export.status == IMPORTED)))
+        found = self.held_clips(only, MediaItem.person_id == self.person.id, known_contents(), google_only(self.person), imported,
+                                transfer_ledger.not_transferred(self.person.id, MediaItem.sha1))
+        planned = [Planned(clip.id, contents(clip), str(held.motion), still.id, contents(still)) for held, clip in found
+                   if (plan := self.clip_plan(clip, held))[2] is None and (still := plan[0]) is not None]
+        for one in planned:
+            if one.motion == COVERED:
+                self.cover_clip(one)
+            else:
+                self.clip_alone(one)
+
+    def clip_plan(self, clip: MediaItem, held: ManagedBackfillItem) -> tuple[MediaItem | None, str, str | None]:
+        still = self.clip_still(clip, held)
+        if isinstance(still, str):
+            return None, still, f"still_{still}"
+        state = self.still_state(still)
+        if held.motion == COVERED and state != MAPPED_STILL:
+            return still, state, "still_not_mapped"
+        if held.motion != COVERED and state == STILL_WAITING:
+            return still, state, "still_waiting"
+        mine = None if held.motion == COVERED else own_receipt(self.opened, self.person, clip)
+        if clip.id in copied_of(self.opened, [clip.id], mine):
+            return still, state, "may_be_in_immich"
+        if copy_removals.removing(self.opened, [clip.id]):
+            return still, state, "copy_being_removed"
+        if live_choices(self.opened, [clip.id]):
+            return still, state, "live_choice_recorded"
+        return still, state, None
+
+    def clip_still(self, clip: MediaItem, held: ManagedBackfillItem) -> MediaItem | str:
+        if held.motion == COVERED:
+            found = None if held.covered_by_item_id is None else self.opened.get(MediaItem, held.covered_by_item_id, populate_existing=True)
+            return found if found is not None and found.person_id == self.person.id and is_still(PurePosixPath(found.path)) else NOT_FOUND
+        path = PurePosixPath(clip.path)
+        row = ManagedBackfillItem
+        export = MediaItem.export_id.is_(None) if clip.export_id is None else MediaItem.export_id == clip.export_id
+        nearby = self.opened.scalars(select(MediaItem).join(row, row.item_id == MediaItem.id)
+                                     .where(row.person_id == self.person.id, row.motion == held.motion, MediaItem.person_id == self.person.id,
+                                            MediaItem.id != clip.id, MediaItem.source == "takeout", export,
+                                            MediaItem.path.startswith(f"{path.parent}/", autoescape=True))
+                                     .order_by(MediaItem.id)).all()
+        stills = [item for item in nearby if named_together(path, PurePosixPath(item.path))]
+        return stills[0] if len(stills) == 1 else AMBIGUOUS if stills else NOT_FOUND
+
+    def still_state(self, still: MediaItem) -> str:
+        if self.still_version(still.id) is not None:
+            return MAPPED_STILL
+        if self.opened.scalar(select(MediaItem.id).where(MediaItem.id == still.id, *left_to_do(self.person))) is not None:
+            return STILL_WAITING
+        row = self.row_of(still.id)
+        if row is None:
+            return "no_row"
+        if row.outcome == "mapped":
+            return "mapped_unverified"
+        if row.outcome == "exception":
+            held = f"held_{row.reason}"
+            return held if held in MOTION_STILLS else HELD_OTHER
+        return row.outcome
+
+    def clip_stands(self, one: Planned) -> bool:
+        person = self.opened.get(Person, self.person.id, populate_existing=True)
+        current = self.opened.get(MediaItem, one.clip, populate_existing=True)
+        held = self.row_of(one.clip)
+        if (person is None or person.managed_backfill != ON or person.immich_user_id != self.owner_id or current is None or contents(current) != one.clip_contents
+                or not owned(self.opened, self.person, current) or held is None or (held.outcome, held.reason, held.motion) != ("exception", LIVE_DEAD_END, one.motion)):
+            return False
+        export = None if current.export_id is None else self.opened.get(Export, current.export_id, populate_existing=True)
+        if current.export_id is not None and (export is None or export.status != IMPORTED):
+            return False
+        found, _state, refused = self.clip_plan(current, held)
+        return refused is None and found is not None and found.id == one.still and contents(found) == one.still_contents
+
+    def cover_clip(self, one: Planned) -> None:
+        self.opened.commit()
+        db.write_lock(self.opened)
+        kept = self.still_version(one.still) if self.clip_stands(one) else None
+        held = self.row_of(one.clip)
+        if kept is None or held is None:
+            self.opened.commit()
+            return
+        held.outcome, held.reason, held.version_id, held.receipt_id, held.checked_at, held.since = COVERED, None, kept.version_id, None, self.now, self.now
+        held.covered_by_item_id = one.still
+        self.opened.commit()
+        self.report.covered += 1
+        monitoring.log("a motion clip held as a Live Photo half is covered by its mapped still", item=one.clip)
+
+    def clip_alone(self, one: Planned) -> bool:
+        self.opened.commit()
+        db.write_lock(self.opened)
+        clip = self.opened.get(MediaItem, one.clip, populate_existing=True)
+        if clip is None or not self.clip_stands(one):
+            self.opened.commit()
+            return False
+        return self.alone_recorded(clip, "pending", "a motion clip held as a Live Photo half goes to Immich alone")
+
+    def export_cause(self, item: MediaItem) -> str | None:
+        if phone_original(self.person, item) or item.export_id is None:
+            return None
+        status = self.opened.scalar(select(Export.status).where(Export.id == item.export_id))
+        return None if status == IMPORTED else f"export_{status or 'missing'}"
+
+    def held_motion(self) -> dict[str, int]:
+        found = self.held_clips(None)
+        counted: Counter[str] = Counter()
+        for held, clip in found:
+            _still, state, cause = self.clip_plan(clip, held)
+            outside = outside_cause(self.opened, self.person, clip, None)
+            first = outside if outside != "other" else self.export_cause(clip) or cause or "nothing_refuses"
+            counted[SEPARATOR.join((str(held.motion), state, first))] += 1
+        return {"items": len(found), **dict(sorted(counted.items()))}
 
     def named_safely(self, item: MediaItem) -> str | None:
         name = safe_name(PurePosixPath(item.path).name)
@@ -1685,10 +1851,7 @@ class Backfill:
             return found
         if held.motion is not None:
             return MOTION_RECORDED
-        if phone_original(self.person, item) or item.export_id is None:
-            return None
-        status = self.opened.scalar(select(Export.status).where(Export.id == item.export_id))
-        return None if status == IMPORTED else f"export_{status or 'missing'}"
+        return self.export_cause(item)
 
     def phone_cause(self, item: MediaItem) -> str:
         assets = self.stored_phone(item.id)
@@ -1749,6 +1912,7 @@ class Backfill:
     def run(self, limit: int, only: int | None = None) -> Summary:
         self.held_pairs(only)
         self.lone_backlog(only)
+        self.motion_backlog(only)
         self.standing_backlog(only, limit)
         remaining = self.report.left_before = self.left()
         if only is not None and self.move_copies(only):
@@ -2348,6 +2512,7 @@ def run_held(opened: Session, settings: config.Settings, photos: Photos, person:
         monitoring.log("backfill exceptions", person=person.id, **{reason: count for reason, count in sorted(report.exceptions.items()) if reason in REASONS})
     if only is None:
         monitoring.log(HELD_EVENT, person=person.id, **batch.held_halves())
+        monitoring.log(MOTION_EVENT, person=person.id, **batch.held_motion())
     return report
 
 
