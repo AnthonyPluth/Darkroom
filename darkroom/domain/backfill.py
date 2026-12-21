@@ -24,7 +24,7 @@ from darkroom.domain.ingest import pairing, tick_steps
 from darkroom.domain.managed_upload import Report
 from darkroom.providers import exiftool, immich
 from darkroom.storage import db, paths
-from darkroom.storage.models import (HOLD_ACTIONS, DedupeDecision, Export, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillDecision,
+from darkroom.storage.models import (HOLD_ACTIONS, DedupeDecision, Event, Export, ImmichAsset, ManagedAssetOrigin, ManagedAssetVersion, ManagedBackfillDecision,
                                      ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution, ManagedImportIntent,
                                      ManagedImportReceipt, ManagedPixelSource, ManagedSameShotHold, MediaItem, Person, PixelCopy, RunRequest, TakeoutEntry, UNKNOWN_SHA1, known_contents, made_for)
 from darkroom.storage.paths import Photos
@@ -62,6 +62,8 @@ OWNER_SEND_ALONE: Final = "send_alone"
 OWNER_HALF_ALONE: Final = "half_alone"
 OWNER_ALONE: Final = ("split", OWNER_HALF_ALONE, "accept_parts", OWNER_SEND_ALONE)
 HALF_ALONE_EVENT: Final = ("backfill_half_alone", "Its owner chose to send the half that is here alone.")
+TRASHED_PAIR_EVENT: Final = ("backfill_trashed_pair", "A half of this Live Photo is in Immich's trash, so the half Immich still has is matched as it is and "
+                                                      "nothing is sent, restored or trashed.")
 NAME_REFUSED: Final = "name_refused"
 SAFE_NAME_EVENT: Final = ("backfill_safe_name", "Its owner chose to send it under a safe name; the file in the folder keeps its name.")
 UNSAFE: Final = re.compile("[\r\n\x00/\\\\\ud800-\udfff]")
@@ -519,6 +521,7 @@ class Backfill:
         self.motions: dict[int, tuple[int, str, tuple[tuple[str, int], tuple[str, int]]]] = {}
         self.borrowed: dict[int, str] = {}
         self.unpaired: set[int] = set()
+        self.matched_only: set[int] = set()
         self.chosen: dict[int, backfill_live.Pair] = {}
         self.stalled: dict[int, backfill_diagnostics.Stalled] = {}
         self.sources: Sequence[MediaItem] | None = None
@@ -1353,17 +1356,57 @@ class Backfill:
         if len(members) != 2 or any(row.state != "prepared" or row.send_attempts or row.asset_id is not None for row in members):
             return managed_compound.CONFLICT
         try:
-            trashed = managed_upload.any_trashed(self.reader, [row.source_sha1 for row in members])
+            seen = managed_upload.matches(self.reader, [item.sha1 for item in items])
         except immich.ImmichFailed:
+            self.opened.rollback()
             return "pending"
-        if trashed:
-            return managed_compound.CONFLICT
+        if any(found is not None and found.trashed for found in seen):
+            return self.leave_trashed_pair(pair, items, seen)
         self.unpaired.update(pair.items)
         try:
             self.alone(items, items)
         finally:
             self.unpaired.difference_update(pair.items)
         return None
+
+    def leave_trashed_pair(self, pair: backfill_live.Pair, items: tuple[MediaItem, MediaItem], seen: list[immich.BulkMatch | None]) -> str | None:
+        still, video = items
+        if video.sidecar_json is None and still.sidecar_json is not None:
+            self.borrowed[video.id] = still.sidecar_json
+        self.unpaired.update(pair.items)
+        try:
+            for item, found in zip(items, seen, strict=True):
+                row = self.row_of(item.id)
+                if row is not None and row.outcome in (*SETTLED, DECLINED, OWNER_DECLINED):
+                    continue
+                if found is None or found.trashed:
+                    self.exception(item, DECLINED)
+                else:
+                    self.matched_only.add(item.id)
+                    try:
+                        self.takeout(item)
+                    finally:
+                        self.matched_only.discard(item.id)
+                self.trashed_pair_noted(item.id)
+        finally:
+            self.unpaired.difference_update(pair.items)
+        return None
+
+    def trashed_pair_noted(self, item_id: int) -> None:
+        self.opened.commit()
+        row = self.row_of(item_id)
+        kind, text = TRASHED_PAIR_EVENT
+        if row is None or self.opened.scalar(select(Event.id).where(Event.type == kind, Event.subject == f"backfill {row.id}").limit(1)) is not None:
+            self.opened.commit()
+            return
+        db.write_lock(self.opened)
+        events.record(self.opened, self.now, kind, f"backfill {row.id}", text)
+        self.opened.commit()
+
+    def would_upload(self, receipt_id: int) -> bool:
+        row = managed_upload.fresh(self.opened, receipt_id)
+        intended = managed_metadata.intended_of(row.expected_metadata)
+        return row.state == "prepared" and row.asset_id is None and (intended is None or intended.hold not in managed_metadata.HELD_BEFORE_UPLOAD)
 
     def motion_pair(self, items: tuple[MediaItem, MediaItem], motion: str) -> None:
         if motion not in MOTIONS:
@@ -1468,6 +1511,8 @@ class Backfill:
                 return MOVED, None
             if not self.map_exact_duplicate(receipt_id):
                 return self.stall(item, "duplicate_check")
+            if item.id in self.matched_only and self.would_upload(receipt_id):
+                return "pending", None
             def original() -> immich.UploadSource:
                 handle.seek(0)
                 return immich.UploadSource(handle, item.bytes, item.sha1)
@@ -1795,7 +1840,13 @@ def asked_left(opened: Session, person: Person, at: float, tried: Collection[int
 
 
 def recheck_conflict() -> ColumnElement[bool]:
-    return and_(ManagedBackfillItem.reason == managed_compound.CONFLICT, ManagedBackfillItem.receipt_id.is_(None))
+    row, receipt, member = ManagedBackfillItem, ManagedImportReceipt, aliased(ManagedImportReceipt)
+    sent_member = exists(select(member.id).where(member.intent_id == receipt.intent_id, member.compound_key == receipt.compound_key,
+                                                 or_(member.state != "prepared", member.send_attempts != 0, member.asset_id.is_not(None))))
+    unsent = exists(select(receipt.id).where(receipt.id == row.receipt_id, receipt.resource_key.startswith(SOURCE), receipt.resource_key != receipt.compound_key,
+                                             receipt.state == "prepared", receipt.send_attempts == 0, receipt.asset_id.is_(None), ~sent_member))
+    unchosen = and_(unsent, ~owner_chose(OWNER_NEW_LIVE), ~owner_chose("accept_parts"))
+    return and_(row.reason == managed_compound.CONFLICT, or_(row.receipt_id.is_(None), unchosen))
 
 
 def owner_chose(action: str) -> ColumnElement[bool]:

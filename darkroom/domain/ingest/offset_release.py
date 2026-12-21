@@ -20,6 +20,7 @@ RELEASED_EVENT: Final = "managed_hold_released"
 RELEASED_TEXT: Final = "unknown_offset derived from Google's time"
 ORIGINAL_TEXT: Final = "capture time and offset taken from the original of this edited copy"
 FILE_UTC_TEXT: Final = "unknown_offset: the file's own UTC instant is the capture time, at +00:00"
+CLOCK_TEXT: Final = "unknown_offset: sent with the file's own clock time and no time zone, as Immich files a photo whose zone is unknown"
 HOLDS: Final = (HOLD, "no_instant")
 IMPORTED: Final = "imported"
 WAITING_DAY: Final = 24 * 3600.0
@@ -48,6 +49,13 @@ def google_derivable(raw: str | None, snapshot: str, now: float) -> bool:
     return intended is not None and intended.role == "single" and managed_metadata.automatic_google_instant(facts.get("google_utc"), now) is not None
 
 
+def clock_only(raw: str | None, snapshot: str) -> bool:
+    facts = holds.facts_of(raw) or {}
+    intended = managed_metadata.intended_of(snapshot)
+    return (intended is not None and intended.role == "single" and intended.kind == "IMAGE" and isinstance(facts.get("wall_clock"), str)
+            and facts.get("file_utc") is None and facts.get("google_utc") is None and facts.get("place_known") is False)
+
+
 def named(opened: Session, resource_key: str, raw: str | None, snapshot: str, now: float) -> bool:
     facts = holds.facts_of(raw) or {}
     intended = managed_metadata.intended_of(snapshot)
@@ -69,7 +77,8 @@ def held_due(opened: Session, now: float | None = None, only: int | None = None)
              .order_by(receipt.id))
     rows = opened.execute(query).all()
     return [receipt_id for receipt_id, facts, snapshot, hold, key in rows
-            if (hold == HOLD and (derivable(facts) or google_derivable(facts, snapshot, at) or file_instant(facts))) or from_original(opened, receipt_id, snapshot)
+            if (hold == HOLD and (derivable(facts) or google_derivable(facts, snapshot, at) or file_instant(facts) or clock_only(facts, snapshot)))
+            or from_original(opened, receipt_id, snapshot)
             or named(opened, key, facts, snapshot, at)]
 
 
@@ -110,7 +119,7 @@ def derived_unsent(raw: str, released_automatically: bool = False) -> bool:
     intended = managed_metadata.intended_of(raw)
     return (intended is not None and intended.role == "single"
             and ((intended.taken_from in ("google", managed_metadata.FILENAME) and released_automatically) or (intended.taken_from == "sidecar_offset" and intended.latitude is None)
-                 or intended.taken_from in (edited_original.SOURCE, managed_metadata.FILE_UTC)))
+                 or intended.taken_from in (edited_original.SOURCE, managed_metadata.FILE_UTC, managed_metadata.CLOCK)))
 
 
 def unsent_due(opened: Session, only: int | None = None) -> list[int]:
@@ -129,7 +138,7 @@ def unsent_due(opened: Session, only: int | None = None) -> list[int]:
 
 
 def released_text(source: str | None) -> str:
-    return {edited_original.SOURCE: ORIGINAL_TEXT, managed_metadata.FILE_UTC: FILE_UTC_TEXT}.get(source or "", RELEASED_TEXT)
+    return {edited_original.SOURCE: ORIGINAL_TEXT, managed_metadata.FILE_UTC: FILE_UTC_TEXT, managed_metadata.CLOCK: CLOCK_TEXT}.get(source or "", RELEASED_TEXT)
 
 
 def clear(opened: Session, receipt: ManagedImportReceipt, intent: ManagedImportIntent, person: Person, intended: managed_metadata.Intended,
@@ -216,6 +225,8 @@ def release_one(opened: Session, settings: config.Settings, photos: Photos, rece
         intended = managed_metadata.intend(tags, google, before.kind, name=source.filename)
         if intended.hold in edited_original.HOLDS and (original := edited_original.time_of(opened, receipt)) is not None:
             intended = edited_original.intended(tags, google, before.kind, original)
+        if intended.hold == HOLD and (clock := managed_metadata.clock_only(tags, google, intended)) is not None:
+            intended = clock
         if intended.hold == HOLD and receipt.metadata_hold == HOLD:
             refresh(opened, receipt, intent, person, managed_metadata.held_facts(tags, google, intended))
             return "still_held"

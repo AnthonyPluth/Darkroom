@@ -131,7 +131,7 @@ class FailureTests(unittest.TestCase):
         with mock.patch.object(tick_steps.Rest, "read", side_effect=RuntimeError("canary")), mock.patch.object(monitoring, "log", wraps=monitoring.log) as logged:
             world.tick(NOW + 100, rest=rest)
         self.assertEqual(world.receipt(world.receipts[0]).state, "committed")
-        self.assertEqual(logged_lines(logged, "tick memory not read"), [{"error": "RuntimeError"}] * 9)
+        self.assertEqual(logged_lines(logged, "tick memory not read"), [{"error": "RuntimeError"}] * 10)
         self.assertFalse(rest.loaded)
         world.tick(NOW + 200, rest=rest)
         self.assertTrue(rest.loaded)

@@ -16,7 +16,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 
@@ -85,12 +85,23 @@ class FakeAsset:
         taken = (self.exif or {}).get("dateTimeOriginal") if self.extracted() else None
         return taken if isinstance(taken, str) else self.file_created_at
 
+    def local_at(self) -> str:
+        taken = self.taken_at()
+        zone = (self.exif or {}).get("timeZone") if self.extracted() else None
+        shift = re.fullmatch(r"UTC([+-])(\d{2}):?(\d{2})", zone) if isinstance(zone, str) else None
+        if shift is None:
+            return taken
+        minutes = (int(shift.group(2)) * 60 + int(shift.group(3))) * (1 if shift.group(1) == "+" else -1)
+        moment = datetime.fromisoformat(taken).astimezone(UTC) + timedelta(minutes=minutes)
+        return moment.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
     def json(self) -> dict[str, object]:
         checksum = self.checksum or base64.b64encode(hashlib.sha1(self.data, usedforsecurity=False).digest()).decode()
         found: dict[str, object] = {
             "id": self.id, "ownerId": self.owner_id, "libraryId": self.library_id, "checksum": checksum, "type": self.kind,
             "originalFileName": self.name, "visibility": self.visibility, "livePhotoVideoId": self.live_video_id,
             "isTrashed": self.trashed, "isOffline": self.offline, "updatedAt": self.updated_at, "fileCreatedAt": self.taken_at(),
+            "localDateTime": self.local_at(),
         }
         size = {"fileSizeInByte": self.reported_size if self.reported_size is not None else len(self.data)}
         if self.extracted():
@@ -111,9 +122,9 @@ def extract(data: bytes, sidecar: bytes | None) -> dict[str, object]:
     if exif.get(ExifTags.Base.ImageDescription):
         found["description"] = str(exif[ExifTags.Base.ImageDescription])
     if ExifTags.Base.DateTimeOriginal in tags:
-        offset = tags.get(ExifTags.Base.OffsetTimeOriginal, "+00:00")
-        taken = datetime.strptime(tags[ExifTags.Base.DateTimeOriginal] + offset, "%Y:%m:%d %H:%M:%S%z")
-        found.update(dateTimeOriginal=taken.astimezone(UTC).isoformat().replace("+00:00", "Z"), timeZone=f"UTC{offset}")
+        offset = tags.get(ExifTags.Base.OffsetTimeOriginal)
+        taken = datetime.strptime(tags[ExifTags.Base.DateTimeOriginal] + (offset or "+00:00"), "%Y:%m:%d %H:%M:%S%z")
+        found.update(dateTimeOriginal=taken.astimezone(UTC).isoformat().replace("+00:00", "Z"), timeZone=None if offset is None else f"UTC{offset}")
     if 2 in gps and 4 in gps:
         lat, lon = (sum(float(p) / 60 ** n for n, p in enumerate(gps[i])) for i in (2, 4))
         found.update(latitude=-lat if gps.get(1) == "S" else lat, longitude=-lon if gps.get(3) == "W" else lon)

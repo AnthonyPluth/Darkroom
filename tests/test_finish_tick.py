@@ -7,7 +7,7 @@ from sqlalchemy import select, update
 
 from darkroom import monitoring
 from darkroom.domain import hold_automatic, hold_resolutions, managed_ingest, managed_metadata, managed_upload
-from darkroom.domain.ingest import finish_export, heartbeat, hold_apply, hold_readback, offset_release, same_shot_apply, tick_steps
+from darkroom.domain.ingest import finish_export, heartbeat, hold_apply, hold_readback, offset_release, same_shot_apply, tick_steps, vanished_copies
 from darkroom.storage.models import ManagedHoldResolution, ManagedImportReceipt
 from tests.import_world import NOW
 from tests.privacy import no_leaks
@@ -101,7 +101,7 @@ class IsolationTests(unittest.TestCase):
     def test_every_step_runs_after_each_earlier_one_raised(self):
         names = {"finish exports": (finish_export, "finish_exports"), "kept photos": (finish_export.managed_ingest, "send_kept"),
                  "automatic hold resolutions": (hold_automatic, "record"), "offset releases": (offset_release, "apply"),
-                 "same-shot uploads": (same_shot_apply, "send_released")}
+                 "vanished copies": (vanished_copies, "apply"), "same-shot uploads": (same_shot_apply, "send_released")}
         world = TickWorld(self)
         patches = [mock.patch.object(module, name, side_effect=RuntimeError("boom")) for module, name in names.values()]
         for each in patches:
@@ -119,7 +119,7 @@ class IsolationTests(unittest.TestCase):
         world = TickWorld(self)
         seen = []
         world.tick(NOW + 100, beat=seen.append)
-        self.assertEqual(seen, ["automatic hold resolutions", "hold resolutions", "offset releases", "same-shot releases", "same-shot uploads",
+        self.assertEqual(seen, ["automatic hold resolutions", "hold resolutions", "offset releases", "vanished copies", "same-shot releases", "same-shot uploads",
                                 "finish exports", "unfinished exports", "kept photos", "release alerts"])
 
     def test_the_hold_steps_are_done_before_finish_exports_starts_and_finish_exports_still_runs_in_the_same_tick(self):

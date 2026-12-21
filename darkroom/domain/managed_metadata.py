@@ -28,7 +28,7 @@ from darkroom.storage.models import ManagedCompound, ManagedCompoundMember, Mana
 
 Role = Literal["single", "live_still", "live_video"]
 Kind = Literal["IMAGE", "VIDEO"]
-Source = Literal["media", "sidecar", "sidecar_offset", "owner", "google", "original", "file_utc", "filename"]
+Source = Literal["media", "sidecar", "sidecar_offset", "owner", "google", "original", "file_utc", "filename", "clock"]
 Hold = Literal["unknown_offset", "no_instant", "unwritable", "mismatch", "not_enriched", "not_linked"]
 SCHEMA = 1
 FILLS_SCHEMA = 2
@@ -36,8 +36,9 @@ NOT_A_CAPTURE_DATE = "DateCreated"
 ROLES = ("single", "live_still", "live_video")
 KINDS = ("IMAGE", "VIDEO")
 FILE_OR_GOOGLE_SOURCES = (None, "media", "sidecar", "sidecar_offset")
-SOURCES = (*FILE_OR_GOOGLE_SOURCES, "owner", "google", "original", "file_utc", "filename")
+SOURCES = (*FILE_OR_GOOGLE_SOURCES, "owner", "google", "original", "file_utc", "filename", "clock")
 FILE_UTC: Final = "file_utc"
+CLOCK: Final = "clock"
 FILENAME: Final = "filename"
 MOTION_CLIP: Final = pairing.MOTION_CLIP_SUFFIX
 ISO_MEDIA_HEAD: Final = 12
@@ -261,6 +262,25 @@ def at_offset(intended: Intended, offset: int) -> Intended:
     return replace(intended, offset=offset, sidecar=tuple(sorted((dict(intended.sidecar) | {xmp.CREATED: created}).items())))
 
 
+def clock_only(tags: dict[str, object], google: xmp.GoogleMetadata, intended: Intended) -> Intended | None:
+    if (intended.hold != "unknown_offset" or intended.role != "single" or intended.kind != "IMAGE" or intended.latitude is not None
+            or intended.longitude is not None or google.taken_utc is not None or xmp.CREATED in dict(intended.sidecar)):
+        return None
+    own = {key: value for key, value in tags.items() if key.rsplit(":", 1)[-1] != NOT_A_CAPTURE_DATE}
+    own_lat, own_lon, _ = media.location(own)
+    utc, local, offset, source = media.capture(own, own_lat, own_lon)
+    if utc is not None or offset is not None or local is None or source != "unknown" or own_lat is not None:
+        return None
+    try:
+        clock = media.utc_or_none(datetime.fromisoformat(local), 0)
+        xmp.upload_sidecar(dict(intended.sidecar))
+    except ValueError:
+        return None
+    if clock is None:
+        return None
+    return replace(intended, taken_utc=clock + media.seconds_fraction(own), offset=None, taken_from=CLOCK, hold=None)
+
+
 def owner_time(own: dict[str, object], fields: dict[str, str], google: xmp.GoogleMetadata, place: tuple[float | None, float | None],
                owner: OwnerValues) -> tuple[float | None, int | None, Source | None, Hold | None] | None:
     offset = owner.offset
@@ -357,7 +377,7 @@ def readable(found: dict[str, Any]) -> bool:
         xmp.upload_sidecar(sidecar)
     except ValueError:
         return False
-    return found["taken_utc"] is not None and offset is not None
+    return found["taken_utc"] is not None and (offset is None) == (found["taken_from"] == CLOCK)
 
 
 def readable_fills(found: dict[str, Any]) -> bool:
@@ -380,10 +400,24 @@ def intended_of(raw: str) -> Intended | None:
                     tuple(found["fills"]) if found["schema"] == FILLS_SCHEMA else None, found["capture_tag"] if found["schema"] == FILLS_SCHEMA else None)
 
 
+def clock_reading(intended: Intended) -> datetime:
+    if intended.taken_utc is None or intended.taken_from != CLOCK:
+        raise ValueError("no intended clock time")
+    return datetime.fromtimestamp(intended.taken_utc, UTC).replace(tzinfo=None)
+
+
 def taken_text(intended: Intended) -> str:
+    if intended.taken_from == CLOCK:
+        return clock_reading(intended).isoformat()
     if intended.taken_utc is None or intended.offset is None:
         raise ValueError("no intended capture time")
     return datetime.fromtimestamp(intended.taken_utc, timezone(timedelta(minutes=intended.offset))).isoformat()
+
+
+def file_time_text(intended: Intended) -> str:
+    if intended.taken_from == CLOCK:
+        return clock_reading(intended).replace(tzinfo=UTC).isoformat()
+    return taken_text(intended)
 
 
 def sidecar_source(intended: Intended) -> immich.UploadSource | None:
@@ -436,6 +470,32 @@ def enrichable_duplicate(outcome: str | None, intended: Intended) -> bool:
     return outcome == "duplicate" and (bool(intended.sidecar) or intended.taken_from == "sidecar_offset")
 
 
+def shown_clock(seen: immich.Extracted) -> datetime | None:
+    for text in (seen.local, seen.taken):
+        try:
+            moment = None if text is None else datetime.fromisoformat(text)
+        except ValueError:
+            moment = None
+        if moment is not None:
+            return moment.replace(tzinfo=None)
+    return None
+
+
+def same_time(intended: Intended, seen: immich.Extracted) -> bool:
+    if intended.taken_from == CLOCK:
+        clock = shown_clock(seen)
+        return clock is not None and intended.taken_utc is not None and abs((clock - clock_reading(intended)).total_seconds()) < SAME_INSTANT_SECONDS
+    instant = instant_of(seen.taken)
+    return instant is not None and intended.taken_utc is not None and abs(instant - intended.taken_utc) < SAME_INSTANT_SECONDS
+
+
+def same_offset(intended: Intended, seen: immich.Extracted) -> bool:
+    if intended.taken_from == CLOCK:
+        return seen.zone is None
+    instant = instant_of(seen.taken)
+    return instant is not None and zone_offset(seen.zone, instant) == intended.offset
+
+
 def problem(intended: Intended, asset: immich.Asset, seen: immich.Extracted | None, video_id: str | None) -> str | None:
     if asset.kind != intended.kind:
         return "mismatch"
@@ -443,9 +503,7 @@ def problem(intended: Intended, asset: immich.Asset, seen: immich.Extracted | No
         return "not_linked"
     if seen is None:
         return "not_extracted"
-    instant = instant_of(seen.taken)
-    if (instant is None or intended.taken_utc is None or abs(instant - intended.taken_utc) >= SAME_INSTANT_SECONDS
-            or zone_offset(seen.zone, instant) != intended.offset or not same_place(intended, seen)
+    if (not same_time(intended, seen) or not same_offset(intended, seen) or not same_place(intended, seen)
             or normalized(seen.description) != normalized(intended.description)):
         return "mismatch"
     return None
@@ -455,8 +513,8 @@ def differences(intended: Intended, seen: immich.Extracted) -> str:
     instant = instant_of(seen.taken)
     shown_offset = None if instant is None else zone_offset(seen.zone, instant)
     differs = [name for name, same in (
-        ("capture_time", instant is not None and intended.taken_utc is not None and abs(instant - intended.taken_utc) < SAME_INSTANT_SECONDS),
-        ("offset", shown_offset == intended.offset), ("place", same_place(intended, seen)),
+        ("capture_time", same_time(intended, seen)),
+        ("offset", same_offset(intended, seen)), ("place", same_place(intended, seen)),
         ("description", normalized(seen.description) == normalized(intended.description))) if not same]
     try:
         wanted = taken_text(intended)
@@ -533,7 +591,7 @@ def complete_receipt(opened: Session, reader: immich.ManagedReader, resource: Re
     if (intended.role == "live_still") != (live_video_id is not None):
         return Report("pending", "a Live Photo's still is sent only after its video, linked to it")
     try:
-        taken = taken_text(intended)
+        taken = file_time_text(intended)
     except (OverflowError, OSError, ValueError):
         return Report("pending", "the intended capture time cannot be sent")
 
