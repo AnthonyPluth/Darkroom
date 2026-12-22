@@ -13,11 +13,11 @@ from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring, oidc
 from darkroom.config import Settings
-from darkroom.domain import alert_push, alerts, backfill, browser_jobs, downloads, enrich_gate, events, exports, immich_reconcile, immich_watch, index, managed_enrich, managed_switch, managed_switch_command, pixel_check, pixel_folder, renewal, retention_gate, run_requests, share_check, syncthing_version, third_copies, transfer_camera_move, transfer_engine, transfer_library, transport, transport_status
+from darkroom.domain import alert_push, alerts, backfill, browser_jobs, downloads, events, exports, immich_reconcile, immich_watch, index, lost_jobs, managed_enrich, managed_switch, managed_switch_command, pixel_check, pixel_folder, renewal, retention_gate, run_requests, share_check, syncthing_version, third_copies, transfer_camera_move, transfer_engine, transfer_library, transport, transport_status
 from darkroom.domain.ingest import cleanup, finish_export, heartbeat, part_free, part_ingest, run, run_now, tick_steps
 from darkroom.providers import immich, resend, syncthing
 from darkroom.providers.push_note import Pusher
-from darkroom.server.job_names import CAMERA_MOVE_JOB, RUN_NOW_JOB, TRANSFER_JOB
+from darkroom.server.job_names import CAMERA_MOVE_JOB, IMPORT_JOB, PIXEL_TEND_JOB, RUN_NOW_JOB, SYNCTHING_RECONCILE_JOB, TRANSFER_JOB
 from darkroom.storage import db, stored_settings
 from darkroom.storage.models import Person
 from darkroom.storage.paths import Photos
@@ -233,7 +233,6 @@ INDEX_SECONDS = 3600.0
 INDEX_FIRST_AFTER_SECONDS = 120.0
 SESSION_RECHECK_SECONDS = 3600.0
 BROWSER_LEASE_TICK_SECONDS = 60.0
-IMPORT_JOB = "imports"
 IMPORT_TICK_SECONDS = 60.0
 IMPORT_WATCH_SECONDS = 60.0
 EXPORT_CHECK_TICK_SECONDS = 600.0
@@ -242,7 +241,6 @@ CLEANUP_HOUR = 4
 THIRD_COPIES_JOB = "third_copies"
 THIRD_COPY_SECONDS = 3600.0
 THIRD_COPY_AGAIN_SECONDS = 60.0
-PIXEL_TEND_JOB = "pixels.tend"
 PIXEL_TEND_SECONDS = 3600.0
 RECONCILE_JOB = "immich.reconcile"
 ENRICH_JOB = "enrichment"
@@ -292,14 +290,6 @@ def recheck_sessions(settings: Settings, engine: Engine, at: float) -> oidc.Rech
     return summary
 
 
-def sweep_enrichment_keys(settings: Settings, engine: Engine, at: float) -> int:
-    with db.session(engine) as opened:
-        ended = enrich_gate.sweep_keys(opened, settings, at)
-    if ended:
-        monitoring.log("enrichment keys ended", ended=ended)
-    return ended
-
-
 def plan_enrichment(settings: Settings, engine: Engine, at: float) -> managed_enrich.Report:
     try:
         client: immich.Client | None = immich.Client.at(settings)
@@ -309,7 +299,7 @@ def plan_enrichment(settings: Settings, engine: Engine, at: float) -> managed_en
         report = managed_enrich.run(opened, settings, at, client)
     if report.notable():
         monitoring.log("enrichment ran", planned=report.planned, linked=report.linked, nothing_to_fill=report.nothing_to_fill, refused=report.refused,
-                       cancelled=report.cancelled, unreachable=report.unreachable, sent=report.sent, verified=report.verified, failed=report.failed,
+                       cancelled=report.cancelled, unreachable=report.unreachable, not_permitted=report.not_permitted, sent=report.sent, verified=report.verified, failed=report.failed,
                        abandoned=report.abandoned, unknown=report.unknown, recovered=report.recovered, handed_back=report.handed_back, paused=report.paused)
     return report
 
@@ -411,10 +401,10 @@ def gate_syncthing(scheduler: Scheduler, settings: Settings, engine: Engine, now
             reconcile(at, True)
             review_transport(settings, engine, at)
 
-    scheduler.guarded(Registered("syncthing.reconcile", lambda at: reconcile(at, True), None, None, now), now)
+    scheduler.guarded(Registered(SYNCTHING_RECONCILE_JOB, lambda at: reconcile(at, True), None, None, now), now)
     scheduler.guarded(Registered("syncthing.alerts", lambda at: review_transport(settings, engine, at), None, None, now), now)
     scheduler.every("syncthing.gate", SYNCTHING_RECHECK_SECONDS, recheck_syncthing, first_after=SYNCTHING_RECHECK_SECONDS, now=now)
-    scheduler.every("syncthing.reconcile", SYNCTHING_RECONCILE_SECONDS, lambda at: reconcile(at, False), first_after=SYNCTHING_RECONCILE_SECONDS, now=now,
+    scheduler.every(SYNCTHING_RECONCILE_JOB, SYNCTHING_RECONCILE_SECONDS, lambda at: reconcile(at, False), first_after=SYNCTHING_RECONCILE_SECONDS, now=now,
                     own_thread=True)
     return scheduler
 
@@ -456,11 +446,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
             alerts.tick(opened, current, at)
 
     def tick_sessions(at: float) -> None:
-        current = live()
-        try:
-            recheck_sessions(current, engine, at)
-        finally:
-            sweep_enrichment_keys(current, engine, at)
+        recheck_sessions(live(), engine, at)
 
     def index_originals(at: float) -> None:
         photos = Photos(settings.photos_root)
@@ -474,9 +460,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
     def expire_browser_leases(at: float) -> None:
         current = live()
         with db.session(engine, writing=True) as opened:
-            expired = browser_jobs.expire_leases(opened, current, at)
-            downloads.leases_expired(opened, expired, at)
-            renewal.jobs_failed(opened, current, expired, at)
+            expired = lost_jobs.leases_expired(opened, current, at)
         if expired:
             monitoring.log("browser jobs lost their lease", count=len(expired))
 

@@ -6,7 +6,7 @@ from darkroom_browser import selectors
 from darkroom_browser.context import Browser, JobContext, JobFailure
 from darkroom_browser.pages import takeout
 
-POLL_SECONDS = 30.0
+POLL_SECONDS = 5.0
 UNKNOWN_LIMIT_SECONDS = 5 * 60.0
 WAIT_LIMIT_SECONDS = 48 * 3600.0
 

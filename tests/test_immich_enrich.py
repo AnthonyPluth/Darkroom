@@ -20,6 +20,9 @@ SHA1 = hashlib.sha1(DATA, usedforsecurity=False).hexdigest()
 TEXT = "generated description canary text"
 NAME = "private-file-name-canary.jpg"
 READ_GRANTS = ("user.read", "server.about", "asset.read", "asset.download")
+IMPORT_GRANTS = (*READ_GRANTS, "asset.upload")
+FILL_GRANTS = (*IMPORT_GRANTS, "asset.update")
+FILL_REFUSAL = "filling a photo in Immich requires exactly the approved import permissions and asset.update"
 UNLISTED = (
     ("PUT", "/api/assets"), ("PATCH", f"/api/assets/{ASSET}"), ("PATCH", "/api/assets"), ("PUT", f"/api/assets/{ASSET}/metadata"),
     ("PUT", "/api/assets/metadata"), ("DELETE", "/api/assets/metadata"), ("PUT", "/api/assets/copy"), ("DELETE", f"/api/assets/{ASSET}"),
@@ -36,7 +39,7 @@ class EnrichTests(unittest.TestCase):
         self.person = FakePerson("jo", OWNER, "lib-jo", PERSON_KEY)
         self.fake = FakeImmich([self.person], ADMIN_KEY).start()
         self.addCleanup(self.fake.stop)
-        self.fake.state.permissions = ("all",)
+        self.fake.state.permissions = FILL_GRANTS
         self.asset = self.fake.add_asset(FakeAsset(ASSET, OWNER, DATA, name=NAME, exif={"dateTimeOriginal": None, "timeZone": None, "latitude": None,
                                                                                         "longitude": None, "description": None}))
         self.client = immich.Client(self.fake.url, ADMIN_KEY, timeout=3)
@@ -154,7 +157,7 @@ class EnrichTests(unittest.TestCase):
         self.assertEqual(len(self.fake.updates()), 0)
         self.assertEqual([m for m, _ in self.fake.requests()].count("PUT"), 1)
         self.assertIsNone(self.asset.exif["description"])
-        self.assertIsNone(immich.ManagedReader(self.client, PERSON_KEY, OWNER, form="all").extracted(ASSET)[1].description)
+        self.assertIsNone(immich.ManagedReader(self.client, PERSON_KEY, OWNER, access="read_or_import").extracted(ASSET)[1].description)
 
     def test_a_body_with_a_blank_description_or_any_other_field_is_refused_before_any_request(self):
         bodies = ({}, {"description": None}, {"description": ""}, {"description": " \n"}, {"description": 5}, {"description": "a\x00b"},
@@ -171,14 +174,14 @@ class EnrichTests(unittest.TestCase):
                 self.fill(asset_id=asset_id)
         self.assertEqual(self.fake.requests(), [])
 
-    def test_the_key_must_list_exactly_all_and_a_scoped_key_is_refused_with_a_fixed_text_before_an_asset_is_read(self):
-        extra = ("all", "asset.read")
-        for permissions in (READ_GRANTS, (*READ_GRANTS, "asset.update"), ("asset.update",), (), extra):
+    def test_the_key_must_list_exactly_the_import_grants_and_asset_update_and_any_other_is_refused_with_a_fixed_text_before_an_asset_is_read(self):
+        for permissions in (READ_GRANTS, (*READ_GRANTS, "asset.update"), ("asset.update",), (), ("all",), ("all", "asset.read"), IMPORT_GRANTS, (*FILL_GRANTS, "all"),
+                            (*FILL_GRANTS, "asset.delete"), (*FILL_GRANTS, "asset.statistics")):
             self.fake.state.permissions = permissions
             self.fake.state.requests.clear()
             with self.subTest(permissions=permissions), self.assertRaises(immich.ImmichFailed) as caught:
                 self.fill()
-            self.assertEqual(str(caught.exception), immich.ALL_REFUSAL)
+            self.assertEqual(str(caught.exception), FILL_REFUSAL)
             self.assertNotIn(("GET", f"/api/assets/{ASSET}"), self.fake.requests())
             self.assertEqual((self.writes(), self.fake.updates(), self.sent), ([], [], []))
 
@@ -233,7 +236,7 @@ class EnrichTests(unittest.TestCase):
         self.assertEqual(self.fake.updates(), [])
 
     def test_a_key_that_lacks_asset_update_on_the_server_is_refused_by_immich_and_nothing_changes(self):
-        self.fake.state.key_permissions = {PERSON_KEY: ("all",)}
+        self.fake.state.key_permissions = {PERSON_KEY: FILL_GRANTS}
         self.fake.state.permissions = READ_GRANTS
         self.fake.state.intercept = lambda method, path, slug: 403 if method == "PUT" else None
         with self.assertRaises(immich.NotPermitted):
@@ -258,8 +261,8 @@ class EnrichTests(unittest.TestCase):
                 replies.append(str(caught.exception).encode())
                 self.assertEqual(self.fake.updates(), [])
 
-    def test_the_read_reader_has_no_way_to_send_a_put_even_with_an_all_key(self):
-        reader = immich.ManagedReader(self.client, PERSON_KEY, OWNER, access="read", form="all")
+    def test_the_read_reader_has_no_way_to_send_a_put_even_with_a_key_that_may_update(self):
+        reader = immich.ManagedReader(self.client, PERSON_KEY, OWNER, access="read_or_import")
         self.assertFalse(hasattr(reader, "fill") or hasattr(reader, "update_asset"))
         self.assertEqual(reader.get_asset(ASSET).sha1, SHA1)
         self.assertEqual(b"".join(reader.original_chunks(ASSET, SHA1)), DATA)
@@ -267,27 +270,46 @@ class EnrichTests(unittest.TestCase):
         self.assertEqual({method for method, path in self.fake.requests() if path != "/api/search/metadata"}, {"GET"})
         self.assertEqual(self.writes(), [])
 
-    def test_the_all_form_is_only_accepted_when_asked_for(self):
-        self.assertEqual(immich.ManagedReader(self.client, PERSON_KEY, OWNER).form, "scoped")
-        with self.assertRaises(immich.ImmichFailed):
-            immich.ManagedReader(self.client, PERSON_KEY, OWNER, form="everything")
-        with self.assertRaises(immich.ImmichFailed):
-            immich.ManagedReader(self.client, PERSON_KEY, OWNER).get_asset(ASSET)
-        self.assertEqual(immich.ManagedReader(self.client, PERSON_KEY, OWNER, form="all").get_asset(ASSET).id, ASSET)
-        self.fake.state.permissions = READ_GRANTS
-        self.assertEqual(immich.ManagedReader(self.client, PERSON_KEY, OWNER).get_asset(ASSET).id, ASSET)
-        with self.assertRaisesRegex(immich.ImmichFailed, "exactly the all"):
-            immich.ManagedReader(self.client, PERSON_KEY, OWNER, form="all").get_asset(ASSET)
+    def test_the_fill_grants_open_every_reader_that_takes_the_import_grants_and_never_the_read_only_one(self):
+        for access in ("import", "read_or_import", "browse", "fill"):
+            with self.subTest(access=access):
+                self.assertEqual(immich.ManagedReader(self.client, PERSON_KEY, OWNER, access=access).get_asset(ASSET).id, ASSET)
+        with self.assertRaisesRegex(immich.ImmichFailed, "only the approved read permissions"):
+            immich.ManagedReader(self.client, PERSON_KEY, OWNER, access="read").get_asset(ASSET)
 
-    def test_the_all_form_only_reads_so_an_import_or_pixel_reader_cannot_ask_for_it(self):
-        for access in ("import", "read_or_import"):
-            with self.subTest(access=access), self.assertRaisesRegex(immich.ImmichFailed, "only reads"):
-                immich.ManagedReader(self.client, PERSON_KEY, OWNER, access=access, form="all")
-        self.assertEqual(self.fake.requests(), [])
-        self.fake.state.permissions = ("all", *READ_GRANTS)
-        importer = immich.ManagedReader(self.client, PERSON_KEY, OWNER, access="import")
-        with self.assertRaises(immich.ImmichFailed):
-            importer.check_access()
+    def test_a_non_administrators_key_that_lists_all_is_refused_by_every_reader(self):
+        for permissions in (("all",), ("all", *READ_GRANTS), ("all", *FILL_GRANTS)):
+            self.fake.state.permissions = permissions
+            for access in immich.MANAGED_GRANTS:
+                with self.subTest(permissions=permissions, access=access), self.assertRaises(immich.ImmichFailed) as caught:
+                    immich.ManagedReader(self.client, PERSON_KEY, OWNER, access=access).get_asset(ASSET)
+                self.assertTrue(caught.exception.not_accepted)
+        self.assertNotIn(("GET", f"/api/assets/{ASSET}"), self.fake.requests())
+
+    def test_a_reader_that_fills_can_neither_upload_nor_trash(self):
+        self.fake.state.admins = ("jo",)
+        reader = immich.ManagedReader(self.client, PERSON_KEY, OWNER, access="fill")
+        for refused in (lambda: reader.transfer_trash(ASSET), lambda: reader.bulk_check(SHA1), lambda: reader.upload(mock.sentinel.body, lambda: None)):
+            with self.assertRaises(immich.ImmichFailed):
+                refused()
+        self.assertEqual(self.writes(), [])
+
+    def test_whether_a_key_may_update_is_read_from_its_own_permissions_for_administrators_too(self):
+        for admins in ((), ("jo",)):
+            self.fake.state.admins = admins
+            for permissions, may in ((("all",), True), (("asset.update",), True), (FILL_GRANTS, True), (IMPORT_GRANTS, False), (READ_GRANTS, False), ((), False),
+                                     (("asset.updates", "All"), False)):
+                self.fake.state.permissions = permissions
+                self.fake.state.requests.clear()
+                with self.subTest(admins=admins, permissions=permissions):
+                    self.assertIs(self.reader.may_update(), may)
+                    self.assertEqual(self.fake.requests(), [("GET", "/api/api-keys/me")])
+
+    def test_an_answer_that_does_not_list_the_permissions_never_says_yes_or_no(self):
+        for answer in (None, [], {}, {"permissions": "asset.update"}, {"permissions": ["asset.update", 5]}):
+            with self.subTest(answer=answer), mock.patch.object(immich.Client, "call", return_value=answer), self.assertRaises(immich.ImmichFailed) as caught:
+                self.reader.may_update()
+            self.assertEqual((caught.exception.status, caught.exception.not_accepted), (None, False))
 
     def test_the_client_refuses_any_unchecked_body_and_any_verb_but_put_when_enriching(self):
         for body in ({"isFavorite": True}, {"rating": 5}, {"description": TEXT, "rating": 5}, {}, None, {"description": " "}):

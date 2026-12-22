@@ -25,7 +25,8 @@ from tests.test_browser_jobs import add_account
 TOKEN = "worker-token-canary-0123456789abcdef0123456789"
 WORKER_ROUTES = ("/internal/browser/jobs/claim", "/internal/browser/jobs/{id}/heartbeat", "/internal/browser/jobs/{id}/progress",
                  "/internal/browser/jobs/{id}/waiting", "/internal/browser/jobs/{id}/done", "/internal/browser/jobs/{id}/failed",
-                 "/internal/browser/jobs/{id}/download", "/internal/browser/jobs/{id}/parts/{number}", "/internal/browser/jobs/{id}/on-screen")
+                 "/internal/browser/jobs/{id}/download", "/internal/browser/jobs/{id}/parts/{number}", "/internal/browser/jobs/{id}/on-screen",
+                 "/internal/browser/started")
 SESSION_ROUTES = ("/api/status", "/api/browser/jobs", "/api/browser/failures/{id}/screenshot.png", "/api/browser/failures/{id}/page.html")
 
 
@@ -151,7 +152,7 @@ class WorkerRoundTripTests(WorkerApiServer):
         with db.session(self.engine) as opened:
             self.assertEqual(opened.get(BrowserJob, job_id).status, "waiting_for_user")
             alert = opened.execute(select(Alert)).scalar_one()
-            self.assertEqual((alert.kind, alert.link), ("sign_in_needed", config.relay_address("http://127.0.0.1")))
+            self.assertEqual((alert.kind, alert.link), ("sign_in_needed", f"http://127.0.0.1/browser?sign_in={self.account}"))
 
     def test_failed_with_a_capture_serves_the_files_to_the_owner_only(self):
         job_id = self.enqueue()

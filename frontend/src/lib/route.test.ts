@@ -29,11 +29,13 @@ describe("a person's route", () => {
   it("holds at Takeout for an account that needs a sign-in when no alert says so, and once only when one does", () => {
     const needs = person({ accounts: [{ id: 10, email: "jo.photos@example.com", session_state: "needs_sign_in", session_checked: NOW - 7200, schedule_end: null }] });
     const found = personRoute(needs, [], NOW);
-    expect(found.holds.map((hold) => [hold.stop, hold.reason, hold.action?.path])).toEqual([["Takeout", "jo.photos@example.com: Sign-in needed", "/browser"]]);
+    expect(found.holds.map((hold) => [hold.stop, hold.reason, hold.action?.path])).toEqual([["Takeout", "jo.photos@example.com: Sign-in needed", "/browser?sign_in=10"]]);
     expect(heldTag(found.since, NOW)).toBe("Held 2 hours");
     expect(found.routes.map((route) => route.name)).toEqual(["google"]);
     const alerted = personRoute({ ...needs, alerts: [{ id: 1, kind: "wrong_account", subject: "jo", message: "Wrong.", link: null, opened: NOW - 60 }] }, [], NOW);
-    expect(alerted.holds.map((hold) => hold.reason)).toEqual(["Wrong account"]);
+    expect(alerted.holds.map((hold) => [hold.reason, hold.action?.path])).toEqual([["Wrong account", "/browser"]]);
+    const named = personRoute({ ...needs, alerts: [{ id: 1, kind: "wrong_account", subject: "jo.photos@example.com", message: "Wrong.", link: null, opened: NOW - 60 }] }, [], NOW);
+    expect(named.holds.map((hold) => hold.action)).toEqual([{ path: "/browser?sign_in=10", label: "Open remote browser" }]);
   });
 
   it("puts what has no stop on the person's routes on a plate with no stop, last, and with no action when the app has none", () => {

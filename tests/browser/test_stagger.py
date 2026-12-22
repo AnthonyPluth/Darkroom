@@ -667,7 +667,7 @@ class StaggeredDownloadTests(StaggerWorld):
 
     def darkroom_answering(self, status, raw):
         darkroom = client.Client(self.root / "no-socket-here" / "worker-api.sock", "t" * 40)
-        darkroom.exchange = lambda path, data: (status, raw)
+        darkroom.exchange = lambda path, data, longer: (status, raw)
         return darkroom
 
     def lose_the_lease_on(self, event):

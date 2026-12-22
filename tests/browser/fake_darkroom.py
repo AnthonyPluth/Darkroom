@@ -49,6 +49,9 @@ class FakeDarkroom:
                     if fake.outage:
                         self.reply({"error": "something went wrong"}, 500)
                         return
+                    if self.path == "/internal/browser/started":
+                        self.reply({"job": None})
+                        return
                     if self.path == "/internal/browser/jobs/claim":
                         self.reply({"job": fake.next_job(body.get("lane"))})
                         return

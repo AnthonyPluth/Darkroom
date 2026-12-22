@@ -1290,7 +1290,7 @@ class TelemetryTests(DownloadWorld):
 
     def answering(self, events_answered, status, raw):
         darkroom = self.darkroom()
-        darkroom.exchange = lambda path, data: (status, raw)
+        darkroom.exchange = lambda path, data, longer: (status, raw)
         real = self.reporter.part
 
         def part(job_id, number, body):
@@ -1386,7 +1386,7 @@ class TelemetryTests(DownloadWorld):
         reclicked_at = next(at for number, at in browser.started if number == 2)
         signed_in_at = last_sign_in_page[0] + session.POLL_SECONDS
         self.assertEqual(reclick["since_answer"], int(reclicked_at - signed_in_at))
-        self.assertGreater(reclick["since_click"] - reclick["since_answer"], 4 * 30)
+        self.assertGreater(reclick["since_click"] - reclick["since_answer"], 4 * session.POLL_SECONDS)
 
     def test_a_sign_in_while_the_next_parts_archive_reopens_counts_as_the_answer(self):
         browser = SlowDownloadBrowser(["ok", "ok", "verify", "ok", "ok"], self.clock, 20 * 60)

@@ -40,26 +40,29 @@ UPLOAD_FIELDS = frozenset({"assetData", "sidecarData", "fileCreatedAt", "fileMod
 AddressCheck = Literal["answered", "no_answer", "not_immich", "tls_failed"]
 MANAGED_READ_PERMISSIONS = frozenset({"user.read", "server.about", "asset.read", "asset.download"})
 MANAGED_IMPORT_PERMISSIONS = MANAGED_READ_PERMISSIONS | {"asset.upload"}
+UPDATE_PERMISSION = "asset.update"
+MANAGED_FILL_PERMISSIONS = MANAGED_IMPORT_PERMISSIONS | {UPDATE_PERMISSION}
+UPDATING_PERMISSIONS = frozenset({"all", UPDATE_PERMISSION})
 COUNTING_PERMISSION = "asset.statistics"
 COUNTING_REFUSAL = ("counting photos needs the Asset statistics permission on the Immich key: add it to an administrator's key (only an administrator's key can move photos) "
                     "and leave the key of anyone who is not an administrator as it is, since their imports refuse it")
-ManagedAccess = Literal["read", "import", "read_or_import", "browse"]
-ManagedForm = Literal["scoped", "all"]
-ALL_PERMISSIONS = frozenset({"all"})
+ManagedAccess = Literal["read", "import", "read_or_import", "browse", "fill"]
 ENRICH_BODY_FIELDS = frozenset({"description", "latitude", "longitude", "dateTimeOriginal"})
 ENRICH_DATE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-](\d{2}):(\d{2})")
 ENRICH_WESTMOST_MINUTES = -12 * 60
 ENRICH_EASTMOST_MINUTES = 14 * 60
 FALLBACK_SECONDS = 1.0
 type EnrichValue = str | float
-ALL_REFUSAL = "the Immich key must list exactly the all permission for enrichment"
 MANAGED_GRANTS: dict[str, tuple[tuple[frozenset[str], ...], str]] = {
     "read": ((MANAGED_READ_PERMISSIONS,), "managed Immich reads require only the approved read permissions"),
-    "import": ((MANAGED_IMPORT_PERMISSIONS,), "managed Immich imports require only the approved import permissions"),
-    "read_or_import": ((MANAGED_READ_PERMISSIONS, MANAGED_IMPORT_PERMISSIONS),
-                       "managed Immich reads require exactly the approved read or import permissions"),
-    "browse": ((MANAGED_READ_PERMISSIONS, MANAGED_IMPORT_PERMISSIONS, MANAGED_READ_PERMISSIONS | {COUNTING_PERMISSION}, MANAGED_IMPORT_PERMISSIONS | {COUNTING_PERMISSION}),
-               "browsing photos requires exactly the approved read or import permissions, with or without the Asset statistics permission"),
+    "import": ((MANAGED_IMPORT_PERMISSIONS, MANAGED_FILL_PERMISSIONS),
+               "managed Immich imports require only the approved import permissions, with or without asset.update"),
+    "read_or_import": ((MANAGED_READ_PERMISSIONS, MANAGED_IMPORT_PERMISSIONS, MANAGED_FILL_PERMISSIONS),
+                       "managed Immich reads require exactly the approved read or import permissions, or the import permissions with asset.update"),
+    "browse": ((MANAGED_READ_PERMISSIONS, MANAGED_IMPORT_PERMISSIONS, MANAGED_FILL_PERMISSIONS, MANAGED_READ_PERMISSIONS | {COUNTING_PERMISSION},
+                MANAGED_IMPORT_PERMISSIONS | {COUNTING_PERMISSION}),
+               "browsing photos requires exactly the approved read or import permissions, with or without the Asset statistics permission, or the import permissions with asset.update"),
+    "fill": ((MANAGED_FILL_PERMISSIONS,), "filling a photo in Immich requires exactly the approved import permissions and asset.update"),
 }
 READ_ROUTES = frozenset({("GET", "/api/server/ping"), ("GET", "/api/server/about"), ("GET", "/api/users/me"),
                          ("GET", "/api/api-keys/me"), ("GET", "/api/libraries"), ("POST", "/api/search/metadata"),
@@ -861,10 +864,10 @@ class CustodyReads:
 class AccessPass:
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        self.held: tuple[str, str, str, str, str] | None = None
+        self.held: tuple[str, str, str, str] | None = None
         self.generation = 0
 
-    def holds(self, identity: tuple[str, str, str, str, str]) -> bool:
+    def holds(self, identity: tuple[str, str, str, str]) -> bool:
         with self.lock:
             return self.held == identity
 
@@ -872,7 +875,7 @@ class AccessPass:
         with self.lock:
             return self.generation
 
-    def grant(self, identity: tuple[str, str, str, str, str], marked: int) -> None:
+    def grant(self, identity: tuple[str, str, str, str], marked: int) -> None:
         with self.lock:
             if self.generation == marked:
                 self.held = identity
@@ -904,16 +907,11 @@ class ManagedReader:
     key: str = field(repr=False)
     owner_id: str = field(repr=False)
     access: ManagedAccess = "read"
-    form: ManagedForm = "scoped"
     passes: AccessPass = field(default_factory=AccessPass, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.access, str) or self.access not in MANAGED_GRANTS:
-            raise ImmichFailed("managed Immich access must be read, import, read_or_import or browse")
-        if self.form not in ("scoped", "all"):
-            raise ImmichFailed("a managed Immich key is the scoped or the all form")
-        if self.form == "all" and self.access != "read":
-            raise ImmichFailed("the all form of a managed Immich key only reads")
+            raise ImmichFailed("managed Immich access must be read, import, read_or_import, browse or fill")
         if (not isinstance(self.key, str) or not self.key or any(not 33 <= ord(c) <= 126 for c in self.key)
                 or self.key == self.client.admin_key or not is_canonical_id(self.owner_id)):
             raise ImmichFailed("managed Immich access requires a person key and owner")
@@ -931,8 +929,8 @@ class ManagedReader:
         identity = self.client.call("GET", "/api/users/me", key=self.key)
         return isinstance(identity, dict) and identity.get("id") == self.owner_id and identity.get("isAdmin") is True
 
-    def identity(self) -> tuple[str, str, str, str, str]:
-        return (self.client.url, self.key, self.owner_id, self.access, self.form)
+    def identity(self) -> tuple[str, str, str, str]:
+        return (self.client.url, self.key, self.owner_id, self.access)
 
     @contextlib.contextmanager
     def guard(self) -> Iterator[None]:
@@ -965,8 +963,6 @@ class ManagedReader:
         found = self.client.call("GET", "/api/api-keys/me", key=self.key)
         permissions = found.get("permissions") if isinstance(found, dict) else None
         accepted, refusal = MANAGED_GRANTS[self.access]
-        if self.form == "all":
-            accepted, refusal = (ALL_PERMISSIONS,), ALL_REFUSAL
         if not isinstance(permissions, list) or not all(isinstance(p, str) for p in permissions):
             raise ImmichFailed(refusal)
         if frozenset(permissions) not in accepted:
@@ -1085,7 +1081,7 @@ class ManagedReader:
 
     @guarded
     def can_trash(self) -> bool:
-        return self.access == "read_or_import" and self.form == "scoped" and self.is_administrator()
+        return self.access == "read_or_import" and self.is_administrator()
 
     @guarded
     def transfer_trash(self, asset_id: str) -> None:
@@ -1261,13 +1257,21 @@ class EnrichReader:
     reader: ManagedReader = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "reader", ManagedReader(self.client, self.key, self.owner_id, access="read", form="all"))
+        object.__setattr__(self, "reader", ManagedReader(self.client, self.key, self.owner_id, access="fill"))
 
     def guard(self) -> contextlib.AbstractContextManager[None]:
         return self.reader.guard()
 
     def check_access(self) -> None:
         self.reader.check_access()
+
+    @guarded
+    def may_update(self) -> bool:
+        found = self.client.call("GET", "/api/api-keys/me", key=self.key)
+        permissions = found.get("permissions") if isinstance(found, dict) else None
+        if not isinstance(permissions, list) or not all(isinstance(p, str) for p in permissions):
+            raise ImmichFailed("Immich did not say what the key may do")
+        return not UPDATING_PERMISSIONS.isdisjoint(permissions)
 
     @guarded
     def fill(self, asset_id: str, body: dict[str, EnrichValue], sending: Callable[[], None], *, no_capture_tag: bool = False) -> None:

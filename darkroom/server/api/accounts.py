@@ -132,5 +132,20 @@ def connect(request: Request) -> Annotated[Response, contract.BrowserJobReply]:
     return start_job(request, "connect")
 
 
+def sign_in(request: Request) -> Annotated[Response, contract.SignInReply]:
+    account_id = path_id(request)
+    if account_id is None:
+        return error_response(NO_ACCOUNT, 404)
+    try:
+        with db.session(engine_of(request)) as opened:
+            job, queued = browser_jobs.start_sign_in(opened, account_id, now())
+            reply = None if job is None else browser_jobs.as_dict(job, request.settings)
+    except browser_jobs.UnknownAccount:
+        return error_response(NO_ACCOUNT, 404)
+    except browser_jobs.Busy as error:
+        return error_response(str(error), 503)
+    return json_response({"job": reply}, 201 if queued else 200)
+
+
 def create_schedule(request: Request) -> Annotated[Response, contract.BrowserJobReply]:
     return start_job(request, "schedule")

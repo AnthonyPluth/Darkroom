@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from darkroom import config
-from darkroom.domain import backfill, enrich_gate, events, managed_switch, managed_switch_command
+from darkroom.domain import backfill, events, managed_switch, managed_switch_command
 from darkroom.domain.managed_switch_command import Result
 from darkroom.providers import immich
 from darkroom.storage import db
@@ -111,8 +111,6 @@ def turn_on(opened: Session, settings: config.Settings, person: Person, now: flo
             break
         opened.rollback()
         probe = Person(slug=person.slug, immich_user_id=credentials[0], immich_api_key_sealed=credentials[1])
-        if not enrich_gate.may_use(opened, settings, person, now):
-            return Result(False, (f"{person.slug}: {enrich_gate.ENDED_TEXT}",))
         if not managed_switch.has_key(probe):
             return Result(False, (f"{person.slug}: {NO_KEY}",))
         refused = managed_switch_command.live_check(settings, probe, client)
@@ -127,6 +125,14 @@ def turn_on(opened: Session, settings: config.Settings, person: Person, now: flo
     opened.commit()
     opened.refresh(person)
     return Result(True, (*status_lines(opened, person, now), ON_NOTE, *managed_switch_command.administrator_note(settings, probe, client)))
+
+
+def turned_on(done: Result) -> bool:
+    return done.ok and ON_NOTE in done.lines
+
+
+def started_now(done: Result) -> Result:
+    return Result(done.ok, tuple(line for line in done.lines if line != ON_NOTE))
 
 
 def turn_off(opened: Session, person: Person, now: float) -> Result:

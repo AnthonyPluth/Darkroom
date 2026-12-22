@@ -107,7 +107,7 @@ class JobsToolTests(ToolCase):
         self.assertEqual(self.found("jobs"), {"jobs": [], "note": mcp.NO_SCHEDULER})
 
     def test_the_result_events_are_the_ones_the_jobs_log(self):
-        sources = "".join(Path(path).read_text() for path in ("darkroom/server/jobs.py", "darkroom/domain/immich_watch.py", "darkroom/domain/pixels.py",
+        sources = "".join(Path(path).read_text() for path in ("darkroom/server/jobs.py", "darkroom/server/job_names.py", "darkroom/domain/immich_watch.py", "darkroom/domain/pixels.py",
                                                                "darkroom/domain/immich_reconcile.py", "darkroom/oidc.py"))
         for name, event in mcp.RESULT_EVENTS.items():
             with self.subTest(job=name):

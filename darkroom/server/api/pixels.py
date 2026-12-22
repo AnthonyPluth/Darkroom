@@ -6,7 +6,9 @@ from darkroom import config, validate
 from darkroom.domain import accounts, pixels, transport, transport_status
 from darkroom.providers import syncthing
 from darkroom.server import contract
+from darkroom.server.api.start_now import woken
 from darkroom.server.common import Request, Response, engine_of, error_response, json_response, now, path_id
+from darkroom.server.job_names import PIXEL_TEND_JOB, SYNCTHING_RECONCILE_JOB
 from darkroom.storage import db
 
 MAX_BODY = 16 * 1024
@@ -51,6 +53,10 @@ def confirmed(body: dict[str, object], refusal: str) -> None:
         raise validate.Invalid(refusal)
 
 
+def share_and_place(request: Request) -> None:
+    woken(request, SYNCTHING_RECONCILE_JOB, PIXEL_TEND_JOB)
+
+
 def own_device(request: Request) -> Annotated[Response, contract.OwnDevice]:
     try:
         found = transport_client(request).own_device_id()
@@ -90,7 +96,9 @@ def pair_pixel(request: Annotated[Request, contract.PixelPairBody]) -> Annotated
         return error_response(NOT_WAITING, 409)
     try:
         with db.session(engine_of(request)) as opened:
+            before = pixels.locked_delivery(opened, pixel_id)
             pixel = pixels.update(opened, pixel_id, {"syncthing_device_id": device}, now(), own)
+            moved = pixels.delivery(opened, pixel) != before
             reply = pixels.as_dict(opened, pixel)
     except pixels.NoSuchPixel:
         return error_response(NO_PIXEL, 404)
@@ -100,6 +108,8 @@ def pair_pixel(request: Annotated[Request, contract.PixelPairBody]) -> Annotated
         return error_response(str(error), 409)
     except accounts.Busy as error:
         return error_response(str(error), 503)
+    if moved:
+        share_and_place(request)
     return json_response({"pixel": reply})
 
 
@@ -119,6 +129,7 @@ def release_folder(request: Annotated[Request, contract.ReleaseFolderBody]) -> A
         return error_response(NO_PIXEL, 404)
     except transport.NotRemoved as error:
         return error_response(str(error), 409)
+    share_and_place(request)
     return json_response({"ok": True})
 
 
@@ -148,6 +159,7 @@ def create_pixel(request: Annotated[Request, contract.PixelCreateBody]) -> Annot
         return error_response("no such Google account", 404)
     except accounts.NoSuchPerson:
         return error_response("no such person", 404)
+    share_and_place(request)
     return json_response({"pixel": reply}, 201)
 
 
@@ -168,7 +180,9 @@ def update_pixel(request: Annotated[Request, contract.PixelPatchBody]) -> Annota
             fields["people_ids"] = validate.whole_numbers(body, "people_ids")
         own = own_or_none(request) if fields.get("syncthing_device_id") is not None else None
         with db.session(engine_of(request)) as opened:
+            before = pixels.locked_delivery(opened, pixel_id)
             pixel = pixels.update(opened, pixel_id, fields, now(), own)
+            moved = pixels.delivery(opened, pixel) != before
             reply = pixels.as_dict(opened, pixel)
     except (validate.Invalid, pixels.InvalidDevice, pixels.OwnDevice, pixels.NoPeople) as error:
         return error_response(str(error), 400)
@@ -184,6 +198,8 @@ def update_pixel(request: Annotated[Request, contract.PixelPatchBody]) -> Annota
         return error_response(str(error), 409)
     except accounts.Busy as error:
         return error_response(str(error), 503)
+    if moved:
+        share_and_place(request)
     return json_response({"pixel": reply})
 
 
@@ -200,4 +216,5 @@ def delete_pixel(request: Request) -> Annotated[Response, contract.Ok]:
         return error_response(str(error), 409)
     except accounts.Busy as error:
         return error_response(str(error), 503)
+    share_and_place(request)
     return json_response({"ok": True})

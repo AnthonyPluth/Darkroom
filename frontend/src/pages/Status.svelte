@@ -10,7 +10,7 @@
   import { Loader } from "$lib/loader.svelte";
   import { followLink } from "$lib/nav.svelte";
   import { releasePending, reservePending, showPending } from "$lib/pending.svelte";
-  import { heldHeadline, heldTag, holdCount, bandSub, personRoute, placeOf, type Hold } from "$lib/route";
+  import { heldHeadline, heldTag, holdCount, bandSub, alertAction, personRoute, type Hold } from "$lib/route";
   import { alertChip, syncthingCard } from "$lib/view";
   import Chip from "../components/Chip.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
@@ -97,7 +97,7 @@
             <section class="dr-card held" aria-label="Open alerts">
               <div class="dr-rh"><h2>Needs you</h2><span class="dr-tag">{loose.length}</span></div>
               {#each loose as alert (alert.id)}
-                {@const action = placeOf(alert.kind)?.action ?? null}
+                {@const action = alertAction(alert, data.status.people.flatMap((person) => person.accounts))}
                 <div class="dr-hold" data-kind={alert.kind}>
                   <p><span class="sr-only">{alertChip(alert.kind).label}: </span>{alert.message} <span class="text-sm font-medium text-muted">Opened {ago(alert.opened, data.now)}.</span></p>
                   {#if action}<a class="btn btn-primary" href={action.path} onclick={(e) => followLink(e, action.path)}>{action.label}</a>{/if}

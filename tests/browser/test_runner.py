@@ -16,7 +16,7 @@ from darkroom.storage import db
 from darkroom.storage.models import Alert, BrowserJob, GoogleAccount
 from darkroom_browser import __main__ as worker_main
 from darkroom_browser import client as app_client
-from darkroom_browser import config, context, runner
+from darkroom_browser import config, context, leftover, runner
 from darkroom_browser.client import Client, LeaseLost, Refused, Unreachable
 from tests.browser.fake_darkroom import TOKEN, FakeDarkroom
 from tests.privacy import no_leaks
@@ -223,7 +223,7 @@ class RunnerAgainstFakeDarkroom(unittest.TestCase):
         self.assertIn("heartbeat", actions)
         self.assertEqual(actions[-1], "done")
         self.assertEqual(self.fake.bodies("done"), [{"result": {"ok": True}}])
-        self.assertEqual(self.fake.bodies("claim")[0], {"worker": "test-worker"})
+        self.assertEqual(self.fake.bodies("claim")[0], {"worker": "test-worker", "wait": 10})
         self.assertEqual(self.browsers, [], "a noop job opens no browser")
 
     def test_no_heartbeat_reaches_darkroom_after_done(self):
@@ -387,7 +387,7 @@ class RunnerAgainstFakeDarkroom(unittest.TestCase):
         worker = self.make_runner({})
         worker.sleep = lambda seconds: worker.stop()
         worker.run_forever()
-        self.assertEqual(self.fake.actions(), ["claim"])
+        self.assertEqual(self.fake.actions(), ["started", "claim"])
 
     def test_waiting_for_a_person_is_reported(self):
         def needs_person(ctx):
@@ -518,7 +518,7 @@ class ParallelRunnerTests(unittest.TestCase):
         self.assertEqual(worker.lanes(), ["interactive", None])
         self.assertFalse(worker.tick("interactive"))
         self.assertEqual([job["id"] for job in self.fake.queue], [1])
-        self.assertEqual(self.fake.bodies("claim"), [{"worker": "test-worker", "lane": "interactive"}])
+        self.assertEqual(self.fake.bodies("claim"), [{"worker": "test-worker", "lane": "interactive", "wait": 10}])
         self.release.set()
         self.assertTrue(worker.tick())
         self.assertEqual(self.reports(1), ["done"])
@@ -530,7 +530,7 @@ class ParallelRunnerTests(unittest.TestCase):
         self.release.set()
         self.fake.enqueue(1, kind="download", account="1")
         self.assertTrue(worker.tick())
-        self.assertEqual(self.fake.bodies("claim"), [{"worker": "test-worker"}])
+        self.assertEqual(self.fake.bodies("claim"), [{"worker": "test-worker", "wait": 10}])
 
     def test_the_pool_runs_one_claim_loop_per_worker(self):
         worker = self.make_runner(workers=3)
@@ -630,7 +630,7 @@ class ParallelRunnerTests(unittest.TestCase):
         worker = self.make_runner(workers=2)
         original = worker.client.claim
 
-        def claim(name, lane=None):
+        def claim(name, lane=None, wait=0):
             if lane is None:
                 until(lambda: ("status", "1") in self.ran)
                 raise RuntimeError("an answer the worker cannot read")
@@ -1181,6 +1181,74 @@ class ContextTests(unittest.TestCase):
         ctx.close_browser()
         self.assertIsNone(ctx.browser_open)
         ctx.close_browser()
+
+
+class AnnouncedStart(unittest.TestCase):
+    def setUp(self):
+        self.fake = FakeDarkroom().start()
+        self.addCleanup(self.fake.stop)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.photos = Path(folder.name)
+        self.sleeps = []
+
+    def runner(self, sleep=None):
+        return runner.Runner(settings_for(self.photos), client_of(self.fake), lambda folder: FakeBrowser(), sleep=sleep or self.sleeps.append)
+
+    def test_a_worker_says_it_started_once_before_it_claims_anything(self):
+        def stop_after_three(seconds):
+            self.sleeps.append(seconds)
+            if self.fake.actions().count("claim") >= 3:
+                worker.stopping.set()
+
+        worker = self.runner(stop_after_three)
+        worker.run_forever()
+        self.assertEqual(self.fake.actions()[:4], ["started", "claim", "claim", "claim"])
+        self.assertEqual(self.fake.actions().count("started"), 1)
+        self.assertEqual(self.fake.bodies("started"), [{"worker": "test-worker"}])
+
+    def test_a_darkroom_that_is_down_or_busy_is_told_again_and_any_other_refusal_is_left(self):
+        for error, asked in ((Unreachable("down"), 3), (Refused(503, "busy"), 3), (Refused(404, "no such route"), 1)):
+            with self.subTest(error=error):
+                self.sleeps.clear()
+                worker = self.runner()
+                with mock.patch.object(worker.client, "started", side_effect=[error, error, None]) as started:
+                    worker.announce()
+                self.assertEqual((started.call_count, self.sleeps), (asked, [runner.ANNOUNCE_SECONDS] * (asked - 1)))
+
+    def test_a_browser_the_last_worker_left_running_keeps_its_lease(self):
+        worker = self.runner()
+        with mock.patch.object(leftover, "browser_running", return_value=True) as running, contextlib.redirect_stdout(io.StringIO()):
+            worker.announce()
+        running.assert_called_once_with(self.photos / "_browser")
+        self.assertEqual(self.fake.actions(), [])
+
+    def test_only_a_chrome_on_one_of_this_workers_profiles_counts_as_left_running(self):
+        root = Path("/data/browser")
+        commands = {"none": [], "other": [b"/chrome\0--user-data-dir=/data/browser-two/1/profile\0"], "ours": [b"python\0", b"/chrome\0--user-data-dir=/data/browser/1/profile\0"]}
+        for name, lines in commands.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
+                proc = Path(folder)
+                (proc / "self").mkdir()
+                for pid, line in enumerate([b"init\0", *lines], start=1):
+                    (proc / str(pid)).mkdir()
+                    (proc / str(pid) / "cmdline").write_bytes(line)
+                (proc / "99").mkdir()
+                self.assertEqual(leftover.browser_running(root, proc), name == "ours")
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertTrue(leftover.browser_running(root, Path(folder)), "an empty /proc proves nothing")
+            self.assertTrue(leftover.browser_running(root, Path(folder) / "missing"))
+
+    def test_a_claim_waits_for_a_job_at_darkroom_and_only_an_early_empty_answer_waits_here(self):
+        worker = self.runner()
+        self.assertFalse(worker.tick())
+        self.assertEqual(self.fake.bodies("claim"), [{"worker": "test-worker", "wait": runner.CLAIM_WAIT_SECONDS}])
+        self.assertEqual(self.sleeps, [worker.settings.poll_seconds])
+        self.sleeps.clear()
+        with mock.patch.object(runner.time, "monotonic", side_effect=[100.0, 100.0 + runner.CLAIM_WAIT_SECONDS]), mock.patch.object(worker.client, "claim", return_value=None):
+            self.assertFalse(worker.tick())
+        self.assertEqual(self.sleeps, [])
+        self.assertLess(runner.CLAIM_WAIT_SECONDS, app_client.TIMEOUT / 2)
 
 
 class RunnerAgainstDarkroom(unittest.TestCase):

@@ -84,6 +84,7 @@ describe("the People page with data", () => {
     expect(rows[1]).toHaveTextContent("Jo Example, Sam Example");
     await userEvent.click(within(rows[1]).getByRole("link", { name: "Sign in" }));
     expect(router.path).toBe("/browser");
+    expect(router.search).toBe("?sign_in=11");
   });
 
   it("lists Pixels with the people each serves", async () => {

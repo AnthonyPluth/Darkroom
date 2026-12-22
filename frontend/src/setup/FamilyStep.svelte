@@ -1,5 +1,6 @@
 <script lang="ts">
   import LoadFailed from "../components/LoadFailed.svelte";
+  import { signInPath } from "$lib/remoteBrowser";
   import AccountTable from "../people/AccountTable.svelte";
   import type { Family } from "../people/family";
   import FamilyEditor from "../people/FamilyEditor.svelte";
@@ -44,7 +45,7 @@
   <div class={ROW}>
     <button type="button" class={BUTTON} disabled={data.people.length === 0} onclick={() => editor?.edit({ kind: "account", item: null })}>Add account</button>
   </div>
-  <AccountTable {data} empty="No Google accounts yet. You can add them now or later on the People page." signIn={{ href: "/browser?from=setup" }} onedit={(item) => editor?.edit({ kind: "account", item })} />
+  <AccountTable {data} empty="No Google accounts yet. You can add them now or later on the People page." signIn={(id) => ({ href: signInPath(id, true) })} onedit={(item) => editor?.edit({ kind: "account", item })} />
 {:else}
   <div class={ROW}>
     <button type="button" class={BUTTON} disabled={data.accounts.length === 0} onclick={() => editor?.edit({ kind: "pixel", item: null })}>Add Pixel</button>

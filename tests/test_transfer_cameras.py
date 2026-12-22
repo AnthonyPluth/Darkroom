@@ -1,8 +1,6 @@
 import io
-import json
 import tempfile
 import threading
-import time
 import unittest
 from datetime import UTC, date, datetime
 from unittest import mock
@@ -10,17 +8,17 @@ from unittest import mock
 from PIL import Image
 from sqlalchemy import MetaData, func, select
 
-from darkroom import config, oidc
-from darkroom.domain import demo, enrich_gate, transfer_cameras, transfer_library
+from darkroom import config
+from darkroom.domain import demo, transfer_cameras, transfer_library
 from darkroom.providers import immich
 from darkroom.server import auth, routes
 from darkroom.server.common import Principal
 from darkroom.storage import db, secretbox
-from darkroom.storage.models import AuthSession, Person, User
+from darkroom.storage.models import Person, User
 from tests.api_world import ApiCase
 from tests.fakes.immich import FakeAsset, FakeImmich, FakePerson
 from tests.privacy import no_leaks
-from tests.shared import add_person, fetch, settings_from
+from tests.shared import fetch, settings_from
 
 OWNER = "11111111-1111-4111-8111-111111111111"
 OTHER = "22222222-2222-4222-8222-222222222222"
@@ -281,49 +279,6 @@ class NotReadyTests(TransferCase):
         status, body = self.cameras()
         self.assertEqual((status, body["ready"], body["code"]), (200, False, "no_key"))
         self.assertNotIn("not-a-sealed-key", str(body))
-
-
-class OptedInTests(TransferCase):
-    sign_in_env = {"OIDC_ISSUER": "https://id.example", "OIDC_CLIENT_ID": "darkroom", "OIDC_ALLOWED_EMAILS": EMAIL}
-    token = "opted-in-session-token-canary-0123"
-
-    def setUp(self):
-        super().setUp()
-        self.fake.state.admins = ("jo",)
-        self.library()
-        with db.session(self.engine, writing=True) as opened:
-            person = opened.get(Person, add_person(opened, "jo"))
-            person.email, person.immich_user_id = EMAIL, OWNER
-            opened.add(User(sub="jo-sub", email=EMAIL, email_verified=True, last_seen=time.time()))
-            opened.flush()
-            opened.add(AuthSession(token_hash=oidc.hash_token(self.token), sub="jo-sub", created=time.time()))
-            enrich_gate.opt_in(opened, self.settings, person, secretbox.seal(KEY, self.settings.secret_key), 1.0, "test")
-
-    def get(self, path):
-        status, _, data = fetch(self.base, "GET", path, {"Cookie": f"darkroom_session={self.token}"})
-        self.replies.append(data)
-        return status, data
-
-    def test_an_opted_in_person_with_a_usable_key_gets_their_cameras_and_photos(self):
-        status, data = self.get("/api/transfer/cameras")
-        body = json.loads(data)
-        self.assertEqual((status, body["ready"], body["code"]), (200, True, None))
-        self.assertIn(("Example DemoPhone 1", 3), [(camera["label"], camera["count"]) for camera in body["cameras"]])
-        camera = next(camera["id"] for camera in body["cameras"] if camera["label"] == "Example DemoPhone 1")
-        self.assertEqual(self.get(f"/api/transfer/cameras/{camera}/photos")[0], 200)
-        self.assertEqual(self.get(f"/api/transfer/photos/{asset_id(1)}/thumb")[0], 200)
-
-    def test_an_opted_in_person_whose_key_ended_with_their_sign_in_is_told_to_add_a_key_and_immich_is_not_asked(self):
-        with db.session(self.engine, writing=True) as opened:
-            opened.get(User, "jo-sub").access_refused_at = 2.0
-        before = len(self.fake.requests())
-        status, data = self.get("/api/transfer/cameras")
-        body = json.loads(data)
-        self.assertEqual((status, body["ready"], body["code"], body["reason"]), (200, False, "no_key", transfer_library.NO_KEY))
-        status, data = self.get(f"/api/transfer/photos/{asset_id(1)}/thumb")
-        self.assertEqual((status, json.loads(data)), (409, {"error": transfer_library.NO_KEY}))
-        self.assertEqual(len(self.fake.requests()), before)
-        self.assertFalse(any(KEY.encode() in reply for reply in self.replies))
 
 
 class NoImmichTests(ApiCase):

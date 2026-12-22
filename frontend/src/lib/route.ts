@@ -2,6 +2,7 @@ import type { AlertView, ExceptionRow, PersonStatus } from "./api-types";
 import { addressOf, typeLabel } from "./exceptions";
 import { lasted } from "./format";
 import { thousands } from "./inProgress";
+import { signInPath } from "./remoteBrowser";
 import { alertChip, needsSentence, pixelSyncthing } from "./view";
 
 export type RouteName = "iphone" | "google";
@@ -46,6 +47,18 @@ const SOURCE_PLACES: Record<ExceptionRow["source"], { route: RouteName; stop: st
   backfill: { route: "google", stop: "Darkroom" },
 };
 
+const SIGN_IN_ALERTS = ["sign_in_needed", "wrong_account"];
+
+type Accounts = readonly Pick<PersonStatus["accounts"][number], "id" | "email">[];
+
+function signInLink(accountId: number | undefined): Link {
+  return accountId === undefined ? BROWSER : { ...BROWSER, path: signInPath(accountId) };
+}
+
+export function alertAction(alert: Pick<AlertView, "kind" | "subject">, accounts: Accounts): Link | null {
+  return SIGN_IN_ALERTS.includes(alert.kind) ? signInLink(accounts.find((account) => account.email === alert.subject)?.id) : (ALERT_PLACES[alert.kind]?.action ?? null);
+}
+
 export function placeOf(kind: string): Place | null {
   return ALERT_PLACES[kind] ?? null;
 }
@@ -57,15 +70,15 @@ export function routesOf(person: Pick<PersonStatus, "pixels" | "accounts">): Rou
   return found;
 }
 
-function alertHold(alert: AlertView): Hold {
+function alertHold(alert: AlertView, accounts: Accounts): Hold {
   const place = ALERT_PLACES[alert.kind] ?? null;
-  return { key: `alert-${alert.id}`, route: place?.route ?? null, stop: place?.stop ?? null, count: null, reasons: [alertChip(alert.kind).label], reason: "", messages: alert.message ? [alert.message] : [], action: place?.action ?? null, since: alert.opened };
+  return { key: `alert-${alert.id}`, route: place?.route ?? null, stop: place?.stop ?? null, count: null, reasons: [alertChip(alert.kind).label], reason: "", messages: alert.message ? [alert.message] : [], action: alertAction(alert, accounts), since: alert.opened };
 }
 
 function signInHolds(person: Pick<PersonStatus, "accounts" | "alerts">): Hold[] {
-  if (person.alerts.some((alert) => ALERT_PLACES[alert.kind]?.action === BROWSER)) return [];
+  if (person.alerts.some((alert) => SIGN_IN_ALERTS.includes(alert.kind))) return [];
   return person.accounts.filter((account) => account.session_state === "needs_sign_in").map((account) => ({
-    key: `account-${account.id}`, route: "google", stop: "Takeout", count: null, reasons: [`${account.email}: ${alertChip("sign_in_needed").label}`], reason: "", messages: [], action: BROWSER, since: account.session_checked,
+    key: `account-${account.id}`, route: "google", stop: "Takeout", count: null, reasons: [`${account.email}: ${alertChip("sign_in_needed").label}`], reason: "", messages: [], action: signInLink(account.id), since: account.session_checked,
   }));
 }
 
@@ -131,7 +144,7 @@ function exceptionHolds(person: Pick<PersonStatus, "id">, rows: readonly Excepti
 
 export function personRoute(person: PersonStatus, rows: readonly ExceptionRow[], now: number): PersonRoute {
   const present = routesOf(person);
-  const holds = merged([...person.alerts.map(alertHold), ...signInHolds(person), ...pixelHolds(person, now), ...exceptionHolds(person, rows, present)]
+  const holds = merged([...person.alerts.map((alert) => alertHold(alert, person.accounts)), ...signInHolds(person), ...pixelHolds(person, now), ...exceptionHolds(person, rows, present)]
     .map((hold) => (hold.route !== null && !present.includes(hold.route) ? { ...hold, route: null, stop: null } : hold)));
   const held = present.filter((name) => holds.some((hold) => hold.route === name));
   const routes = (held.length > 0 ? held : present).map((name) => routeOf(name, holds));

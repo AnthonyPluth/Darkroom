@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Annotated
 
 from sqlalchemy import Engine
@@ -8,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from darkroom import monitoring, validate
 from darkroom.dates import utc_now
-from darkroom.domain import browser_jobs, downloads, exports, renewal
+from darkroom.domain import browser_jobs, claim_signal, downloads, exports, lost_jobs, renewal
 from darkroom.server import contract
 from darkroom.server.common import Request, Response, error_response, json_response
 from darkroom.storage import db
@@ -18,6 +20,8 @@ MAX_WORKER_BODY = 64 * 1024
 MAX_MESSAGE = 500
 MAX_RESULT = 32 * 1024
 JOB_ID_DIGITS = 12
+MAX_CLAIM_WAIT = 20
+clock = time.monotonic
 
 
 class NotFound(LookupError):
@@ -77,13 +81,46 @@ def reply_with(request: Request, work: Callable[[Session, float], dict[str, obje
     return json_response(body)
 
 
+def claim_wait(request: Request) -> int:
+    body = body_of(request)
+    return validate.whole_number(body, "wait", maximum=MAX_CLAIM_WAIT) if validate.present(body, "wait") else 0
+
+
 def claim(request: Annotated[Request, contract.ClaimBody]) -> Annotated[Response, contract.WorkerReply]:
+    taken: list[str] = []
+
     def work(opened: Session, moment: float) -> BrowserJob | None:
         lane = validate.text(body_of(request), "lane", required=False, limit=20) or browser_jobs.ANY_LANE
         job = browser_jobs.claim(opened, moment, lane)
         if job is not None:
-            monitoring.log("browser job claimed", kind=job.kind)
+            taken.append(job.kind)
         return job
+
+    try:
+        until = clock() + claim_wait(request)
+    except validate.Invalid as error:
+        return error_response(str(error), 400)
+    waited = 0.0
+    while True:
+        seen = claim_signal.SIGNAL.seen()
+        response = answer(request, work)
+        began = clock()
+        if taken or response.status != 200 or began >= until:
+            break
+        told = claim_signal.SIGNAL.wait(seen, until - began)
+        waited += clock() - began
+        if not told or request.gone():
+            break
+    for kind in taken:
+        monitoring.log("browser job claimed", kind=kind)
+    return replace(response, waited=waited)
+
+
+def started(request: Annotated[Request, contract.StartedBody]) -> Annotated[Response, contract.WorkerReply]:
+    def work(opened: Session, moment: float) -> None:
+        body_of(request)
+        lost = lost_jobs.worker_started(opened, request.settings, moment)
+        monitoring.log("browser worker started", jobs_ended=len(lost))
 
     return answer(request, work)
 
@@ -143,6 +180,9 @@ def done(request: Annotated[Request, contract.DoneBody]) -> Annotated[Response, 
         if listing is not None:
             found = exports.reconcile(opened, browser_jobs.account_of(opened, job.account_id), listing, moment)
             monitoring.log("export listing reconciled", announced=found.announced, in_progress=found.in_progress, expired=found.expired, requeued=found.requeued)
+        if job.kind == browser_jobs.CONNECT_KIND:
+            queued, _ = exports.check_now(opened, moment, only=[job.account_id])
+            monitoring.log("export status check asked for after a sign-in", queued=len(queued))
         monitoring.log("browser job done", kind=job.kind)
         return job
 

@@ -8,6 +8,7 @@ from darkroom.domain import demo, review, thumbs, transfer_camera_move, transfer
 from darkroom.providers import immich
 from darkroom.server import contract
 from darkroom.server.api.review import who
+from darkroom.server.api.start_now import woken
 from darkroom.server.common import Request, Response, engine_of, error_response, first_query, header, json_response, now
 from darkroom.server.job_names import CAMERA_MOVE_JOB, TRANSFER_JOB
 from darkroom.storage import db
@@ -41,11 +42,6 @@ def source_of(request: Request) -> tuple[transfer_library.Source, list[transfer_
             raise transfer_library.NotReady("no_person", transfer_library.NO_PERSON)
         others = transfer_library.recipients(opened, person)
         return transfer_library.open_source(request.settings, person), others
-
-
-def woken(request: Request, job: str) -> None:
-    if request.wake is not None:
-        request.wake(job)
 
 
 def failed(failure: immich.ImmichFailed) -> Response:
