@@ -1,7 +1,7 @@
 import unittest
 
 from darkroom_browser import selectors
-from darkroom_browser.context import Cancelled
+from darkroom_browser.context import Cancelled, PageMoving
 from darkroom_browser.jobs import REGISTRY, session
 from darkroom_browser.jobs.connect import connect
 from tests.browser.scripted import ScriptedBrowser, context_for
@@ -227,6 +227,11 @@ class ConnectStateMachineTests(unittest.TestCase):
                     connect(ctx)
                 self.assertIn("stayed empty", str(caught.exception))
                 self.assertEqual((reporter.events, sum(clock.slept)), ([], session.UNKNOWN_LIMIT_SECONDS + session.LOOK_SECONDS))
+
+    def test_a_page_still_moving_during_a_sign_in_is_looked_at_again(self):
+        ctx, _, reporter = context_for(ScriptedBrowser([PageMoving(), PageMoving(), SIGN_IN_NEEDED, PageMoving(), SIGNED_IN]))
+        self.assertEqual(connect(ctx), {"session_state": "ok"})
+        self.assertEqual(reporter.kinds("waiting"), ["sign_in"])
 
     def test_a_takeout_that_does_not_open_fails_at_once_and_says_so(self):
         for page in ((EMPTY, "about:blank"), ("<html><head><title>takeout.google.com</title></head><body>This site can't be reached</body></html>", "chrome-error://chromewebdata/")):

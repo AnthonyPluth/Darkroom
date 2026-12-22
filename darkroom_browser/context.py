@@ -87,6 +87,10 @@ class DownloadInterrupted(Exception):
     pass
 
 
+class PageMoving(Exception):
+    pass
+
+
 class JobFailure(Exception):
     pass
 

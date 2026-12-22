@@ -7,7 +7,7 @@ from typing import NamedTuple
 from darkroom_browser import selectors
 from darkroom_browser.config import local_zone
 from darkroom_browser.context import Browser, JobContext
-from darkroom_browser.jobs.session import SIGN_IN_STATES, Looks, UnexpectedPage, ensure_signed_in
+from darkroom_browser.jobs.session import SIGN_IN_STATES, Looks, UnexpectedPage, ensure_signed_in, page_so_far
 from darkroom_browser.pages import takeout
 
 LIST_POLLS = 6
@@ -39,7 +39,7 @@ def open_page(ctx: JobContext, browser: Browser, url: str, ready: Callable[[str,
         signed_out = False
         looks = Looks()
         for attempt in range(LIST_POLLS + 1):
-            page, address = browser.content(), browser.current_url()
+            page, address = page_so_far(browser), browser.current_url()
             if ready(page, address):
                 return Loaded(page, address)
             state = looks.judge(page, address)

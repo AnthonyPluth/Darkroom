@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from darkroom_browser import leftover, monitoring, selectors
-from darkroom_browser.context import DownloadInterrupted, Look, PartClick
+from darkroom_browser.context import DownloadInterrupted, Look, PageMoving, PartClick
 from darkroom_browser.jobs.download import downloads_folder, remove_download, share_tree, sweep_downloads
 from darkroom_browser.launch import CHROME_CHANNEL, BrowserLaunchFailed, choose_channel, launch_failure_reason, launch_options
 from darkroom_browser.pages import takeout
@@ -76,7 +76,7 @@ class Live:
             else:
                 assert isinstance(text, str)
                 return text
-        return ""
+        raise PageMoving("the page was still moving to another one when Darkroom read it")
 
     def current_url(self) -> str:
         return str(self.page.url)

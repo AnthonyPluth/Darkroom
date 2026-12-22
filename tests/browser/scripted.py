@@ -44,7 +44,7 @@ class ScriptedBrowser:
     folders_seconds = 0.0
     start_seconds = 0.0
 
-    def __init__(self, pages: list[str | tuple[str, str]], after_click: dict[str, list[str]] | None = None) -> None:
+    def __init__(self, pages: list[str | tuple[str, str] | Exception], after_click: dict[str, list[str]] | None = None) -> None:
         self.pages = list(pages)
         self.reads = 0
         self.visited: list[str] = []
@@ -67,6 +67,8 @@ class ScriptedBrowser:
     def content(self) -> str:
         page = self.pages[min(self.reads, len(self.pages) - 1)]
         self.reads += 1
+        if isinstance(page, Exception):
+            raise page
         if isinstance(page, tuple):
             page, self.address = page
         return page

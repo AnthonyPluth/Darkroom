@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from darkroom_browser import selectors
-from darkroom_browser.context import Browser, JobContext, JobFailure
+from darkroom_browser.context import Browser, JobContext, JobFailure, PageMoving
 from darkroom_browser.pages import takeout
 
 LOOK_SECONDS = 1.0
@@ -70,6 +70,13 @@ def waiting_reason(state: str) -> str:
     return "verify" if state == takeout.VERIFY_ITS_YOU else "sign_in"
 
 
+def page_so_far(browser: Browser) -> str:
+    try:
+        return browser.content()
+    except PageMoving:
+        return ""
+
+
 def google_is_there(browser: Browser) -> bool:
     try:
         return takeout.shows_google(browser.content(), browser.current_url())
@@ -92,7 +99,7 @@ def ensure_signed_in(ctx: JobContext, browser: Browser, say: Callable[[str], Non
     unknown_since: float | None = None
     reported: str | None = None
     while True:
-        page = browser.content()
+        page = page_so_far(browser)
         state = read_state(ctx, looks, page, browser.current_url())
         if state == takeout.SIGNED_IN:
             break

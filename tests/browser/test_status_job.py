@@ -5,6 +5,7 @@ from unittest import mock
 from zoneinfo import ZoneInfo
 
 from darkroom_browser import selectors
+from darkroom_browser.context import PageMoving
 from darkroom_browser.jobs import REGISTRY, session, status
 from darkroom_browser.pages import takeout
 from tests.browser.scripted import ScriptedBrowser, context_for
@@ -46,6 +47,11 @@ class StatusJobTests(unittest.TestCase):
     def run_job(self, browser, **options):
         ctx, clock, reporter = context_for(browser, wall=NOW, **options)
         return status.check_exports(ctx), clock, reporter
+
+    def test_a_list_of_exports_still_moving_is_read_again(self):
+        moving, _, _ = self.run_job(SiteBrowser(site([PageMoving(), EXPORTS])))
+        settled, _, _ = self.run_job(SiteBrowser(site()))
+        self.assertEqual(moving, settled)
 
     def test_it_is_registered_as_the_status_job(self):
         self.assertIs(REGISTRY["status"], status.check_exports)

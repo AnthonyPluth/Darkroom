@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from unittest import mock
 
 from darkroom_browser import selectors
-from darkroom_browser.context import Cancelled
+from darkroom_browser.context import Cancelled, PageMoving
 from darkroom_browser.jobs import REGISTRY, renew, schedule, session
 from tests.browser.scripted import ScriptedBrowser, context_for
 from tests.browser.test_classify import SIGN_IN_NEEDED, SIGNED_IN, UNKNOWN
@@ -255,6 +255,15 @@ class ExistingScheduleTests(unittest.TestCase):
         with self.assertRaises(schedule.ScheduleNotConfirmed):
             renew.renew_schedule(ctx)
         self.assertEqual(browser.clicks, RECORDED_CLICKS)
+
+    def test_a_page_still_moving_after_the_sign_in_is_never_taken_for_one_without_a_schedule(self):
+        for job in (schedule.create_schedule, renew.renew_schedule):
+            with self.subTest(job=job.__name__):
+                browser = ScriptedBrowser([SIGNED_IN, PageMoving(), banner_page(MONTHLY_BANNER)], after_click={selectors.EXPORT_CREATE: [CONFIRMED]})
+                ctx, _, _ = context_for(browser, wall=CREATED)
+                with self.assertRaises(PageMoving):
+                    job(ctx)
+                self.assertEqual(browser.clicks, [])
 
     def test_the_schedule_job_creates_when_there_is_no_banner(self):
         browser = export_page()

@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from darkroom_browser.context import PageMoving
 from darkroom_browser.launch import LAUNCH_FAILURES, BrowserLaunchFailed, choose_channel, launch_failure_reason, launch_options
 from darkroom_browser.runner import failure_message
 
@@ -228,12 +229,13 @@ class ReadingAPageTests(unittest.TestCase):
         page.content.side_effect = answers
         return Live(page), page
 
-    def test_a_page_on_its_way_to_another_is_read_again_and_then_counts_as_empty(self):
+    def test_a_page_on_its_way_to_another_is_read_again_and_then_fails_as_still_moving(self):
         moving = LaunchError("Page.content: Unable to retrieve content because the page is navigating and changing the content.")
         live, page = self.live(moving, moving, "<p>here</p>")
         self.assertEqual((live.content(), page.wait_for_timeout.call_count), ("<p>here</p>", 2))
         live, _ = self.live(*[moving] * 50)
-        self.assertEqual(live.content(), "")
+        with self.assertRaises(PageMoving):
+            live.content()
 
     def test_any_other_failure_to_read_the_page_still_fails(self):
         live, page = self.live(LaunchError("Target page, context or browser has been closed"))
