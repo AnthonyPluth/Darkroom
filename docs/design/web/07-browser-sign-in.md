@@ -1,6 +1,6 @@
 # Remote browser: opening Google's sign-in, and no empty display
 
-**Awaiting the owner's sign-off.** A text spec of the states as built, shown by `make verify` in `docs/screenshots/browser*-phone.png` and `browser*-desktop.png`. It changes the Remote browser page (`07-browser-desktop.dc.html`, `07-browser-phone.dc.html`) only where it says so; the shell, the viewer with its Full screen and Open in new tab buttons, and the cards of waiting accounts (`07-browser-several-waiting.md`) stay as they are. It uses the existing tokens, chip, buttons and cards, and the panel of the "not set up" state.
+Signed off by the owner, AnthonyPluth, on 2026-12-22 (#867). A text spec of the states as built, shown by `make verify` in `docs/screenshots/browser*-phone.png` and `browser*-desktop.png`. It changes the Remote browser page (`07-browser-desktop.dc.html`, `07-browser-phone.dc.html`) only where it says so; the shell, the viewer with its Full screen and Open in new tab buttons, and the cards of waiting accounts (`07-browser-several-waiting.md`) stay as they are. It uses the existing tokens, chip, buttons and cards, and the panel of the "not set up" state.
 
 **Where Sign in goes.** Sign in on People and in the setup wizard, and "Open remote browser" on Status for a sign-in or a wrong account, open the Remote browser page for that account, and the page opens Google's sign-in by itself. So does the link of the two alerts. No button, label or place changes on those pages.
 
