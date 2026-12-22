@@ -1290,7 +1290,7 @@ class TelemetryTests(DownloadWorld):
 
     def answering(self, events_answered, status, raw):
         darkroom = self.darkroom()
-        darkroom.exchange = lambda path, data: (status, raw)
+        darkroom.exchange = lambda path, data, longer: (status, raw)
         real = self.reporter.part
 
         def part(job_id, number, body):

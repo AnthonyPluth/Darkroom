@@ -15,6 +15,7 @@ from typing import Any, final
 from darkroom_browser.context import LeaseLost, Refused, Unreachable
 
 TIMEOUT = 30.0
+CLAIM_MARGIN = 10.0
 MAX_REPLY = 1024 * 1024
 SOCKET_FOLDER = Path("/run/darkroom")
 APP_SOCKET = SOCKET_FOLDER / "worker-api.sock"
@@ -124,10 +125,10 @@ class Client:
         self.token = token
         self.timeout = timeout
 
-    def exchange(self, path: str, data: bytes) -> tuple[int, bytes]:
+    def exchange(self, path: str, data: bytes, longer: float = 0.0) -> tuple[int, bytes]:
         socket_path = checked_socket(self.socket_path, self.folder)
         try:
-            connection = OnSocket(socket_path, self.timeout)
+            connection = OnSocket(socket_path, self.timeout + longer)
         except OSError as error:
             raise Unreachable(type(error).__name__) from None
         try:
@@ -140,8 +141,8 @@ class Client:
         finally:
             connection.close()
 
-    def post(self, path: str, body: dict[str, object]) -> dict[str, Any]:
-        status, raw = self.exchange(path, json.dumps(body).encode())
+    def post(self, path: str, body: dict[str, object], longer: float = 0.0) -> dict[str, Any]:
+        status, raw = self.exchange(path, json.dumps(body).encode(), longer)
         if 300 <= status < 400:
             raise Unreachable("darkroom redirected; the worker follows no redirects")
         if not 200 <= status < 300:
@@ -171,7 +172,7 @@ class Client:
             body["lane"] = lane
         if wait:
             body["wait"] = wait
-        job = self.post("/internal/browser/jobs/claim", body).get("job")
+        job = self.post("/internal/browser/jobs/claim", body, wait + CLAIM_MARGIN).get("job")
         return job if isinstance(job, dict) else None
 
     def heartbeat(self, job_id: int) -> None:

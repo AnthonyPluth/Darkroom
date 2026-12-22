@@ -16,8 +16,10 @@ from darkroom.server import handler, jobs
 from darkroom.server.api import browser_internal
 from darkroom.storage import db
 from darkroom.storage.models import Alert, BrowserJob, Event, Export, GoogleAccount
+from darkroom_browser import client as worker_client
+from darkroom_browser import runner
 from tests.api_world import ApiCase
-from tests.shared import OnSocket, own_database, worker_fetch, worker_socket_of, writers_during
+from tests.shared import OnSocket, another_writer_holds_the_lock, own_database, worker_fetch, worker_socket_of, writers_during
 from tests.test_browser_jobs import add_account
 
 TOKEN = "sign-in-now-worker-token-canary-0123456789abcdef"
@@ -278,6 +280,70 @@ class HeldClaimTests(SignInCase):
         with writers_during(self, self.engine, claim_signal.SIGNAL, "wait") as seen:
             self.assertIsNone(self.claim(wait=1))
         self.assertEqual(seen, ["committed"])
+
+    def test_a_job_claimed_after_a_held_wait_and_a_busy_write_lock_still_reaches_its_worker(self):
+        patience, before_the_job, lock_held = 1.0, 0.6, 0.8
+        self.assertLess(lock_held, patience)
+        self.assertGreater(before_the_job + lock_held, patience)
+        original = claim_signal.SIGNAL.wait
+        waits, held = threading.Event(), threading.Event()
+
+        def hold():
+            with another_writer_holds_the_lock(self.engine):
+                held.set()
+                time.sleep(lock_held)
+
+        holder = threading.Thread(target=hold)
+
+        def told_while_another_writer_is_at_work(seen, seconds):
+            waits.set()
+            told = original(seen, seconds)
+            holder.start()
+            self.assertTrue(held.wait(SOON))
+            return told
+
+        socket_path = worker_socket_of(self.base)
+        worker = worker_client.Client(socket_path, TOKEN, timeout=patience, folder=socket_path.parent)
+        answers = []
+
+        def ask():
+            try:
+                answers.append(worker.claim("w", wait=2)["id"])
+            except worker_client.Unreachable as error:
+                answers.append(str(error))
+
+        asking = threading.Thread(target=ask)
+        with mock.patch.object(claim_signal.SIGNAL, "wait", told_while_another_writer_is_at_work):
+            asking.start()
+            self.assertTrue(waits.wait(SOON))
+            time.sleep(before_the_job)
+            _, reply = self.sign_in()
+            asking.join(SOON)
+        holder.join(SOON)
+        self.assertEqual(answers, [reply["job"]["id"]], "the worker gave up on a claim that Darkroom then answered with a job")
+
+    def test_the_worker_waits_for_a_claim_longer_than_darkroom_can_take_to_answer_and_can_still_beat_in_time(self):
+        lock_wait = db.LOCK_WAIT_MS / 1000
+        if self.engine.dialect.name == "sqlite":
+            with db.connect(self.engine) as connection:
+                self.assertEqual(connection.exec_driver_sql("PRAGMA busy_timeout").scalar_one(), db.LOCK_WAIT_MS)
+        asked = []
+
+        def refuse(socket_path, timeout):
+            asked.append(timeout)
+            raise OSError
+
+        socket_path = worker_socket_of(self.base)
+        worker = worker_client.Client(socket_path, TOKEN, folder=socket_path.parent)
+        with mock.patch.object(worker_client, "OnSocket", refuse):
+            for wait in (0, runner.CLAIM_WAIT_SECONDS, browser_internal.MAX_CLAIM_WAIT):
+                with self.subTest(wait=wait), self.assertRaises(worker_client.Unreachable):
+                    worker.claim("w", wait=wait)
+                self.assertGreaterEqual(asked[-1], wait + lock_wait + 5)
+            with self.assertRaises(worker_client.Unreachable):
+                worker.heartbeat(1)
+        self.assertEqual(asked[-1], worker_client.TIMEOUT)
+        self.assertLess(asked[1] + runner.TAKE_SECONDS + runner.HEARTBEAT_SECONDS + worker_client.TIMEOUT, runner.GIVE_UP_SECONDS)
 
     def test_an_idle_claim_is_not_logged_as_slow_but_a_slow_claim_is(self):
         with contextlib.redirect_stderr(io.StringIO()) as logged:
