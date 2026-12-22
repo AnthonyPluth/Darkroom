@@ -181,17 +181,17 @@ class ResolveTests(ResolutionWorld):
     def test_a_capture_time_must_be_a_plain_date_and_time_between_1900_and_tomorrow(self):
         later = {"action": "capture_time", "offset_minutes": 0}
         with mock.patch.object(holds_api, "now", return_value=NOW):
-            for text in ("2020-01-01 00:00:00", "2020-01-01T00:00", "2020-01-01T00:00:00+02:00", "2020-01-01T00:00:00Z", "1899-12-31T23:59:59", "2020-02-30T00:00:00",
+            for taken in ("2020-01-01 00:00:00", "2020-01-01T00:00", "2020-01-01T00:00:00+02:00", "2020-01-01T00:00:00Z", "1899-12-31T23:59:59", "2020-02-30T00:00:00",
                          "2020-13-01T00:00:00", "2020-01-01T24:00:00", "abcdefghijklmnopqrs", 20200101, ["2020-01-01T00:00:00"], "", "2030-01-01T00:00:00", TOMORROW_AND_A_SECOND):
-                with self.subTest(text=text):
-                    status, body = self.resolve(8, later | {"taken_local": text})
+                with self.subTest(taken=taken):
+                    status, body = self.resolve(8, later | {"taken_local": taken})
                     self.assertEqual(status, 422, body)
                     self.assertIn(body["error"], (hold_resolutions.BAD_TIME, hold_resolutions.NEEDS_TIME))
             self.assertEqual(self.rows(), [])
-            for text in ("1900-01-01T00:00:00", TOMORROW, "2026-11-24T12:00:00"):
-                with self.subTest(text=text):
-                    status, body = self.resolve(8, later | {"taken_local": text})
-                    self.assertEqual((status, body["resolution"]["taken_local"]), (200, text))
+            for taken in ("1900-01-01T00:00:00", TOMORROW, "2026-11-24T12:00:00"):
+                with self.subTest(taken=taken):
+                    status, body = self.resolve(8, later | {"taken_local": taken})
+                    self.assertEqual((status, body["resolution"]["taken_local"]), (200, taken))
                     self.undo(8)
 
     def test_an_offset_that_disagrees_with_the_place_immich_will_see_is_refused_without_naming_one(self):
