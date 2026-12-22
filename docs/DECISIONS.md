@@ -1806,7 +1806,9 @@ On the owner's instance one person had 365 Takeout motion-photo video clips held
 
 ## Existing-asset enrichment also fills a duplicate held `not_settled`, and says what it leaves alone (#574, 2026-12-22)
 
-**This is the agent's reading of two decisions the owner already made, not a new one, and the owner can overrule it.** The owner's decision of 2026-12-17 was to fill the about 295 open `not_settled` holds where Immich shows no capture time or place and Darkroom's intended metadata has both; they were believed then to be Darkroom's own uploads. The owner's decision of 2026-12-22 turned the fill on for everyone. The first run after it was deployed planned nothing, sent nothing and logged nothing, while 295 such holds stayed open.
+**The owner's decision of 2026-12-22, paraphrased (chosen on a decision card in the project thread, not the owner's own text):** the fill may also write a missing capture time and place to photos Immich already had, such as a person's own iPhone uploads, and not only to Darkroom's own uploads. The card said that the cause below was worked out by ruling out others and not confirmed on the owner's server, that a value may come from Google or from the photo's file, that a present value is never replaced, and that Darkroom has no undo, so a wrong value is cleared in Immich. The other choice was to ship only the count and decide after reading it.
+
+It extends the owner's decision of 2026-12-17, which was to fill the about 295 open `not_settled` holds where Immich shows no capture time or place and Darkroom's intended metadata has both, believed then to be Darkroom's own uploads. After the owner's decision of 2026-12-22 to turn the fill on for everyone was deployed, its first run planned nothing, sent nothing and logged nothing, while 295 such holds stayed open.
 
 | Item | As built |
 | --- | --- |
