@@ -38,6 +38,31 @@ describe("what the Remote browser page shows", () => {
     expect(kind(asked, { jobs: [{ ...mine, status: "running", message: "signed in" }] })).toBe("viewer");
   });
 
+  it("shows the viewer as soon as the browser is open, while the sign-in still counts as opening", () => {
+    const open = { ...mine, status: "running", started: NOW, browser_opened: NOW + 1 };
+    const shown = shownBy(asked, seen({ jobs: [open] }));
+    expect(shown.panel).toEqual({ kind: "viewer" });
+    expect(shown.opening.map((each) => each.account.id)).toEqual([11]);
+    expect(shown.needed).toEqual([]);
+    expect(kind({ accountId: 11, step: "asking", at: NOW }, { jobs: [open] })).toBe("viewer");
+    expect(kind(null, { jobs: [open] })).toBe("viewer");
+  });
+
+  it("shows one account's open browser while the other account's opening stays a card, whichever was pressed", () => {
+    const signedOut = { ...joAccount, session_state: "needs_sign_in" };
+    const jobs = [mine, { ...queuedConnect, account_id: 10, status: "running", started: NOW, browser_opened: NOW + 1 }];
+    for (const start of [asked, null]) {
+      const shown = shownBy(start, seen({ accounts: [signedOut, familyAccount], jobs }));
+      expect(shown.panel).toEqual({ kind: "viewer" });
+      expect(shown.opening.map((each) => each.account.id)).toEqual([10, 11]);
+      expect(shown.needed).toEqual([]);
+    }
+  });
+
+  it("says the worker is gone rather than show its open browser", () => {
+    expect(kind(asked, { jobs: [{ ...mine, status: "running", browser_opened: NOW }], workerLastSeen: NOW - 121 })).toBe("no_worker");
+  });
+
   it("names the account whose sign-in was pressed when two are opening", () => {
     const both = { jobs: [mine, { ...queuedConnect, account_id: 10, created: NOW }] };
     const shown = shownBy(asked, seen(both));

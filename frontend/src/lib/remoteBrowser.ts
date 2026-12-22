@@ -9,7 +9,7 @@ export type Start =
 
 export type Seen = { accounts: readonly AccountView[]; jobs: readonly BrowserJobView[]; workerLastSeen: number | null; now: number };
 
-export type Opening = { account: AccountView; since: number };
+export type Opening = { account: AccountView; since: number; browserOpen: boolean };
 export type Failed = { account: AccountView; happened: string };
 
 export type Panel =
@@ -45,10 +45,11 @@ function openings(start: Start | null, seen: Seen): Opening[] {
   const own = startedJob(start, seen.jobs);
   const pending = start !== null && (start.step === "asking" || (start.step === "asked" && own === undefined)) ? start : null;
   return seen.accounts.flatMap((account) => {
-    if (pending?.accountId === account.id) return [{ account, since: pending.at }];
     const job = seen.jobs.find((each) => each.account_id === account.id && opensNow(each));
+    const browserOpen = job !== undefined && job.browser_opened !== null;
+    if (pending?.accountId === account.id) return [{ account, since: pending.at, browserOpen }];
     if (job === undefined) return [];
-    return [{ account, since: start?.step === "asked" && start.jobId === job.id ? start.at : job.created }];
+    return [{ account, browserOpen, since: start?.step === "asked" && start.jobId === job.id ? start.at : job.created }];
   });
 }
 
@@ -75,10 +76,11 @@ function noticeOf(start: Start | null, seen: Seen): string | null {
   return null;
 }
 
-function panelOf(first: Opening | undefined, failed: Failed | null, seen: Seen): Panel {
+function panelOf(first: Opening | undefined, browserOpen: boolean, failed: Failed | null, seen: Seen): Panel {
   if (seen.jobs.some((job) => job.status === "waiting_for_user")) return { kind: "viewer" };
   if (first !== undefined) {
     if (workerChip(seen.workerLastSeen, seen.now).tone !== "ok") return { kind: "no_worker", opening: first, lastSeen: seen.workerLastSeen };
+    if (browserOpen) return { kind: "viewer" };
     return { kind: "opening", opening: first, slow: seen.now - first.since >= SLOW_SECONDS };
   }
   if (failed !== null) return { kind: "failed", failed };
@@ -89,7 +91,7 @@ export function shownBy(start: Start | null, seen: Seen): Shown {
   const all = openings(start, seen);
   const first = all.find((each) => each.account.id === start?.accountId) ?? all[0];
   const failure = all.length > 0 && all.some((each) => each.account.id === start?.accountId) ? null : failureOf(start, seen);
-  const panel = panelOf(first, failure, seen);
+  const panel = panelOf(first, all.some((each) => each.browserOpen), failure, seen);
   const busy = new Set([
     ...all.map((each) => each.account.id),
     ...seen.jobs.filter((job) => job.status === "waiting_for_user").map((job) => job.account_id),

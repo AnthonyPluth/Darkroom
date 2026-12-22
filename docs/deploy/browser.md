@@ -46,7 +46,21 @@ The worker runs jobs for different Google accounts at the same time, so one pers
 
 **Sign in** (People, the setup wizard, Status's "Open remote browser", and the link of a "Google sign-in needed" or "Wrong Google account" alert) opens the Remote browser page for that account, `/browser?sign_in=<account id>`, and the page starts the sign-in as it opens (`POST /api/accounts/{id}/sign-in`). Darkroom answers with the account's sign-in in progress, if it has one (a job already waiting for the person, or a `connect` job queued or running), and otherwise queues one `connect` job; pressing twice never makes two. An account that needs no sign-in starts nothing, and the page says so, so an old link is harmless.
 
-The page shows the browser only while a job is running or waiting for a person; otherwise it says in words that it is opening, closed, not responding or didn't open (`docs/design/web/07-browser-sign-in.md`). While a sign-in is opening it looks every 1.5 seconds, otherwise every 10. The worker looks at the page every 5 seconds while it waits, so a finished sign-in is noticed within about that.
+The page shows the browser only while a job is running or waiting for a person; otherwise it says in words that it is opening, closed, not responding or didn't open (`docs/design/web/07-browser-sign-in.md`). A sign-in's browser shows as soon as it is open: the worker tells Darkroom (`POST /internal/browser/jobs/{id}/opened`, worker only) before it opens Google's page, the job then has `browser_opened`, and you can act on whatever page is there, known to Darkroom or not. While a sign-in is opening the page looks every 1.5 seconds, otherwise every 10.
+
+The worker judges each page by its address as well as its words, so any page of Google's own sign-in (`accounts.google.com`: a passkey, a password, a phone prompt) counts as waiting for you. It looks every second until it has first said so, and every 5 seconds after that, so a finished sign-in is noticed within about 5. A page known only by its address or its fields must still be there at a second look before the account is marked as needing a sign-in and the alert opens, since a signed-in session passes through that address on its way to Takeout. In a `connect` job, a page the worker does not recognise is handed to you too after about 10 seconds, and the browser is not closed under you: it ends only when the account is signed in, when the page has stayed empty for 5 minutes, when Takeout shows no readable account for 5 minutes, or after 48 hours. The other jobs still fail after 5 minutes on a page they do not recognise. When Takeout does not open at all, the job fails at once with `PageNotOpened`.
+
+### How long each step took
+
+The Logs page has one line for each step of every browser job, with the job's kind and seconds only, never an account, an address or page text:
+
+| Line | What it counts |
+| --- | --- |
+| `browser job claimed` | `queued_seconds`: from the press (the job made) to a worker taking it |
+| `browser opened` | `since_claim_seconds`: from the claim to the browser being open. Of that, `folders_seconds` went on the download folder on the photo share (making it, checking it is no link, emptying it; a share whose disk has to spin up shows here) and `start_seconds` on starting Chrome |
+| `browser job waiting for a person` | `since_open_seconds`, on the job's first wait: from the open browser to Google's page waiting for you |
+| `browser job done` | `since_open_seconds`, when the job never waited |
+| `browser job failed` | `since_claim_seconds`, `since_open_seconds` when the browser had opened, and `reason` when it did not start (the fixed launch reasons below, or `other`) |
 
 When a `connect` job finishes, Darkroom queues a status check of that account's exports at once. That check is what puts back a download a stopped worker cut off, instead of the next day's check.
 
@@ -64,7 +78,7 @@ docker run --rm --cap-drop=ALL --security-opt no-new-privileges:true --security-
 
 For `sandbox_unavailable`, apply the current seccomp profile when recreating the container (on Unraid, the template's Extra Parameters name `/boot/config/darkroom/seccomp.json`; copy the release's profile there) and check the host's `kernel.unprivileged_userns_clone` (where present) and `user.max_user_namespaces` (must be above 0). The worker does not disable the browser sandbox to work around a host restriction.
 
-Other fixed launch reasons are `permission_denied` (check the configured UID/GID and writable browser home and share), `display_unavailable` (check Xvfb and `DISPLAY`), `browser_missing` (rebuild or pull the image), `profile_in_use` (another browser or a stale profile lock), and `browser_exited` (unrecognised startup exit; check memory limits as well). `TargetClosedError` by itself does not identify which cause applies.
+Other fixed launch reasons are `launch_timeout` (Chrome or Chromium did not finish starting within 60 seconds; each is given that long, so a start that hangs fails after at most 2 minutes: check the server's load and memory and the disk with the profiles), `permission_denied` (check the configured UID/GID and writable browser home and share), `display_unavailable` (check Xvfb and `DISPLAY`), `browser_missing` (rebuild or pull the image), `profile_in_use` (another browser or a stale profile lock), and `browser_exited` (unrecognised startup exit; check memory limits as well). `TargetClosedError` by itself does not identify which cause applies.
 
 For `profile_in_use`, stop every worker that can open that account's profile. Back up `browser/<account id>/profile/` in appdata, then remove only stale `SingletonLock`, `SingletonSocket` and `SingletonCookie` entries before restarting. A recreated Docker container has a different hostname, so Chrome can mistake an old lock for a browser running on another machine. Never remove locks while another worker is using the profile; do not delete the profile to diagnose a launch error.
 
