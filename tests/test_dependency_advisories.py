@@ -6,6 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 IGNORED = re.compile(r"--ignore-vuln[ =](\S+)")
 PACKAGES = ("darkroom", "darkroom_browser", "darkroom_init")
+IMAGEMATH = {"CVE-2026-137940", "GHSA-rr9w-vmjp-9cg9"}
 ON_TOP_OF_PILLOW = ("imagehash", "pillow-heif")
 
 
@@ -21,9 +22,10 @@ class DependencyAdvisoriesTests(unittest.TestCase):
                 self.assertIn(f"- {advisory} ", security)
 
     def test_nothing_uses_imagemath_while_its_advisory_is_ignored(self):
-        if "CVE-2026-137940" not in ignored_advisories():
+        if IMAGEMATH.isdisjoint(ignored_advisories()):
             return
-        sources = [path for package in PACKAGES for path in (ROOT / package).rglob("*.py")]
+        self.assertEqual(importlib.metadata.version("pillow"), "13.0.0", "take the exception out, or ask the owner again")
+        sources = [ROOT / "run.py"] + [path for package in PACKAGES for path in (ROOT / package).rglob("*.py")]
         for name in ON_TOP_OF_PILLOW:
             installed = [Path(str(file.locate())) for file in importlib.metadata.files(name) or [] if file.suffix == ".py"]
             self.assertTrue(installed, name)
