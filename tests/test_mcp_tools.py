@@ -8,7 +8,7 @@ from unittest import mock
 from sqlalchemy import event as engine_events
 
 from darkroom import dates
-from darkroom.domain import backfill, managed_metadata, people
+from darkroom.domain import backfill, managed_enrich, managed_metadata, people
 from darkroom.domain.ingest import offset_release, tick_steps
 from darkroom.server import jobs, mcp
 from darkroom.server.common import Request
@@ -35,7 +35,8 @@ HELD_LONGITUDE_CANARY = 2.2944813
 HELD_PATH_CANARY = "jo/google-only/held-path-canary/IMG_HELD_CANARY.HEIC"
 HELD_CLOCK_CANARY = "2013-03-13T13:13:13"
 PLACEHOLDER = r"(?:\?|%\(\w+\)s|%s|\$\d+)(?:::\w+)?"
-BREAKDOWNS = ("not_settled_differences", "not_settled_none_recorded", "backfill_not_settled_items", "unknown_offset_holds", "unusable_holds", "compound_conflicts")
+BREAKDOWNS = ("not_settled_differences", "not_settled_none_recorded", "backfill_not_settled_items", "unknown_offset_holds", "unusable_holds", "compound_conflicts",
+              "enrichment_fill")
 
 
 def sent(place, description):
@@ -436,6 +437,28 @@ class ExceptionBreakdownTests(ToolCase):
             {"written_by": "pair_preflight", "compound_held_as_conflict": False, "sent_before": True, "owner_choice": "none", "count": 2}])
         self.assertSumsToItsGroup(exceptions, "compound_conflicts", "backfill_compound_conflict")
         self.assertIn({"kind": "backfill", "type": "backfill_compound_conflict", "state": "on_it", "source": "backfill", "count": 1}, exceptions["groups"])
+
+    def test_what_the_enrichment_fill_leaves_alone_is_counted_by_reason_and_every_reason_is_described(self):
+        with db.session(self.engine, writing=True) as opened:
+            for number, half in ((50, False), (51, False), (52, True)):
+                self.receipt(opened, number, "not_settled", {"differs": ["place"]}, expected=planned(hold=None), half=half, sent=True)
+            self.receipt(opened, 53, "not_enriched", {"differs": ["place"]}, expected=planned(hold=None), sent=True)
+            opened.flush()
+            opened.get(ManagedImportReceipt, 51).upload_outcome = "duplicate"
+        group = {"hold": "not_settled", "upload_outcome": "created", "enrichment_state": None, "count": 1}
+        self.assertCountEqual(self.exceptions()["enrichment_fill"], [group | {"fill": "no_usable_key", "count": 2}, group | {"fill": "no_usable_key", "upload_outcome": "duplicate"},
+                                                                     group | {"fill": "no_usable_key", "hold": "not_enriched"}])
+        with db.session(self.engine, writing=True) as opened:
+            jo = opened.get(Person, self.jo["id"])
+            jo.immich_user_id, jo.immich_api_key_sealed = "11111111-1111-4111-8111-111111111111", people.seal_key(PERSON_KEY_CANARY, SECRET_KEY)
+        with no_leaks(self, PERSON_KEY_CANARY, "11111111-1111", replies=self.replies):
+            found = self.exceptions()["enrichment_fill"]
+        self.assertCountEqual(found, [group | {"fill": "would_be_planned"}, group | {"fill": "would_be_planned", "upload_outcome": "duplicate"},
+                                      group | {"fill": "live_photo_half"}, group | {"fill": "outcome_not_filled", "hold": "not_enriched"}])
+        described = next(tool["description"] for tool in mcp.listed_tools() if tool["name"] == "exceptions")
+        self.assertEqual(tuple(mcp.FILL_REASONS), managed_enrich.FILL_REASONS)
+        for word in ("enrichment_fill", "upload_outcome", "enrichment_state", *managed_enrich.FILL_REASONS):
+            self.assertIn(word, described)
 
 
     def crowd(self, opened, start, count):

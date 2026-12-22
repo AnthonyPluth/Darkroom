@@ -6,7 +6,7 @@ from typing import Final
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
-from darkroom import dates, monitoring
+from darkroom import config, dates, monitoring
 from darkroom.domain import exception_breakdowns, exceptions, holds, managed_backfill_command, managed_ingest, managed_metadata, managed_switch, pixels, transport_status
 from darkroom.storage.models import Event, ManagedImportReceipt, Person, PixelTransport
 
@@ -22,7 +22,7 @@ def told(detail: str | None) -> str | None:
     return None if detail is None else monitoring.scrub(detail)[:LONGEST_DETAIL]
 
 
-def exception_counts(opened: Session, now: float | None = None) -> dict[str, object]:
+def exception_counts(opened: Session, settings: config.Settings, now: float | None = None) -> dict[str, object]:
     at = dates.utc_now().timestamp() if now is None else now
     items = exceptions.everything()
     found = opened.execute(select(items.c.kind, items.c.type, items.c.state, items.c.source, func.count())
@@ -36,7 +36,7 @@ def exception_counts(opened: Session, now: float | None = None) -> dict[str, obj
             "not_settled_none_recorded": exception_breakdowns.not_settled_none_recorded(unrecorded_not_settled(opened)),
             "backfill_not_settled_items": exception_breakdowns.backfill_not_settled_items(opened),
             "unknown_offset_holds": exception_breakdowns.unknown_offset_holds(opened, at), "unusable_holds": exception_breakdowns.unusable_holds(opened),
-            "compound_conflicts": exception_breakdowns.compound_conflicts(opened)}
+            "compound_conflicts": exception_breakdowns.compound_conflicts(opened), "enrichment_fill": exception_breakdowns.enrichment_fill(opened, settings)}
 
 
 DIFFERENCES: Final = ("capture_time", "offset", "place", "description")

@@ -52,6 +52,10 @@ def settled(**changes):
     return replace(intended, **changes)
 
 
+def file_dated(**changes):
+    return settled(**({"taken_from": "media", "place_from": "media", "description": None, "description_from": None} | changes))
+
+
 class FillsTests(unittest.TestCase):
     def test_a_wall_clock_with_no_offset_records_the_offset_fill_that_gaps_cannot_give(self):
         intended = managed_metadata.intend(WALL_CLOCK, GOOGLE, "IMAGE")
@@ -304,7 +308,26 @@ class PlanningTests(World):
         self.immich_asset()
         self.receipt("not_enriched", "duplicate")
         self.receipt("mismatch", "created", key="takeout-entry:2")
-        self.receipt("not_settled", "duplicate", key="takeout-entry:3")
+        self.receipt("mismatch", "duplicate", key="takeout-entry:3")
+        self.receipt("not_enriched", "created", settled(fills=("place",), capture_tag=True), key="takeout-entry:4")
+        self.assertEqual((self.run_once().reads, self.rows(), self.asset_reads()), (0, [], []))
+
+    def test_a_duplicate_held_not_settled_is_planned_for_its_time_and_place_only_as_an_upload_is(self):
+        self.immich_asset()
+        receipt_id = self.receipt("not_settled", "duplicate", file_dated())
+        report = self.run_once()
+        self.assertEqual((report.planned, report.reads), (1, 1))
+        [(state, linked, plan, result)] = self.rows()
+        self.assertEqual((state, linked, set(plan)), ("planned", receipt_id, {"capture_time", "place"}))
+        self.assertEqual(result, {"fields": {"capture_time": "missing", "place": "missing"}})
+        self.assert_only_reads()
+
+    def test_a_live_photo_half_that_immich_already_had_is_never_planned_or_read(self):
+        self.immich_asset()
+        self.receipt("not_settled", "duplicate", file_dated(role="live_still"))
+        half = self.receipt("not_settled", "duplicate", file_dated(role="live_video", kind="VIDEO"), key="takeout-entry:2")
+        with db.session(self.engine) as opened:
+            opened.get(ManagedImportReceipt, half).compound_key = "backfill-live:2"
         self.assertEqual((self.run_once().reads, self.rows(), self.asset_reads()), (0, [], []))
 
     def test_present_values_end_as_nothing_to_fill(self):
