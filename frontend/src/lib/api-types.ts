@@ -79,6 +79,7 @@ export interface BrowserJobView {
   started: number | null;
   heartbeat: number | null;
   finished: number | null;
+  browser_opened: number | null;
   message: string;
   needs_check: boolean;
   checked: string | null;
@@ -495,6 +496,7 @@ export interface Exports {
 
 export interface FailedBody {
   message: string;
+  reason?: string;
   failure_dir?: string;
   files?: string[];
 }
@@ -822,6 +824,11 @@ export interface Ok {
 }
 
 export type OnScreenBody = Record<string, never>;
+
+export interface OpenedBody {
+  folders_ms: number;
+  start_ms: number;
+}
 
 export interface OwnDevice {
   device_id: string;
@@ -1449,6 +1456,7 @@ export interface Endpoints {
   "POST /internal/browser/started": { body: StartedBody; reply: WorkerReply };
   "POST /internal/browser/jobs/claim": { body: ClaimBody; reply: WorkerReply };
   "POST /internal/browser/jobs/{id}/heartbeat": { body: HeartbeatBody; reply: WorkerReply };
+  "POST /internal/browser/jobs/{id}/opened": { body: OpenedBody; reply: WorkerReply };
   "POST /internal/browser/jobs/{id}/progress": { body: ProgressBody; reply: WorkerReply };
   "POST /internal/browser/jobs/{id}/waiting": { body: WaitingBody; reply: WorkerReply };
   "POST /internal/browser/jobs/{id}/on-screen": { body: OnScreenBody; reply: WorkerReply };

@@ -1150,6 +1150,7 @@ class BrowserJob(Base):
     started: Mapped[float | None] = mapped_column(Float)
     heartbeat: Mapped[float | None] = mapped_column(Float)
     finished: Mapped[float | None] = mapped_column(Float)
+    browser_opened: Mapped[float | None] = mapped_column(Float)
     failure_dir: Mapped[str | None] = mapped_column(String)
     message: Mapped[str | None] = mapped_column(Text)
 
