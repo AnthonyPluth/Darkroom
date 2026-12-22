@@ -45,6 +45,9 @@ class Settings:
     browser_root: Path | None = None
     workers: int = DEFAULT_WORKERS
 
+    def state_root(self) -> Path:
+        return self.photos_root / "_browser" if self.browser_root is None else self.browser_root
+
 
 def load() -> Settings:
     return Settings(

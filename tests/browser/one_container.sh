@@ -67,5 +67,5 @@ fi
 
 resume_by=$(python3 -c 'import sys; print(int(float(sys.argv[1]) + int(sys.argv[2])))' "$(field "$killed" at)" "$(probe resume-seconds)")
 wait_until "$resume_by" '[ "$(probe account-resumed "$connect")" -gt 0 ]'
-[ "$(probe lease-lost "$connect")" = 1 ] || fail "the killed worker's job $connect did not end with its lease running out"
-echo "the killed worker's job $connect ended when its lease ran out, and its account's next job started after the hold that follows (its Chrome may still be closing), within $(probe resume-seconds) s of the kill"
+[ "$(probe lease-lost "$connect")" = 1 ] || fail "the killed worker's job $connect did not end the way a lost lease ends"
+echo "the killed worker's job $connect ended as a lost lease does, when the new worker started or when its lease ran out, and its account's next job started within $(probe resume-seconds) s of the kill"

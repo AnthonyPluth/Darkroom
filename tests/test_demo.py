@@ -88,6 +88,7 @@ class SeededDemo(unittest.TestCase):
             self.assertEqual(accounts.accounts_serving(opened, by_slug["blair"]), {shared.id, ended.id})
         self.assertEqual((shared.default_person_id, single.default_person_id), (by_slug["avery"], by_slug["casey"]))
         self.assertEqual((shared.session_state, single.session_state), ("needs_sign_in", "ok"))
+        self.assertEqual(shared.id, 1, "frontend/verify/routes.mjs opens the Remote browser page for this account")
         pixels = self.rows(Pixel)
         self.assertEqual([p.google_account_id for p in pixels], [shared.id, single.id, ended.id, shared.id, single.id, single.id, ended.id, shared.id, single.id])
         self.assertEqual([p.syncthing_device_id is None for p in pixels], [False] * 8 + [True])

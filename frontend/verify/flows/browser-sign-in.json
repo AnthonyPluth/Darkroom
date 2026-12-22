@@ -1,0 +1,12 @@
+{
+  "name": "browser-sign-in",
+  "page": "browser",
+  "steps": [
+    { "expect_text": { "selector": "section[aria-label='Remote browser view']", "text": "The remote browser is closed" } },
+    { "screenshot": "closed" },
+    { "click": "section[aria-label='Sign-in needed'] button:has-text('Sign in')" },
+    { "wait_for": "section[aria-label='Remote browser view']:has-text(\"Opening Google's sign-in for avery.photos@example.com\")" },
+    { "wait_for": "iframe[title='Remote browser']" },
+    { "expect_text": { "selector": "section[aria-label='Sign-in task']", "text": "Sign in to avery.photos@example.com" } }
+  ]
+}

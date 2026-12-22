@@ -356,7 +356,7 @@ describe("after the test sign-in", () => {
   it("sends a Google account's sign-in to the Remote browser page with the way back", async () => {
     sessionStorage.setItem("darkroom.setup.step", "accounts");
     show({ "GET /api/setup": after(immich), ...family([jo], [familyAccount]) });
-    expect(await screen.findByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/browser?from=setup");
+    expect(await screen.findByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/browser?from=setup&sign_in=11");
     expect(screen.queryByRole("button", { name: "Skip for now" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(await screen.findByRole("heading", { level: 1, name: "People" })).toBeInTheDocument();

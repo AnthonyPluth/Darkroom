@@ -104,6 +104,7 @@ export interface CheckNowReply {
 export interface ClaimBody {
   worker?: string;
   lane?: "any" | "interactive";
+  wait?: number;
 }
 
 export interface DecisionReply {
@@ -1154,6 +1155,14 @@ export interface SetupTestStart {
   location: string;
 }
 
+export interface SignInReply {
+  job: BrowserJobView | null;
+}
+
+export interface StartedBody {
+  worker?: string;
+}
+
 export interface Status {
   worker_last_seen: number | null;
   people: PersonStatus[];
@@ -1363,6 +1372,7 @@ export interface Endpoints {
   "PATCH /api/accounts/{id}": { body: AccountPatchBody; reply: AccountReply };
   "DELETE /api/accounts/{id}": { body: never; reply: Ok };
   "POST /api/accounts/{id}/connect": { body: never; reply: BrowserJobReply };
+  "POST /api/accounts/{id}/sign-in": { body: never; reply: SignInReply };
   "POST /api/accounts/{id}/schedule": { body: never; reply: BrowserJobReply };
   "POST /api/accounts/{id}/schedule/checked": { body: ScheduleCheckedBody; reply: BrowserJobReply };
   "POST /api/accounts/{id}/schedule/renew": { body: never; reply: BrowserJobReply };
@@ -1436,6 +1446,7 @@ export interface Endpoints {
   "POST /api/setup/sign-in": { body: SetupSignInBody; reply: SetupState };
   "POST /api/setup/sign-in/test": { body: never; reply: SetupTestStart };
   "POST /api/setup/finish": { body: never; reply: Ok };
+  "POST /internal/browser/started": { body: StartedBody; reply: WorkerReply };
   "POST /internal/browser/jobs/claim": { body: ClaimBody; reply: WorkerReply };
   "POST /internal/browser/jobs/{id}/heartbeat": { body: HeartbeatBody; reply: WorkerReply };
   "POST /internal/browser/jobs/{id}/progress": { body: ProgressBody; reply: WorkerReply };

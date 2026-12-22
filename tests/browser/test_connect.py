@@ -21,7 +21,7 @@ class ConnectStateMachineTests(unittest.TestCase):
         self.assertEqual(connect(ctx), {"session_state": "ok"})
         self.assertEqual(reporter.kinds("waiting"), ["sign_in"])
         self.assertEqual(reporter.kinds("progress"), ["signed in"])
-        self.assertEqual(clock.slept, [30.0] * 4)
+        self.assertEqual(clock.slept, [session.POLL_SECONDS] * 4)
         self.assertEqual(browser.visited, [selectors.TAKEOUT_URL])
         self.assertEqual(browser.clicks, [])
         self.assertEqual(browser.typed, [])
@@ -54,7 +54,7 @@ class ConnectStateMachineTests(unittest.TestCase):
         self.assertEqual(connect(ctx), {"session_state": "ok"})
         self.assertEqual(reporter.kinds("waiting"), ["sign_in"])
         self.assertEqual(reporter.kinds("progress"), ["signed in"])
-        self.assertEqual(clock.slept, [30.0])
+        self.assertEqual(clock.slept, [session.POLL_SECONDS])
 
     def test_account_chooser_links_do_not_bypass_the_wrong_account_check(self):
         page = OTHER_ACCOUNT.replace("</nav>", '<a href="https://accounts.google.com/AccountChooser">Switch account</a></nav>')
@@ -73,7 +73,7 @@ class ConnectStateMachineTests(unittest.TestCase):
         with self.assertRaises(session.UnexpectedPage):
             connect(ctx)
         self.assertEqual(reporter.events, [])
-        self.assertEqual(sum(clock.slept), 330.0)
+        self.assertEqual(sum(clock.slept), session.UNKNOWN_LIMIT_SECONDS + session.POLL_SECONDS)
 
     def test_a_short_unrecognised_page_is_tolerated_and_resets_the_timer(self):
         pages = [UNKNOWN] * 5 + [SIGN_IN_NEEDED] + [UNKNOWN] * 5 + [SIGNED_IN]
@@ -108,7 +108,7 @@ class ConnectStateMachineTests(unittest.TestCase):
         self.assertEqual(connect(ctx), {"session_state": "ok"})
         self.assertEqual(reporter.kinds("waiting"), ["wrong_account"])
         self.assertEqual(reporter.kinds("progress"), ["signed in"])
-        self.assertEqual(clock.slept, [30.0, 30.0])
+        self.assertEqual(clock.slept, [session.POLL_SECONDS, session.POLL_SECONDS])
 
     def test_sign_in_then_the_wrong_account_then_the_right_one_reports_each_change_once(self):
         ctx, _, reporter = context_for(ScriptedBrowser([SIGN_IN_NEEDED, OTHER_ACCOUNT, OTHER_ACCOUNT, SIGN_IN_NEEDED, SIGNED_IN]))
@@ -134,7 +134,7 @@ class ConnectStateMachineTests(unittest.TestCase):
         with self.assertRaises(session.WrongAccount) as caught:
             connect(ctx)
         self.assertIn("could not read", str(caught.exception))
-        self.assertEqual((reporter.events, sum(clock.slept)), ([], 330.0))
+        self.assertEqual((reporter.events, sum(clock.slept)), ([], session.UNKNOWN_LIMIT_SECONDS + session.POLL_SECONDS))
 
     def test_a_page_that_names_the_account_a_moment_later_is_fine(self):
         ctx, _, reporter = context_for(ScriptedBrowser([UNNAMED, UNNAMED, SIGNED_IN]))

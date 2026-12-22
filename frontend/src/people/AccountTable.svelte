@@ -9,7 +9,7 @@
   let { data, empty, signIn, onedit }: {
     data: Family;
     empty: string;
-    signIn: { href: string; onclick?: (event: MouseEvent) => void };
+    signIn: (accountId: number) => { href: string; onclick?: (event: MouseEvent) => void };
     onedit: (account: AccountView) => void;
   } = $props();
 </script>
@@ -25,7 +25,8 @@
       <td class="md:text-right">
         <span class="flex flex-wrap justify-end gap-2">
           {#if account.session_state === "needs_sign_in"}
-            <a class="btn btn-primary" href={signIn.href} onclick={signIn.onclick}>Sign in</a>
+            {@const link = signIn(account.id)}
+            <a class="btn btn-primary" href={link.href} onclick={link.onclick}>Sign in</a>
           {/if}
           <button type="button" class="btn" aria-label="Edit {account.email}" onclick={() => onedit(account)}>Edit</button>
         </span>

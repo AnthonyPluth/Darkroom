@@ -405,6 +405,10 @@ class BrowserJobReply(TypedDict):
     job: BrowserJobView
 
 
+class SignInReply(TypedDict):
+    job: BrowserJobView | None
+
+
 class WorkerJob(TypedDict):
     id: int
     kind: str
@@ -424,6 +428,11 @@ class EnqueueBody(TypedDict):
 class ClaimBody(TypedDict):
     worker: NotRequired[str]
     lane: NotRequired[Literal["any", "interactive"]]
+    wait: NotRequired[int]
+
+
+class StartedBody(TypedDict):
+    worker: NotRequired[str]
 
 
 class HeartbeatBody(TypedDict):

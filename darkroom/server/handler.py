@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import select
 import socketserver
 import stat
 import sys
@@ -119,7 +120,7 @@ def safe_dispatch(request: Request) -> Response:
     began = clock()
     with db.lock_holder(f"{request.method} {template}"):
         response = guarded_dispatch(request, template)
-    seconds = clock() - began
+    seconds = clock() - began - response.waited
     if seconds > SLOW_REQUEST_SECONDS:
         monitoring.log("slow request", method=request.method, route=template, status=response.status, seconds=round(seconds, 2))
     return response
@@ -169,6 +170,11 @@ class Handler(BaseHTTPRequestHandler):
     def peer(self) -> str:
         return str(self.client_address[0])
 
+    def client_gone(self) -> bool:
+        watched = select.poll()
+        watched.register(self.connection, select.POLLHUP)
+        return bool(watched.poll(0))
+
     def handle_any(self) -> None:
         parts = urlsplit(self.path)
         try:
@@ -181,7 +187,7 @@ class Handler(BaseHTTPRequestHandler):
         request = Request(self.command, parts.path, parse_qs(parts.query), dict(self.headers.items()),
                           self.rfile.read(length) if length else b"", self.settings, self.engine, client=self.peer(), target=self.path,
                           worker_socket=self.worker_socket, wake=type(self).wake, tick=type(self).tick, jobs=type(self).jobs,
-                          backfill=type(self).backfill)
+                          backfill=type(self).backfill, gone=self.client_gone)
         try:
             self.answer(safe_dispatch(request))
         except DISCONNECTED as error:

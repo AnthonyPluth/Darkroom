@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { Loader } from "$lib/loader.svelte";
   import { followLink, PEOPLE_INTRO } from "$lib/nav.svelte";
+  import { signInPath } from "$lib/remoteBrowser";
   import LoadFailed from "../components/LoadFailed.svelte";
   import AccountTable from "../people/AccountTable.svelte";
   import { loadFamily } from "../people/family";
@@ -49,7 +50,7 @@
       <AccountTable
         {data}
         empty={data.people.length === 0 ? "Add a person first." : "No Google accounts yet."}
-        signIn={{ href: "/browser", onclick: (e) => followLink(e, "/browser") }}
+        signIn={(id) => ({ href: signInPath(id), onclick: (e) => followLink(e, signInPath(id)) })}
         onedit={(item) => editor?.edit({ kind: "account", item })}
       />
     </section>

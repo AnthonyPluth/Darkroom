@@ -1343,7 +1343,7 @@ Every knob added as an environment variable since the one container is now eithe
 | `DARKROOM_IMPORT_STALL_MINUTES` | (b) Settings | 5 to 1440, default 30 |
 | `DARKROOM_ALERTS_OFF` | (b) Settings | One switch per kind in `config.SWITCHABLE_ALERTS`, all on by default |
 | `PIXEL_FOLDER_CAP_GB` | (b) Settings | At least 1, default 50 |
-| `POLL_SECONDS` | (c) Fixed | 15 seconds. Warned about while set |
+| `POLL_SECONDS` | (c) Fixed | 15 seconds (since 2026-12-22 only after an empty answer that came back early: the worker's request is held open, [deploy/browser.md](deploy/browser.md)). Warned about while set |
 | `BROWSER_WORKERS` | (c) Fixed | 3 claim loops. Warned about while set |
 | `BROWSER_CHANNEL` | (c) Fixed | Chrome, falling back to the bundled Chromium. Warned about while set |
 | `DARKROOM_PUBLIC_URL`, `OIDC_*`, `IMMICH_URL`, `IMMICH_ADMIN_KEY`, `RESEND_API_KEY`, `ALERT_EMAIL_FROM`, `ALERT_EMAIL_TO`, `DATABASE_URL`, `DARKROOM_SECRET_KEY`, `DARKROOM_WIZARD`, `DARKROOM_ALLOW_NO_AUTH`, `DARKROOM_ALLOWED_HOSTS`, `TZ` | (a) Env | Unchanged, the only ones in `.env.example` (with `PHOTOS_ROOT`, `DARKROOM_TAG`, `PUID` and `PGID`, which compose reads) |

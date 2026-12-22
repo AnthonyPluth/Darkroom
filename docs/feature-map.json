@@ -385,7 +385,8 @@
         "tests/test_busy_api.py",
         "tests/test_every_route.py",
         "tests/test_pixels_api.py",
-        "tests/test_served_people_guard.py"
+        "tests/test_served_people_guard.py",
+        "tests/test_sign_in_now.py"
       ]
     },
     {
@@ -401,7 +402,8 @@
         "tests/test_busy_api.py",
         "tests/test_every_route.py",
         "tests/test_pixels_api.py",
-        "tests/test_served_people_guard.py"
+        "tests/test_served_people_guard.py",
+        "tests/test_sign_in_now.py"
       ]
     },
     {
@@ -412,7 +414,8 @@
         "frontend/src/forms/AccountForm.svelte"
       ],
       "tests": [
-        "tests/test_every_route.py"
+        "tests/test_every_route.py",
+        "tests/test_sign_in_now.py"
       ]
     },
     {
@@ -423,7 +426,8 @@
         "frontend/src/people/FamilyEditor.svelte"
       ],
       "tests": [
-        "tests/test_every_route.py"
+        "tests/test_every_route.py",
+        "tests/test_sign_in_now.py"
       ]
     },
     {
@@ -435,6 +439,17 @@
       ],
       "tests": [
         "tests/test_every_route.py"
+      ]
+    },
+    {
+      "route": "POST /api/accounts/{id}/sign-in",
+      "auth": "session",
+      "handler": "darkroom.server.api.accounts.sign_in",
+      "frontend": [
+        "frontend/src/pages/Browser.svelte"
+      ],
+      "tests": [
+        "tests/test_sign_in_now.py"
       ]
     },
     {
@@ -1509,6 +1524,17 @@
       ]
     },
     {
+      "route": "POST /internal/browser/started",
+      "auth": "worker",
+      "handler": "darkroom.server.api.browser_internal.started",
+      "frontend": [],
+      "tests": [
+        "tests/browser/fake_darkroom.py",
+        "tests/test_browser_internal_api.py",
+        "tests/test_sign_in_now.py"
+      ]
+    },
+    {
       "route": "POST /internal/browser/jobs/claim",
       "auth": "worker",
       "handler": "darkroom.server.api.browser_internal.claim",
@@ -1522,7 +1548,8 @@
         "tests/test_browser_internal_api.py",
         "tests/test_end_to_end.py",
         "tests/test_every_route.py",
-        "tests/test_exports_api.py"
+        "tests/test_exports_api.py",
+        "tests/test_sign_in_now.py"
       ]
     },
     {

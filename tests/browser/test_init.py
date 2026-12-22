@@ -242,6 +242,28 @@ threading.Timer(1.5, stop).start()
 running.run()
 """
 
+RESTART_HARNESS = """
+import os, sys, threading
+from darkroom_init import plan, supervisor
+assert supervisor.prctl(supervisor.PR_SET_CHILD_SUBREAPER, 1)
+worker = '''
+import os, pathlib, subprocess, sys
+record, seen = map(pathlib.Path, sys.argv[1:])
+left = record.read_text().split() if record.exists() else []
+with seen.open("a") as out:
+    print("running" if any(os.path.exists("/proc/" + pid) for pid in left) else "clear", file=out)
+stray = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print(flush=True); time.sleep(60)"
+browser = subprocess.Popen([sys.executable, "-c", stray], start_new_session=True, stdout=subprocess.PIPE)
+browser.stdout.readline()
+with record.open("a") as out:
+    print(browser.pid, file=out)
+'''
+spec = plan.Spec("worker", (sys.executable, "-c", worker, *sys.argv[1:]), {}, strays=True)
+running = supervisor.Supervisor([spec], {}, adopt_orphans=True, base=0.05, tick=0.02, stop_seconds=0.3)
+threading.Timer(4.0, running.stop).start()
+running.run()
+"""
+
 
 class OrphanTests(unittest.TestCase):
     def strays(self, mode):
@@ -257,6 +279,15 @@ class OrphanTests(unittest.TestCase):
         left, done = self.strays("exit")
         self.assertGreaterEqual(len(left), 2)
         self.assertIn("stopping a process its parent left behind", done.stderr)
+
+    def test_a_restarted_worker_starts_only_after_the_last_ones_browser_is_gone(self):
+        with tempfile.TemporaryDirectory() as folder:
+            record, seen = Path(folder) / "left", Path(folder) / "seen"
+            done = subprocess.run([sys.executable, "-c", RESTART_HARNESS, str(record), str(seen)], cwd=ROOT, capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            starts = seen.read_text().split()
+        self.assertGreaterEqual(len(starts), 3)
+        self.assertEqual(set(starts), {"clear"})
 
     def test_a_running_workers_strays_outlive_other_restarts_until_shutdown(self):
         left, done = self.strays("stay")

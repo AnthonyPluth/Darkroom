@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { animationsRunning, auditPage } from "./a11y.mjs";
+import { BROWSER_STATES, prepareBrowserPreview } from "./browser-states.mjs";
 import { planVisits, runPool, summarize, urlsOf } from "./jobs.mjs";
 import { LOOPBACK_HOSTS, ROUTES, SIGNED_OUT_PAGES, allowedRequest, httpUrlOf, routeOf, sameServer } from "./routes.mjs";
 import { SETUP_PAGE, isSetupPage, setupVisit, wantsSetup } from "./setup.mjs";
@@ -26,7 +27,7 @@ export async function prepareContext(ctx, now) {
 export const loadedWhen = (signedIn) => (signedIn ? "networkidle" : "load");
 export const SETTLE_MS = 300;
 export const FROZEN_NOW = "2026-06-15T12:00:00Z";
-export const PAGES = ["sign-in", "status", "people", "exports", "imports", "exceptions", "exceptions-on-it", "exceptions-export", "compare-export", "exception-detail", "browser", "transfer", "immich-check", "settings", "logs", "manage", "setup-welcome", "setup-address", "setup-sign-in", "setup-immich", "setup-immich-refused", "setup-people", "setup-accounts", "setup-pixels", "setup-alerts", "setup-done", "setup-closed"];
+export const PAGES = ["sign-in", "status", "people", "exports", "imports", "exceptions", "exceptions-on-it", "exceptions-export", "compare-export", "exception-detail", "browser", "browser-opening", "browser-failed", "browser-closed", "browser-waiting", "transfer", "immich-check", "settings", "logs", "manage", "setup-welcome", "setup-address", "setup-sign-in", "setup-immich", "setup-immich-refused", "setup-people", "setup-accounts", "setup-pixels", "setup-alerts", "setup-done", "setup-closed"];
 export const SETUP_PAGES = PAGES.filter(isSetupPage);
 export const DEMO_PAGES = PAGES.filter((n) => !isSetupPage(n));
 export const SESSION_FILE = "demo-session.json";
@@ -191,19 +192,13 @@ export async function settlePage(page, name, where, notes, scrollToTop = true) {
   await page.waitForTimeout(SETTLE_MS);
 }
 
-export async function prepareBrowserPreview(ctx, base, now) {
-  const viewer = new URL("/__verify/browser-preview", base).href;
-  await ctx.route(`${base}/api/browser/view`, (route) => route.fulfill({ json: { vnc_url: viewer, worker_last_seen: new Date(now).getTime() / 1000 } }));
-  await ctx.route(viewer, (route) => route.fulfill({ contentType: "text/html", body: readFileSync(new URL("./browser-preview.html", import.meta.url), "utf8") }));
-}
-
-export async function visit(env, label, viewport, work, { audit = true, reducedMotion = "no-preference", allowConsole = [], signedIn = true, browserPreview = false, also = [] } = {}) {
+export async function visit(env, label, viewport, work, { audit = true, reducedMotion = "no-preference", allowConsole = [], signedIn = true, browserState = null, also = [] } = {}) {
   const { browser, now, images, out, base, cookie } = env;
   const ctx = await browser.newContext(contextOptions(viewport, { reducedMotion }));
   try {
     await prepareContext(ctx, now);
     const blocked = await blockOtherHosts(ctx, base, also);
-    if (browserPreview) await prepareBrowserPreview(ctx, base, now);
+    if (browserState) await prepareBrowserPreview(ctx, base, now, browserState);
     if (signedIn && cookie) await signIn(ctx, base, cookie);
     const page = await ctx.newPage();
     const where = `${label} @ ${viewport}`;
@@ -270,19 +265,19 @@ export function runVisit(env, v) {
         checks = checksAfter(checks, step);
       }
       await shotChecked(`flow-${flow.name}`);
-    }, { allowConsole: flow.allow_console, signedIn: !SIGNED_OUT_PAGES.includes(flow.page), browserPreview: flow.page === "browser" });
+    }, { allowConsole: flow.allow_console, signedIn: !SIGNED_OUT_PAGES.includes(flow.page), browserState: BROWSER_STATES[flow.page] });
   }
   if (v.kind === "reduced") {
     return visit(env, `reduced motion ${v.name}`, v.viewport, async (page) => {
       await page.goto(`${base}${routeOf(v.name)}`, { waitUntil: loadedWhen(!SIGNED_OUT_PAGES.includes(v.name)) });
       const moving = await animationsRunning(page);
       if (moving.length) throw new Error(`animations still run under prefers-reduced-motion: ${moving.slice(0, 5).join(", ")}`);
-    }, { audit: false, reducedMotion: "reduce", signedIn: !SIGNED_OUT_PAGES.includes(v.name), browserPreview: v.name === "browser" });
+    }, { audit: false, reducedMotion: "reduce", signedIn: !SIGNED_OUT_PAGES.includes(v.name), browserState: BROWSER_STATES[v.name] });
   }
   return visit(env, v.name, v.viewport, async (page, shot) => {
     await page.goto(`${base}${routeOf(v.name)}`, { waitUntil: loadedWhen(!SIGNED_OUT_PAGES.includes(v.name)) });
     await shot(v.name, env.images);
-  }, { signedIn: !SIGNED_OUT_PAGES.includes(v.name), browserPreview: v.name === "browser" });
+  }, { signedIn: !SIGNED_OUT_PAGES.includes(v.name), browserState: BROWSER_STATES[v.name] });
 }
 
 export function readFlows(flowsDir) {

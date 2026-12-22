@@ -529,6 +529,9 @@
               "interactive"
             ]
           },
+          "wait": {
+            "type": "integer"
+          },
           "worker": {
             "type": "string"
           }
@@ -6109,6 +6112,35 @@
         ],
         "type": "object"
       },
+      "SignInReply": {
+        "additionalProperties": false,
+        "properties": {
+          "job": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserJobView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "job"
+        ],
+        "type": "object"
+      },
+      "StartedBody": {
+        "additionalProperties": false,
+        "properties": {
+          "worker": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
       "Status": {
         "additionalProperties": false,
         "properties": {
@@ -7132,6 +7164,27 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BrowserJobReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "session"
+      }
+    },
+    "/api/accounts/{id}/sign-in": {
+      "post": {
+        "operationId": "sign_in",
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInReply"
                 }
               }
             },
@@ -9704,6 +9757,37 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/WaitingBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "worker"
+      }
+    },
+    "/internal/browser/started": {
+      "post": {
+        "operationId": "started",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartedBody"
               }
             }
           },
