@@ -76,7 +76,7 @@ class Live:
             else:
                 assert isinstance(text, str)
                 return text
-        raise PageMoving("the page was still moving to another one when Darkroom read it")
+        raise PageMoving("Google's page was still moving to another one when Darkroom read it; try again")
 
     def current_url(self) -> str:
         return str(self.page.url)

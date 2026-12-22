@@ -234,8 +234,9 @@ class ReadingAPageTests(unittest.TestCase):
         live, page = self.live(moving, moving, "<p>here</p>")
         self.assertEqual((live.content(), page.wait_for_timeout.call_count), ("<p>here</p>", 2))
         live, _ = self.live(*[moving] * 50)
-        with self.assertRaises(PageMoving):
+        with self.assertRaises(PageMoving) as caught:
             live.content()
+        self.assertEqual(failure_message(caught.exception), "PageMoving: Google's page was still moving to another one when Darkroom read it; try again")
 
     def test_any_other_failure_to_read_the_page_still_fails(self):
         live, page = self.live(LaunchError("Target page, context or browser has been closed"))
