@@ -312,7 +312,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Drive it:** `tools/control goto browser`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="browser"`.
 - **What usually breaks:**
   - A plain demo visit has no VNC address and shows the not-set-up state. `make verify` with `browser` or one of the `browser-*` pages, and the `browser-*` flows, use a synthetic viewer served from the session's own loopback address, labelled as made-up demo data, and answer the page's job list and its Sign in from `frontend/verify/browser-states.mjs`. This checks each state of the page, viewer sizing and full-screen controls without opening Google or a real VNC server.
-  - The pages show one state each: `browser` closed with a sign-in needed, `browser-opening`, `browser-failed`, `browser-closed` with nothing needed, and `browser-waiting` with the viewer open.
+  - The pages show one state each: `browser` closed with a sign-in needed, `browser-opening`, `browser-failed`, `browser-closed` with nothing needed, `browser-waiting` with the viewer open, `browser-loading` with the browser open while Google's page still loads, and `browser-two` with one account's browser open while another account's sign-in opens.
 
 ### Flows on Browser
 
@@ -353,6 +353,16 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Touches:** `button:has-text('Full screen')`, `button:has-text('Exit full screen')`.
 - **Expects to see:** `Remote browser`, `Exit full screen`, `Full screen`.
 - **Drive it:** `tools/control flow browser-fullscreen`; or `poetry run python tools/verify.py run --flow browser-fullscreen`.
+
+## browser-loading (`browser-loading`)
+
+- **Reach it:** `/browser?sign_in=1`; control `tools/control goto browser-loading`.
+- **Drive it:** `tools/control goto browser-loading`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="browser-loading"`.
+
+## browser-two (`browser-two`)
+
+- **Reach it:** `/browser?sign_in=1`; control `tools/control goto browser-two`.
+- **Drive it:** `tools/control goto browser-two`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="browser-two"`.
 
 ## Move photos (`transfer`)
 

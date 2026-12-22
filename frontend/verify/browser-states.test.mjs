@@ -24,6 +24,12 @@ describe("the made-up browser jobs of the Remote browser pages", () => {
     failed.signIn(1);
     expect(failed.list(1).jobs[0]).toMatchObject({ status: "failed", message: "the worker stopped reporting" });
     expect(browserJobs("waiting", 100).list(3).jobs[0]).toMatchObject({ account_id: 3, status: "waiting_for_user", message: "sign_in" });
+    const loading = browserJobs("loading", 100);
+    loading.signIn(1);
+    expect(loading.list(1, 2).jobs).toMatchObject([{ account_id: 1, status: "running", browser_opened: 100, message: "" }]);
+    const two = browserJobs("two", 100);
+    two.signIn(1);
+    expect(two.list(1, 2).jobs).toMatchObject([{ id: 9002, account_id: 2, status: "queued", browser_opened: null }, { id: 9001, account_id: 1, status: "running", browser_opened: 100 }]);
     expect(browserJobs("closed", 100).list(undefined)).toEqual({ jobs: [] });
   });
 });

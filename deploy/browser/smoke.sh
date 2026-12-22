@@ -25,7 +25,10 @@ from darkroom_browser.live import open_context
 
 assert os.geteuid() != 0
 with tempfile.TemporaryDirectory() as directory:
-    browser = open_context(Path(directory) / "_browser" / "1" / "profile", Path(directory), sys.argv[1])
+    profile = Path(directory) / "_browser" / "1" / "profile"
+    profile.mkdir(parents=True)
+    (profile / "SingletonLock").symlink_to("a-container-that-is-gone-41")
+    browser = open_context(profile, Path(directory), sys.argv[1])
     try:
         browser.goto("data:text/html,<title>Darkroom browser smoke</title><p>renderer ready</p>")
         assert "renderer ready" in browser.content()

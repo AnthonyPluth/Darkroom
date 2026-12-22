@@ -277,6 +277,25 @@ describe("the Remote browser page while no window is open", () => {
     expect(screen.getByTitle("Remote browser")).toBe(frame);
   });
 
+  it("shows the window as soon as the browser is open, keeps looking quickly until it waits, and offers no second sign-in", async () => {
+    const open = { ...queued, status: "running", started: 1_000, heartbeat: 1_000, browser_opened: 1_001 };
+    const joNeeds = { ...joAccount, session_state: "needs_sign_in" };
+    const state: Parameters<typeof world>[0] = { accounts: [joNeeds, familyAccount], jobs: [open, { ...queuedConnect, id: 12, created: 1_000 }] };
+    const server = show(world(state));
+    const views = () => server.sent("GET /api/browser/view").length;
+    const frame = await screen.findByTitle("Remote browser");
+    expect(screen.getByText("Opening Google's sign-in for family.photos@example.com…")).toBeInTheDocument();
+    expect(screen.getByText("Opening Google's sign-in for jo.photos@example.com…")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Sign-in needed" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/The window below is/)).not.toBeInTheDocument();
+    await pass(1.5);
+    await vi.waitFor(() => expect(views()).toBe(2));
+    state.jobs = [{ ...open, status: "waiting_for_user", message: "verify" }];
+    await pass(1.5);
+    expect(await screen.findByRole("region", { name: "Sign-in task" })).toHaveTextContent("Sign in to family.photos@example.com");
+    expect(screen.getByTitle("Remote browser")).toBe(frame);
+  });
+
   it("starts the sign-in it was sent for as soon as it opens, and once", async () => {
     history.replaceState(null, "", "/browser?sign_in=11");
     const server = show(world({ jobs: [queued], signIn: reply(201, { job: queued }) }));

@@ -13,7 +13,7 @@ from darkroom import dates
 from darkroom.config import Settings, sign_in_link
 from darkroom.domain import alerts, claim_signal, events
 from darkroom.storage import db
-from darkroom.storage.models import BrowserJob, GoogleAccount, Setting
+from darkroom.storage.models import BrowserJob, Event, GoogleAccount, Setting
 from darkroom.storage.paths import OutsideRoot, browser_state
 
 LEASE_SECONDS = 180.0
@@ -34,8 +34,10 @@ EXPIRED_MESSAGE = "the worker stopped reporting"
 WORKER_LAST_SEEN = "worker_last_seen"
 WORKER_STARTED = "browser_worker_started"
 ON_SCREEN = "browser_on_screen"
+WAITING_EVENT = "browser_job_waiting"
 KIND = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 MAX_LIST = 200
+LAUNCH_REASONS = ("launch_timeout", "sandbox_unavailable", "profile_in_use", "permission_denied", "display_unavailable", "browser_missing", "browser_exited")
 CAPTURE_FILES = ("screenshot.png", "page.html")
 FOUND = "found"
 MISSING = "missing"
@@ -305,6 +307,18 @@ def heartbeat(opened: Session, job_id: int, now: float) -> BrowserJob:
     return job
 
 
+def opened(session: Session, job_id: int, now: float) -> tuple[BrowserJob, bool]:
+    job = heartbeat(session, job_id, now)
+    first = job.browser_opened is None
+    if first:
+        job.browser_opened = now
+    return job, first
+
+
+def has_waited(opened: Session, job_id: int) -> bool:
+    return opened.execute(select(Event.id).where(Event.subject == str(job_id), Event.type == WAITING_EVENT).limit(1)).first() is not None
+
+
 def progress(opened: Session, job_id: int, message: str, now: float) -> BrowserJob:
     job = heartbeat(opened, job_id, now)
     previous = job.message
@@ -333,7 +347,7 @@ def waiting(opened: Session, settings: Settings, job_id: int, reason: str, now: 
     alerts.close_other_kinds(opened, sign_in_key(job.account_id), kind, now)
     alerts.open_alert(opened, settings, sign_in_key(job.account_id), kind, account.email, wording, sign_in_link(settings, job.account_id), now,
                       about=alerts.account(job.account_id))
-    events.record(opened, now, "browser_job_waiting", str(job.id), reason)
+    events.record(opened, now, WAITING_EVENT, str(job.id), reason)
     return job
 
 
@@ -487,6 +501,7 @@ def as_dict(job: BrowserJob, settings: Settings | None = None, needs_check: bool
         "started": job.started,
         "heartbeat": job.heartbeat,
         "finished": job.finished,
+        "browser_opened": job.browser_opened,
         "message": job.message or "",
         "needs_check": needs_check,
         "checked": check_answer(job) if job.kind in SCHEDULE_KINDS else None,

@@ -1570,6 +1570,15 @@
       ]
     },
     {
+      "route": "POST /internal/browser/jobs/{id}/opened",
+      "auth": "worker",
+      "handler": "darkroom.server.api.browser_internal.opened",
+      "frontend": [],
+      "tests": [
+        "tests/test_browser_internal_api.py"
+      ]
+    },
+    {
       "route": "POST /internal/browser/jobs/{id}/progress",
       "auth": "worker",
       "handler": "darkroom.server.api.browser_internal.progress",

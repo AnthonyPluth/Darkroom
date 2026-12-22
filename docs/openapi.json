@@ -360,6 +360,16 @@
           "account_id": {
             "type": "integer"
           },
+          "browser_opened": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "capture_files": {
             "items": {
               "type": "string"
@@ -430,6 +440,7 @@
         },
         "required": [
           "account_id",
+          "browser_opened",
           "capture_files",
           "checked",
           "created",
@@ -2749,6 +2760,9 @@
           },
           "message": {
             "type": "string"
+          },
+          "reason": {
+            "type": "string"
           }
         },
         "required": [
@@ -4555,6 +4569,22 @@
         "additionalProperties": false,
         "properties": {},
         "required": [],
+        "type": "object"
+      },
+      "OpenedBody": {
+        "additionalProperties": false,
+        "properties": {
+          "folders_ms": {
+            "type": "integer"
+          },
+          "start_ms": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "folders_ms",
+          "start_ms"
+        ],
         "type": "object"
       },
       "OwnDevice": {
@@ -9664,6 +9694,37 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/OnScreenBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "worker"
+      }
+    },
+    "/internal/browser/jobs/{id}/opened": {
+      "post": {
+        "operationId": "opened",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenedBody"
               }
             }
           },

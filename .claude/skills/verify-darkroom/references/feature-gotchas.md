@@ -35,7 +35,7 @@ Hand-edited. `tools/user_feature_map.py` merges these into [feature-map.md](feat
 
 ## browser
 - A plain demo visit has no VNC address and shows the not-set-up state. `make verify` with `browser` or one of the `browser-*` pages, and the `browser-*` flows, use a synthetic viewer served from the session's own loopback address, labelled as made-up demo data, and answer the page's job list and its Sign in from `frontend/verify/browser-states.mjs`. This checks each state of the page, viewer sizing and full-screen controls without opening Google or a real VNC server.
-- The pages show one state each: `browser` closed with a sign-in needed, `browser-opening`, `browser-failed`, `browser-closed` with nothing needed, and `browser-waiting` with the viewer open.
+- The pages show one state each: `browser` closed with a sign-in needed, `browser-opening`, `browser-failed`, `browser-closed` with nothing needed, `browser-waiting` with the viewer open, `browser-loading` with the browser open while Google's page still loads, and `browser-two` with one account's browser open while another account's sign-in opens.
 
 ## setup-welcome
 - The `setup-*` images come from `make verify`'s own walk through the wizard, on two empty servers with `DARKROOM_WIZARD=1` and a made-up sign-in provider (`frontend/verify/setup.mjs`), one per width; `make verify PAGES="setup-welcome"` runs the whole walk.

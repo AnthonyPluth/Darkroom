@@ -840,7 +840,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0062")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0095")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0096")
             for table, _, point, _ in columns:
                 self.assertIsNone(connection.exec_driver_sql(f"SELECT {point} FROM {table}").scalar_one())
             config.attributes["connection"] = connection
@@ -887,7 +887,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0063")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0095")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0096")
             config.attributes["connection"] = connection
             command.downgrade(config, "0063")
             self.assertEqual(connection.exec_driver_sql("SELECT status, hold_path FROM review_items").one(), ("pending", "_inbox/jo/review/export-1/a.jpg"))
@@ -2023,7 +2023,7 @@ class MigrationTests(unittest.TestCase):
                     command.downgrade(config, "0094")
                 with self.engine.begin() as connection:
                     self.assertEqual(snapshot(connection, before, " ORDER BY 1"), before)
-                    self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0095")
+                    self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0096")
                     self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
         with self.engine.begin() as connection:
             connection.exec_driver_sql("UPDATE people SET managed_enrichment = NULL")
@@ -2044,6 +2044,28 @@ class MigrationTests(unittest.TestCase):
                              ["out-key-again", "out-in-out", "same-time", "paused-after-out"])
             connection.exec_driver_sql("UPDATE people SET managed_enrichment = NULL")
             self.assertEqual(snapshot(connection, people, " ORDER BY 1"), people)
+
+    def test_0096_browser_jobs_gain_an_empty_time_their_browser_opened_and_keep_their_rows_both_ways(self):
+        self.start_at("0095")
+        config = db.alembic_config(self.engine)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
+            connection.exec_driver_sql("INSERT INTO google_accounts (id, email, default_person_id, created) VALUES (1, 'jo@example.test', 1, 1.0)")
+            connection.exec_driver_sql("INSERT INTO browser_jobs (id, account_id, kind, status, created, started, heartbeat) VALUES (1, 1, 'connect', 'running', 1.0, 2.0, 3.0)")
+            before = snapshot(connection, ("people", "google_accounts", "browser_jobs"), " ORDER BY id")
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+            self.assertIsNone(connection.exec_driver_sql("SELECT browser_opened FROM browser_jobs").scalar_one())
+            connection.exec_driver_sql("UPDATE browser_jobs SET browser_opened = 2.5")
+        with self.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0095")
+            self.assertNotIn("browser_opened", {column["name"] for column in inspect(connection).get_columns("browser_jobs")})
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+        db.migrate(self.engine)
+
     def test_0054_retention_attestations_hold_one_active_record_of_each_kind_in_its_shape_and_keep_them_on_undo(self):
         self.start_at("0051")
         config = db.alembic_config(self.engine)

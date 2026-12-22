@@ -22,6 +22,7 @@ class Clock:
 class Reporter:
     def __init__(self) -> None:
         self.events: list[tuple[str, str]] = []
+        self.opens: list[int] = []
 
     def progress(self, job_id: int, message: str) -> None:
         self.events.append(("progress", message))
@@ -32,12 +33,18 @@ class Reporter:
     def on_screen(self, job_id: int) -> None:
         self.events.append(("on_screen", str(job_id)))
 
+    def opened(self, job_id: int, folders_seconds: float, start_seconds: float) -> None:
+        self.opens.append(job_id)
+
     def kinds(self, kind: str) -> list[str]:
         return [message for name, message in self.events if name == kind]
 
 
 class ScriptedBrowser:
-    def __init__(self, pages: list[str], after_click: dict[str, list[str]] | None = None) -> None:
+    folders_seconds = 0.0
+    start_seconds = 0.0
+
+    def __init__(self, pages: list[str | tuple[str, str] | Exception], after_click: dict[str, list[str]] | None = None) -> None:
         self.pages = list(pages)
         self.reads = 0
         self.visited: list[str] = []
@@ -60,6 +67,10 @@ class ScriptedBrowser:
     def content(self) -> str:
         page = self.pages[min(self.reads, len(self.pages) - 1)]
         self.reads += 1
+        if isinstance(page, Exception):
+            raise page
+        if isinstance(page, tuple):
+            page, self.address = page
         return page
 
     def click(self, selector: str) -> None:

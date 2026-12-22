@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import contextlib
 import shutil
+import time
 from pathlib import Path
 from typing import Any
 
-from darkroom_browser import monitoring, selectors
-from darkroom_browser.context import DownloadInterrupted, Look, PartClick
+from darkroom_browser import leftover, monitoring, selectors
+from darkroom_browser.context import DownloadInterrupted, Look, PageMoving, PartClick
 from darkroom_browser.jobs.download import downloads_folder, remove_download, share_tree, sweep_downloads
 from darkroom_browser.launch import CHROME_CHANNEL, BrowserLaunchFailed, choose_channel, launch_failure_reason, launch_options
 from darkroom_browser.pages import takeout
@@ -16,6 +17,9 @@ DEFAULT_TIMEOUT_MS = 30_000
 MAX_OPENERS = 8
 FILE_WAIT_MS = 10_000
 FILE_POLL_MS = 200
+MOVING = "the page is navigating"
+MOVING_TRIES = 10
+MOVING_POLL_MS = 200
 
 
 class NotTypeable(ValueError):
@@ -23,6 +27,9 @@ class NotTypeable(ValueError):
 
 
 class Live:
+    folders_seconds = 0.0
+    start_seconds = 0.0
+
     def __init__(self, page: Any, context: Any = None, playwright: Any = None, downloads: Path | None = None, profile: Path | None = None) -> None:
         self.page = page
         self.context = context
@@ -59,9 +66,17 @@ class Live:
         self.page.goto(url, wait_until="domcontentloaded", timeout=DEFAULT_TIMEOUT_MS)
 
     def content(self) -> str:
-        text = self.page.content()
-        assert isinstance(text, str)
-        return text
+        for _ in range(MOVING_TRIES):
+            try:
+                text = self.page.content()
+            except Exception as error:
+                if MOVING not in str(error):
+                    raise
+                self.page.wait_for_timeout(MOVING_POLL_MS)
+            else:
+                assert isinstance(text, str)
+                return text
+        raise PageMoving("Google's page was still moving to another one when Darkroom read it; try again")
 
     def current_url(self) -> str:
         return str(self.page.url)
@@ -238,9 +253,13 @@ def launch_context(playwright: Any, profile_dir: Path, downloads: Path, channel:
 def open_context(profile_dir: Path, working_root: Path, channel: str = CHROME_CHANNEL) -> Live:
     from playwright.sync_api import sync_playwright
 
+    began = time.monotonic()
     downloads = downloads_folder(profile_dir, working_root)
     sweep_downloads(downloads)
     profile_dir.mkdir(parents=True, exist_ok=True)
+    if leftover.clear_stale_lock(profile_dir):
+        monitoring.log("cleared the profile lock a stopped browser left behind")
+    ready = time.monotonic()
     playwright = sync_playwright().start()
     try:
         context = launch_context(playwright, profile_dir, downloads, choose_channel(channel))
@@ -250,4 +269,5 @@ def open_context(profile_dir: Path, working_root: Path, channel: str = CHROME_CH
     page = context.pages[0] if context.pages else context.new_page()
     opened = Live(page, context, playwright, downloads, profile_dir)
     opened.watch_downloads()
+    opened.folders_seconds, opened.start_seconds = ready - began, time.monotonic() - ready
     return opened

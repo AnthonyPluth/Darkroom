@@ -15,9 +15,11 @@ from darkroom import config
 from darkroom.domain import alerts, browser_jobs, renewal
 import run
 from darkroom.server import auth, handler, routes
+from darkroom.server.api import browser_internal
 from darkroom.storage import db
 from darkroom.storage.models import Alert, BrowserJob, GoogleAccount
 from darkroom.storage.paths import Photos
+from darkroom_browser.launch import LAUNCH_FAILURES
 from tests.privacy import no_leaks
 from tests.shared import VIEWER_SECRET, fetch, own_database, plenty_of_space, private_socket_folder, serve_in_thread, settings_from, start_server, worker_fetch
 from tests.test_browser_jobs import add_account
@@ -26,7 +28,7 @@ TOKEN = "worker-token-canary-0123456789abcdef0123456789"
 WORKER_ROUTES = ("/internal/browser/jobs/claim", "/internal/browser/jobs/{id}/heartbeat", "/internal/browser/jobs/{id}/progress",
                  "/internal/browser/jobs/{id}/waiting", "/internal/browser/jobs/{id}/done", "/internal/browser/jobs/{id}/failed",
                  "/internal/browser/jobs/{id}/download", "/internal/browser/jobs/{id}/parts/{number}", "/internal/browser/jobs/{id}/on-screen",
-                 "/internal/browser/started")
+                 "/internal/browser/jobs/{id}/opened", "/internal/browser/started")
 SESSION_ROUTES = ("/api/status", "/api/browser/jobs", "/api/browser/failures/{id}/screenshot.png", "/api/browser/failures/{id}/page.html")
 
 
@@ -231,6 +233,77 @@ class WorkerRoundTripTests(WorkerApiServer):
         self.assertEqual(self.worker("POST", "/internal/browser/jobs/abc/heartbeat")[0], 404)
         self.assertEqual(self.worker("POST", f"/internal/browser/jobs/{'1' * 30}/heartbeat")[0], 404)
         self.assertEqual(self.worker("POST", f"/internal/browser/jobs/{job_id}/heartbeat")[0], 200)
+
+
+class OpeningTimesTests(WorkerApiServer):
+    def setUp(self):
+        super().setUp()
+        self.clock = 1_000.0
+        patcher = mock.patch.object(browser_internal, "now", lambda: self.clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def at(self, moment, job_id, action, body=None):
+        self.clock = moment
+        logged = io.StringIO()
+        with redirect_stderr(logged):
+            status, _ = self.worker("POST", "/internal/browser/jobs/claim" if action == "claim" else f"/internal/browser/jobs/{job_id}/{action}", body)
+        self.assertEqual(status, 200)
+        return [line for line in map(json.loads, logged.getvalue().splitlines()) if line["event"].startswith("browser ")]
+
+    def sign_in(self):
+        with db.session(self.engine) as opened:
+            opened.get(GoogleAccount, self.account).session_state = "needs_sign_in"
+            return browser_jobs.start_sign_in(opened, self.account, 1_000.0)[0].id
+
+    def listed(self):
+        return json.loads(self.owner("GET", "/api/browser/jobs")[2])["jobs"][0]
+
+    def test_the_kept_log_says_how_long_each_step_of_a_sign_in_took_and_names_nobody(self):
+        job_id = self.sign_in()
+        self.assertEqual(self.at(1_000.5, job_id, "claim"), [{"event": "browser job claimed", "kind": "connect", "queued_seconds": 0.5}])
+        self.assertIsNone(self.listed()["browser_opened"])
+        self.assertEqual(self.at(1_003.0, job_id, "opened", {"folders_ms": 400, "start_ms": 2_000}),
+                         [{"event": "browser opened", "kind": "connect", "since_claim_seconds": 2.5, "folders_seconds": 0.4, "start_seconds": 2.0}])
+        self.assertEqual(self.listed()["browser_opened"], 1_003.0)
+        self.assertEqual(self.at(1_004.0, job_id, "opened", {"folders_ms": 400, "start_ms": 2_000}), [], "a second telling changes nothing")
+        self.assertEqual(self.listed()["browser_opened"], 1_003.0)
+        self.assertEqual(self.at(1_005.0, job_id, "waiting", {"reason": "sign_in"}),
+                         [{"event": "browser job waiting for a person", "kind": "connect", "reason": "sign_in", "since_open_seconds": 2.0}])
+        self.assertEqual(self.at(1_100.0, job_id, "waiting", {"reason": "wrong_account"}), [{"event": "browser job waiting for a person", "kind": "connect", "reason": "wrong_account"}])
+        self.assertEqual(self.at(1_200.0, job_id, "done", {"result": {}}), [{"event": "browser job done", "kind": "connect"}])
+
+    def test_a_job_that_never_waited_logs_the_time_from_open_to_done(self):
+        job_id = self.enqueue()
+        self.at(1_001.0, job_id, "claim")
+        self.at(1_002.0, job_id, "opened", {"folders_ms": 0, "start_ms": 900})
+        self.assertEqual(self.at(1_009.0, job_id, "done", {"result": {}}), [{"event": "browser job done", "kind": "noop", "since_open_seconds": 7.0}])
+
+    def test_a_browser_that_did_not_start_is_logged_with_its_fixed_reason_and_the_time_since_the_claim(self):
+        for reason, logged in (("launch_timeout", "launch_timeout"), ("canary /photos/jo", "other")):
+            with self.subTest(reason=reason):
+                job_id = self.enqueue()
+                self.at(1_001.0, job_id, "claim")
+                self.assertEqual(self.at(1_121.0, job_id, "failed", {"message": "BrowserLaunchFailed: x", "reason": reason}),
+                                 [{"event": "browser job failed", "kind": "noop", "captured": False, "since_claim_seconds": 120.0, "reason": logged}])
+        job_id = self.enqueue()
+        self.at(1_001.0, job_id, "claim")
+        self.at(1_002.0, job_id, "opened", {"folders_ms": 0, "start_ms": 900})
+        self.assertEqual(self.at(1_005.0, job_id, "failed", {"message": "UnexpectedPage: x"}),
+                         [{"event": "browser job failed", "kind": "noop", "captured": False, "since_claim_seconds": 4.0, "since_open_seconds": 3.0}])
+
+    def test_the_reasons_darkroom_keeps_are_the_workers(self):
+        self.assertEqual(set(browser_jobs.LAUNCH_REASONS), set(LAUNCH_FAILURES))
+
+    def test_an_opening_needs_its_times_and_a_running_job(self):
+        job_id = self.enqueue()
+        self.claim()
+        for body in ({}, {"folders_ms": 1}, {"folders_ms": -1, "start_ms": 1}, {"folders_ms": 1, "start_ms": "2"}, {"folders_ms": 1, "start_ms": 10**9}):
+            with self.subTest(body=body):
+                self.assertEqual(self.worker("POST", f"/internal/browser/jobs/{job_id}/opened", body)[0], 400)
+        self.assertIsNone(self.listed()["browser_opened"])
+        self.assertEqual(self.worker("POST", f"/internal/browser/jobs/{job_id}/done", {"result": {}})[0], 200)
+        self.assertEqual(self.worker("POST", f"/internal/browser/jobs/{job_id}/opened", {"folders_ms": 1, "start_ms": 1}), (409, {"error": "this job is no longer running"}))
 
 
 class WorkerTokenTests(WorkerApiServer):

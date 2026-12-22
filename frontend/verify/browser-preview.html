@@ -25,6 +25,7 @@
   </div>
   <script>
     const desktop = document.getElementById("desktop");
+    document.querySelector("main").hidden = location.hash === "#loading";
     function fit() {
       const scale = Math.min(innerWidth / 1280, innerHeight / 900);
       desktop.style.transform = `scale(${scale})`;

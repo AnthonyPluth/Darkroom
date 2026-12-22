@@ -19,6 +19,7 @@ from darkroom.storage.models import BrowserJob
 MAX_WORKER_BODY = 64 * 1024
 MAX_MESSAGE = 500
 MAX_RESULT = 32 * 1024
+MAX_OPENING_MS = 60 * 60 * 1000
 JOB_ID_DIGITS = 12
 MAX_CLAIM_WAIT = 20
 clock = time.monotonic
@@ -36,6 +37,10 @@ def engine_of(request: Request) -> Engine:
     if request.engine is None:
         raise RuntimeError("this route needs the database")
     return request.engine
+
+
+def since(name: str, earlier: float | None, moment: float) -> dict[str, float]:
+    return {} if earlier is None else {name: round(max(0.0, moment - earlier), 1)}
 
 
 def job_id_of(request: Request) -> int:
@@ -87,13 +92,13 @@ def claim_wait(request: Request) -> int:
 
 
 def claim(request: Annotated[Request, contract.ClaimBody]) -> Annotated[Response, contract.WorkerReply]:
-    taken: list[str] = []
+    taken: list[tuple[str, dict[str, float]]] = []
 
     def work(opened: Session, moment: float) -> BrowserJob | None:
         lane = validate.text(body_of(request), "lane", required=False, limit=20) or browser_jobs.ANY_LANE
         job = browser_jobs.claim(opened, moment, lane)
         if job is not None:
-            taken.append(job.kind)
+            taken.append((job.kind, since("queued_seconds", job.created, moment)))
         return job
 
     try:
@@ -111,8 +116,8 @@ def claim(request: Annotated[Request, contract.ClaimBody]) -> Annotated[Response
         waited += clock() - began
         if not told or request.gone():
             break
-    for kind in taken:
-        monitoring.log("browser job claimed", kind=kind)
+    for kind, queued in taken:
+        monitoring.log("browser job claimed", kind=kind, **queued)
     return replace(response, waited=waited)
 
 
@@ -129,6 +134,18 @@ def heartbeat(request: Annotated[Request, contract.HeartbeatBody]) -> Annotated[
     def work(opened: Session, moment: float) -> BrowserJob:
         body_of(request)
         return browser_jobs.heartbeat(opened, job_id_of(request), moment)
+
+    return answer(request, work)
+
+
+def opened(request: Annotated[Request, contract.OpenedBody]) -> Annotated[Response, contract.WorkerReply]:
+    def work(session: Session, moment: float) -> BrowserJob:
+        body = body_of(request)
+        folders, start = (validate.whole_number(body, name, maximum=MAX_OPENING_MS) / 1000 for name in ("folders_ms", "start_ms"))
+        job, first = browser_jobs.opened(session, job_id_of(request), moment)
+        if first:
+            monitoring.log("browser opened", kind=job.kind, folders_seconds=round(folders, 1), start_seconds=round(start, 1), **since("since_claim_seconds", job.started, moment))
+        return job
 
     return answer(request, work)
 
@@ -152,8 +169,9 @@ def on_screen(request: Annotated[Request, contract.OnScreenBody]) -> Annotated[R
 def waiting(request: Annotated[Request, contract.WaitingBody]) -> Annotated[Response, contract.WorkerReply]:
     def work(opened: Session, moment: float) -> BrowserJob:
         reason = validate.text(body_of(request), "reason", limit=20)
+        waited = browser_jobs.has_waited(opened, job_id_of(request))
         job = browser_jobs.waiting(opened, request.settings, job_id_of(request), reason, moment)
-        monitoring.log("browser job waiting for a person", reason=reason)
+        monitoring.log("browser job waiting for a person", kind=job.kind, reason=reason, **({} if waited else since("since_open_seconds", job.browser_opened, moment)))
         return job
 
     return answer(request, work)
@@ -183,7 +201,8 @@ def done(request: Annotated[Request, contract.DoneBody]) -> Annotated[Response, 
         if job.kind == browser_jobs.CONNECT_KIND:
             queued, _ = exports.check_now(opened, moment, only=[job.account_id])
             monitoring.log("export status check asked for after a sign-in", queued=len(queued))
-        monitoring.log("browser job done", kind=job.kind)
+        waited = browser_jobs.has_waited(opened, job.id)
+        monitoring.log("browser job done", kind=job.kind, **({} if waited else since("since_open_seconds", job.browser_opened, moment)))
         return job
 
     return answer(request, work)
@@ -194,13 +213,16 @@ def failed(request: Annotated[Request, contract.FailedBody]) -> Annotated[Respon
         body = body_of(request)
         message = validate.text(body, "message", limit=MAX_MESSAGE)
         folder = validate.text(body, "failure_dir", required=False, limit=MAX_MESSAGE)
+        reason = validate.text(body, "reason", required=False, limit=MAX_MESSAGE)
         files = body.get("files", [])
         if not isinstance(files, list) or len(files) > len(browser_jobs.CAPTURE_FILES) or not all(isinstance(name, str) for name in files):
             raise validate.Invalid("files must be a list of at most two file names")
         job = browser_jobs.failed(opened, request.settings, job_id_of(request), message, folder or None, files, moment)
         downloads.job_failed(opened, job, moment)
         renewal.job_failed(opened, request.settings, job, moment)
-        monitoring.log("browser job failed", kind=job.kind, captured=job.failure_dir is not None)
+        named = {"reason": reason if reason in browser_jobs.LAUNCH_REASONS else "other"} if reason else {}
+        monitoring.log("browser job failed", kind=job.kind, captured=job.failure_dir is not None, **named,
+                       **since("since_claim_seconds", job.started, moment), **since("since_open_seconds", job.browser_opened, moment))
         return job
 
     return answer(request, work)

@@ -384,6 +384,7 @@ class BrowserJobView(TypedDict):
     started: float | None
     heartbeat: float | None
     finished: float | None
+    browser_opened: float | None
     message: str
     needs_check: bool
     checked: str | None
@@ -447,6 +448,11 @@ class OnScreenBody(TypedDict):
     pass
 
 
+class OpenedBody(TypedDict):
+    folders_ms: int
+    start_ms: int
+
+
 class WaitingBody(TypedDict):
     reason: str
 
@@ -457,6 +463,7 @@ class DoneBody(TypedDict):
 
 class FailedBody(TypedDict):
     message: str
+    reason: NotRequired[str]
     failure_dir: NotRequired[str]
     files: NotRequired[list[str]]
 

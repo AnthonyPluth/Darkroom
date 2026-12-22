@@ -71,6 +71,10 @@ class DomainReporter:
         with self.session() as opened:
             browser_jobs.on_screen(opened, job_id, NOW)
 
+    def opened(self, job_id, folders_seconds, start_seconds):
+        with self.session() as opened:
+            browser_jobs.opened(opened, job_id, NOW)
+
     def progress(self, job_id, message):
         self.events.append(("progress", message))
         with self.session() as opened:
@@ -107,6 +111,9 @@ class DomainReporter:
 
 
 class DownloadBrowser:
+    folders_seconds = 0.0
+    start_seconds = 0.0
+
     def __init__(self, script, verify_reads=2):
         self.script = list(script)
         self.url = None
