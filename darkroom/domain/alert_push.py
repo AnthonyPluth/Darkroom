@@ -37,7 +37,7 @@ def note_for(settings: Settings, alert: Alert) -> Note:
     if closing(alert):
         return Note(f"Resolved: {title}", CLOSED_TEXT, click, key_for(settings, alert))
     if click is not None and alert.kind in alerts.ANSWERED_IN_THE_BROWSER:
-        click = f"{click.rstrip('/')}{REMOTE_BROWSER_PAGE}"
+        click = f"{click.rstrip('/')}{REMOTE_BROWSER_PAGE}" + (f"?sign_in={alert.account_id}" if alert.account_id is not None else "")
     return Note(title, OPEN_TEXT, click, key_for(settings, alert))
 
 

@@ -261,12 +261,20 @@ def lease_lost(opened, job_id):
     return int(job.status == "failed" and job.message == browser_jobs.EXPIRED_MESSAGE)
 
 
+def ended_at_start(opened, job_id):
+    from darkroom.domain import browser_jobs
+    from darkroom.storage.models import BrowserJob
+    started = browser_jobs.worker_started_at(opened)
+    return int(started is not None and opened.get(BrowserJob, job_id).finished == started)
+
+
 def main(argv):
     from darkroom.storage.models import BrowserJob
     commands = {"scan": scan_with_control, "viewer": viewer, "relay": relay, "csp": csp, "kill-worker": kill_worker_under_browser,
                 "enqueue": lambda: database(lambda opened: enqueue(opened, argv[1])),
                 "enqueue-other": lambda: database(lambda opened: enqueue(opened, argv[1], "sam.takeout@example.test")),
                 "lease-lost": lambda: database(lambda opened: lease_lost(opened, int(argv[1]))),
+                "ended-at-start": lambda: database(lambda opened: ended_at_start(opened, int(argv[1]))),
                 "account-resumed": lambda: database(lambda opened: account_resumed(opened, int(argv[1]))),
                 "resume-seconds": lambda: print(resume_seconds()) or 0,
                 "status": lambda: database(lambda opened: opened.get(BrowserJob, int(argv[1])).status),

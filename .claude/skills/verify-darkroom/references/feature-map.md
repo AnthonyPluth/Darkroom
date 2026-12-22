@@ -311,13 +311,44 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Reach it:** the navigation's Setup (`/manage`), then Browser, at `/browser`; control `tools/control goto browser`.
 - **Drive it:** `tools/control goto browser`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="browser"`.
 - **What usually breaks:**
-  - A plain demo visit has no VNC address and shows the not-set-up state. `make verify PAGES="browser"` and the `browser-fullscreen` flow use a synthetic viewer served from the session's own loopback address, labelled as made-up demo data. This checks viewer sizing and full-screen controls without opening Google or a real VNC server.
+  - A plain demo visit has no VNC address and shows the not-set-up state. `make verify` with `browser` or one of the `browser-*` pages, and the `browser-*` flows, use a synthetic viewer served from the session's own loopback address, labelled as made-up demo data, and answer the page's job list and its Sign in from `frontend/verify/browser-states.mjs`. This checks each state of the page, viewer sizing and full-screen controls without opening Google or a real VNC server.
+  - The pages show one state each: `browser` closed with a sign-in needed, `browser-opening`, `browser-failed`, `browser-closed` with nothing needed, and `browser-waiting` with the viewer open.
+
+### Flows on Browser
+
+#### `browser-sign-in`
+
+- **Starts at:** `browser`.
+- **Widths:** phone, desktop.
+- **Touches:** `section[aria-label='Sign-in needed'] button:has-text('Sign in')`.
+- **Expects to see:** `The remote browser is closed`, `Sign in to avery.photos@example.com`.
+- **Drive it:** `tools/control flow browser-sign-in`; or `poetry run python tools/verify.py run --flow browser-sign-in`.
+
+## browser-opening (`browser-opening`)
+
+- **Reach it:** `/browser?sign_in=1`; control `tools/control goto browser-opening`.
+- **Drive it:** `tools/control goto browser-opening`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="browser-opening"`.
+
+## browser-failed (`browser-failed`)
+
+- **Reach it:** `/browser?sign_in=1`; control `tools/control goto browser-failed`.
+- **Drive it:** `tools/control goto browser-failed`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="browser-failed"`.
+
+## Browser (`browser-closed`)
+
+- **Reach it:** the navigation's Setup (`/manage`), then Browser, at `/browser`; control `tools/control goto browser-closed`.
+- **Drive it:** `tools/control goto browser-closed`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="browser-closed"`.
+
+## Browser (`browser-waiting`)
+
+- **Reach it:** the navigation's Setup (`/manage`), then Browser, at `/browser`; control `tools/control goto browser-waiting`.
+- **Drive it:** `tools/control goto browser-waiting`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="browser-waiting"`.
 
 ### Flows on Browser
 
 #### `browser-fullscreen`
 
-- **Starts at:** `browser`.
+- **Starts at:** `browser-waiting`.
 - **Widths:** phone, desktop, wide.
 - **Touches:** `button:has-text('Full screen')`, `button:has-text('Exit full screen')`.
 - **Expects to see:** `Remote browser`, `Exit full screen`, `Full screen`.

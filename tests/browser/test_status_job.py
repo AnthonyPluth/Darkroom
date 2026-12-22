@@ -194,7 +194,7 @@ class StatusJobTests(unittest.TestCase):
         result, clock, reporter = self.run_job(browser)
         self.assertEqual(reporter.kinds("waiting"), ["sign_in"])
         self.assertEqual(len(result["exports"]), 3)
-        self.assertEqual(clock.slept, [30.0, 30.0])
+        self.assertEqual(clock.slept, [session.POLL_SECONDS] * 2)
 
     def test_a_session_that_ends_on_a_takeout_page_signs_in_again_then_reads(self):
         for url in (selectors.TAKEOUT_MANAGE_URL, ARCHIVE):

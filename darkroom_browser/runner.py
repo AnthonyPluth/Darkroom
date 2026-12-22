@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from darkroom_browser import capture, jobs, monitoring
+from darkroom_browser import capture, jobs, leftover, monitoring
 from darkroom_browser.client import Client, LeaseLost, Refused, Unreachable
 from darkroom_browser.config import Settings
 from darkroom_browser.context import Browser, Cancelled, JobContext, JobFailure, Screen
@@ -21,6 +21,9 @@ SCHEDULE_KINDS = ("schedule", "renew")
 MAX_MESSAGE = 500
 CUT = "..."
 TAKE_SECONDS = 5.0
+CLAIM_WAIT_SECONDS = 10
+ANNOUNCE_SECONDS = 5.0
+BUSY = 503
 INTERACTIVE_LANE = "interactive"
 IN_USE_MESSAGE = "AccountInUse: the worker already had a job open for this account, so it ran none of this one"
 
@@ -242,7 +245,7 @@ class Runner:
     def tick(self, lane: str | None = None) -> bool:
         claim_sent = time.monotonic()
         try:
-            job = self.client.claim(self.settings.worker_name, lane)
+            job = self.client.claim(self.settings.worker_name, lane, CLAIM_WAIT_SECONDS)
         except Refused as error:
             monitoring.log("claim refused", status=error.status)
             self.sleep(BACKOFF_SECONDS)
@@ -252,7 +255,8 @@ class Runner:
             self.sleep(BACKOFF_SECONDS)
             return False
         if job is None:
-            self.sleep(self.settings.poll_seconds)
+            if time.monotonic() - claim_sent < CLAIM_WAIT_SECONDS:
+                self.sleep(self.settings.poll_seconds)
             return False
         account = str(job.get("account", ""))
         if not self.take(account):
@@ -265,6 +269,23 @@ class Runner:
             self.give_back(account)
         return True
 
+    def announce(self) -> None:
+        if leftover.browser_running(self.settings.state_root()):
+            monitoring.log("a browser of the last worker still runs; its jobs end when their leases do")
+            return
+        while not self.stopping.is_set():
+            try:
+                self.client.started(self.settings.worker_name)
+            except Refused as error:
+                monitoring.log("darkroom did not take the worker's start", status=error.status)
+                if error.status != BUSY:
+                    return
+            except Unreachable as error:
+                monitoring.log("darkroom unreachable", error=type(error).__name__)
+            else:
+                return
+            self.sleep(ANNOUNCE_SECONDS)
+
     def claims(self, lane: str | None) -> None:
         try:
             while not self.stopping.is_set():
@@ -275,6 +296,7 @@ class Runner:
             self.halt()
 
     def run_forever(self) -> None:
+        self.announce()
         lanes = self.lanes()
         monitoring.log("browser worker ready", poll_seconds=self.settings.poll_seconds, workers=len(lanes))
         self.threads = [threading.Thread(target=self.claims, args=(lane,), daemon=True, name=f"claims-{number}") for number, lane in enumerate(lanes)]

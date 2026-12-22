@@ -1,6 +1,6 @@
 {
   "name": "browser-fullscreen",
-  "page": "browser",
+  "page": "browser-waiting",
   "viewports": ["phone", "desktop", "wide"],
   "steps": [
     { "expect_text": { "selector": "h1", "text": "Remote browser" } },

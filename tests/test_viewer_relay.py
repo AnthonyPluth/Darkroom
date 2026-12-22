@@ -586,11 +586,13 @@ class ViewerLinkTests(unittest.TestCase):
         self.assertIsNone(config.viewer_link(self.settings(DARKROOM_PUBLIC_URL="https://darkroom.example", secret="short")))
         self.assertIsNone(config.viewer_link(self.settings()))
 
-    def test_the_alert_links_through_the_relay_even_with_a_vnc_url_left_in_the_environment(self):
+    def test_the_alert_links_to_the_remote_browser_page_even_with_a_vnc_url_left_in_the_environment(self):
         engine = own_database(self)
-        cases = ((self.settings(DARKROOM_PUBLIC_URL="https://darkroom.example"), "https://darkroom.example/viewer/vnc.html?"),
-                 (self.settings(DARKROOM_PUBLIC_URL="https://darkroom.example", VNC_URL="https://browser.example/vnc.html"), "https://darkroom.example/viewer/vnc.html?"),
-                 (self.settings(DARKROOM_PUBLIC_URL="https://darkroom.example", secret=""), None))
+        page = "https://darkroom.example/browser?sign_in="
+        cases = ((self.settings(DARKROOM_PUBLIC_URL="https://darkroom.example"), page),
+                 (self.settings(DARKROOM_PUBLIC_URL="https://darkroom.example", VNC_URL="https://browser.example/vnc.html"), page),
+                 (self.settings(DARKROOM_PUBLIC_URL="https://darkroom.example:99999"), None),
+                 (self.settings(DARKROOM_PUBLIC_URL="not an address"), None))
         for number, (settings, link) in enumerate(cases):
             with self.subTest(link=link), db.session(engine, writing=True) as opened:
                 account = add_account(opened, f"jo{number}.takeout@example.test", f"jo{number}")
@@ -598,7 +600,7 @@ class ViewerLinkTests(unittest.TestCase):
                 browser_jobs.claim(opened, 2.0)
                 browser_jobs.waiting(opened, settings, job.id, "sign_in", 3.0)
                 alert = opened.execute(query(Alert).where(Alert.account_id == account)).scalars().one()
-                self.assertTrue(alert.link.startswith(link) if link else alert.link is None, alert.link)
+                self.assertEqual(alert.link, f"{link}{account}" if link else None)
 
     def test_the_view_offers_the_relay_and_the_app_page_may_frame_it(self):
         engine = own_database(self)

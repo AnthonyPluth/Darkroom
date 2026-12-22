@@ -127,6 +127,7 @@ describe("the Status page with the seeded data", () => {
     const sam = await screen.findByRole("article", { name: "Sam Example" });
     await userEvent.click(within(sam).getByRole("link", { name: "Open remote browser" }));
     expect(router.path).toBe("/browser");
+    expect(router.search).toBe("?sign_in=11");
   });
 
   it("holds a person's photos at the Pixel when one needs a look, and links to People", async () => {

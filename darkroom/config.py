@@ -456,6 +456,12 @@ def viewer_link(settings: Settings) -> str | None:
     return relay_viewer_url(settings)
 
 
+def sign_in_link(settings: Settings, account_id: int) -> str | None:
+    if usable_viewer_url(settings.public_url) is None:
+        return None
+    return f"{settings.public_url.rstrip('/')}/browser?sign_in={account_id}"
+
+
 SEALED_PREFIX = "enc:v1:"
 
 

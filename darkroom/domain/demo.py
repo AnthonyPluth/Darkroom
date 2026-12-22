@@ -16,7 +16,7 @@ from sqlalchemy import delete, exists, select
 from sqlalchemy.orm import Session
 
 from darkroom import oidc
-from darkroom.config import Settings, viewer_link
+from darkroom.config import Settings, sign_in_link
 from darkroom.domain import (alerts, browser_jobs, events, index, managed_backfill_command, managed_parity, managed_parity_command, media, pixel_check,
                              renewal, share_check, thumbs, transfer_cameras, transport, transport_status)
 from darkroom.providers import immich, syncthing
@@ -294,7 +294,7 @@ def seed_account(opened: Session, settings: Settings, people: dict[str, Person],
     if spec.session_state != "needs_sign_in":
         return renewing
     alerts.open_alert(opened, settings, browser_jobs.sign_in_key(account.id), "sign_in_needed", account.email, alerts.sign_in_needed(account.email),
-                      viewer_link(settings), now - 2 * HOUR, notifier=alerts.recorded, about=alerts.account(account.id))
+                      sign_in_link(settings, account.id), now - 2 * HOUR, notifier=alerts.recorded, about=alerts.account(account.id))
     return renewing + 1
 
 

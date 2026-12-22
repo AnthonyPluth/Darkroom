@@ -10,20 +10,21 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, aliased
 
 from darkroom import dates
-from darkroom.config import Settings, viewer_link
-from darkroom.domain import alerts, events
+from darkroom.config import Settings, sign_in_link
+from darkroom.domain import alerts, claim_signal, events
 from darkroom.storage import db
 from darkroom.storage.models import BrowserJob, GoogleAccount, Setting
 from darkroom.storage.paths import OutsideRoot, browser_state
 
 LEASE_SECONDS = 180.0
-KINDS = ("noop", "connect", "schedule")
+CONNECT_KIND = "connect"
+KINDS = ("noop", CONNECT_KIND, "schedule")
 LONG_KINDS = ("download",)
 ANY_LANE = "any"
 INTERACTIVE_LANE = "interactive"
 LANES = (ANY_LANE, INTERACTIVE_LANE)
 RENEW_KIND = "renew"
-GUARDED_KINDS = ("connect", "schedule", "status", RENEW_KIND)
+GUARDED_KINDS = (CONNECT_KIND, "schedule", "status", RENEW_KIND)
 SCHEDULE_KINDS = ("schedule", RENEW_KIND)
 MAYBE_CREATED = "ScheduleNotConfirmed"
 QUEUED_STATUSES = ("queued", "running", "waiting_for_user")
@@ -31,6 +32,7 @@ WAITING_REASONS = ("sign_in", "verify", "wrong_account")
 OPEN_STATUSES = ("running", "waiting_for_user")
 EXPIRED_MESSAGE = "the worker stopped reporting"
 WORKER_LAST_SEEN = "worker_last_seen"
+WORKER_STARTED = "browser_worker_started"
 ON_SCREEN = "browser_on_screen"
 KIND = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 MAX_LIST = 200
@@ -106,6 +108,7 @@ def queue(opened: Session, account_id: int, kind: str, payload: dict[str, object
     opened.add(job)
     opened.flush()
     events.record(opened, now, "browser_job_queued", str(job.id), kind)
+    claim_signal.after_commit(opened)
     return job
 
 
@@ -221,6 +224,20 @@ def enqueue_once(opened: Session, account_id: int, kind: str, now: float) -> Bro
     return queue(opened, account_id, kind, {"email": account.email}, now)
 
 
+def open_sign_in(opened: Session, account_id: int) -> BrowserJob | None:
+    mine = select(BrowserJob).where(BrowserJob.account_id == account_id).order_by(BrowserJob.id).limit(1)
+    waits = opened.execute(mine.where(BrowserJob.status == "waiting_for_user")).scalar_one_or_none()
+    return waits or opened.execute(mine.where(BrowserJob.kind == CONNECT_KIND, BrowserJob.status.in_(QUEUED_STATUSES))).scalar_one_or_none()
+
+
+def start_sign_in(opened: Session, account_id: int, now: float) -> tuple[BrowserJob | None, bool]:
+    account = lock_account(opened, account_id)
+    found = open_sign_in(opened, account_id)
+    if found is not None or account.session_state != "needs_sign_in":
+        return found, False
+    return queue(opened, account_id, CONNECT_KIND, {"email": account.email}, now), True
+
+
 def lock_queued_accounts(opened: Session) -> None:
     try:
         db.write_lock(opened)
@@ -235,13 +252,17 @@ def is_open(job: type[BrowserJob]) -> ColumnElement[bool]:
     return job.status.in_(OPEN_STATUSES)
 
 
-def lease_just_expired(job: type[BrowserJob], now: float) -> ColumnElement[bool]:
-    return and_(job.status == "failed", job.message == EXPIRED_MESSAGE, job.finished > now - LEASE_SECONDS)
+def held_since(opened: Session, now: float) -> float:
+    return max(now - LEASE_SECONDS, worker_started_at(opened) or 0.0)
 
 
-def may_start(now: float, lane: str) -> ColumnElement[bool]:
+def lease_just_expired(job: type[BrowserJob], since: float) -> ColumnElement[bool]:
+    return and_(job.status == "failed", job.message == EXPIRED_MESSAGE, job.finished > since)
+
+
+def may_start(since: float, lane: str) -> ColumnElement[bool]:
     other = aliased(BrowserJob)
-    profile_free = ~exists().where(other.account_id == BrowserJob.account_id, or_(is_open(other), lease_just_expired(other, now)))
+    profile_free = ~exists().where(other.account_id == BrowserJob.account_id, or_(is_open(other), lease_just_expired(other, since)))
     allowed = and_(BrowserJob.status == "queued", profile_free)
     return and_(allowed, BrowserJob.kind.not_in(LONG_KINDS)) if lane == INTERACTIVE_LANE else allowed
 
@@ -251,7 +272,7 @@ def claim(opened: Session, now: float, lane: str = ANY_LANE) -> BrowserJob | Non
         raise UnknownLane(f"{lane!r} is not a claim lane")
     lock_queued_accounts(opened)
     first = case((BrowserJob.kind.in_(LONG_KINDS), 1), else_=0)
-    chosen = opened.execute(select(BrowserJob.id).where(may_start(now, lane)).order_by(first, BrowserJob.id).limit(1)).scalar_one_or_none()
+    chosen = opened.execute(select(BrowserJob.id).where(may_start(held_since(opened, now), lane)).order_by(first, BrowserJob.id).limit(1)).scalar_one_or_none()
     if chosen is None:
         return None
     taken = opened.execute(
@@ -310,7 +331,7 @@ def waiting(opened: Session, settings: Settings, job_id: int, reason: str, now: 
     account.session_checked = now
     kind, wording = ("wrong_account", alerts.wrong_account(account.email)) if reason == "wrong_account" else ("sign_in_needed", alerts.sign_in_needed(account.email))
     alerts.close_other_kinds(opened, sign_in_key(job.account_id), kind, now)
-    alerts.open_alert(opened, settings, sign_in_key(job.account_id), kind, account.email, wording, viewer_link(settings), now,
+    alerts.open_alert(opened, settings, sign_in_key(job.account_id), kind, account.email, wording, sign_in_link(settings, job.account_id), now,
                       about=alerts.account(job.account_id))
     events.record(opened, now, "browser_job_waiting", str(job.id), reason)
     return job
@@ -341,6 +362,7 @@ def done(opened: Session, job_id: int, result: dict[str, object], now: float) ->
     if times is not None:
         account.schedule_created, account.schedule_end = times
     events.record(opened, now, "browser_job_done", str(job.id), job.kind)
+    claim_signal.after_commit(opened)
     return job
 
 
@@ -362,6 +384,7 @@ def capture_link(settings: Settings, job: BrowserJob, files: Sequence[str]) -> s
 
 
 def fail(opened: Session, settings: Settings, job: BrowserJob, message: str, files: Sequence[str], now: float) -> BrowserJob:
+    claim_signal.after_commit(opened)
     present = captured_files(settings, job, files)
     if job.status == "waiting_for_user":
         alerts.close(opened, sign_in_key(job.account_id), now)
@@ -397,6 +420,12 @@ def expire_leases(opened: Session, settings: Settings, now: float) -> list[Brows
     return expired
 
 
+def worker_started(opened: Session, settings: Settings, now: float) -> list[BrowserJob]:
+    db.upsert(opened, Setting, {"key": WORKER_STARTED, "value": repr(now)}, ("key",))
+    claim_signal.after_commit(opened)
+    return [fail(opened, settings, job, EXPIRED_MESSAGE, [], now) for job in opened.execute(select(BrowserJob).where(is_open(BrowserJob)).order_by(BrowserJob.id)).scalars().all()]
+
+
 def list_jobs(opened: Session, account_id: int | None, limit: int = 50) -> Sequence[BrowserJob]:
     query = select(BrowserJob).order_by(BrowserJob.id.desc()).limit(min(limit, MAX_LIST))
     if account_id is not None:
@@ -422,9 +451,17 @@ def job_on_screen(opened: Session) -> int | None:
     return job.id if job is not None and job.status == "waiting_for_user" else None
 
 
-def worker_last_seen(opened: Session) -> float | None:
-    setting = opened.get(Setting, WORKER_LAST_SEEN)
+def stored_moment(opened: Session, key: str) -> float | None:
+    setting = opened.get(Setting, key)
     return float(setting.value) if setting is not None and setting.value else None
+
+
+def worker_last_seen(opened: Session) -> float | None:
+    return stored_moment(opened, WORKER_LAST_SEEN)
+
+
+def worker_started_at(opened: Session) -> float | None:
+    return stored_moment(opened, WORKER_STARTED)
 
 
 def unresolved_jobs(opened: Session, account_id: int | None) -> list[BrowserJob]:
@@ -466,6 +503,6 @@ def holds_profile(opened: Session, account_id: int, now: float) -> Literal["open
     mine = BrowserJob.account_id == account_id
     if opened.execute(select(func.count(BrowserJob.id)).where(mine, is_open(BrowserJob))).scalar_one():
         return "open"
-    if opened.execute(select(func.count(BrowserJob.id)).where(mine, lease_just_expired(BrowserJob, now))).scalar_one():
+    if opened.execute(select(func.count(BrowserJob.id)).where(mine, lease_just_expired(BrowserJob, held_since(opened, now)))).scalar_one():
         return "lease_expired"
     return None

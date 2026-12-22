@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring, oidc
 from darkroom.config import Settings
-from darkroom.domain import alert_push, alerts, backfill, browser_jobs, downloads, events, exports, immich_reconcile, immich_watch, index, managed_enrich, managed_switch, managed_switch_command, pixel_check, pixel_folder, renewal, retention_gate, run_requests, share_check, syncthing_version, third_copies, transfer_camera_move, transfer_engine, transfer_library, transport, transport_status
+from darkroom.domain import alert_push, alerts, backfill, browser_jobs, downloads, events, exports, immich_reconcile, immich_watch, index, lost_jobs, managed_enrich, managed_switch, managed_switch_command, pixel_check, pixel_folder, renewal, retention_gate, run_requests, share_check, syncthing_version, third_copies, transfer_camera_move, transfer_engine, transfer_library, transport, transport_status
 from darkroom.domain.ingest import cleanup, finish_export, heartbeat, part_free, part_ingest, run, run_now, tick_steps
 from darkroom.providers import immich, resend, syncthing
 from darkroom.providers.push_note import Pusher
@@ -460,9 +460,7 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
     def expire_browser_leases(at: float) -> None:
         current = live()
         with db.session(engine, writing=True) as opened:
-            expired = browser_jobs.expire_leases(opened, current, at)
-            downloads.leases_expired(opened, expired, at)
-            renewal.jobs_failed(opened, current, expired, at)
+            expired = lost_jobs.leases_expired(opened, current, at)
         if expired:
             monitoring.log("browser jobs lost their lease", count=len(expired))
 

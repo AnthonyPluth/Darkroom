@@ -390,7 +390,7 @@ class AccountJobsApiTests(ApiCase):
         self.assertEqual(self.account_view()["session_state"], "needs_sign_in")
         with db.session(self.engine) as opened:
             (alert,) = opened.execute(select(Alert)).scalars().all()
-            self.assertEqual((alert.kind, alert.link, alert.closed), ("sign_in_needed", RELAYED, None))
+            self.assertEqual((alert.kind, alert.link, alert.closed), ("sign_in_needed", f"http://127.0.0.1/browser?sign_in={self.account_id}", None))
         self.assertEqual(self.worker(f"/internal/browser/jobs/{job['id']}/done", {"result": {"session_state": "ok"}})[0], 200)
         self.assertEqual(self.account_view()["session_state"], "ok")
         with db.session(self.engine) as opened:

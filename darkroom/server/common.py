@@ -45,6 +45,10 @@ class Principal:
     scopes: frozenset[str] = frozenset()
 
 
+def never_gone() -> bool:
+    return False
+
+
 @dataclass(frozen=True)
 class Request:
     method: str
@@ -63,6 +67,7 @@ class Request:
     tick: Callable[[], Mapping[str, object]] | None = None
     backfill: Callable[[Collection[int], Collection[int]], None] | None = None
     jobs: Callable[[], list[dict[str, object]]] | None = None
+    gone: Callable[[], bool] = never_gone
 
 
 @dataclass(frozen=True)
@@ -73,6 +78,7 @@ class Response:
     headers: Mapping[str, str] = field(default_factory=dict)
     cookies: tuple[str, ...] = ()
     takeover: Callable[[Stream, BufferedIOBase], None] | None = None
+    waited: float = 0.0
 
 
 def header(request: Request, name: str) -> str | None:

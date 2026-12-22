@@ -3,7 +3,6 @@ import unittest
 
 from sqlalchemy import select
 
-from darkroom import config
 from darkroom.domain import alert_push, browser_jobs
 from darkroom.providers import resend
 from darkroom.server import jobs
@@ -48,12 +47,11 @@ class PromptEmailTests(DownloadWorld):
     def test_a_verify_wait_emails_the_remote_browser_link_and_nothing_from_the_page(self):
         with no_leaks(self, KEY, database=self.engine):
             self.run_job(DownloadBrowser(["ok", "reauth", "ok", "ok"]))
-        self.assertEqual(self.reporter.alerts_seen, [("sign_in_needed", config.viewer_link(self.settings), None)])
-        self.assertIsNotNone(config.viewer_link(self.settings))
+        self.assertEqual(self.reporter.alerts_seen, [("sign_in_needed", f"{PUBLIC}/browser?sign_in={self.account}", None)])
         self.assertEqual(len(self.fake.requests), 1)
         sent = self.fake.requests[0].json()
         self.assertEqual((sent["to"], sent["subject"]), ([TO], "Google sign-in needed"))
-        self.assertEqual(sent["text"], f"{alert_push.OPEN_TEXT}\n\n{PUBLIC}/browser")
+        self.assertEqual(sent["text"], f"{alert_push.OPEN_TEXT}\n\n{PUBLIC}/browser?sign_in={self.account}")
         everything = self.fake.requests[0].body.decode().replace(TO, "").replace(FROM, "")
         for private in ("jo@example.test", EMAIL_CANARY, NAME_CANARY, TOKEN_CANARY, "accounts.google.com", "takeout", "verify", "part"):
             self.assertNotIn(private, everything)
@@ -67,7 +65,7 @@ class PromptEmailTests(DownloadWorld):
             browser_jobs.progress(opened, job, "signed in", NOW + 60)
         jobs.push_alerts(self.settings, self.engine, self.reporter.sender, NOW + 60)
         texts = [(received.json()["subject"], received.json()["text"]) for received in self.fake.requests]
-        self.assertEqual(texts, [("Wrong Google account", f"{alert_push.OPEN_TEXT}\n\n{PUBLIC}/browser"),
+        self.assertEqual(texts, [("Wrong Google account", f"{alert_push.OPEN_TEXT}\n\n{PUBLIC}/browser?sign_in={self.account}"),
                                  ("Resolved: Wrong Google account", f"{alert_push.CLOSED_TEXT}\n\n{PUBLIC}")])
 
 

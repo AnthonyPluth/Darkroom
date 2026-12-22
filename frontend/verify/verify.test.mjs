@@ -84,8 +84,8 @@ describe("flowProblems", () => {
   });
 
   it("has the app's pages, each with a route", () => {
-    expect(PAGES.slice(0, 16)).toEqual(["sign-in", "status", "people", "exports", "imports", "exceptions", "exceptions-on-it", "exceptions-export", "compare-export", "exception-detail", "browser", "transfer", "immich-check", "settings", "logs", "manage"]);
-    expect(PAGES.slice(16).every((name) => name.startsWith("setup-"))).toBe(true);
+    expect(PAGES.slice(0, 20)).toEqual(["sign-in", "status", "people", "exports", "imports", "exceptions", "exceptions-on-it", "exceptions-export", "compare-export", "exception-detail", "browser", "browser-opening", "browser-failed", "browser-closed", "browser-waiting", "transfer", "immich-check", "settings", "logs", "manage"]);
+    expect(PAGES.slice(20).every((name) => name.startsWith("setup-"))).toBe(true);
     expect(Object.keys(ROUTES)).toEqual(PAGES);
     expect(routeOf("setup-done")).toBe("/setup");
     expect(SIGNED_OUT_PAGES).toEqual(["sign-in"]);
@@ -207,7 +207,7 @@ describe("readFlows", () => {
   it("reads every flow of the repository", () => {
     const { flows, error } = readFlows(join(import.meta.dirname, "flows"));
     expect(error).toBeUndefined();
-    expect(flows.map((f) => f.name)).toEqual(["assistant-consent", "browser-fullscreen", "exception-detail-skip", "exception-detail", "exceptions-backfill-account", "exceptions-backfill-actions", "exceptions-backfill-live", "exceptions-backfill-sends", "exceptions-compare", "exceptions-needs-you", "exceptions-run-now", "exports-download", "exports-part-import", "exports-renewal", "exports-retry-items", "exports", "immich-check", "import-progress", "logs", "open-immich-check", "open-people", "people-immich", "people-share-again", "pixel-pairing", "pixel-unpair", "settings", "setup-navigation", "sign-out", "status-in-progress", "status-retention", "status-syncthing", "status-tiles", "transfer-camera-grid", "transfer-hide", "transfer-key", "transfer-move", "transfer-progress", "transfer-unfinished"]);
+    expect(flows.map((f) => f.name)).toEqual(["assistant-consent", "browser-fullscreen", "browser-sign-in", "exception-detail-skip", "exception-detail", "exceptions-backfill-account", "exceptions-backfill-actions", "exceptions-backfill-live", "exceptions-backfill-sends", "exceptions-compare", "exceptions-needs-you", "exceptions-run-now", "exports-download", "exports-part-import", "exports-renewal", "exports-retry-items", "exports", "immich-check", "import-progress", "logs", "open-immich-check", "open-people", "people-immich", "people-share-again", "pixel-pairing", "pixel-unpair", "settings", "setup-navigation", "sign-out", "status-in-progress", "status-retention", "status-syncthing", "status-tiles", "transfer-camera-grid", "transfer-hide", "transfer-key", "transfer-move", "transfer-progress", "transfer-unfinished"]);
   });
 
   it("says which file is not JSON or not a flow, instead of ending the process", () => {
