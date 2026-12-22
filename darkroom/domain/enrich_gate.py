@@ -57,15 +57,17 @@ def told_of_permission(opened: Session, person_id: int) -> bool:
     return opened.execute(select(Alert.id).where(Alert.key == permission_alert(person_id), Alert.closed.is_(None)).limit(1)).first() is not None
 
 
-def tell_of_permission(opened: Session, settings: config.Settings, person_id: int, now: float) -> None:
+def tell_of_permission(opened: Session, settings: config.Settings, person_id: int, now: float) -> bool:
     db.write_lock(opened)
     person = opened.get(Person, person_id, populate_existing=True)
-    if person is not None and may_fill(person):
+    told = person is not None and may_fill(person)
+    if person is not None and told:
         message = (f"Darkroom can't fill in what Immich lacks for {person.name}, because their Immich key may not edit photos. In Immich, allow asset.update on that key, "
                    f"or paste a new key on the People page. If {person.name} is not an Immich administrator, the key must have exactly these permissions: {NEEDED}.")
         alerts.open_alert(opened, settings, permission_alert(person.id), ALERT_KIND, person.slug, alerts.Wording(alerts.TITLES[ALERT_KIND], message), None, now,
                           about=alerts.person(person.id))
     opened.commit()
+    return told
 
 
 def permission_settled(opened: Session, person_id: int, now: float) -> None:

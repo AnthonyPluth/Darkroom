@@ -7,10 +7,11 @@ from typing import Final
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
-from darkroom.domain import backfill, backfill_decisions, exceptions, hold_resolutions, holds, managed_compound, managed_ingest, managed_metadata
+from darkroom import config
+from darkroom.domain import backfill, backfill_decisions, exceptions, hold_resolutions, holds, managed_compound, managed_enrich, managed_ingest, managed_metadata
 from darkroom.domain.ingest import offset_release, tick_steps
 from darkroom.storage.models import (HOLD_ACTIONS, ManagedBackfillDecision, ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution,
-                                     ManagedImportReceipt)
+                                     ManagedImportReceipt, Person)
 
 NEEDS_YOU: Final = "needs_you"
 UNKNOWN_OFFSET: Final = offset_release.HOLD
@@ -255,3 +256,8 @@ def compound_conflicts(opened: Session) -> list[dict[str, object]]:
                      ("compound_held_as_conflict", any(compound.hold == managed_compound.CONFLICT and compound.committed_at is None for compound in pairs)),
                      ("sent_before", any(was_sent(found) for found in related)), ("owner_choice", choices.get(row.id, "none"))))
     return tallied(keys)
+
+
+def enrichment_fill(opened: Session, settings: config.Settings) -> list[dict[str, object]]:
+    return tallied((("hold", found.hold), ("upload_outcome", found.outcome or "none"), ("fill", found.reason), ("enrichment_state", found.state))
+                   for person in opened.scalars(select(Person).order_by(Person.id)).all() for found in managed_enrich.standings_of(opened, settings, person))

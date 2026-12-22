@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from darkroom import monitoring, oidc
 from darkroom.config import demo_allowed, no_auth_allowed
-from darkroom.domain import app_settings, backfill, browser_jobs, diagnostics, exceptions, exports, review
+from darkroom.domain import app_settings, backfill, browser_jobs, diagnostics, exceptions, exports, managed_enrich, review
 from darkroom.server.api import logs as logs_api
 from darkroom.server.common import Request, engine_of, now
 from darkroom.server.job_names import RUN_NOW_JOB
@@ -49,6 +49,26 @@ JOBS = {
 BACKFILL_DIAGNOSTICS = {"backfill pending causes": "causes", "backfill pending by kind": "by_kind", "backfill pending by size": "by_size",
                         "backfill pending bytes": "bytes_by_cause", "backfill pending age": "pending_age", "backfill pending outside the batch": "outside_batch",
                         "backfill immich account": "immich_account", backfill.HELD_EVENT: "held_live_halves", backfill.MOTION_EVENT: "held_motion_clips"}
+FILL_REASONS = {
+    managed_enrich.PERSON_OFF: "filling is turned off for the person",
+    managed_enrich.PERSON_PAUSED: "filling is paused for the person",
+    managed_enrich.NO_USABLE_KEY: "no Immich user and key is saved for the person, or the key can't be opened",
+    managed_enrich.KEY_MAY_NOT_EDIT: "the alert that the person's Immich key can't edit photos is open",
+    managed_enrich.OTHER_IMMICH_OWNER: "it was sent for another Immich user than the person has now",
+    managed_enrich.NOT_BYTES_VERIFIED: "Immich's copy is not proven to hold its bytes",
+    managed_enrich.LIVE_PHOTO_HALF: "it is one half of a Live Photo, which is never filled",
+    managed_enrich.OPEN_DECISION: "a decision on it is still being carried out",
+    managed_enrich.OUTCOME_NOT_FILLED: "its hold is never filled for that upload_outcome",
+    managed_enrich.UNREADABLE_METADATA: "the metadata Darkroom recorded for it can't be read",
+    managed_enrich.NOTHING_TO_PLAN: "that metadata has nothing the fill may send, such as a time whose offset nothing proves and no place",
+    managed_enrich.ALREADY_PLANNED: "it already has a fill that was not cancelled, whose state is enrichment_state",
+    managed_enrich.WOULD_BE_PLANNED: f"nothing stops it: the next runs read it in Immich, at most {managed_enrich.READS_PER_RUN} a run, or join it to a fill of the same photo",
+}
+ENRICHMENT_FILL = ("enrichment_fill counts what the fill of a capture time and place that Immich lacks does with every photo held as not_settled or not_enriched, for "
+                   "everyone together, those with an open decision too, so it can count more than need you: by hold, upload_outcome (created, Darkroom's own upload; "
+                   "duplicate, Immich already had it or the upload was found again after an uncertain answer; none, no answer yet), enrichment_state (the state of its "
+                   "fill, or null) and fill, the first of these that applies: " + "; ".join(f"{code} ({text})" for code, text in FILL_REASONS.items())
+                   + ". It asks Immich nothing, so whether Immich still lacks a value is not known here. ")
 HELD_LIVE_HALVES = ("held_live_halves counts the person's photos held in Needs you as live_partial or live_ambiguous, as the newest batch found them: items (how many), "
                     "and one count per <reason>__<source>__<half>__<cause>, where reason is live_partial or live_ambiguous, source is phone, takeout or other, "
                     "half is still, video or other (from the file's kind), and cause is the first thing, in the order the backfill applies them, that keeps it held, "
@@ -234,7 +254,7 @@ def read_immich(request: Request, args: dict[str, Any]) -> Any:
 
 def read_exceptions(request: Request, args: dict[str, Any]) -> Any:
     with db.session(engine_of(request)) as opened:
-        return diagnostics.exception_counts(opened)
+        return diagnostics.exception_counts(opened, request.settings)
 
 
 def given(value: object) -> str:
@@ -358,7 +378,7 @@ TOOLS: list[dict[str, Any]] = [
      "with its action and result); and compound_conflicts, the backfill photos listed as Live Photo conflicts in Immich, by which step wrote them (written_by: "
      "copied_pair, two copies already sent alone sharing one receipt, or pair_preflight, the pair's own check, or no_receipt), whether the pair's "
      "Live Photo is held as a conflict (compound_held_as_conflict), whether any of its receipts was sent before, and the owner's choice (none, "
-     "new_live or accept_parts). Counts only.",
+     "new_live or accept_parts). " + ENRICHMENT_FILL + "Counts only.",
      "inputSchema": schema(), "run": read_exceptions},
     {"name": "settings", "description": "The Settings page's values and Darkroom's configuration. Keys, secrets and email addresses show only whether "
      "they are set.",

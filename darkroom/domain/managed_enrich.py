@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, Final, Literal
 
-from sqlalchemy import ColumnElement, Select, and_, exists, func, or_, select, update
+from sqlalchemy import ColumnElement, Select, and_, case, exists, func, literal, not_, or_, select, update
 from sqlalchemy.orm import InstrumentedAttribute, Session
 
 from darkroom import config
@@ -23,7 +23,7 @@ type Plan = dict[str, dict[str, Any]]
 Code = Literal["missing", "fallback", "matches", "differs", "ambiguous_date", "not_shown"]
 NOT_ENRICHED: Final = "not_enriched"
 NOT_SETTLED: Final = "not_settled"
-HOLD_OUTCOMES: Final = {NOT_ENRICHED: "duplicate", NOT_SETTLED: "created"}
+HOLD_OUTCOMES: Final = {NOT_ENRICHED: ("duplicate",), NOT_SETTLED: ("created", "duplicate")}
 ENRICH_FIELDS: Final = frozenset({"capture_time", "offset", "place"})
 SETTLED_FIELDS: Final = ("capture_time", "place")
 PROVEN_OFFSET_SOURCES: Final = ("media", "sidecar", "sidecar_offset", "owner")
@@ -62,6 +62,21 @@ HANDED_BACK_EVENT: Final = "enrichment_handed_back"
 PAUSED_EVENT: Final = "enrichment_paused"
 RESUMED_EVENT: Final = "enrichment_resumed"
 PAUSED_KIND: Final = "enrich_paused"
+PERSON_OFF: Final = "person_off"
+PERSON_PAUSED: Final = "person_paused"
+NO_USABLE_KEY: Final = "no_usable_key"
+KEY_MAY_NOT_EDIT: Final = "key_may_not_edit"
+OTHER_IMMICH_OWNER: Final = "other_immich_owner"
+NOT_BYTES_VERIFIED: Final = "not_bytes_verified"
+LIVE_PHOTO_HALF: Final = "live_photo_half"
+OPEN_DECISION: Final = "open_decision"
+OUTCOME_NOT_FILLED: Final = "outcome_not_filled"
+UNREADABLE_METADATA: Final = "unreadable_metadata"
+NOTHING_TO_PLAN: Final = "nothing_to_plan"
+ALREADY_PLANNED: Final = "already_planned"
+WOULD_BE_PLANNED: Final = "would_be_planned"
+FILL_REASONS: Final = (PERSON_OFF, PERSON_PAUSED, NO_USABLE_KEY, KEY_MAY_NOT_EDIT, OTHER_IMMICH_OWNER, NOT_BYTES_VERIFIED, LIVE_PHOTO_HALF, OPEN_DECISION,
+                       OUTCOME_NOT_FILLED, UNREADABLE_METADATA, NOTHING_TO_PLAN, ALREADY_PLANNED, WOULD_BE_PLANNED)
 NOT_AUTHORIZED: Final = "not_authorized"
 RECEIPT_CHANGED: Final = "receipt_changed"
 NOT_SENT_FIELD: Final = "not_sent_field"
@@ -96,6 +111,7 @@ class Report:
     refused: int = 0
     unreachable: int = 0
     not_permitted: int = 0
+    permission_alerts: int = 0
     reads: int = 0
     sent: int = 0
     verified: int = 0
@@ -107,8 +123,8 @@ class Report:
     paused: int = 0
 
     def notable(self) -> bool:
-        return any((self.cancelled, self.planned, self.linked, self.nothing_to_fill, self.refused, self.unreachable, self.sent, self.verified, self.failed,
-                    self.abandoned, self.unknown, self.recovered, self.handed_back, self.paused))
+        return any((self.cancelled, self.planned, self.linked, self.nothing_to_fill, self.refused, self.unreachable, self.permission_alerts, self.sent, self.verified,
+                    self.failed, self.abandoned, self.unknown, self.recovered, self.handed_back, self.paused))
 
 
 class NotSent(Exception):
@@ -282,18 +298,66 @@ def authorized(person: Person | None, owner_id: str) -> bool:
     return person is not None and not enrich_gate.is_off(person) and person.immich_user_id == owner_id
 
 
-def receipts_of(person: Person) -> Select[ManagedImportReceipt]:
+def receipt_gates(person: Person) -> tuple[tuple[str, ColumnElement[bool]], ...]:
     receipt, intent, resolution = ManagedImportReceipt, ManagedImportIntent, ManagedHoldResolution
     deciding = exists().where(resolution.receipt_id == receipt.id, resolution.state.in_(hold_states.OPEN_RESOLUTION_STATES))
-    held = or_(*(and_(receipt.metadata_hold == hold, receipt.upload_outcome == outcome) for hold, outcome in HOLD_OUTCOMES.items()))
+    filled = or_(*(and_(receipt.metadata_hold == hold, receipt.upload_outcome.in_(outcomes)) for hold, outcomes in HOLD_OUTCOMES.items()))
+    return ((OTHER_IMMICH_OWNER, intent.owner_id == person.immich_user_id),
+            (NOT_BYTES_VERIFIED, and_(receipt.state == "bytes_verified", receipt.asset_id.is_not(None), receipt.verified_sha1.is_not(None))),
+            (LIVE_PHOTO_HALF, receipt.resource_key == receipt.compound_key),
+            (OPEN_DECISION, ~deciding),
+            (OUTCOME_NOT_FILLED, filled))
+
+
+def held_by(person: Person) -> tuple[ColumnElement[bool], ...]:
+    return ManagedImportIntent.person_id == person.id, ManagedImportReceipt.metadata_hold.in_(tuple(HOLD_OUTCOMES))
+
+
+def receipts_of(person: Person) -> Select[ManagedImportReceipt]:
+    receipt, intent = ManagedImportReceipt, ManagedImportIntent
     return (select(receipt).join(intent, intent.id == receipt.intent_id)
-            .where(intent.person_id == person.id, intent.owner_id == person.immich_user_id, receipt.state == "bytes_verified", receipt.asset_id.is_not(None),
-                   receipt.verified_sha1.is_not(None), receipt.resource_key == receipt.compound_key, held, ~deciding))
+            .where(*held_by(person), *(passes for _, passes in receipt_gates(person))))
+
+
+def kept_link(receipt_id: int | ColumnElement[int] | InstrumentedAttribute[int]) -> tuple[ColumnElement[bool], ...]:
+    link, row = ManagedEnrichmentReceipt, ManagedEnrichment
+    return link.receipt_id == receipt_id, link.enrichment_id == row.id, row.state != CANCELLED
 
 
 def linked_kept(receipt_id: int | ColumnElement[int] | InstrumentedAttribute[int]) -> Any:
-    link, row = ManagedEnrichmentReceipt, ManagedEnrichment
-    return exists().where(link.receipt_id == receipt_id, link.enrichment_id == row.id, row.state != CANCELLED)
+    return exists().where(*kept_link(receipt_id))
+
+
+@dataclass(frozen=True)
+class Standing:
+    hold: str
+    outcome: str | None
+    reason: str
+    state: str | None = None
+
+
+def person_gate(opened: Session, settings: config.Settings, person: Person) -> str | None:
+    if enrich_gate.is_off(person):
+        return PERSON_OFF
+    if not enrich_gate.is_on(person):
+        return PERSON_PAUSED
+    if key_of(settings, person, True) is None:
+        return NO_USABLE_KEY
+    return KEY_MAY_NOT_EDIT if enrich_gate.told_of_permission(opened, person.id) else None
+
+
+def standings_of(opened: Session, settings: config.Settings, person: Person) -> list[Standing]:
+    receipt, intent, row = ManagedImportReceipt, ManagedImportIntent, ManagedEnrichment
+    gate = person_gate(opened, settings, person)
+    stopped = case(*((not_(passes), literal(reason)) for reason, passes in receipt_gates(person)), else_=None)
+    kept = select(row.state).where(*kept_link(receipt.id)).order_by(row.id.desc()).limit(1).correlate(receipt).scalar_subquery()
+    query = (select(receipt.metadata_hold, receipt.upload_outcome, receipt.expected_metadata, stopped, kept).join(intent, intent.id == receipt.intent_id)
+             .where(*held_by(person)).order_by(receipt.id))
+    found = []
+    for hold, outcome, snapshot, reason, state in opened.execute(query).tuples():
+        why = gate or reason or unplanned(*planned_from(snapshot, str(hold))) or (WOULD_BE_PLANNED if state is None else ALREADY_PLANNED)
+        found.append(Standing(str(hold), outcome, why, state if why == ALREADY_PLANNED else None))
+    return found
 
 
 def still_held(opened: Session, person: Person, candidate: Candidate) -> bool:
@@ -448,9 +512,21 @@ def look(reader: immich.ManagedReader, candidate: Candidate, intended: managed_m
     return seen_of(found, candidate.sha1), refusal if refusal is not None else decide(plan, found)
 
 
+def planned_from(snapshot: str, hold: str) -> tuple[managed_metadata.Intended | None, Plan]:
+    intended = managed_metadata.intended_of(snapshot)
+    return intended, {} if intended is None else plan_of(intended, hold)
+
+
 def planned_for(candidate: Candidate) -> tuple[managed_metadata.Intended | None, Plan]:
-    intended = managed_metadata.intended_of(candidate.expected_metadata)
-    return intended, {} if intended is None else plan_of(intended, candidate.hold)
+    return planned_from(candidate.expected_metadata, candidate.hold)
+
+
+def unplanned(intended: managed_metadata.Intended | None, plan: Plan) -> str | None:
+    if intended is None:
+        return UNREADABLE_METADATA
+    if plan:
+        return None
+    return NOTHING_TO_PLAN if intended.role == "single" else LIVE_PHOTO_HALF
 
 
 def has_work(opened: Session, person: Person) -> bool:
@@ -488,7 +564,7 @@ def key_may_fill(opened: Session, settings: config.Settings, person_id: int, cli
     if allowed and told:
         enrich_gate.permission_settled(opened, person_id, now)
     elif not allowed and not told:
-        enrich_gate.tell_of_permission(opened, settings, person_id, now)
+        report.permission_alerts += enrich_gate.tell_of_permission(opened, settings, person_id, now)
     report.not_permitted += not allowed
     return allowed and work
 
