@@ -70,4 +70,8 @@ def set_managed_backfill(request: Annotated[Request, contract.ManagedBackfillBod
             done = managed_backfill_command.turn_on(opened, request.settings, person, now())
         else:
             done = managed_backfill_command.turn_off(opened, person, now())
-        return changed(request, opened, person, done, managed_backfill_command.NOTES)
+        starts = request.backfill if managed_backfill_command.turned_on(done) else None
+        reply = changed(request, opened, person, done if starts is None else managed_backfill_command.started_now(done), managed_backfill_command.NOTES)
+    if starts is not None:
+        starts({person_id}, ())
+    return reply

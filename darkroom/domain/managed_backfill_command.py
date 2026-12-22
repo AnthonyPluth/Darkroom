@@ -127,6 +127,14 @@ def turn_on(opened: Session, settings: config.Settings, person: Person, now: flo
     return Result(True, (*status_lines(opened, person, now), ON_NOTE, *managed_switch_command.administrator_note(settings, probe, client)))
 
 
+def turned_on(done: Result) -> bool:
+    return done.ok and ON_NOTE in done.lines
+
+
+def started_now(done: Result) -> Result:
+    return Result(done.ok, tuple(line for line in done.lines if line != ON_NOTE))
+
+
 def turn_off(opened: Session, person: Person, now: float) -> Result:
     already, _ = locked(opened, person)
     if not already:

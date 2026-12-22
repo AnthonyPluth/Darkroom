@@ -858,6 +858,69 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual({received.method for received in self.fake.requests}, {"GET"})
         self.assertTrue(scheduler.jobs["syncthing.reconcile"].own_thread)
 
+    def pressed(self, scheduler, at, *names):
+        for job in scheduler.jobs.values():
+            job.next_due = float("inf")
+        for name in names:
+            scheduler.wake(name)
+        self.assertEqual(set(scheduler.run_due(at)), set(names))
+        scheduler.wait(10)
+
+    def test_a_woken_reconcile_applies_a_changed_or_removed_device_and_a_released_folder_at_once(self):
+        from darkroom.domain import pixels
+        from darkroom.server.job_names import PIXEL_TEND_JOB, SYNCTHING_RECONCILE_JOB
+        from darkroom.storage import db
+
+        scheduler = self.serving()
+        scheduler.run_one(PIXEL_TEND_JOB, 105.0)
+        with db.session(self.engine) as opened:
+            pixels.update(opened, self.pixel, {"syncthing_device_id": SAM_DEVICE}, 106.0)
+        self.pressed(scheduler, 107.0, SYNCTHING_RECONCILE_JOB)
+        self.assertEqual({identity: entry["paused"] for identity, entry in self.fake.devices.items()}, {OWN: False, SAM_DEVICE: False})
+        self.assertFalse(self.folder()["paused"])
+        with db.session(self.engine) as opened:
+            pixels.update(opened, self.pixel, {"syncthing_device_id": None}, 108.0)
+        self.pressed(scheduler, 109.0, SYNCTHING_RECONCILE_JOB)
+        self.assertEqual((set(self.fake.devices), self.folder()), ({OWN}, None))
+        with db.session(self.engine) as opened:
+            pixels.update(opened, self.pixel, {"syncthing_device_id": JO_DEVICE}, 110.0)
+            transport.hold_removed(opened, self.pixel, 110.0)
+        self.pressed(scheduler, 111.0, SYNCTHING_RECONCILE_JOB)
+        self.assertIsNone(self.folder())
+        with db.session(self.engine, writing=True) as opened:
+            transport.release_folder(opened, self.pixel, 112.0)
+        self.pressed(scheduler, 113.0, SYNCTHING_RECONCILE_JOB)
+        self.assertFalse(self.folder()["paused"])
+
+    def test_a_press_shares_and_places_a_new_pixels_photo_only_after_its_check_and_never_past_a_failed_share_check(self):
+        from darkroom.server.job_names import PIXEL_TEND_JOB, SYNCTHING_RECONCILE_JOB
+        from darkroom.storage import share
+
+        scheduler = self.serving()
+        sentinel = self.root / share.SHARE_SENTINEL_FILE
+        content = sentinel.read_bytes()
+        sentinel.write_bytes(b"another share")
+        self.pressed(scheduler, 105.0, SYNCTHING_RECONCILE_JOB, PIXEL_TEND_JOB)
+        self.assertFalse((self.root / f"_pixels/{self.pixel}/jo/a.jpg").exists())
+        self.assertTrue(self.folder() is None or self.folder()["paused"])
+        sentinel.write_bytes(content)
+        self.pressed(scheduler, 106.0, SYNCTHING_RECONCILE_JOB, PIXEL_TEND_JOB)
+        self.assertTrue((self.root / f"_pixels/{self.pixel}/jo/a.jpg").is_file())
+        self.assertFalse(self.folder()["paused"])
+
+    def test_a_lower_folder_limit_leaves_every_placed_copy_where_it_is(self):
+        from darkroom.server.job_names import PIXEL_TEND_JOB
+        from darkroom.storage import db
+        from darkroom.storage.models import PixelCopy
+
+        scheduler = self.serving()
+        scheduler.run_one(PIXEL_TEND_JOB, 105.0)
+        with mock.patch.object(pixel_folder, "GIGABYTE", 0):
+            self.pressed(scheduler, 106.0, PIXEL_TEND_JOB)
+        self.assertTrue((self.root / f"_pixels/{self.pixel}/jo/a.jpg").is_file())
+        with db.session(self.engine) as opened:
+            self.assertEqual([copy.state for copy in opened.query(PixelCopy)], ["placed"])
+
     def test_a_tend_that_places_or_prunes_asks_syncthing_to_scan_that_folder_outside_any_writing_transaction(self):
         from tests.shared import writers_during
 
