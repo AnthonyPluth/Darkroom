@@ -15,7 +15,7 @@ import unittest
 import urllib.error
 import urllib.request
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from email.message import Message
 from pathlib import Path
@@ -389,9 +389,10 @@ def serve_in_thread(test: unittest.TestCase, server: handler.ThreadingHTTPServer
     test.addCleanup(stop)
 
 
-def start_server(test: unittest.TestCase, settings: config.Settings, engine: Engine | None = None) -> tuple[str, config.Settings]:
+def start_server(test: unittest.TestCase, settings: config.Settings, engine: Engine | None = None, wake: Callable[[str], None] | None = None,
+                 backfill: Callable[[Collection[int], Collection[int]], None] | None = None) -> tuple[str, config.Settings]:
     engine = engine or own_database(test)
-    server = handler.make_server(settings, host="127.0.0.1", port=0, engine=engine)
+    server = handler.make_server(settings, host="127.0.0.1", port=0, engine=engine, wake=wake, backfill=backfill)
     base = f"http://127.0.0.1:{server.server_address[1]}"
     bound = dataclasses.replace(settings, public_url=settings.public_url or base)
     server.RequestHandlerClass.settings = bound

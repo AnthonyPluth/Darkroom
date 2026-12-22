@@ -11,7 +11,9 @@ from darkroom.domain import managed_switch
 from darkroom.domain.ingest import run
 from darkroom.server import contract
 from darkroom.server.api.browser_internal import engine_of
+from darkroom.server.api.start_now import woken
 from darkroom.server.common import Request, Response, error_response, json_response
+from darkroom.server.job_names import IMPORT_JOB
 from darkroom.storage import db
 from darkroom.storage.models import Export, ExportPart, ImportRun
 from darkroom.storage.paths import Photos
@@ -88,6 +90,7 @@ def request(request: Request) -> Annotated[Response, contract.ImportQueued]:
         return error_response("no such export", 404)
     except (run.AlreadyImported, run.NotReady, managed_switch.Refused) as error:
         return error_response(str(error), 409)
+    woken(request, IMPORT_JOB)
     return json_response(reply, 202)
 
 

@@ -17,7 +17,7 @@ from darkroom.domain import alert_push, alerts, backfill, browser_jobs, download
 from darkroom.domain.ingest import cleanup, finish_export, heartbeat, part_free, part_ingest, run, run_now, tick_steps
 from darkroom.providers import immich, resend, syncthing
 from darkroom.providers.push_note import Pusher
-from darkroom.server.job_names import CAMERA_MOVE_JOB, RUN_NOW_JOB, TRANSFER_JOB
+from darkroom.server.job_names import CAMERA_MOVE_JOB, IMPORT_JOB, PIXEL_TEND_JOB, RUN_NOW_JOB, SYNCTHING_RECONCILE_JOB, TRANSFER_JOB
 from darkroom.storage import db, stored_settings
 from darkroom.storage.models import Person
 from darkroom.storage.paths import Photos
@@ -233,7 +233,6 @@ INDEX_SECONDS = 3600.0
 INDEX_FIRST_AFTER_SECONDS = 120.0
 SESSION_RECHECK_SECONDS = 3600.0
 BROWSER_LEASE_TICK_SECONDS = 60.0
-IMPORT_JOB = "imports"
 IMPORT_TICK_SECONDS = 60.0
 IMPORT_WATCH_SECONDS = 60.0
 EXPORT_CHECK_TICK_SECONDS = 600.0
@@ -242,7 +241,6 @@ CLEANUP_HOUR = 4
 THIRD_COPIES_JOB = "third_copies"
 THIRD_COPY_SECONDS = 3600.0
 THIRD_COPY_AGAIN_SECONDS = 60.0
-PIXEL_TEND_JOB = "pixels.tend"
 PIXEL_TEND_SECONDS = 3600.0
 RECONCILE_JOB = "immich.reconcile"
 ENRICH_JOB = "enrichment"
@@ -411,10 +409,10 @@ def gate_syncthing(scheduler: Scheduler, settings: Settings, engine: Engine, now
             reconcile(at, True)
             review_transport(settings, engine, at)
 
-    scheduler.guarded(Registered("syncthing.reconcile", lambda at: reconcile(at, True), None, None, now), now)
+    scheduler.guarded(Registered(SYNCTHING_RECONCILE_JOB, lambda at: reconcile(at, True), None, None, now), now)
     scheduler.guarded(Registered("syncthing.alerts", lambda at: review_transport(settings, engine, at), None, None, now), now)
     scheduler.every("syncthing.gate", SYNCTHING_RECHECK_SECONDS, recheck_syncthing, first_after=SYNCTHING_RECHECK_SECONDS, now=now)
-    scheduler.every("syncthing.reconcile", SYNCTHING_RECONCILE_SECONDS, lambda at: reconcile(at, False), first_after=SYNCTHING_RECONCILE_SECONDS, now=now,
+    scheduler.every(SYNCTHING_RECONCILE_JOB, SYNCTHING_RECONCILE_SECONDS, lambda at: reconcile(at, False), first_after=SYNCTHING_RECONCILE_SECONDS, now=now,
                     own_thread=True)
     return scheduler
 

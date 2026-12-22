@@ -165,6 +165,15 @@ def lock(opened: Session, pixel_id: int) -> None:
         raise accounts.Busy("Darkroom is busy with another change; try again in a moment") from None
 
 
+def delivery(opened: Session, pixel: Pixel) -> tuple[str | None, int, list[int]]:
+    return pixel.syncthing_device_id, pixel.google_account_id, people_of(opened, pixel.id)
+
+
+def locked_delivery(opened: Session, pixel_id: int) -> tuple[str | None, int, list[int]]:
+    lock(opened, pixel_id)
+    return delivery(opened, get(opened, pixel_id))
+
+
 def update(opened: Session, pixel_id: int, fields: dict[str, object], now: float, own: str | None = None) -> Pixel:
     lock(opened, pixel_id)
     pixel = get(opened, pixel_id)

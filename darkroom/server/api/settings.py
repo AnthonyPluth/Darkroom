@@ -7,7 +7,9 @@ from sqlalchemy.orm import Session
 from darkroom import config, validate
 from darkroom.domain import alerts, app_settings, review
 from darkroom.server import contract
+from darkroom.server.api.start_now import woken
 from darkroom.server.common import Request, Response, engine_of, error_response, json_response, now
+from darkroom.server.job_names import PIXEL_TEND_JOB
 from darkroom.storage import db
 
 MAX_BODY = 4 * 1024
@@ -71,6 +73,8 @@ def change_settings(request: Annotated[Request, contract.SettingsBody]) -> Annot
     except validate.Invalid as error:
         return error_response(str(error), 400)
     with db.session(engine_of(request), writing=True) as opened:
-        app_settings.change(opened, wanted, acting_person(opened, request), now())
+        changed = app_settings.change(opened, wanted, acting_person(opened, request), now())
         shown = app_settings.read(opened)
+    if "pixel_folder_cap_gb" in changed:
+        woken(request, PIXEL_TEND_JOB)
     return json_response(view_of(shown))

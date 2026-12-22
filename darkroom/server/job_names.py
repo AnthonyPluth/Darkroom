@@ -1,3 +1,6 @@
+IMPORT_JOB = "imports"
+PIXEL_TEND_JOB = "pixels.tend"
 RUN_NOW_JOB = "exceptions.run_now"
+SYNCTHING_RECONCILE_JOB = "syncthing.reconcile"
 TRANSFER_JOB = "transfers.tick"
 CAMERA_MOVE_JOB = "transfers.camera_moves"

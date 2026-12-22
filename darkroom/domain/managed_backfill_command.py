@@ -18,10 +18,12 @@ NO_KEY: Final = "this person has no Immich user and key saved, so the backfill c
 UNKNOWN_REASON: Final = "a reason this version of Darkroom does not know"
 ON_NOTE: Final = ("The next Immich reconcile tick (the import tick) maps this person's local items that Immich already holds and uploads the rest. "
                   "This command ran nothing and touched no file.")
+STARTED_NOTE: Final = ("Darkroom starts it now, or right after the Immich reconcile if one is running: it maps this person's local items that Immich "
+                       "already holds and uploads the rest.")
 OFF_NOTE: Final = "A run already in flight finishes its batch. Nothing is undone and the state is kept, so turning it on again resumes from the receipts."
 INDEPENDENT: Final = "The backfill does not depend on whether this person's Immich-managed imports are switched on yet ({state}): it runs by its own setting."
 ALREADY: Final = "The backfill was already {state}; nothing was changed."
-NOTES: Final = frozenset({ON_NOTE, OFF_NOTE, ALREADY.format(state="on"), ALREADY.format(state="off"), managed_switch_command.ADMIN_KEY})
+NOTES: Final = frozenset({ON_NOTE, STARTED_NOTE, OFF_NOTE, ALREADY.format(state="on"), ALREADY.format(state="off"), managed_switch_command.ADMIN_KEY})
 
 
 def is_on(person: Person) -> bool:
@@ -127,6 +129,14 @@ def turn_on(opened: Session, settings: config.Settings, person: Person, now: flo
     opened.commit()
     opened.refresh(person)
     return Result(True, (*status_lines(opened, person, now), ON_NOTE, *managed_switch_command.administrator_note(settings, probe, client)))
+
+
+def turned_on(done: Result) -> bool:
+    return done.ok and ON_NOTE in done.lines
+
+
+def started_now(done: Result) -> Result:
+    return Result(done.ok, tuple(STARTED_NOTE if line == ON_NOTE else line for line in done.lines))
 
 
 def turn_off(opened: Session, person: Person, now: float) -> Result:
