@@ -1,11 +1,13 @@
 export interface AccountCreateBody {
   email: string;
   default_person_id: number;
+  google_password?: string;
 }
 
 export interface AccountPatchBody {
   email?: string;
   default_person_id?: number;
+  google_password?: string | null;
 }
 
 export interface AccountReply {
@@ -30,6 +32,7 @@ export interface AccountView {
   schedule_end: number | null;
   renew_from: number | null;
   served_people: number[];
+  google_password: "none" | "saved" | "refused" | "unreadable";
   created: number;
 }
 
@@ -893,6 +896,18 @@ export interface PartReply {
   part: DownloadPartPlan;
 }
 
+export type PasswordBody = Record<string, never>;
+
+export interface PasswordOutcomeBody {
+  saved: number;
+  outcome: "accepted" | "refused";
+}
+
+export interface PasswordReply {
+  password: string | null;
+  saved: number | null;
+}
+
 export interface People {
   people: PersonView[];
 }
@@ -1460,6 +1475,8 @@ export interface Endpoints {
   "POST /internal/browser/jobs/{id}/progress": { body: ProgressBody; reply: WorkerReply };
   "POST /internal/browser/jobs/{id}/waiting": { body: WaitingBody; reply: WorkerReply };
   "POST /internal/browser/jobs/{id}/on-screen": { body: OnScreenBody; reply: WorkerReply };
+  "POST /internal/browser/jobs/{id}/password": { body: PasswordBody; reply: PasswordReply };
+  "POST /internal/browser/jobs/{id}/password-outcome": { body: PasswordOutcomeBody; reply: WorkerReply };
   "POST /internal/browser/jobs/{id}/done": { body: DoneBody; reply: WorkerReply };
   "POST /internal/browser/jobs/{id}/failed": { body: FailedBody; reply: WorkerReply };
   "POST /internal/browser/jobs/{id}/download": { body: DownloadPlanBody; reply: DownloadPlan };

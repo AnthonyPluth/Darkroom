@@ -253,6 +253,9 @@ class ManagedBackfillBody(TypedDict):
     on: bool
 
 
+GooglePasswordState = Literal["none", "saved", "refused", "unreadable"]
+
+
 class AccountView(TypedDict):
     id: int
     email: str
@@ -263,6 +266,7 @@ class AccountView(TypedDict):
     schedule_end: float | None
     renew_from: float | None
     served_people: list[int]
+    google_password: GooglePasswordState
     created: float
 
 
@@ -277,11 +281,13 @@ class AccountReply(TypedDict):
 class AccountCreateBody(TypedDict):
     email: str
     default_person_id: int
+    google_password: NotRequired[str]
 
 
 class AccountPatchBody(TypedDict):
     email: NotRequired[str]
     default_person_id: NotRequired[int]
+    google_password: NotRequired[str | None]
 
 
 class ScheduleCheckedBody(TypedDict):
@@ -455,6 +461,20 @@ class OpenedBody(TypedDict):
 
 class WaitingBody(TypedDict):
     reason: str
+
+
+class PasswordBody(TypedDict):
+    pass
+
+
+class PasswordReply(TypedDict):
+    password: str | None
+    saved: float | None
+
+
+class PasswordOutcomeBody(TypedDict):
+    saved: float
+    outcome: Literal["accepted", "refused"]
 
 
 class DoneBody(TypedDict):

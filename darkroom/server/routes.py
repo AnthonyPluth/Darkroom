@@ -149,6 +149,8 @@ ROUTES: tuple[Route, ...] = (
     Route("POST", "/internal/browser/jobs/{id}/progress", browser_internal.progress, "worker"),
     Route("POST", "/internal/browser/jobs/{id}/waiting", browser_internal.waiting, "worker"),
     Route("POST", "/internal/browser/jobs/{id}/on-screen", browser_internal.on_screen, "worker"),
+    Route("POST", "/internal/browser/jobs/{id}/password", browser_internal.password, "worker"),
+    Route("POST", "/internal/browser/jobs/{id}/password-outcome", browser_internal.password_outcome, "worker"),
     Route("POST", "/internal/browser/jobs/{id}/done", browser_internal.done, "worker"),
     Route("POST", "/internal/browser/jobs/{id}/failed", browser_internal.failed, "worker"),
     Route("POST", "/internal/browser/jobs/{id}/download", browser_internal.download_plan, "worker"),

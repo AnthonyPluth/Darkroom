@@ -161,10 +161,10 @@ jobs:
         if: matrix.leg == 'chromium'
         run: |
           docker run --rm --cap-drop=ALL --security-opt no-new-privileges:true --security-opt seccomp=deploy/browser/seccomp.json --shm-size=1g -w /opt/worker/app -e PATH=/opt/worker/bin:/usr/local/bin:/usr/bin:/bin darkroom:smoke bash -c 'test -x /opt/google/chrome/chrome && bash /opt/worker/app/smoke.sh'
-      - name: Check that the image's Chromium resolves Takeout's links to the addresses the parser checked, with the deployment sandbox (tests/browser/test_chromium_links.py, which skips where there is no Chromium), and that the worker's real open_context records downloads on every tab (tests/browser/test_chromium_downloads.py)
+      - name: Check that the image's Chromium resolves Takeout's links to the addresses the parser checked, with the deployment sandbox (tests/browser/test_chromium_links.py, which skips where there is no Chromium), and that the worker's real open_context records downloads on every tab (tests/browser/test_chromium_downloads.py), and that a saved password is typed only into the stand-in's password prompt (tests/browser/test_chromium_password.py)
         if: matrix.leg == 'chromium'
         run: |
-          docker run --rm --cap-drop=ALL --security-opt no-new-privileges:true --security-opt seccomp=deploy/browser/seccomp.json --shm-size=1g -v "$PWD/tests:/opt/worker/app/tests:ro" -w /opt/worker/app -e DARKROOM_CHROMIUM_TESTS=1 darkroom:smoke /opt/worker/bin/python -m unittest -v tests.browser.test_chromium_links tests.browser.test_chromium_downloads
+          docker run --rm --cap-drop=ALL --security-opt no-new-privileges:true --security-opt seccomp=deploy/browser/seccomp.json --shm-size=1g -v "$PWD/tests:/opt/worker/app/tests:ro" -w /opt/worker/app -e DARKROOM_CHROMIUM_TESTS=1 darkroom:smoke /opt/worker/bin/python -m unittest -v tests.browser.test_chromium_links tests.browser.test_chromium_downloads tests.browser.test_chromium_password
       - name: Check that the Chrome window brought to the front with bring_to_front is the one on top of the virtual screen, under Xvfb with no window manager and the deployment sandbox (tests/browser/two_windows.py; not gating until it has passed here once, #494)
         if: matrix.leg == 'chromium'
         continue-on-error: true

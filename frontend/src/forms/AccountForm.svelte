@@ -3,6 +3,7 @@
   import { act } from "$lib/act";
   import type { AccountView, PersonView } from "$lib/api-types";
   import { apiCall } from "$lib/contract";
+  import { passwordHint, passwordWarning } from "$lib/view";
   import Field from "../components/Field.svelte";
   import FormError from "./FormError.svelte";
 
@@ -17,17 +18,23 @@
   const first = untrack(() => account);
   let email = $state(first?.email ?? "");
   let defaultPerson = $state(first?.default_person_id ?? untrack(() => people)[0]?.id ?? 0);
+  let password = $state("");
+  let removePassword = $state(false);
+  const kept = first !== null && first.google_password !== "none";
+  const warning = first ? passwordWarning(first.google_password) : null;
+  const moving = $derived(kept && first !== null && email.trim().toLowerCase() !== first.email);
   let busy = $state(false);
   let error = $state("");
 
   async function submit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     error = "";
-    const body = { email, default_person_id: defaultPerson };
+    const body = { email, default_person_id: defaultPerson, ...(password ? { google_password: password } : {}) };
+    const patch = removePassword && !password ? { ...body, google_password: null } : body;
     const saved = await act(
       () =>
         first
-          ? apiCall<"PATCH /api/accounts/{id}">(`/api/accounts/${first.id}`, { method: "PATCH", body })
+          ? apiCall<"PATCH /api/accounts/{id}">(`/api/accounts/${first.id}`, { method: "PATCH", body: patch })
           : apiCall<"POST /api/accounts">("/api/accounts", { method: "POST", body }),
       { busy: (on) => (busy = on), onError: (message) => (error = message) },
     );
@@ -50,6 +57,19 @@
       </select>
     {/snippet}
   </Field>
+  <Field label="Google password" hint={passwordHint(first?.google_password ?? "none")}>
+    {#snippet children(field)}
+      {#if warning}<p class="text-warn">{warning}</p>{/if}
+      {#if moving}<p class="text-warn">Changing the email removes the saved password.</p>{/if}
+      <input id={field.id} aria-describedby={field.describedby} class="input" name="google_password" type="password" autocomplete="off" maxlength="200" bind:value={password} />
+    {/snippet}
+  </Field>
+  {#if kept}
+    <label class="flex items-center gap-2">
+      <input type="checkbox" name="remove_google_password" class="size-5" disabled={password !== ""} bind:checked={removePassword} />
+      <span>Remove the saved password</span>
+    </label>
+  {/if}
   <FormError message={error} />
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div>

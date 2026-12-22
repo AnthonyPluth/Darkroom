@@ -840,7 +840,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0062")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0096")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0097")
             for table, _, point, _ in columns:
                 self.assertIsNone(connection.exec_driver_sql(f"SELECT {point} FROM {table}").scalar_one())
             config.attributes["connection"] = connection
@@ -887,7 +887,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0063")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0096")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0097")
             config.attributes["connection"] = connection
             command.downgrade(config, "0063")
             self.assertEqual(connection.exec_driver_sql("SELECT status, hold_path FROM review_items").one(), ("pending", "_inbox/jo/review/export-1/a.jpg"))
@@ -2023,7 +2023,7 @@ class MigrationTests(unittest.TestCase):
                     command.downgrade(config, "0094")
                 with self.engine.begin() as connection:
                     self.assertEqual(snapshot(connection, before, " ORDER BY 1"), before)
-                    self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0096")
+                    self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0097")
                     self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
         with self.engine.begin() as connection:
             connection.exec_driver_sql("UPDATE people SET managed_enrichment = NULL")
@@ -2065,6 +2065,35 @@ class MigrationTests(unittest.TestCase):
             self.assertNotIn("browser_opened", {column["name"] for column in inspect(connection).get_columns("browser_jobs")})
             self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
         db.migrate(self.engine)
+
+    def test_0097_saved_google_passwords_get_their_own_table_and_leave_everything_else_alone(self):
+        self.start_at("0096")
+        config = db.alembic_config(self.engine)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
+            connection.exec_driver_sql("INSERT INTO google_accounts (id, email, default_person_id, created) VALUES (1, 'jo@example.test', 1, 1.0), (2, 'sam@example.test', 1, 1.0)")
+            before = snapshot(connection, ("people", "google_accounts"), " ORDER BY id")
+        self.assertNotIn("google_passwords", inspect(self.engine).get_table_names())
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+            connection.exec_driver_sql("INSERT INTO google_passwords (account_id, password_sealed, saved_at) VALUES (1, 'sealed', 1.0), (2, 'sealed', 1.0)")
+            self.assertEqual(connection.exec_driver_sql("SELECT account_id, refused_at, unconfirmed FROM google_passwords ORDER BY account_id").all(), [(1, None, 0), (2, None, 0)])
+            connection.exec_driver_sql("DELETE FROM google_accounts WHERE id = 1")
+            self.assertEqual(connection.exec_driver_sql("SELECT account_id FROM google_passwords").all(), [(2,)])
+            connection.exec_driver_sql("INSERT INTO google_accounts (id, email, default_person_id, created) VALUES (1, 'jo@example.test', 1, 1.0)")
+        for label, values in (("an empty password", "1, '', 1.0, 0"), ("a count below nothing", "1, 'sealed', 1.0, -1"), ("a second row", "2, 'sealed', 1.0, 0"), ("no such account", "9, 'sealed', 1.0, 0")):
+            with self.subTest(label), self.assertRaises(IntegrityError), self.engine.begin() as connection:
+                connection.exec_driver_sql(f"INSERT INTO google_passwords (account_id, password_sealed, saved_at, unconfirmed) VALUES ({values})")
+        with self.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0096")
+            self.assertNotIn("google_passwords", inspect(connection).get_table_names())
+            self.assertEqual(snapshot(connection, before, " ORDER BY id"), before)
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
 
     def test_0054_retention_attestations_hold_one_active_record_of_each_kind_in_its_shape_and_keep_them_on_undo(self):
         self.start_at("0051")

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from darkroom_browser import selectors
+from darkroom_browser import saved_answer, selectors
 from darkroom_browser.context import Browser, JobContext, JobFailure, PageMoving
 from darkroom_browser.pages import takeout
 
@@ -98,6 +98,7 @@ def ensure_signed_in(ctx: JobContext, browser: Browser, say: Callable[[str], Non
     started = ctx.clock()
     unknown_since: float | None = None
     reported: str | None = None
+    answered = False
     while True:
         page = page_so_far(browser)
         state = read_state(ctx, looks, page, browser.current_url())
@@ -118,6 +119,9 @@ def ensure_signed_in(ctx: JobContext, browser: Browser, say: Callable[[str], Non
                 raise UnexpectedPage("the page stayed empty for more than 5 minutes" if takeout.is_blank(page) else "the page stayed unrecognised for more than 5 minutes")
         else:
             unknown_since = None
+            if state in SIGN_IN_STATES and saved_answer.answer(ctx, browser, own_tab=True):
+                answered = True
+                continue
             group = "wrong_account" if state == WRONG_ACCOUNT else "sign_in"
             if reported != group:
                 ctx.wait_for_user(waiting_reason(state))
@@ -128,4 +132,4 @@ def ensure_signed_in(ctx: JobContext, browser: Browser, say: Callable[[str], Non
         ctx.check()
     if reported is not None:
         (say or ctx.progress)("signed in")
-    return reported is not None
+    return answered or reported is not None

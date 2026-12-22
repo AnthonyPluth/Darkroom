@@ -5,7 +5,8 @@ from sqlalchemy import update as sql_update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from darkroom.domain import alerts, browser_jobs, events, exports, pixel_source, renewal
+from darkroom.config import Settings
+from darkroom.domain import alerts, browser_jobs, events, exports, google_password, pixel_source, renewal
 from darkroom.storage import db
 from darkroom.storage.paths import STALE_PROFILE, BrowserState, Photos
 from darkroom.storage.models import Alert, DedupeDecision, Export, GoogleAccount, MediaItem, Person, Pixel, PixelPerson, known_contents
@@ -105,6 +106,11 @@ def listing(opened: Session) -> list[GoogleAccount]:
     return list(opened.execute(select(GoogleAccount).order_by(GoogleAccount.id)).scalars())
 
 
+def as_dicts(opened: Session, settings: Settings, found: list[GoogleAccount]) -> list[dict[str, object]]:
+    states = google_password.states(opened, settings, [account.id for account in found])
+    return [as_dict(opened, account) | {"google_password": states[account.id]} for account in found]
+
+
 def as_dict(opened: Session, account: GoogleAccount) -> dict[str, object]:
     schedule = browser_jobs.schedule_of(account)
     created, end = (None, None) if schedule is None else schedule
@@ -176,6 +182,7 @@ def update(opened: Session, account_id: int, email: str | None, default_person_i
     if email is not None:
         if email != account.email:
             follow_alerts(opened, account.email, email)
+            google_password.forget(opened, account.id, now)
         account.email = email
     if default_person_id is not None:
         if default_person_id != account.default_person_id:

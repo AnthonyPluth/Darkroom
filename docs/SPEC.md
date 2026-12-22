@@ -118,7 +118,7 @@ Immich's iOS app uploads into Immich's own storage. Darkroom reads each new asse
 
 ## Takeout browser worker
 
-The worker drives Google Takeout in a real browser, reusing a session you sign in to by hand. It never types a Google password or 2FA code. One scheduled export per account covers both needs: its first archive is the full library (the one-time backfill), and later archives contain only new or changed items.
+The worker drives Google Takeout in a real browser, reusing a session you sign in to by hand. It never types a 2FA code, and types a Google password only when a household member saved it for that account, only into Google's own password prompt for that same account, and once per prompt. One scheduled export per account covers both needs: its first archive is the full library (the one-time backfill), and later archives contain only new or changed items.
 
 **Runtime** (current implementation; #284's target moves these processes into the one Darkroom container, see [the design](design/single-container.md#4-the-browser-in-the-container))
 
@@ -131,7 +131,7 @@ The worker drives Google Takeout in a real browser, reusing a session you sign i
 
 | Job | When | What it does |
 | --- | --- | --- |
-| Connect account | Onboarding, and whenever a session expires | Opens Takeout in the noVNC view. You sign in, including 2FA. The worker confirms the session and saves the profile |
+| Connect account | Onboarding, and whenever a session expires | Opens Takeout in the noVNC view. You sign in, including 2FA; if a password is saved for the account, the worker fills in Google's password prompt when you reach it. The worker confirms the session and saves the profile |
 | Create schedule | Once per account, and again once a schedule has ended unrenewed | Google Photos only, download link by email, .zip, 50 GB parts, scheduled export (every month for 1 year; the first export has everything, later ones only new and updated items). When Takeout already shows a monthly schedule, the job records it (its dates come from the banner's "Export N of M will start on …" text) and creates nothing; renewing always creates a new one |
 | Check status | Daily | Reads the Takeout downloads page for new exports. No Gmail access needed. Each export's creation and expiry times, its part list and Google's own count of each part's downloads come from the structured data Takeout embeds in the page it already loaded (no extra request), when that data passes its checks and agrees with the page's text; otherwise the page's text is used as before and the job's message says so in fixed words ([browser.md](deploy/browser.md#takeouts-embedded-data)). The links that are clicked always come from the page's own links |
 | Download | When an export is ready | Downloads every part to the person's inbox on Unraid, one part at a time per export (the next starts when the one before has been kept or has failed; different accounts' exports download at the same time). Verifies the part count and runs a zip integrity test |
@@ -382,7 +382,7 @@ Darkroom no longer deletes anything from the iPhones, so the one step that can l
 | A Pixel's transient folder is never pruned, or is pruned too early | Pruning acts on the Takeout match, which can take up to about two months (accepted, the Pixel has the space). Pruning deletes only the per-Pixel copy, only after an unreversed automatic tier 1 or 2 decision, `originals/` is never part of that folder, and the deletion gets its own Semgrep rule and test before it ships |
 | The Pixel's transient folder isn't turned on for backup in Google Photos | Its photos never reach Google. Darkroom alerts after a full export cycle with no match |
 | Google changes the Takeout pages and the worker breaks | Selectors in one module, screenshot on failure, alert. Fallback: download the parts by hand into the inbox |
-| Google flags the automation | Headed browser, saved profile, home IP, a few visits a week, no password automation |
+| Google flags the automation | Headed browser, saved profile, home IP, a few visits a week; a password is typed only if someone saved it, once per prompt |
 | An export expires before it's downloaded (about 7 days, 5 downloads per part) | Daily status check, alerts at 24 hours and 4 days, 3 attempts and at most 5 of Google's downloads per part (a click that ends at Google's password prompt uses a download but not an attempt; Google's own count, read by the status check and by the download job before each attempt, is the count toward the 5 whenever it is known and the part is not downloading) |
 | Immich's iOS background backup lags | Assumed to be a delay, not a loss (#202 checks how reliable it is). Darkroom copies each asset once Immich has it |
 | Renewing the schedule triggers another full export | Dedupe makes it safe. Plan disk headroom of about twice the largest library during an import |

@@ -24,6 +24,7 @@ describe("the made-up browser jobs of the Remote browser pages", () => {
     failed.signIn(1);
     expect(failed.list(1).jobs[0]).toMatchObject({ status: "failed", message: "the worker stopped reporting" });
     expect(browserJobs("waiting", 100).list(3).jobs[0]).toMatchObject({ account_id: 3, status: "waiting_for_user", message: "sign_in" });
+    expect(browserJobs("refused", 100).list(3).jobs[0]).toMatchObject({ account_id: 3, status: "waiting_for_user", message: "verify" });
     const loading = browserJobs("loading", 100);
     loading.signIn(1);
     expect(loading.list(1, 2).jobs).toMatchObject([{ account_id: 1, status: "running", browser_opened: 100, message: "" }]);

@@ -2,6 +2,8 @@
 
 Spike issue #432, written 2026-11-18 from documentation and the code alone: nothing was run against a Google account for it, and every item below that depends on how Google behaves is marked KNOWN (with its source) or UNVERIFIED. Related: #284 (the one container) and #424 ([per-part ingest](../design/per-part-ingest.md)).
 
+**Superseded in part on 2026-12-22:** the owner decided that a household member may save an account's Google password in Darkroom, encrypted, and that the worker types it into Google's own password prompt (docs/DECISIONS.md). Point 3 below, and "no stored password" among the constraints, describe the position before that. The rest stands: a code or a passkey is still the person's.
+
 ## The problem
 
 1. Google asks for the owner's passkey when they sign in to Takeout. The passkey cannot be used in the Chrome that runs inside Darkroom's container and is shown through the Remote browser page (noVNC): that browser runs in the container on the server, which has no platform authenticator, no security key and no Bluetooth device passed in, and noVNC only carries pixels, keys and mouse events.

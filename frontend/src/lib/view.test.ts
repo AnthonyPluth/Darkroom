@@ -2,13 +2,21 @@ import { describe, expect, it } from "vitest";
 import type { ImmichSwitchView } from "./api-types";
 import { onDay } from "./format";
 import { downloadingExport, keptPartsExport, perPartExport, expiredExport, failedDownload, failedExport, failedItemsExport, olderFailedDownload, spentDownload, familyAccount, importedExport, joAccount, preparingExport, queuedConnect, waitingConnect } from "../test/server";
-import { backfillFacts, backfillSentence, givenUpNote, sentenceOf, switchChip, switchSentence, switchSince, switchWaiting, accountExports, alertChip, checkNowSentence, currentExport, earlierExports, exportChip, failedCaptures, failedDownloadSentence, freedSize, freedTotal, heldTotal, importedPerPart, importedTotal, importFailureWords, keptSentence, partImportState, retryDownloadSentence, retryImportNote, retryImportSentence, retryItemsNote, jobSentence, lastExportSentence, maybeRenewed, renewNow, scheduleLive, partChip, partsLabel, reviewCount, needsSentence, pixelSyncthing, sessionChip, syncthingCard } from "./view";
+import { backfillFacts, backfillSentence, givenUpNote, sentenceOf, switchChip, switchSentence, switchSince, switchWaiting, accountExports, alertChip, checkNowSentence, currentExport, earlierExports, exportChip, failedCaptures, failedDownloadSentence, freedSize, freedTotal, heldTotal, importedPerPart, importedTotal, importFailureWords, keptSentence, partImportState, retryDownloadSentence, retryImportNote, retryImportSentence, retryItemsNote, jobSentence, lastExportSentence, maybeRenewed, renewNow, scheduleLive, partChip, partsLabel, reviewCount, needsSentence, passwordChip, pixelSyncthing, sessionChip, syncthingCard } from "./view";
 
 describe("sessionChip", () => {
   it("names each session state with a tone", () => {
     expect(sessionChip("ok")).toEqual({ tone: "ok", label: "Session ok" });
     expect(sessionChip("needs_sign_in")).toEqual({ tone: "bad", label: "Sign-in needed" });
     expect(sessionChip("unknown")).toEqual({ tone: "neutral", label: "Session not checked yet" });
+  });
+});
+
+describe("passwordChip", () => {
+  it("shows only the states that need someone", () => {
+    expect([passwordChip("none"), passwordChip("saved")]).toEqual([null, null]);
+    expect(passwordChip("refused")).toEqual({ tone: "warn", label: "Password not accepted" });
+    expect(passwordChip("unreadable")).toEqual({ tone: "warn", label: "Save password again" });
   });
 });
 

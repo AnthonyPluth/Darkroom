@@ -155,6 +155,9 @@
             {/if}
           </p>
           {/if}
+          {#if account.google_password === "refused" && reason !== "wrong_account"}
+            <p class="text-warn">Google didn't accept the saved password. Save the right one with Edit on the <a class="underline" href="/people">People page</a>.</p>
+          {/if}
         </div>
       </section>
     {/each}

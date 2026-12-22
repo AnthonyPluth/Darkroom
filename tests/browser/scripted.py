@@ -23,6 +23,14 @@ class Reporter:
     def __init__(self) -> None:
         self.events: list[tuple[str, str]] = []
         self.opens: list[int] = []
+        self.handed: list[dict[str, object]] = []
+        self.posts: list[tuple[str, dict[str, object]]] = []
+
+    def post(self, path: str, body: dict[str, object]) -> dict[str, object]:
+        self.posts.append((path.rpartition("/")[2], body))
+        if path.endswith("/password") and self.handed:
+            return self.handed.pop(0)
+        return {"password": None, "saved": None}
 
     def progress(self, job_id: int, message: str) -> None:
         self.events.append(("progress", message))
@@ -40,7 +48,21 @@ class Reporter:
         return [message for name, message in self.events if name == kind]
 
 
-class ScriptedBrowser:
+class NoPrompt:
+    def prompt_ready(self, email: str, own_tab: bool) -> bool:
+        return False
+
+    def answer_prompt(self, email: str, own_tab: bool, text: str) -> bool:
+        raise AssertionError("there is no prompt to answer here")
+
+    def prompt_there(self) -> bool | None:
+        raise AssertionError("there is no prompt to watch here")
+
+    def take_back(self, text: str) -> None:
+        raise AssertionError("nothing was typed here")
+
+
+class ScriptedBrowser(NoPrompt):
     folders_seconds = 0.0
     start_seconds = 0.0
 

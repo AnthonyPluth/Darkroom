@@ -28,7 +28,7 @@
   <p>Add each person whose photos Darkroom looks after, with an Immich API key from their own Immich account.</p>
 {:else if part === "accounts"}
   <h1 tabindex="-1" class="text-xl font-bold tracking-tight">Google accounts</h1>
-  <p>Add each Google account whose Google Photos Darkroom exports, and sign it in once in the remote browser. Darkroom never sees the password; you type it into Google yourself.</p>
+  <p>Add each Google account whose Google Photos Darkroom exports, and sign it in once in the remote browser. You type the password into Google yourself, or save it here and Darkroom types it when Google asks.</p>
 {:else}
   <h1 tabindex="-1" class="text-xl font-bold tracking-tight">Pixels</h1>
   <p>Add each Pixel that uploads to Google Photos, the Google account it uploads to and the people whose photos it carries.</p>

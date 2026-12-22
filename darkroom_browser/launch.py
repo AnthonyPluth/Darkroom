@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import json
+import os
 import platform
 import re
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +17,10 @@ VIEWPORT = {"width": 1280, "height": 900}
 IGNORED_DEFAULT_ARGS = ["--enable-automation"]
 BLINK_FEATURES_FLAG = "--disable-blink-features"
 ARGS = [f"{BLINK_FEATURES_FLAG}=AutomationControlled"]
+
+PREFERENCES = Path("Default") / "Preferences"
+SAVING_OFF = {"credentials_enable_service": False, "credentials_enable_autosignin": False}
+PROFILE_SAVING_OFF = {"password_manager_enabled": False}
 
 LAUNCH_TIMEOUT_SECONDS = 60
 TIMED_OUT = re.compile(r"timeout \d+ms exceeded")
@@ -57,6 +64,34 @@ def choose_channel(requested: str, machine: str | None = None, chrome_installed:
         return None
     installed = CHROME_BINARY.exists() if chrome_installed is None else chrome_installed
     return CHROME_CHANNEL if installed else None
+
+
+def with_saving_off(preferences: dict[str, Any]) -> dict[str, Any]:
+    profile = preferences.get("profile")
+    return preferences | SAVING_OFF | {"profile": (profile if isinstance(profile, dict) else {}) | PROFILE_SAVING_OFF}
+
+
+def never_offer_to_save(profile_dir: Path) -> bool:
+    path = profile_dir / PREFERENCES
+    try:
+        kept = json.loads(path.read_bytes()) if path.exists() else {}
+        if not isinstance(kept, dict):
+            return False
+        wanted = with_saving_off(kept)
+        if wanted == kept:
+            return True
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=".preferences-")
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8") as out:
+                json.dump(wanted, out)
+            os.replace(temporary, path)
+        except BaseException:
+            os.unlink(temporary)
+            raise
+    except (OSError, ValueError):
+        return False
+    return True
 
 
 def launch_options(profile_dir: Path, downloads: Path, channel: str | None) -> dict[str, Any]:

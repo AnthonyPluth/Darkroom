@@ -2,10 +2,30 @@ import type { AccountView, BrowserJobView, ExportPartDetail, ExportView, ImmichB
 import type { Tone } from "../components/Chip.svelte";
 import { ago, count, joined, lasted, onDay } from "./format";
 
+type GooglePasswordState = AccountView["google_password"];
+
 export function sessionChip(state: string): { tone: Tone; label: string } {
   if (state === "ok") return { tone: "ok", label: "Session ok" };
   if (state === "needs_sign_in") return { tone: "bad", label: "Sign-in needed" };
   return { tone: "neutral", label: "Session not checked yet" };
+}
+
+const PASSWORD_USE = "Darkroom types it only into Google's own password prompt for this account. Google may still ask you for a code or a passkey.";
+
+export function passwordHint(state: GooglePasswordState): string {
+  return state === "none" ? `Optional. Stored encrypted and never shown again. ${PASSWORD_USE}` : `A password is saved and is never shown again. Type a new one to replace it. ${PASSWORD_USE}`;
+}
+
+export function passwordWarning(state: GooglePasswordState): string | null {
+  if (state === "refused") return "Google didn't accept the saved password, so Darkroom stopped typing it. Type the right one here.";
+  if (state === "unreadable") return "Darkroom can't read the saved password any more. Type it here again.";
+  return null;
+}
+
+export function passwordChip(state: GooglePasswordState): { tone: Tone; label: string } | null {
+  if (state === "refused") return { tone: "warn", label: "Password not accepted" };
+  if (state === "unreadable") return { tone: "warn", label: "Save password again" };
+  return null;
 }
 
 export function alertChip(kind: string): { tone: Tone; label: string } {

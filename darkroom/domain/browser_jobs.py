@@ -301,6 +301,19 @@ def open_job(opened: Session, job_id: int) -> BrowserJob:
     return job
 
 
+def leased_job(opened: Session, job_id: int, now: float) -> BrowserJob:
+    job = open_job(opened, job_id)
+    if job.heartbeat is None or job.heartbeat < held_since(opened, now):
+        raise NotOpen(f"browser job {job_id} lost its lease")
+    return job
+
+
+def email_of(job: BrowserJob) -> str | None:
+    payload = json.loads(job.payload or "{}")
+    email = payload.get("email") if isinstance(payload, dict) else None
+    return email.strip().lower() if isinstance(email, str) else None
+
+
 def heartbeat(opened: Session, job_id: int, now: float) -> BrowserJob:
     job = open_job(opened, job_id)
     job.heartbeat = now

@@ -85,6 +85,7 @@ class GoogleStandIn(BaseHTTPRequestHandler):
 
 class ChromiumWorld(unittest.TestCase):
     handler = GoogleStandIn
+    hosts = (TAKEOUT, GOOGLES_DOWNLOAD_HOST)
 
     def setUp(self):
         if sync_playwright is None:
@@ -115,7 +116,7 @@ class ChromiumWorld(unittest.TestCase):
     def serve_tls(self, folder):
         folder.mkdir()
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=stand-in",
-                        "-addext", f"subjectAltName=DNS:{TAKEOUT},DNS:{GOOGLES_DOWNLOAD_HOST}",
+                        "-addext", "subjectAltName=" + ",".join(f"DNS:{host}" for host in self.hosts),
                         "-keyout", str(folder / "key.pem"), "-out", str(folder / "cert.pem")], check=True, capture_output=True)
         server = ThreadingHTTPServer(("127.0.0.1", 0), self.handler)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -129,7 +130,7 @@ class ChromiumWorld(unittest.TestCase):
 
     def open(self, executable):
         original = live.launch_options
-        rules = f"MAP {TAKEOUT} 127.0.0.1:{self.port}, MAP {GOOGLES_DOWNLOAD_HOST} 127.0.0.1:{self.port}"
+        rules = ", ".join(f"MAP {host} 127.0.0.1:{self.port}" for host in self.hosts)
 
         def headless(profile_dir, downloads, channel):
             options = original(profile_dir, downloads, None)
