@@ -116,7 +116,7 @@ class ReasonTests(FillCountsWorld):
             with self.subTest(reason=reason):
                 self.change(**values)
                 self.assertEqual(self.counted(), {reason: 1})
-                self.assertEqual(managed_enrich.WOULD_BE_PLANNED == reason, self.run_once().planned == 1)
+                self.assertEqual(reason == managed_enrich.WOULD_BE_PLANNED, self.run_once().planned == 1)
         with db.session(self.engine) as opened:
             opened.get(ManagedEnrichment, 1).state = "cancelled"
         self.permit(*IMPORT_GRANTS)
