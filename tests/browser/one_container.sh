@@ -61,11 +61,12 @@ echo "the restarted worker claimed another account's job on the internal API at 
 probe scan || fail "a secret-shaped value is in a process's environment or command line after the restart"
 
 if [ "$until" = lease-wait ]; then
-  echo "stopping before the wait for the killed worker's lease, which only measures the lease's timings; the image with shortened timings runs it"
+  echo "stopping before the wait for the killed worker's account to resume and the check of what ended its job; the image with shortened timings runs them"
   exit 0
 fi
 
 resume_by=$(python3 -c 'import sys; print(int(float(sys.argv[1]) + int(sys.argv[2])))' "$(field "$killed" at)" "$(probe resume-seconds)")
 wait_until "$resume_by" '[ "$(probe account-resumed "$connect")" -gt 0 ]'
 [ "$(probe lease-lost "$connect")" = 1 ] || fail "the killed worker's job $connect did not end the way a lost lease ends"
-echo "the killed worker's job $connect ended as a lost lease does, when the new worker started or when its lease ran out, and its account's next job started within $(probe resume-seconds) s of the kill"
+[ "$(probe ended-at-start "$connect")" = 1 ] || fail "the killed worker's job $connect did not end when the new worker told Darkroom it had started"
+echo "the killed worker's job $connect ended as a lost lease does, at the moment the new worker told Darkroom it had started, and its account's next job started within $(probe resume-seconds) s of the kill"

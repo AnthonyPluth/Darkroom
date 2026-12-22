@@ -19,6 +19,7 @@ from darkroom.storage.models import Alert, BrowserJob, Event, Export, GoogleAcco
 from darkroom_browser import client as worker_client
 from darkroom_browser import runner
 from tests.api_world import ApiCase
+from tests.browser import one_container
 from tests.shared import OnSocket, another_writer_holds_the_lock, own_database, worker_fetch, worker_socket_of, writers_during
 from tests.test_browser_jobs import add_account
 
@@ -462,6 +463,7 @@ class WorkerStartedTests(SignInCase):
             alerts = {alert.kind for alert in opened.execute(select(Alert)).scalars()}
             still_open = {alert.kind for alert in opened.execute(select(Alert).where(Alert.closed.is_(None))).scalars()}
             self.assertIsNone(browser_jobs.holds_profile(opened, self.account_id, utc_now().timestamp()))
+            self.assertEqual((one_container.lease_lost(opened, dead), one_container.ended_at_start(opened, dead), one_container.ended_at_start(opened, queued)), (1, 1, 0))
         self.assertEqual((alerts, still_open), ({"sign_in_needed", "failure"}, set()))
         self.assertEqual(self.jobs(id=queued), [(queued, "noop", "queued")], "a job no worker had taken stays queued")
         _, again = self.sign_in()
@@ -474,6 +476,7 @@ class WorkerStartedTests(SignInCase):
             browser_jobs.claim(opened, 1000.0)
         with db.session(self.engine, writing=True) as opened:
             self.assertEqual([job.id for job in lost_jobs.leases_expired(opened, self.settings, 1000.0 + browser_jobs.LEASE_SECONDS + 1)], [lost])
+            self.assertEqual(one_container.ended_at_start(opened, lost), 0, "no worker has said it started")
         started = 1000.0 + browser_jobs.LEASE_SECONDS + 30
         with db.session(self.engine) as opened:
             self.assertEqual(browser_jobs.holds_profile(opened, self.account_id, started), "lease_expired")
@@ -489,7 +492,8 @@ class WorkerStartedTests(SignInCase):
             browser_jobs.claim(opened, 1010.0)
         ended = 1010.0 + browser_jobs.LEASE_SECONDS + 1
         with db.session(self.engine, writing=True) as opened:
-            lost_jobs.leases_expired(opened, self.settings, ended)
+            [lost] = lost_jobs.leases_expired(opened, self.settings, ended)
+            self.assertEqual((one_container.lease_lost(opened, lost.id), one_container.ended_at_start(opened, lost.id)), (1, 0), "image CI tells a lease that ran out from a job a new worker ended")
             self.assertEqual(browser_jobs.holds_profile(opened, self.account_id, ended + 1), "lease_expired")
             self.assertIsNone(browser_jobs.claim(opened, ended + 1))
 

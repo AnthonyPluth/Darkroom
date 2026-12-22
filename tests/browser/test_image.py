@@ -219,7 +219,7 @@ class SingleImageTests(unittest.TestCase):
         for check in ("probe kill-worker", "probe enqueue-other noop", "probe scan", "probe relay", "probe csp", "probe viewer", "/data/browser/1/profile"):
             self.assertIn(check, before)
         self.assertEqual(after.count("exit 0"), 1)
-        for wait in ('"$(probe resume-seconds)"', "probe account-resumed", "probe lease-lost"):
+        for wait in ('"$(probe resume-seconds)"', "probe account-resumed", "probe lease-lost", "probe ended-at-start"):
             self.assertIn(wait, after)
             self.assertNotIn(wait, before)
         self.assertIn('case "$until" in ""|lease-wait) ;; *) fail', smoke)
