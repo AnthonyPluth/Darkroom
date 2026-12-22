@@ -490,9 +490,8 @@ class ParallelRunnerTests(unittest.TestCase):
         self.fake.enqueue(1, kind="download", account="1")
         self.fake.enqueue(2, kind="connect", account="2")
         self.start(self.make_runner(workers=2))
-        until(lambda: self.reports(2) == ["done"])
+        until(lambda: self.reports(2) == ["done"] and ("download", "1") in self.ran)
         self.assertEqual(self.reports(1), [], "the download is still running")
-        self.assertIn(("download", "1"), self.ran)
         self.release.set()
         until(lambda: self.reports(1) == ["done"])
 
@@ -590,13 +589,13 @@ class ParallelRunnerTests(unittest.TestCase):
         self.assertEqual(self.ran, [])
 
     def test_a_lost_lease_cancels_only_its_own_job(self):
-        self.fake.lost.add(1)
         self.fake.enqueue(1, kind="download", account="1")
         self.fake.enqueue(2, kind="download", account="2")
         self.start(self.make_runner(workers=3))
-        until(lambda: len(self.opened("1")) == 1 and self.opened("1")[0].closed)
+        until(lambda: sorted(self.ran) == [("download", "1"), ("download", "2")])
+        self.fake.lost.add(1)
+        until(lambda: self.opened("1")[0].closed)
         self.assertEqual(self.reports(1), [])
-        self.assertIn(("download", "2"), self.ran)
         self.assertFalse(self.opened("2")[0].closed, "the other account's job keeps running")
         self.release.set()
         until(lambda: self.reports(2) == ["done"])
