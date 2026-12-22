@@ -21,6 +21,11 @@ OPT_IN_RULES = (
                                    "(immich_key_ended_at IS NOT NULL AND immich_key_ended_reason IS NOT NULL AND immich_api_key_sealed IS NULL)"),
 )
 DEFAULT_ON_RULES = (("ck_people_managed_enrichment", "managed_enrichment IN ('paused', 'off')"),)
+OPTED_IN = "enrichment_opted_in"
+OPTED_OUT = "enrichment_opted_out"
+HELD_BACK = ("a person's enrichment is paused or off, and undoing 0095 would lose that; with the service stopped, so that nothing is filled meanwhile, "
+             "run `python run.py enrichment resume --person <slug>` for each person who is paused and "
+             "`python run.py enrichment on --person <slug>` for each person who is off before downgrading past 0095")
 
 
 def begin_sqlite_ddl(connection: sa.Connection) -> None:
@@ -89,11 +94,20 @@ def reshape(change) -> None:
         recreate(change)
 
 
+def opted_out(connection: sa.Connection) -> list[int]:
+    people = sa.table(TABLE, sa.column("id"), sa.column("slug"), sa.column("managed_enrichment"), sa.column("immich_key_ended_reason"))
+    events = sa.table("events", sa.column("id"), sa.column("time"), sa.column("type"), sa.column("subject"))
+    latest_choice = (sa.select(events.c.type).where(events.c.subject == people.c.slug, events.c.type.in_((OPTED_IN, OPTED_OUT)))
+                     .order_by(events.c.time.desc(), events.c.id.desc()).limit(1).scalar_subquery())
+    said_no = sa.or_(people.c.immich_key_ended_reason == "opted_out", latest_choice == OPTED_OUT)
+    return list(connection.execute(sa.select(people.c.id).where(people.c.managed_enrichment.is_(None), said_no)).scalars())
+
+
 def upgrade() -> None:
     connection = op.get_bind()
     begin_sqlite_ddl(connection)
-    people = sa.table(TABLE, sa.column("id"), sa.column("managed_enrichment"), sa.column("immich_key_form"), sa.column("immich_key_ended_reason"))
-    turned_off = list(connection.execute(sa.select(people.c.id).where(people.c.immich_key_ended_reason == "opted_out")).scalars())
+    people = sa.table(TABLE, sa.column("id"), sa.column("managed_enrichment"), sa.column("immich_key_form"))
+    turned_off = opted_out(connection)
     connection.execute(people.update().where(people.c.managed_enrichment == "on").values(managed_enrichment=None, immich_key_form=None))
     reshape(to_default_on)
     connection.execute(people.update().where(people.c.id.in_(turned_off)).values(managed_enrichment="off"))
@@ -102,6 +116,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     connection = op.get_bind()
     begin_sqlite_ddl(connection)
-    people = sa.table(TABLE, sa.column("managed_enrichment"))
-    connection.execute(people.update().values(managed_enrichment=None))
+    people = sa.table(TABLE, sa.column("id"), sa.column("managed_enrichment"))
+    if connection.execute(sa.select(people.c.id).where(people.c.managed_enrichment.is_not(None)).limit(1)).first() is not None:
+        raise RuntimeError(HELD_BACK)
     reshape(to_opt_in)

@@ -1972,11 +1972,20 @@ class MigrationTests(unittest.TestCase):
         with self.engine.begin() as connection:
             for number, slug, state, form, sealed, ended in ((1, "on", "'on'", "'all'", "'sealed-1'", "NULL"), (2, "paused", "'paused'", "'all'", "'sealed-2'", "NULL"),
                                                              (3, "never", "NULL", "NULL", "'sealed-3'", "NULL"), (4, "bare", "NULL", "NULL", "NULL", "NULL"),
-                                                             (5, "out", "NULL", "NULL", "NULL", "'opted_out'"), (6, "gone", "NULL", "NULL", "NULL", "'sign_in_ended'")):
+                                                             (5, "out", "NULL", "NULL", "NULL", "'opted_out'"), (6, "gone", "NULL", "NULL", "NULL", "'sign_in_ended'"),
+                                                             (7, "out-key-again", "NULL", "NULL", "'sealed-7'", "NULL"), (8, "out-in-out", "NULL", "NULL", "'sealed-8'", "NULL"),
+                                                             (9, "out-then-in", "'on'", "'all'", "'sealed-9'", "NULL"), (10, "in-then-gone", "NULL", "NULL", "NULL", "'sign_in_ended'"),
+                                                             (11, "same-time", "NULL", "NULL", "'sealed-11'", "NULL"), (12, "paused-after-out", "'paused'", "'all'", "'sealed-12'", "NULL")):
                 connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created, managed_enrichment, immich_key_form, "
                                            "immich_api_key_sealed, immich_key_set_at, immich_key_ended_at, immich_key_ended_reason) "
                                            f"VALUES ({number}, '{slug}', '{slug}', 'o{number}', 'g{number}', 1.0, {state}, {form}, {sealed}, "
                                            f"{'NULL' if form == 'NULL' else '3.0'}, {'NULL' if ended == 'NULL' else '4.0'}, {ended})")
+            for number, (moment, kind, slug) in enumerate(((9.0, "opted_out", "out-key-again"), (5.0, "opted_in", "out-key-again"), (3.0, "opted_out", "out-in-out"),
+                                                           (4.0, "opted_in", "out-in-out"), (5.0, "opted_out", "out-in-out"), (6.0, "key_ended", "out-in-out"),
+                                                           (4.0, "opted_out", "out-then-in"), (6.0, "opted_in", "out-then-in"), (4.0, "opted_out", "in-then-gone"),
+                                                           (5.0, "opted_in", "in-then-gone"), (6.0, "key_ended", "in-then-gone"), (7.0, "opted_in", "same-time"),
+                                                           (7.0, "opted_out", "same-time"), (8.0, "opted_out", "paused-after-out"), (8.0, "opted_out", "nobody")), 1):
+                connection.exec_driver_sql(f"INSERT INTO events (id, time, type, subject) VALUES ({number}, {moment}, 'enrichment_{kind}', '{slug}')")
             connection.exec_driver_sql("INSERT INTO media_items (id, person_id, source, path, sha1, bytes, mtime, captured_utc, indexed_at) "
                                        f"VALUES (1, 1, 'phone', 'on/originals/a.jpg', {sha1}, 5, 2.0, 3.0, 1.0)")
             connection.exec_driver_sql("INSERT INTO managed_import_intents (id, person_id, kind, owner_id, resource_manifest, created_at) VALUES (1, 1, 'backfill', 'owner', '{}', 1.0)")
@@ -1985,15 +1994,17 @@ class MigrationTests(unittest.TestCase):
             connection.exec_driver_sql("INSERT INTO managed_enrichments (id, person_id, owner_id, asset_id, sha1, source_kind, receipt_id, source_key, hold, plan, plan_key, state, "
                                        f"planned_at, updated_at) VALUES (1, 1, 'owner', 'asset', {sha1}, 'receipt', 1, 'k', 'not_settled', '{{\"place\": 1}}', '{'b' * 64}', 'planned', 1.0, 1.0)")
             connection.exec_driver_sql("INSERT INTO users (sub, email, email_verified, last_seen, access_ended_at, access_refused_at) VALUES ('s', 'jo@example.test', TRUE, 2.0, 5.0, 6.0)")
-            kept = snapshot(connection, ("media_items", "managed_import_intents", "managed_import_receipts", "managed_enrichments", "users"), " ORDER BY 1")
-        sealed = [(1, "sealed-1"), (2, "sealed-2"), (3, "sealed-3"), (4, None), (5, None), (6, None)]
+            kept = snapshot(connection, ("media_items", "managed_import_intents", "managed_import_receipts", "managed_enrichments", "users", "events"), " ORDER BY 1")
+        sealed = [(1, "sealed-1"), (2, "sealed-2"), (3, "sealed-3"), (4, None), (5, None), (6, None), (7, "sealed-7"), (8, "sealed-8"), (9, "sealed-9"), (10, None),
+                  (11, "sealed-11"), (12, "sealed-12")]
         db.migrate(self.engine)
         with self.engine.begin() as connection:
             self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
             self.assertEqual(snapshot(connection, kept, " ORDER BY 1"), kept)
             self.assertEqual([tuple(row) for row in connection.exec_driver_sql("SELECT id, immich_api_key_sealed FROM people ORDER BY id")], sealed)
             self.assertEqual([tuple(row) for row in connection.exec_driver_sql("SELECT slug, managed_enrichment FROM people ORDER BY id")],
-                             [("on", None), ("paused", "paused"), ("never", None), ("bare", None), ("out", "off"), ("gone", None)])
+                             [("on", None), ("paused", "paused"), ("never", None), ("bare", None), ("out", "off"), ("gone", None), ("out-key-again", "off"), ("out-in-out", "off"),
+                              ("out-then-in", None), ("in-then-gone", None), ("same-time", "off"), ("paused-after-out", "paused")])
         gone = {"immich_key_form", "immich_key_set_at", "immich_key_verified_at", "immich_key_ended_at", "immich_key_ended_reason"}
         self.assertEqual({column["name"] for column in inspect(self.engine).get_columns("people")} & gone, set())
         for value in ("on", "maybe"):
@@ -2001,7 +2012,22 @@ class MigrationTests(unittest.TestCase):
                 connection.exec_driver_sql(f"UPDATE people SET managed_enrichment = '{value}'")
         with self.assertRaises(IntegrityError), self.engine.begin() as connection:
             connection.exec_driver_sql("DELETE FROM people WHERE id = 1")
+        for state in ("paused", "off"):
+            with self.subTest(state=state):
+                with self.engine.begin() as connection:
+                    connection.exec_driver_sql("UPDATE people SET managed_enrichment = NULL")
+                    connection.exec_driver_sql(f"UPDATE people SET managed_enrichment = '{state}' WHERE id = 2")
+                    before = snapshot(connection, ("people", *kept), " ORDER BY 1")
+                with self.assertRaisesRegex(RuntimeError, "enrichment resume --person <slug>.*enrichment on --person <slug>"), self.engine.begin() as connection:
+                    config.attributes["connection"] = connection
+                    command.downgrade(config, "0094")
+                with self.engine.begin() as connection:
+                    self.assertEqual(snapshot(connection, before, " ORDER BY 1"), before)
+                    self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0095")
+                    self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
         with self.engine.begin() as connection:
+            connection.exec_driver_sql("UPDATE people SET managed_enrichment = NULL")
+            people = snapshot(connection, ("people",), " ORDER BY 1")
             config.attributes["connection"] = connection
             command.downgrade(config, "0094")
             self.assertEqual(snapshot(connection, kept, " ORDER BY 1"), kept)
@@ -2013,6 +2039,11 @@ class MigrationTests(unittest.TestCase):
         db.migrate(self.engine)
         with self.engine.begin() as connection:
             self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(snapshot(connection, kept, " ORDER BY 1"), kept)
+            self.assertEqual(connection.exec_driver_sql("SELECT slug FROM people WHERE managed_enrichment = 'off' ORDER BY id").scalars().all(),
+                             ["out-key-again", "out-in-out", "same-time", "paused-after-out"])
+            connection.exec_driver_sql("UPDATE people SET managed_enrichment = NULL")
+            self.assertEqual(snapshot(connection, people, " ORDER BY 1"), people)
     def test_0054_retention_attestations_hold_one_active_record_of_each_kind_in_its_shape_and_keep_them_on_undo(self):
         self.start_at("0051")
         config = db.alembic_config(self.engine)

@@ -288,6 +288,7 @@ The claim is one compare-and-set under the write lock (`planned` to `outcome_unk
 | After the claim, before the request | `outcome_unknown`, lease running, then out | Waits for the lease, reads the asset: every sent field (`written_fields`) still equals the persisted `before_snapshot`, so the request did not apply: back to `planned` (attempt counted) |
 | The request was sent, the answer lost, or a 5xx | `outcome_unknown` | The same read, compared **over `written_fields` only** (the persisted subset that was actually sent, never the whole plan): if every field in `written_fields` equals the plan's value it is `written`; if every one equals its `before_snapshot` value it is `planned` again; if anything else (the person edited it, or Immich changed it) `conflict`, no resend. A plan field that was not sent because the fresh read found it present (a different existing description, say) is not part of this comparison: it is checked separately, against the `before_snapshot`, as an untouched field by step 8's read-back, so a lost answer for a place-only send is not a `conflict` just because the description differs from Google's |
 | After the 2xx, before `written` was recorded | `outcome_unknown` | As above |
+| Any of the three above, or after `written`, and the person's Immich user was changed before the next run (2026-12-22) | `outcome_unknown` or `written` | The exception: `cancelled` with no read, because the new key can't read the earlier user's photo. The write may have landed in the earlier user's library; it is not read back, and a change to anything else on that photo is not looked for |
 | After `written`, before the read-back | `written` | Reads again (the read-back is idempotent); at most `POLLS` (5) reads 2 s apart per tick |
 | After `verified`, before the receipt's hold was cleared | `verified`, hold still set | A compare-and-set on the receipt's hold while it is `bytes_verified` and the row is `verified`; the second run matches nothing |
 | A database restored from an older backup | An open row for an asset Immich already shows filled | `outcome_unknown` or `planned` becomes `written` on the read; nothing is sent again, and no snapshot value is ever sent |
@@ -306,6 +307,8 @@ The claim is one compare-and-set under the write lock (`planned` to `outcome_unk
 | `conflict` | Closed; the receipt keeps its hold and the owner resolves it |
 | `refused` | Closed; the receipt keeps its hold |
 | `cancelled` | Closed; audit only, and it never blocks planning again once the person is authorized |
+
+When the person's Immich user was changed (2026-12-22), the `outcome_unknown` and `written` rows for the earlier user are the exception to this table: both are `cancelled` with no read, as in the crash table above.
 
 No state needs a write, a resend or an opt-in to close, so authorization ending cannot leave a row open, and no receipt waits for a hand-back that only an enabled job could give.
 
