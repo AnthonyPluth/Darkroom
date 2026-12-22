@@ -187,6 +187,9 @@ class Client:
     def on_screen(self, job_id: int) -> None:
         self.post(f"/internal/browser/jobs/{job_id}/on-screen", {})
 
+    def opened(self, job_id: int, folders_seconds: float, start_seconds: float) -> None:
+        self.post(f"/internal/browser/jobs/{job_id}/opened", {"folders_ms": round(folders_seconds * 1000), "start_ms": round(start_seconds * 1000)})
+
     def download_plan(self, job_id: int) -> dict[str, Any]:
         return self.post(f"/internal/browser/jobs/{job_id}/download", {})
 
@@ -196,8 +199,10 @@ class Client:
     def done(self, job_id: int, result: dict[str, object]) -> None:
         self.post(f"/internal/browser/jobs/{job_id}/done", {"result": result})
 
-    def failed(self, job_id: int, message: str, failure_dir: str | None, files: list[str] | None = None) -> None:
+    def failed(self, job_id: int, message: str, failure_dir: str | None, files: list[str] | None = None, reason: str | None = None) -> None:
         body: dict[str, object] = {"message": message}
+        if reason is not None:
+            body["reason"] = reason
         if failure_dir is not None:
             body["failure_dir"] = failure_dir
             body["files"] = list(files or [])

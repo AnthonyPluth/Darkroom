@@ -1210,6 +1210,14 @@ def classify_at(page: str, address: str) -> str:
     return state
 
 
+def is_blank(page: str) -> bool:
+    return not visible_text(page).strip() and not owner_fields(page).secret_field
+
+
+def shows_google(page: str, address: str) -> bool:
+    return host_category(address) in ("accounts", "takeout") and not is_blank(page)
+
+
 def click_findings(page: str, address: str, tabs: int, own_tab: bool) -> str:
     field = "a password field" if owner_fields(page).secret_field else "no password field"
     which = "the job's own tab" if own_tab else "another tab"

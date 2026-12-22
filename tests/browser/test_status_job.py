@@ -217,6 +217,31 @@ class StatusJobTests(unittest.TestCase):
                 self.assertEqual(browser.visited.count(selectors.TAKEOUT_URL), 2)
                 self.assertEqual(reporter.kinds("waiting"), [])
 
+    def test_googles_password_page_in_place_of_a_takeout_page_waits_for_a_person_too(self):
+        accounts = "https://accounts.google.com/v3/signin/challenge/pwd"
+        password = '<html><body><h1>Welcome</h1><p>Enter your password</p><input type="password"></body></html>'
+        browser = SiteBrowser(site())
+        original, visits = browser.goto, []
+
+        def goto(target):
+            original(target)
+            visits.append(target)
+            if target == selectors.TAKEOUT_MANAGE_URL and visits.count(target) == 1:
+                browser.pages = [(password, accounts)]
+            elif target == selectors.TAKEOUT_URL and visits.count(target) == 2:
+                browser.pages = [(password, accounts), (password, accounts), (SIGNED_IN, target)]
+
+        browser.goto = goto
+        result, clock, reporter = self.run_job(browser)
+        self.assertEqual(len(result["exports"]), 3)
+        self.assertEqual(reporter.kinds("waiting"), ["verify"])
+        self.assertEqual(clock.slept, [status.LIST_POLL_SECONDS, session.LOOK_SECONDS, session.POLL_SECONDS])
+
+    def test_an_accounts_page_seen_once_on_the_way_to_a_takeout_page_is_no_sign_in(self):
+        passing = ("<html><body><p>One moment</p></body></html>", "https://accounts.google.com/CheckCookie")
+        result, _, reporter = self.run_job(SiteBrowser(site([passing, (EXPORTS, selectors.TAKEOUT_MANAGE_URL)])))
+        self.assertEqual((len(result["exports"]), reporter.kinds("waiting")), (3, []))
+
     def test_a_session_that_keeps_ending_gives_up(self):
         browser = SiteBrowser(site(SIGN_IN_NEEDED))
         with self.assertRaises(status.ExportsUnreadable):

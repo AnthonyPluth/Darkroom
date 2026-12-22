@@ -18,6 +18,7 @@ from darkroom_browser import __main__ as worker_main
 from darkroom_browser import client as app_client
 from darkroom_browser import config, context, leftover, runner
 from darkroom_browser.client import Client, LeaseLost, Refused, Unreachable
+from darkroom_browser.launch import LAUNCH_FAILURES, BrowserLaunchFailed
 from tests.browser.fake_darkroom import TOKEN, FakeDarkroom
 from tests.privacy import no_leaks
 from tests.shared import fetch, own_database, settings_from, start_server, worker_socket_of
@@ -25,6 +26,9 @@ from tests.test_browser_jobs import add_account
 
 
 class FakeBrowser:
+    folders_seconds = 0.25
+    start_seconds = 1.5
+
     def __init__(self, html="<html><body>Manage your exports <input value='secret-form-value-canary'></body></html>", broken=False, close=None):
         self.html = html
         self.broken = broken
@@ -226,6 +230,20 @@ class RunnerAgainstFakeDarkroom(unittest.TestCase):
         self.assertEqual(self.fake.bodies("claim")[0], {"worker": "test-worker", "wait": 10})
         self.assertEqual(self.browsers, [], "a noop job opens no browser")
 
+    def test_a_browser_that_did_not_start_is_reported_with_its_fixed_reason(self):
+        def opens(ctx):
+            raise BrowserLaunchFailed("launch_timeout")
+
+        def explodes(ctx):
+            raise RuntimeError("canary")
+
+        for number, work in ((31, opens), (32, explodes)):
+            self.fake.enqueue(number)
+            self.assertEqual(self.make_runner({"noop": work}).run_job(self.fake.queue.pop(0)), "failed")
+        timed_out, other = self.fake.bodies("failed")
+        self.assertEqual(timed_out, {"message": f"BrowserLaunchFailed: {LAUNCH_FAILURES['launch_timeout']}", "reason": "launch_timeout"})
+        self.assertEqual(other, {"message": "RuntimeError"})
+
     def test_no_heartbeat_reaches_darkroom_after_done(self):
         def quick(ctx):
             time.sleep(0.05)
@@ -312,8 +330,8 @@ class RunnerAgainstFakeDarkroom(unittest.TestCase):
             ctx.browser()
             raise TimeoutError("x")
 
-        for registry, report in (({"noop": opens}, "done"), ({"noop": explodes}, "failed")):
-            self.fake.enqueue(11)
+        for number, registry, report in ((11, {"noop": opens}, "done"), (12, {"noop": explodes}, "failed")):
+            self.fake.enqueue(number)
             worker = self.make_runner(registry)
             original = getattr(worker.client, report)
 
@@ -774,6 +792,39 @@ class ScreenTests(unittest.TestCase):
         client_of(fake).on_screen(4)
         self.assertEqual(fake.calls, [("/internal/browser/jobs/4/on-screen", {})])
 
+    def test_the_worker_tells_darkroom_the_browser_is_open_before_the_job_opens_any_page(self):
+        order = []
+        browser = FakeBrowser()
+        ctx, _ = self.context(1, context.Screen(), browser)
+        ctx.reporter.opened.side_effect = lambda *told: order.append(("opened", *told))
+        browser.goto = lambda url: order.append("goto")
+        ctx.browser().goto("https://takeout.google.com/")
+        ctx.browser()
+        self.assertEqual(order, [("opened", 1, 0.25, 1.5), "goto"])
+
+    def test_the_opening_is_told_again_when_darkroom_was_not_reached(self):
+        ctx, _ = self.context(1, context.Screen())
+        ctx.reporter.opened.side_effect = [Unreachable("x"), Refused(503, "busy"), None]
+        with contextlib.redirect_stderr(io.StringIO()) as logged:
+            ctx.browser()
+            for _ in range(4):
+                ctx.check()
+        self.assertEqual(ctx.reporter.opened.call_count, 3)
+        self.assertEqual(logged.getvalue().count("could not tell darkroom the browser is open"), 2)
+
+    def test_a_job_that_lost_its_lease_while_its_browser_opened_stops_there(self):
+        ctx, browser = self.context(1, context.Screen())
+        ctx.reporter.opened.side_effect = LeaseLost(409, "x")
+        with self.assertRaises(LeaseLost):
+            ctx.browser()
+        self.assertIs(ctx.browser_open, browser, "the runner still has the browser to close")
+
+    def test_the_opening_goes_to_darkroom_in_milliseconds_with_nothing_else(self):
+        fake = FakeDarkroom().start()
+        self.addCleanup(fake.stop)
+        client_of(fake).opened(4, 0.1234, 2.0)
+        self.assertEqual(fake.calls, [("/internal/browser/jobs/4/opened", {"folders_ms": 123, "start_ms": 2000})])
+
     def test_a_window_that_cannot_come_to_the_front_is_logged_and_the_job_goes_on(self):
         class Stuck(FakeBrowser):
             def bring_to_front(self):
@@ -1041,7 +1092,7 @@ class UnrecordedScheduleTests(unittest.TestCase):
             def done(self, job, result):
                 raise Refused(500, "database is locked")
 
-            def failed(self, job, message, folder, files=None):
+            def failed(self, job, message, folder, files=None, reason=None):
                 with db.session(engine) as opened:
                     browser_jobs.failed(opened, settings, job, message, folder, files or [], 5.0)
 
@@ -1071,7 +1122,7 @@ class UnrecordedScheduleTests(unittest.TestCase):
             def done(self, job, result):
                 raise Refused(500, "database is locked")
 
-            def failed(self, job, message, folder, files=None):
+            def failed(self, job, message, folder, files=None, reason=None):
                 with db.session(engine) as opened:
                     failed = browser_jobs.failed(opened, settings, job, message, folder, files or [], 5.0)
                     renewal.job_failed(opened, settings, failed, 5.0)
@@ -1107,7 +1158,7 @@ class UnrecordedScheduleTests(unittest.TestCase):
             def done(self, job, result):
                 raise Refused(500, "database is locked")
 
-            def failed(self, job, message, folder, files=None):
+            def failed(self, job, message, folder, files=None, reason=None):
                 sent.append(message)
 
         settings = settings_for("http://unused", Path("/photos-unused"))
@@ -1163,8 +1214,7 @@ class ContextTests(unittest.TestCase):
         live.Live(mock.Mock(), mock.Mock(), mock.Mock()).close()
 
     def test_paths_and_cancellation(self):
-        reporter = FakeDarkroom()
-        self.addCleanup(reporter.stop)
+        reporter = mock.Mock()
         ctx = context.JobContext(5, "noop", "2", {}, Path("/photos"), reporter, lambda folder: FakeBrowser())
         self.assertEqual(ctx.profile_dir(), Path("/photos/_browser/2/profile"))
         self.assertEqual(ctx.failure_dir(), Path("/photos/_browser/2/failures/5"))

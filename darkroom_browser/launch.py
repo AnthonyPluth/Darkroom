@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import platform
+import re
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +15,11 @@ IGNORED_DEFAULT_ARGS = ["--enable-automation"]
 BLINK_FEATURES_FLAG = "--disable-blink-features"
 ARGS = [f"{BLINK_FEATURES_FLAG}=AutomationControlled"]
 
+LAUNCH_TIMEOUT_SECONDS = 60
+TIMED_OUT = re.compile(r"timeout \d+ms exceeded")
+
 LAUNCH_FAILURES = {
+    "launch_timeout": f"the browser did not finish starting within {LAUNCH_TIMEOUT_SECONDS} seconds; check that the server is not overloaded or out of memory, and that the disk holding the browser profiles answers",
     "sandbox_unavailable": "the browser sandbox could not start; apply deploy/browser/seccomp.json and allow unprivileged user namespaces on the host",
     "profile_in_use": "the browser profile is locked; stop every worker using it before checking for stale Singleton locks",
     "permission_denied": "the browser cannot access its files; check ownership of the browser profiles folder (_browser on the share, or browser in appdata in the one container), _inbox and the browser home for the configured UID and GID",
@@ -32,6 +37,8 @@ class BrowserLaunchFailed(JobFailure):
 
 def launch_failure_reason(error: Exception) -> str:
     message = str(error).lower()
+    if TIMED_OUT.search(message):
+        return "launch_timeout"
     patterns = (
         ("profile_in_use", ("processsingleton", "singletonlock", "profile appears to be in use", "user data directory is already in use")),
         ("sandbox_unavailable", ("no usable sandbox", "failed to move to new namespace", "failed to unshare", "operation not permitted", "chroot:", "running as root without --no-sandbox")),
@@ -62,6 +69,7 @@ def launch_options(profile_dir: Path, downloads: Path, channel: str | None) -> d
         "downloads_path": str(downloads),
         "ignore_default_args": list(IGNORED_DEFAULT_ARGS),
         "args": list(ARGS),
+        "timeout": LAUNCH_TIMEOUT_SECONDS * 1000,
     }
     if channel is not None:
         options["channel"] = channel

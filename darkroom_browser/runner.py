@@ -11,6 +11,7 @@ from darkroom_browser import capture, jobs, leftover, monitoring
 from darkroom_browser.client import Client, LeaseLost, Refused, Unreachable
 from darkroom_browser.config import Settings
 from darkroom_browser.context import Browser, Cancelled, JobContext, JobFailure, Screen
+from darkroom_browser.launch import BrowserLaunchFailed
 
 HEARTBEAT_SECONDS = 30.0
 BACKOFF_SECONDS = 60.0
@@ -218,7 +219,8 @@ class Runner:
         if not self.closed(ctx, watchdog):
             return "abandoned"
         try:
-            self.client.failed(ctx.job_id, unrecorded_message(error) if worked and ctx.kind in SCHEDULE_KINDS else failure_message(error), folder, captured.files() if captured is not None else None)
+            message = unrecorded_message(error) if worked and ctx.kind in SCHEDULE_KINDS else failure_message(error)
+            self.client.failed(ctx.job_id, message, folder, captured.files() if captured is not None else None, error.reason if isinstance(error, BrowserLaunchFailed) else None)
         except (Unreachable, Refused) as report_error:
             monitoring.log("could not report the failure", error=type(report_error).__name__)
         return "failed"

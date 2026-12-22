@@ -27,6 +27,9 @@ class PartClick:
 
 
 class Browser(Protocol):
+    folders_seconds: float
+    start_seconds: float
+
     def goto(self, url: str) -> None: ...
 
     def content(self) -> str: ...
@@ -68,6 +71,8 @@ class Reporter(Protocol):
     def waiting(self, job_id: int, reason: str) -> None: ...
 
     def on_screen(self, job_id: int) -> None: ...
+
+    def opened(self, job_id: int, folders_seconds: float, start_seconds: float) -> None: ...
 
     def download_plan(self, job_id: int) -> dict[str, Any]: ...
 
@@ -147,6 +152,7 @@ class JobContext:
     screen: Screen = field(default_factory=Screen)
     shown: int | None = None
     told: bool = True
+    opening_told: bool = True
 
     def state_root(self) -> Path:
         return self.photos_root / "_browser" if self.browser_root is None else self.browser_root
@@ -165,12 +171,27 @@ class JobContext:
         if self.browser_open is None:
             self.browser_open = self.open_browser(self.profile_dir())
             self.screen.opened()
+            self.opening_told = False
+            self.tell_opened()
         return self.browser_open
 
     def check(self) -> None:
         if self.cancelled.is_set():
             raise Cancelled(f"job {self.job_id} lost its lease")
+        self.tell_opened()
         self.show_if_first()
+
+    def tell_opened(self) -> None:
+        if self.opening_told or self.browser_open is None:
+            return
+        try:
+            self.reporter.opened(self.job_id, self.browser_open.folders_seconds, self.browser_open.start_seconds)
+        except LeaseLost:
+            raise
+        except (Unreachable, Refused) as error:
+            monitoring.log("could not tell darkroom the browser is open", job=self.job_id, error=type(error).__name__)
+        else:
+            self.opening_told = True
 
     def show_if_first(self) -> None:
         turn = self.screen.turn_of(self.job_id)
