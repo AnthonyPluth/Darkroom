@@ -83,7 +83,7 @@ FIELD_EXIF: Final = {"capture_time": ("dateTimeOriginal", "timeZone"), "offset":
 SEEN_EXIF: Final = ("dateTimeOriginal", "timeZone", "latitude", "longitude", "description", "rating")
 SEEN_ASSET: Final = ("ownerId", "libraryId", "type", "visibility", "livePhotoVideoId", "isTrashed", "isOffline", "isFavorite", "localDateTime",
                      "fileCreatedAt", "updatedAt")
-WHAT_IT_SENDS: Final = ("Darkroom fills only a capture time with its offset and a place that an opted-in person's Immich photo lacks, one photo at a time, "
+WHAT_IT_SENDS: Final = ("Darkroom fills only a capture time with its offset and a place that a person's Immich photo lacks, one photo at a time, "
                         "never over a value Immich shows, and reads each photo back before its hold is checked again.")
 
 
@@ -95,6 +95,7 @@ class Report:
     nothing_to_fill: int = 0
     refused: int = 0
     unreachable: int = 0
+    not_permitted: int = 0
     reads: int = 0
     sent: int = 0
     verified: int = 0
@@ -278,8 +279,7 @@ def refusal_of(found: dict[str, Any], sha1: str, kind: str) -> str | None:
 
 
 def authorized(person: Person | None, owner_id: str) -> bool:
-    return (person is not None and enrich_gate.is_opted_in(person) and person.immich_key_form == enrich_gate.ALL_FORM
-            and person.immich_user_id == owner_id)
+    return person is not None and not enrich_gate.is_off(person) and person.immich_user_id == owner_id
 
 
 def receipts_of(person: Person) -> Select[ManagedImportReceipt]:
@@ -404,36 +404,31 @@ def candidates_of(opened: Session, person: Person) -> list[Candidate]:
             for row in opened.execute(query).scalars()]
 
 
-def sending_to(person: Person) -> bool:
-    return person.managed_enrichment == enrich_gate.ON and person.immich_key_form == enrich_gate.ALL_FORM
-
-
-def key_of(settings: config.Settings, person: Person, now: float, sending: bool) -> enrich_gate.UsableKey | None:
-    if (sending and not sending_to(person)) or not immich.is_canonical_id(person.immich_user_id) or not person.immich_api_key_sealed:
+def key_of(settings: config.Settings, person: Person, sending: bool) -> str | None:
+    if not (enrich_gate.may_fill(person) if sending else enrich_gate.has_key(person)):
         return None
     try:
-        usable = enrich_gate.usable_key(settings, person, now)
-    except (enrich_gate.KeyEnded, secretbox.Unreadable):
+        return enrich_gate.usable_key(settings, person)
+    except secretbox.Unreadable:
         return None
-    return None if sending and usable.form != enrich_gate.ALL_FORM else usable
 
 
-def reader_of(settings: config.Settings, person: Person, client: immich.Client, now: float, sending: bool = True) -> immich.ManagedReader | None:
-    usable = key_of(settings, person, now, sending)
-    if usable is None:
+def reader_of(settings: config.Settings, person: Person, client: immich.Client, sending: bool = True) -> immich.ManagedReader | None:
+    key = key_of(settings, person, sending)
+    if key is None:
         return None
     try:
-        return immich.ManagedReader(client, usable.key, str(person.immich_user_id), access="read")
+        return immich.ManagedReader(client, key, str(person.immich_user_id), access="read_or_import")
     except immich.ImmichFailed:
         return None
 
 
-def enricher_of(settings: config.Settings, person: Person, client: immich.Client, now: float) -> immich.EnrichReader | None:
-    usable = key_of(settings, person, now, True)
-    if usable is None:
+def enricher_of(settings: config.Settings, person: Person, client: immich.Client) -> immich.EnrichReader | None:
+    key = key_of(settings, person, True)
+    if key is None:
         return None
     try:
-        return immich.EnrichReader(client, usable.key, str(person.immich_user_id))
+        return immich.EnrichReader(client, key, str(person.immich_user_id))
     except immich.ImmichFailed:
         return None
 
@@ -453,9 +448,54 @@ def look(reader: immich.ManagedReader, candidate: Candidate, intended: managed_m
     return seen_of(found, candidate.sha1), refusal if refusal is not None else decide(plan, found)
 
 
+def planned_for(candidate: Candidate) -> tuple[managed_metadata.Intended | None, Plan]:
+    intended = managed_metadata.intended_of(candidate.expected_metadata)
+    return intended, {} if intended is None else plan_of(intended, candidate.hold)
+
+
+def has_work(opened: Session, person: Person) -> bool:
+    row = ManagedEnrichment
+    if opened.execute(select(row.id).where(row.person_id == person.id, row.state == PLANNED).limit(1)).first() is not None:
+        return True
+    return any(planned_for(candidate)[1] for candidate in candidates_of(opened, person))
+
+
+def fillable(opened: Session, settings: config.Settings, client: immich.Client, now: float, report: Report) -> list[int]:
+    people = list(opened.execute(select(Person.id).order_by(Person.id)).scalars())
+    opened.rollback()
+    return [person_id for person_id in people if key_may_fill(opened, settings, person_id, client, now, report)]
+
+
+def key_may_fill(opened: Session, settings: config.Settings, person_id: int, client: immich.Client, now: float, report: Report) -> bool:
+    person = opened.get(Person, person_id, populate_existing=True)
+    if person is None:
+        opened.rollback()
+        return False
+    enricher = enricher_of(settings, person, client)
+    told, keyless = enrich_gate.told_of_permission(opened, person_id), not enrich_gate.has_key(person)
+    work = enricher is not None and has_work(opened, person)
+    opened.rollback()
+    if told and keyless:
+        enrich_gate.permission_settled(opened, person_id, now)
+    if enricher is None or not (work or told):
+        return False
+    try:
+        allowed = enricher.may_update()
+    except immich.ImmichFailed as failed:
+        if work:
+            not_read(opened, settings, person_id, failed, now, report)
+        return False
+    if allowed and told:
+        enrich_gate.permission_settled(opened, person_id, now)
+    elif not allowed and not told:
+        enrich_gate.tell_of_permission(opened, settings, person_id, now)
+    report.not_permitted += not allowed
+    return allowed and work
+
+
 def plan_person(opened: Session, settings: config.Settings, person_id: int, client: immich.Client, now: float, budget: int, report: Report) -> None:
     person = opened.get(Person, person_id, populate_existing=True)
-    reader = None if person is None else reader_of(settings, person, client, now)
+    reader = None if person is None else reader_of(settings, person, client)
     found = [] if person is None or reader is None else candidates_of(opened, person)
     opened.rollback()
     if reader is None:
@@ -463,8 +503,7 @@ def plan_person(opened: Session, settings: config.Settings, person_id: int, clie
     for candidate in found:
         if report.reads >= budget:
             return
-        intended = managed_metadata.intended_of(candidate.expected_metadata)
-        plan = {} if intended is None else plan_of(intended, candidate.hold)
+        intended, plan = planned_for(candidate)
         if intended is None or not plan:
             continue
         key = plan_key(plan)
@@ -488,10 +527,8 @@ def plan_person(opened: Session, settings: config.Settings, person_id: int, clie
             report.refused += 1
 
 
-def plan_all(opened: Session, settings: config.Settings, client: immich.Client, now: float, report: Report, budget: int = READS_PER_RUN) -> None:
-    people = list(opened.execute(select(Person.id).where(Person.managed_enrichment == enrich_gate.ON, Person.immich_key_form == enrich_gate.ALL_FORM)
-                                 .order_by(Person.id)).scalars())
-    opened.rollback()
+def plan_all(opened: Session, settings: config.Settings, people: Sequence[int], client: immich.Client, now: float, report: Report,
+             budget: int = READS_PER_RUN) -> None:
     for person_id in people:
         plan_person(opened, settings, person_id, client, now, budget, report)
 
@@ -501,8 +538,9 @@ def run(opened: Session, settings: config.Settings, now: float, client: immich.C
     report = Report(cancelled=settle(opened, now))
     if client is not None:
         finish_all(opened, settings, client, now, report, pause)
-        plan_all(opened, settings, client, now, report)
-        send_all(opened, settings, client, now, report, pause, clock)
+        people = fillable(opened, settings, client, now, report)
+        plan_all(opened, settings, people, client, now, report)
+        send_all(opened, settings, people, client, now, report, pause, clock)
     return report
 
 
@@ -520,10 +558,6 @@ def status_lines(opened: Session) -> tuple[str, ...]:
                  f"failed {states.get(MISMATCH, 0) + states.get(CONFLICT, 0)}, waiting for a read {states.get(OUTCOME_UNKNOWN, 0) + states.get(WRITTEN, 0)}")
     lines.append(WHAT_IT_SENDS)
     return tuple(lines)
-
-
-def paused_alert(person_id: int) -> str:
-    return f"enrich:paused:{person_id}"
 
 
 def row_of(opened: Session, row_id: int, *states: str) -> Row | None:
@@ -580,14 +614,14 @@ def judge(loaded: Row, found: dict[str, Any]) -> tuple[str, dict[str, Any]]:
 def open_breaker(opened: Session, settings: config.Settings, person_id: int, reason: str, now: float, report: Report) -> bool:
     db.write_lock(opened)
     person = opened.get(Person, person_id, populate_existing=True)
-    if person is None or person.managed_enrichment != enrich_gate.ON:
+    if person is None or not enrich_gate.is_on(person):
         opened.rollback()
         return False
     person.managed_enrichment = enrich_gate.PAUSED
     events.record(opened, now, PAUSED_EVENT, person.slug, reason)
     wording = alerts.Wording(alerts.TITLES[PAUSED_KIND], f"Darkroom stopped filling {person.name}'s Immich photos because {PAUSES[reason]}. Nothing more is "
                              f"sent for them until someone checks the photo in Immich and runs python run.py enrichment resume --person {person.slug}.")
-    alerts.open_alert(opened, settings, paused_alert(person.id), PAUSED_KIND, person.slug, wording, None, now, about=alerts.person(person.id))
+    alerts.open_alert(opened, settings, enrich_gate.paused_alert(person.id), PAUSED_KIND, person.slug, wording, None, now, about=alerts.person(person.id))
     opened.commit()
     report.paused += 1
     return True
@@ -767,6 +801,18 @@ def unfinished(opened: Session, now: float) -> list[tuple[int, int, str]]:
     return [(row_id, person_id, state) for row_id, person_id, state in opened.execute(query).tuples()]
 
 
+def owner_changed(opened: Session, row_id: int, now: float) -> bool:
+    db.write_lock(opened)
+    row = opened.get(ManagedEnrichment, row_id, populate_existing=True)
+    person = None if row is None else opened.get(Person, row.person_id, populate_existing=True)
+    if row is None or person is None or person.immich_user_id == row.owner_id:
+        opened.rollback()
+        return False
+    move(opened, row_id, (OUTCOME_UNKNOWN, WRITTEN), now, state=CANCELLED, send_lease_until=None, result=json.dumps({"row": NOT_AUTHORIZED}))
+    opened.commit()
+    return True
+
+
 def finish_all(opened: Session, settings: config.Settings, client: immich.Client, now: float, report: Report, pause: Callable[[float], None]) -> None:
     found = unfinished(opened, now)
     opened.rollback()
@@ -779,9 +825,11 @@ def finish_all(opened: Session, settings: config.Settings, client: immich.Client
             if due:
                 hand_back(opened, row_id, now, report)
             continue
+        if owner_changed(opened, row_id, now):
+            continue
         if person_id not in readers:
             person = opened.get(Person, person_id, populate_existing=True)
-            readers[person_id] = None if person is None else reader_of(settings, person, client, now, sending=False)
+            readers[person_id] = None if person is None else reader_of(settings, person, client, sending=False)
             opened.rollback()
         reader = readers[person_id]
         if reader is None:
@@ -792,12 +840,11 @@ def finish_all(opened: Session, settings: config.Settings, client: immich.Client
             recover(opened, settings, row_id, reader, now, report, pause)
 
 
-def claim(opened: Session, settings: config.Settings, loaded: Row, before: str, fields: Sequence[str], now: float) -> bool:
+def claim(opened: Session, loaded: Row, before: str, fields: Sequence[str], now: float) -> bool:
     db.write_lock(opened)
     person = opened.get(Person, loaded.person_id, populate_existing=True)
     row = opened.get(ManagedEnrichment, loaded.id, populate_existing=True)
-    if (person is None or row is None or not sending_to(person) or person.immich_user_id != row.owner_id
-            or not enrich_gate.may_enrich(opened, settings, person, now)
+    if (person is None or row is None or not enrich_gate.may_fill(person) or person.immich_user_id != row.owner_id
             or not any(still_linked(opened, person, row, receipt_id) for receipt_id in linked_receipts(opened, row.id))):
         opened.rollback()
         return False
@@ -901,7 +948,7 @@ def send_one(opened: Session, settings: config.Settings, row_id: int, reader: im
     def claiming() -> None:
         if clock() - started > BASELINE_FRESH_SECONDS:
             raise NotSent(stale=True)
-        if not claim(opened, settings, loaded, json.dumps(sent.before, sort_keys=True), sending, now):
+        if not claim(opened, loaded, json.dumps(sent.before, sort_keys=True), sending, now):
             raise NotSent(stale=False)
         claimed.append(True)
         if clock() - started > BASELINE_FRESH_SECONDS:
@@ -943,7 +990,7 @@ def replace_fields(loaded: Row, fields: Sequence[str], before: dict[str, Any]) -
 
 def still_sending(opened: Session, person_id: int) -> bool:
     person = opened.get(Person, person_id, populate_existing=True)
-    going = person is not None and sending_to(person)
+    going = person is not None and enrich_gate.is_on(person)
     opened.rollback()
     return going
 
@@ -955,16 +1002,13 @@ def planned_rows(opened: Session, person_id: int, now: float) -> list[int]:
     return list(opened.execute(query).scalars())
 
 
-def send_all(opened: Session, settings: config.Settings, client: immich.Client, now: float, report: Report, pause: Callable[[float], None],
+def send_all(opened: Session, settings: config.Settings, people: Sequence[int], client: immich.Client, now: float, report: Report, pause: Callable[[float], None],
              clock: Callable[[], float], budget: int = SENDS_PER_RUN) -> None:
-    people = list(opened.execute(select(Person.id).where(Person.managed_enrichment == enrich_gate.ON, Person.immich_key_form == enrich_gate.ALL_FORM)
-                                 .order_by(Person.id)).scalars())
-    opened.rollback()
     tried = 0
     for person_id in people:
         person = opened.get(Person, person_id, populate_existing=True)
-        reader = None if person is None else reader_of(settings, person, client, now)
-        enricher = None if person is None else enricher_of(settings, person, client, now)
+        reader = None if person is None else reader_of(settings, person, client)
+        enricher = None if person is None else enricher_of(settings, person, client)
         waiting = planned_rows(opened, person_id, now)
         opened.rollback()
         if reader is None or enricher is None or not waiting:
@@ -985,11 +1029,11 @@ def send_all(opened: Session, settings: config.Settings, client: immich.Client, 
 def resume(opened: Session, person: Person, now: float) -> bool:
     db.write_lock(opened)
     opened.refresh(person)
-    if person.managed_enrichment != enrich_gate.PAUSED or person.immich_key_form != enrich_gate.ALL_FORM:
+    if person.managed_enrichment != enrich_gate.PAUSED:
         opened.rollback()
         return False
-    person.managed_enrichment = enrich_gate.ON
+    person.managed_enrichment = None
     events.record(opened, now, RESUMED_EVENT, person.slug)
-    alerts.close(opened, paused_alert(person.id), now)
+    alerts.close(opened, enrich_gate.paused_alert(person.id), now)
     opened.commit()
     return True

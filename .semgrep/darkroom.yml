@@ -942,7 +942,7 @@ rules:
       An existing Immich asset's description, place or capture time is filled only by darkroom/domain/managed_enrich.py
       through EnrichReader.fill, which checks the person's key, the asset and that every field it sends is missing first
       (docs/design/existing-asset-enrichment.md, sections 5.2 and 10; #653; docs/DECISIONS.md, 2026-12-17). Nothing else calls fill or builds an
-      EnrichReader, and nothing outside the provider asks for the all form of a ManagedReader.
+      EnrichReader, and nothing outside the provider asks for the fill access of a ManagedReader.
     severity: ERROR
     languages: [python]
     pattern-either:
@@ -953,8 +953,8 @@ rules:
               regex: (?i)^.*(reader|enrich).*$
       - pattern: EnrichReader(...)
       - pattern: immich.EnrichReader(...)
-      - pattern: ManagedReader(..., form=$F, ...)
-      - pattern: immich.ManagedReader(..., form=$F, ...)
+      - pattern: ManagedReader(..., access="fill", ...)
+      - pattern: immich.ManagedReader(..., access="fill", ...)
     paths:
       include: ["/darkroom/", "/darkroom_browser/", "/run.py"]
       exclude: ["/darkroom/providers/immich.py", "/darkroom/domain/managed_enrich.py"]

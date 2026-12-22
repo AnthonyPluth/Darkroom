@@ -17,9 +17,9 @@ def update_by_hand(client, key, asset_id):
     return client.update_asset(key, asset_id, {"description": "x"})
 
 
-def ask_for_the_all_form(client, key, owner):
+def ask_for_the_fill_access(client, key, owner):
     # ruleid: darkroom-immich-update-one-caller
-    return immich.ManagedReader(client, key, owner, access="read", form="all")
+    return immich.ManagedReader(client, key, owner, access="fill")
 
 
 def ask_for_the_scoped_reader(client, key, owner):

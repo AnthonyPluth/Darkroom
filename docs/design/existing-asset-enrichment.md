@@ -2,6 +2,8 @@
 
 Design for [#574](https://github.com/AnthonyPluth/Darkroom/issues/574), part of the Immich-managed storage epic [#530](https://github.com/AnthonyPluth/Darkroom/issues/530), prepared 2026-11-24. **Approved by the owner in session on 2026-11-24, recorded by the agent ([#574 comment 7140641892](https://github.com/AnthonyPluth/Darkroom/issues/574#issuecomment-7140641892)); rewritten the same day for the owner's decisions on #574 (comments 7134385591, 7134442957 and 7134540874): one Immich key per person with all permissions and no separate enrichment key. Section 18 has no open question left. Still gating code: the review gates. The live-spike rows of section 16 no longer gate building or switching on (the owner's decision of 2026-12-17 to skip the live tests, in `docs/DECISIONS.md`).** It builds on [immich-managed-storage.md](immich-managed-storage.md) (sections 2, 3, 5, 6 and 8), [terminal-holds.md](terminal-holds.md), [per-person-switch.md](per-person-switch.md) and [recovery-point-gate.md](recovery-point-gate.md). Nothing here is reachable today: `people.managed_imports` and `people.managed_backfill` are set only by tests, so no managed receipt exists outside tests.
 
+> Amended on 2026-12-22 (docs/DECISIONS.md, "Existing-asset enrichment is on by default for everyone"): no one opts in any more, and there is no all-permission form of the key. The fill runs with each person's one saved key unless they are turned off or paused. Where this document says a person opts in, that their key is the `all` form, or that the key is erased when they opt out or can no longer sign in, that section of DECISIONS replaces it: principle 8, sections 5.1 to 5.6, 6, 7 and 8, and the tests of section 15 that hold those rules. Everything about what may be filled, how it is sent and how it is read back stands.
+
 ## 0. The owner's decision, and what this settles
 
 On 2026-11-24 the owner first decided on [#548](https://github.com/AnthonyPluth/Darkroom/issues/548#issuecomment-7121490970) that Darkroom never changes an asset already in Immich, then reversed it the same day ([comment](https://github.com/AnthonyPluth/Darkroom/issues/548#issuecomment-7132386267)): enrichment comes back, in this shape.
@@ -119,6 +121,8 @@ A field Google corrected, or one that differs from Google's, is not filled and d
 
 ## 5. The key
 
+> Amended on 2026-12-22 (docs/DECISIONS.md, "Existing-asset enrichment is on by default for everyone"): the key is the person's saved key as every other job uses it. An administrator's key is accepted with any grants; anyone else's must list exactly the import grants with `asset.update`. Before planning, Darkroom reads what the key may do and sends nothing unless it lists `all` or `asset.update`. `immich_key_form` and the `set_at`, `verified_at`, `ended_at` and `ended_reason` columns are gone (migration 0095). Turning the fill off, or a sign-in ending, does not erase the key.
+
 ### 5.1 One key, all permissions, and what Darkroom checks
 
 There is no separate enrichment key. Each person has the one Immich API key Darkroom already holds for them (`people.immich_api_key_sealed`), and for a person who opts in that key carries all permissions (Immich's `all`, which includes `asset.update`). That is the owner's decision of 2026-11-24 (#574, comment 7134442957, "all permissions" in comment 7134540874); it replaces the first draft's second key with exactly four grants, its own table and its own reader secret. Two forms of the one key exist:
@@ -215,6 +219,8 @@ That replaces promise 2's clause "the scheduled job's reader accepts the person'
 
 ## 7. Opt-in, the per-person switch and the holds
 
+> Amended on 2026-12-22 (docs/DECISIONS.md, "Existing-asset enrichment is on by default for everyone"): `people.managed_enrichment` is NULL (on, the default), `paused` or `off`. A hold with an open enrichment row is left alone by the automatic decision by default and while paused, and released when the person is off.
+
 **Opt-in.** `people.managed_enrichment` (migration, section 8) is NULL (off), `on` or `paused`. It is a person-level opt-in with one switch for every field (the owner's decision Q2: no choice per field or source); which fields the job may send at first is `ENRICH_FIELDS` (section 4, Q4). **Any signed-in member may opt a person in** (Q1), by the page or the command. A person with no sign-in of their own is still refused, since their key could not end with their sign-in (5.4). Entering the key and turning the switch on are one step: the `all` form and `managed_enrichment` hold together (5.3). An opt-in records an `enrichment_opted_in` event with the member's user ID and the person, never the key.
 
 It is independent of `people.managed_imports` and `people.managed_backfill`, as the backfill is independent of the switch: enrichment writes nothing in `originals/`, `google-only/` or the inbox, so [per-person-switch.md](per-person-switch.md)'s pause, its lock order and `managed_switch.hold` do not apply to it and `advance` never waits on it. It runs for a person whose switch is `pausing`, `on` or `stopped`, and for one with only a backfill. What it works on exists only where a managed receipt (or, from slice 7, a keeper) does. Turning it on needs: `DARKROOM_MANAGED_ENRICH` set (off by default; the deployment's own release gate), a canonical Immich user, sign-in configured (S5), `may_enrich` true, and a key that passes 5.1 in the `all` form.
@@ -282,6 +288,7 @@ The claim is one compare-and-set under the write lock (`planned` to `outcome_unk
 | After the claim, before the request | `outcome_unknown`, lease running, then out | Waits for the lease, reads the asset: every sent field (`written_fields`) still equals the persisted `before_snapshot`, so the request did not apply: back to `planned` (attempt counted) |
 | The request was sent, the answer lost, or a 5xx | `outcome_unknown` | The same read, compared **over `written_fields` only** (the persisted subset that was actually sent, never the whole plan): if every field in `written_fields` equals the plan's value it is `written`; if every one equals its `before_snapshot` value it is `planned` again; if anything else (the person edited it, or Immich changed it) `conflict`, no resend. A plan field that was not sent because the fresh read found it present (a different existing description, say) is not part of this comparison: it is checked separately, against the `before_snapshot`, as an untouched field by step 8's read-back, so a lost answer for a place-only send is not a `conflict` just because the description differs from Google's |
 | After the 2xx, before `written` was recorded | `outcome_unknown` | As above |
+| Any of the three above, or after `written`, and the person's Immich user was changed before the next run (2026-12-22) | `outcome_unknown` or `written` | The exception: `cancelled` with no read, because the new key can't read the earlier user's photo. The write may have landed in the earlier user's library; it is not read back, and a change to anything else on that photo is not looked for |
 | After `written`, before the read-back | `written` | Reads again (the read-back is idempotent); at most `POLLS` (5) reads 2 s apart per tick |
 | After `verified`, before the receipt's hold was cleared | `verified`, hold still set | A compare-and-set on the receipt's hold while it is `bytes_verified` and the row is `verified`; the second run matches nothing |
 | A database restored from an older backup | An open row for an asset Immich already shows filled | `outcome_unknown` or `planned` becomes `written` on the read; nothing is sent again, and no snapshot value is ever sent |
@@ -300,6 +307,8 @@ The claim is one compare-and-set under the write lock (`planned` to `outcome_unk
 | `conflict` | Closed; the receipt keeps its hold and the owner resolves it |
 | `refused` | Closed; the receipt keeps its hold |
 | `cancelled` | Closed; audit only, and it never blocks planning again once the person is authorized |
+
+When the person's Immich user was changed (2026-12-22), the `outcome_unknown` and `written` rows for the earlier user are the exception to this table: both are `cancelled` with no read, as in the crash table above.
 
 No state needs a write, a resend or an opt-in to close, so authorization ending cannot leave a row open, and no receipt waits for a hand-back that only an enabled job could give.
 

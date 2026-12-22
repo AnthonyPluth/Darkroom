@@ -220,7 +220,7 @@ class ReleaseTests(ReleaseFixture):
 
     def test_an_outage_or_a_key_refusal_stops_the_persons_releases_for_the_tick(self):
         held = self.hold()
-        for refused in ((*GRANTS, "asset.update"), GRANTS):
+        for refused in ((*GRANTS, "asset.delete"), GRANTS):
             with self.subTest(grants=refused), mock.patch.object(self.world.fake.state, "permissions", refused):
                 if refused == GRANTS:
                     self.world.fake.mode("500")

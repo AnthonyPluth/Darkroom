@@ -16,7 +16,7 @@ from darkroom.domain.ingest import hold_readback
 from darkroom.server import jobs
 from darkroom.providers import immich
 from darkroom.storage import db
-from darkroom.storage.models import Alert, ManagedEnrichment, ManagedEnrichmentReceipt, ManagedHoldResolution, ManagedImportReceipt, Person, RunRequest, User
+from darkroom.storage.models import Alert, ManagedEnrichment, ManagedEnrichmentReceipt, ManagedHoldResolution, ManagedImportReceipt, Person, RunRequest
 from tests.privacy import no_leaks
 from tests.test_managed_enrich_plan import ASSET, CANARY, DATA, DAY, EMPTY, KEY, NOW, OTHER_DATA, OTHER_SHA1, OWNER, SECOND, SHA1, TAKEN, VENICE, World, settled
 
@@ -44,7 +44,6 @@ class Ticks:
 class SendWorld(World):
     def setUp(self):
         super().setUp()
-        self.fake.state.key_permissions = {KEY: ("all",)}
         self.pauses = []
 
     def send(self, at=NOW, clock=None):
@@ -81,16 +80,6 @@ class SendWorld(World):
 
     def assert_allowed_only(self):
         self.assertEqual(set(self.fake.requests()) - ALLOWED, set())
-
-    def end_sign_in(self, how):
-        with db.session(self.engine) as opened:
-            user = opened.execute(select(User)).scalar_one()
-            if how == "ended":
-                user.access_ended_at = NOW + 100
-            elif how == "refused":
-                user.access_refused_at = NOW + 100
-            else:
-                opened.delete(user)
 
 
 class FillTests(SendWorld):
@@ -188,7 +177,7 @@ class FillTests(SendWorld):
         self.assertEqual(self.fake.updates(), [(ASSET, {"dateTimeOriginal": "2021-03-04T04:06:07+00:00"})])
         self.assertEqual(self.row()["state"], "verified")
 
-    def test_a_person_paused_or_not_opted_in_gets_no_put(self):
+    def test_a_person_paused_or_turned_off_gets_no_put(self):
         self.immich_asset()
         self.receipt()
         self.run_once()
@@ -197,57 +186,9 @@ class FillTests(SendWorld):
         self.send(NOW + 300)
         self.assertEqual((self.puts(), self.row()["state"]), ([], "planned"))
         with db.session(self.engine) as opened:
-            enrich_gate.opt_out(opened, self.settings, opened.get(Person, self.person_id), NOW + 400, "test")
+            enrich_gate.turn_off(opened, opened.get(Person, self.person_id), NOW + 400, "test")
         self.send(NOW + 600)
         self.assertEqual((self.puts(), self.row()["state"]), ([], "cancelled"))
-
-    def test_a_person_whose_sign_in_ended_gets_no_put_and_no_read_before_the_sweep_erases_their_key(self):
-        for how in ("ended", "refused", "removed"):
-            with self.subTest(how=how):
-                self.setUp()
-                self.immich_asset()
-                self.receipt()
-                self.run_once()
-                self.end_sign_in(how)
-                seen = len(self.fake.requests())
-                report = self.send(NOW + 300)
-                self.assertEqual((self.fake.requests()[seen:], report.sent, report.reads, report.unreachable), ([], 0, 0, 0))
-                self.assertEqual((self.puts(), self.row()["state"], self.row()["attempts"], self.enrichment_state()), ([], "planned", 0, "on"))
-                with db.session(self.engine) as opened:
-                    self.assertEqual(enrich_gate.sweep_keys(opened, self.settings, NOW + 400), 1)
-                self.assertEqual((self.row()["state"], self.row()["result"]), ("cancelled", {"row": "sign_in_ended"}))
-
-    def test_a_sign_in_ended_with_a_send_left_unsettled_reads_nothing_with_the_key(self):
-        for left, crashing in (("outcome_unknown", (immich.Client, "update_asset")), ("written", (managed_enrich, "read_back"))):
-            with self.subTest(left=left):
-                self.setUp()
-                self.immich_asset()
-                self.receipt()
-                with mock.patch.object(*crashing, side_effect=Crash), self.assertRaises(Crash):
-                    self.send()
-                self.end_sign_in("ended")
-                seen, updates = len(self.fake.requests()), len(self.fake.updates())
-                report = self.send(NOW + 1000)
-                self.assertEqual((self.fake.requests()[seen:], len(self.fake.updates()), report.recovered, report.verified), ([], updates, 0, 0))
-                self.assertEqual((self.row()["state"], self.rechecks()), (left, []))
-
-    def test_a_sign_in_that_ends_just_before_the_claim_sends_nothing(self):
-        self.immich_asset()
-        self.receipt()
-        self.run_once()
-        real = immich.EnrichReader.check_access
-        calls = []
-
-        def ending(reader):
-            calls.append(1)
-            if len(calls) == 2:
-                self.end_sign_in("ended")
-            return real(reader)
-
-        with mock.patch.object(immich.EnrichReader, "check_access", ending):
-            self.send(NOW + 300)
-        self.assertEqual(len(calls), 2)
-        self.assertEqual((self.puts(), self.row()["state"], self.row()["attempts"], self.row()["before"]), ([], "planned", 0, None))
 
     def test_every_edge_offset_is_sent_and_read_back_with_its_instant_and_offset(self):
         for offset, text in EDGE_OFFSETS:
@@ -270,7 +211,7 @@ class FillTests(SendWorld):
         self.run_once()
         with db.session(self.engine) as opened:
             report = managed_enrich.Report()
-            managed_enrich.send_all(opened, self.settings, immich.Client.at(self.settings), NOW + 300, report, self.pauses.append, lambda: 0.0, budget=1)
+            managed_enrich.send_all(opened, self.settings, [self.person_id], immich.Client.at(self.settings), NOW + 300, report, self.pauses.append, lambda: 0.0, budget=1)
         self.assertEqual([asset_id for asset_id, _ in self.fake.updates()], [ASSET])
         self.assertEqual(self.send(NOW + 600).sent, 1)
         puts = [index for index, (method, _) in enumerate(self.fake.requests()) if method == "PUT"]
@@ -341,14 +282,14 @@ class ReadBackTests(SendWorld):
         code, out = StatusCall.call(self, "resume", "--person", "jo")
         self.assertEqual(code, 0)
         self.assertIn("enrichment resumed", out)
-        self.assertEqual((self.enrichment_state(), self.open_alerts()), ("on", []))
+        self.assertEqual((self.enrichment_state(), self.open_alerts()), (None, []))
         self.assertEqual(self.send(NOW + 300).verified, 1)
         self.assertEqual(StatusCall.call(self, "resume", "--person", "jo")[1].strip(), "Enrichment was not paused for this person; nothing was changed.")
 
 
 class RefusalTests(SendWorld):
-    def test_a_key_that_may_not_update_is_refused_once_and_pauses(self):
-        self.fake.state.key_permissions = {KEY: ("asset.read",)}
+    def test_a_put_immich_refuses_although_the_key_lists_the_permission_pauses_at_once(self):
+        self.fake.state.intercept = lambda method, path, slug: 403 if method == "PUT" else None
         self.immich_asset()
         self.receipt()
         self.send()
@@ -429,15 +370,13 @@ class CrashTests(SendWorld):
         self.assertEqual((report.failed, self.row()["state"], self.puts()), (1, "conflict", []))
         self.assertEqual(self.rechecks(), [])
 
-    def test_an_unapplied_send_of_a_person_who_opted_out_is_cancelled_by_a_read(self):
+    def test_an_unapplied_send_of_a_person_turned_off_is_cancelled_by_a_read(self):
         self.immich_asset()
         self.receipt()
         with mock.patch.object(immich.Client, "update_asset", side_effect=Crash), self.assertRaises(Crash):
             self.send()
         with db.session(self.engine) as opened:
-            person = opened.get(Person, self.person_id)
-            person.managed_enrichment = None
-            person.immich_key_form = None
+            opened.get(Person, self.person_id).managed_enrichment = "off"
         self.send(NOW + 700)
         self.assertEqual((self.row()["state"], self.row()["result"], self.puts()), ("cancelled", {"row": "not_authorized"}, []))
 
@@ -472,7 +411,7 @@ class HoldTests(SendWorld):
             opened.get(Person, self.person_id).managed_enrichment = "paused"
         with db.session(self.engine) as opened:
             self.assertEqual(hold_automatic.due(opened), [])
-            opened.get(Person, self.person_id).managed_enrichment = "on"
+            opened.get(Person, self.person_id).managed_enrichment = None
             opened.get(ManagedEnrichment, 1).state = "refused"
         with db.session(self.engine) as opened:
             self.assertEqual(hold_automatic.due(opened), [receipt_id])
@@ -574,8 +513,8 @@ class PausedAlertTests(SendWorld):
         self.send()
         self.assertIn(f"enrich:paused:{self.person_id}", self.open_alerts())
         with db.session(self.engine) as opened:
-            enrich_gate.opt_out(opened, self.settings, opened.get(Person, self.person_id), NOW + 1, "test")
-        self.assertEqual(self.open_alerts(), [f"enrich:key:{self.person_id}"])
+            enrich_gate.turn_off(opened, opened.get(Person, self.person_id), NOW + 1, "test")
+        self.assertEqual(self.open_alerts(), [])
         self.assertEqual(alerts.TITLES[managed_enrich.PAUSED_KIND], "Filling Immich photos paused")
 
 
@@ -810,13 +749,13 @@ class KeyRefusedTests(SendWorld):
 
     def paused_alerts(self):
         with db.session(self.engine) as opened:
-            return [(row.key, row.closed) for row in opened.execute(select(Alert).where(Alert.key == managed_enrich.paused_alert(self.person_id))).scalars()]
+            return [(row.key, row.closed) for row in opened.execute(select(Alert).where(Alert.key == enrich_gate.paused_alert(self.person_id))).scalars()]
 
     def assert_paused_once(self, *reports):
         self.assertEqual([report.paused for report in reports], [1] + [0] * (len(reports) - 1))
         self.assertEqual(self.enrichment_state(), "paused")
         self.assertEqual(self.events(managed_enrich.PAUSED_EVENT), [("enrichment_paused", "jo", "key_refused")])
-        self.assertEqual(self.paused_alerts(), [(managed_enrich.paused_alert(self.person_id), None)])
+        self.assertEqual(self.paused_alerts(), [(enrich_gate.paused_alert(self.person_id), None)])
         self.assertEqual((self.puts(), self.fake.updates()), ([], []))
 
     def test_a_key_revoked_before_any_send_pauses_once_and_frees_the_hold(self):
@@ -831,7 +770,7 @@ class KeyRefusedTests(SendWorld):
                 self.assertEqual((self.row()["state"], self.row()["attempts"]), ("planned", 0))
                 with db.session(self.engine) as opened:
                     self.assertEqual(hold_automatic.due(opened), [])
-                    enrich_gate.opt_out(opened, self.settings, opened.get(Person, self.person_id), NOW + 650, "test")
+                    enrich_gate.turn_off(opened, opened.get(Person, self.person_id), NOW + 650, "test")
                 with db.session(self.engine) as opened:
                     self.assertEqual(hold_automatic.due(opened), [receipt_id])
                     self.assertEqual(hold_automatic.record(opened, NOW + 700), 1)
@@ -896,7 +835,7 @@ class KeyRefusedTests(SendWorld):
         self.refusing(503)
         reports = [self.send(NOW + 300), self.send(NOW + 600)]
         self.assertEqual([(report.paused, report.unreachable) for report in reports], [(0, 1), (0, 1)])
-        self.assertEqual((self.enrichment_state(), self.paused_alerts(), self.events(managed_enrich.PAUSED_EVENT)), ("on", [], []))
+        self.assertEqual((self.enrichment_state(), self.paused_alerts(), self.events(managed_enrich.PAUSED_EVENT)), (None, [], []))
         self.assertEqual((self.row()["state"], self.puts()), ("planned", []))
         with db.session(self.engine) as opened:
             self.assertEqual(hold_automatic.due(opened), [])
