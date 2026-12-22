@@ -161,6 +161,22 @@ class OpenContextTests(unittest.TestCase):
             result, _ = self.open(fake)
         self.assertEqual((result.folders_seconds, result.start_seconds), (3.0, 2.5))
 
+    def test_a_lock_left_by_a_stopped_container_is_gone_before_the_browser_starts(self):
+        from darkroom_browser import live
+
+        with tempfile.TemporaryDirectory() as directory:
+            lock = Path(directory) / "_browser" / "3" / "profile" / "SingletonLock"
+            lock.parent.mkdir(parents=True)
+            lock.symlink_to("a-container-that-is-gone-41")
+            fake = FakePlaywright([None])
+            seen = []
+            with mock.patch.object(fake, "launch_persistent_context", side_effect=lambda **_: seen.append(lock.is_symlink()) or fake.context), \
+                    mock.patch.dict(sys.modules, {"playwright.sync_api": types.SimpleNamespace(sync_playwright=lambda: fake)}), contextlib.redirect_stderr(io.StringIO()) as log:
+                live.open_context(lock.parent, Path(directory))
+        self.assertEqual(seen, [False])
+        self.assertIn("cleared the profile lock", log.getvalue())
+        self.assertNotIn("a-container", log.getvalue())
+
     def test_a_failed_chrome_is_logged_and_chromium_is_used(self):
         fake = FakePlaywright([LaunchError("secret path /photos/_browser/3"), None])
         result, log = self.open(fake)

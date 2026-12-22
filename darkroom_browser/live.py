@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from darkroom_browser import monitoring, selectors
+from darkroom_browser import leftover, monitoring, selectors
 from darkroom_browser.context import DownloadInterrupted, Look, PartClick
 from darkroom_browser.jobs.download import downloads_folder, remove_download, share_tree, sweep_downloads
 from darkroom_browser.launch import CHROME_CHANNEL, BrowserLaunchFailed, choose_channel, launch_failure_reason, launch_options
@@ -257,6 +257,8 @@ def open_context(profile_dir: Path, working_root: Path, channel: str = CHROME_CH
     downloads = downloads_folder(profile_dir, working_root)
     sweep_downloads(downloads)
     profile_dir.mkdir(parents=True, exist_ok=True)
+    if leftover.clear_stale_lock(profile_dir):
+        monitoring.log("cleared the profile lock a stopped browser left behind")
     ready = time.monotonic()
     playwright = sync_playwright().start()
     try:
