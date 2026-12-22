@@ -96,7 +96,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-python-poetry   # zizmor: ignore[self-repository] -- GitHub's documented form for a local action
       - name: Check dependencies for known vulnerabilities
-        run: poetry run pip-audit
+        run: poetry run pip-audit --ignore-vuln CVE-2026-137940   # Pillow, no fixed release yet: SECURITY.md, "Accepted scanner findings"
       - name: Lint (ruff)
         run: poetry run ruff check .
       - name: Type-check (mypy)
