@@ -29,7 +29,7 @@ class PlaceAndTimeTests(unittest.TestCase):
         self.person = FakePerson("jo", OWNER, "lib-jo", PERSON_KEY)
         self.fake = FakeImmich([self.person], ADMIN_KEY).start()
         self.addCleanup(self.fake.stop)
-        self.fake.state.permissions = ("all",)
+        self.fake.state.permissions = tuple(sorted(immich.MANAGED_FILL_PERMISSIONS))
         self.asset = self.fake.add_asset(FakeAsset(ASSET, OWNER, DATA, exif=dict(EMPTY), file_created_at="2026-01-01T00:00:00.000Z"))
         self.client = immich.Client(self.fake.url, ADMIN_KEY, timeout=3)
         self.reader = immich.EnrichReader(self.client, PERSON_KEY, OWNER)
@@ -200,7 +200,7 @@ class PlaceAndTimeTests(unittest.TestCase):
                 with self.subTest(asset=asset.id, body=body), self.assertRaises(immich.ImmichFailed):
                     self.fill(body, asset_id=asset.id)
         self.fake.state.permissions = ("user.read", "server.about", "asset.read", "asset.download")
-        with self.assertRaisesRegex(immich.ImmichFailed, "exactly the all"):
+        with self.assertRaisesRegex(immich.ImmichFailed, "exactly the approved import permissions and asset.update"):
             self.fill(dict(PLACE))
         self.assertEqual((self.fake.updates(), self.puts(), self.sent), ([], [], []))
 

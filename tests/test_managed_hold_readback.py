@@ -177,7 +177,7 @@ class PostUploadResolutionTests(unittest.TestCase):
         receipt = self.receipt(world, asset)
         expected = receipt.expected_metadata
         resolution = self.record(world, receipt, "accept")
-        world.fake.state.permissions = (*GRANTS, "asset.update")
+        world.fake.state.permissions = (*GRANTS, "asset.delete")
         paths = self.tick(world, NOW + 2 * DAY)
         self.assertNotIn(f"/api/assets/{asset.id}", paths)
         self.assertEqual(world.opened.get(ManagedHoldResolution, resolution).state, "recorded")

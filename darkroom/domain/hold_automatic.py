@@ -5,7 +5,7 @@ from typing import Final
 from sqlalchemy import ColumnElement, Exists, exists, or_, select
 from sqlalchemy.orm import InstrumentedAttribute, Session
 
-from darkroom.domain import events, hold_resolutions, holds, managed_metadata, run_requests
+from darkroom.domain import enrich_gate, events, hold_resolutions, holds, managed_metadata, run_requests
 from darkroom.domain.ingest import tick_steps
 from darkroom.storage import db
 from darkroom.storage.models import Event, ManagedEnrichment, ManagedEnrichmentReceipt, ManagedHoldResolution, ManagedImportReceipt, Person
@@ -15,7 +15,6 @@ SETTLED_LATE: Final = "not_settled"
 HOLDS: Final = (HOLD, SETTLED_LATE)
 DECISIONS: Final = ("accept", "record_offset")
 FILLING: Final = ("planned", "outcome_unknown", "written")
-KEPT_FOR: Final = ("on", "paused")
 RECORDED_EVENT: Final = "managed_hold_auto_recorded"
 RECORDED_TEXT: Final = "Immich already had this photo, so its copy was accepted as it is and what it lacks was kept for enrichment, without the owner"
 SETTLED_TEXT: Final = ("Immich showed another capture time or description than Google's for a day, or a place where Darkroom had none to send, "
@@ -40,7 +39,7 @@ def decision_of(facts: dict[str, object] | None, hold: str | None = HOLD, intend
 def filling(receipt_id: ColumnElement[int] | InstrumentedAttribute[int]) -> Exists:
     link, row = ManagedEnrichmentReceipt, ManagedEnrichment
     return exists().where(link.receipt_id == receipt_id, link.enrichment_id == row.id, row.state.in_(FILLING), Person.id == row.person_id,
-                          Person.managed_enrichment.in_(KEPT_FOR))
+                          or_(Person.managed_enrichment.is_(None), Person.managed_enrichment != enrich_gate.OFF))
 
 
 def due(opened: Session, only: int | None = None) -> list[int]:

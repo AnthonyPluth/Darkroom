@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
-import getpass
 import json
 import os
 import sys
@@ -355,25 +354,12 @@ def run_managed_backfill(slug: str | None, action: str | None) -> int:
                              lambda opened, settings, person, now: managed_backfill_command.turn_off(opened, person, now))
 
 
-ENRICHMENT_USAGE = ("enrichment needs on, off, resume or status; on, off and resume need --person, and on reads the person's Immich key from standard "
-                    "input")
-ENRICHMENT_NO_KEY = ("enrichment on reads the person's Immich key from standard input and never from an argument, for example: "
-                     "python run.py enrichment on --person jo < key.txt")
-
-
-def read_key() -> str:
-    if sys.stdin.isatty():
-        return getpass.getpass("Immich key: ").strip()
-    return sys.stdin.readline().strip()
+ENRICHMENT_USAGE = "enrichment needs on, off, resume or status; on, off and resume need --person"
 
 
 def run_enrichment(slug: str | None, action: str | None) -> int:
     if action not in ("on", "off", "resume", "status") or (action != "status" and not slug):
         print(ENRICHMENT_USAGE, file=sys.stderr)
-        return 1
-    key = read_key() if action == "on" else ""
-    if action == "on" and not key:
-        print(ENRICHMENT_NO_KEY, file=sys.stderr)
         return 1
     from_environment = config.load()
     engine = db.make_engine(db.database_url(from_environment))
@@ -387,9 +373,9 @@ def run_enrichment(slug: str | None, action: str | None) -> int:
         if slug and person is None:
             done = Result(False, (f"no person called {slug}",))
         elif action == "on" and person is not None:
-            done = enrichment_command.turn_on(opened, settings, person, key, now)
+            done = enrichment_command.turn_on(opened, person, now)
         elif action == "off" and person is not None:
-            done = enrichment_command.turn_off(opened, settings, person, now)
+            done = enrichment_command.turn_off(opened, person, now)
         elif action == "resume" and person is not None:
             done = enrichment_command.turn_back_on(opened, person, now)
         else:

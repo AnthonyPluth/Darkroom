@@ -45,6 +45,7 @@ TITLES = {
     "backup_failed": "Immich backup failed",
     "backup_stale": "Immich backup out of date",
     "enrich_key": "Immich key ended",
+    "enrich_permission": "Immich key can't edit photos",
     "enrich_paused": "Filling Immich photos paused",
 }
 

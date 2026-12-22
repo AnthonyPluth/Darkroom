@@ -195,6 +195,7 @@ class World(unittest.TestCase):
         self.fake = FakeImmich([FakePerson("jo", OWNER, "lib-jo", KEY)]).start()
         self.addCleanup(self.fake.stop)
         self.fake.state.admins = ("jo",)
+        self.fake.state.key_permissions = {KEY: ("all",)}
         self.values = {"DARKROOM_PHOTOS_ROOT": str(root / "photos"), "DARKROOM_DATA_DIR": str(root / "data"), "DARKROOM_SECRET_KEY": SECRET,
                        "DARKROOM_PUBLIC_URL": "https://d.example", "IMMICH_URL": self.fake.url, "IMMICH_ADMIN_KEY": "admin-key", **SIGN_IN}
         patcher = mock.patch.dict(os.environ, self.values, clear=True)
@@ -210,7 +211,7 @@ class World(unittest.TestCase):
             person.email, person.immich_user_id = EMAIL, OWNER
             opened.add(User(sub="jo-sub", email=EMAIL, email_verified=True, groups="[]", last_seen=NOW))
             opened.flush()
-            enrich_gate.opt_in(opened, self.settings, person, secretbox.seal(KEY, SECRET), NOW - DAY, "test")
+            person.immich_api_key_sealed = secretbox.seal(KEY, SECRET)
             intent = ManagedImportIntent(person_id=self.person_id, kind="backfill", owner_id=OWNER, resource_manifest="{}", created_at=NOW - DAY)
             opened.add(intent)
             opened.flush()
@@ -234,7 +235,8 @@ class World(unittest.TestCase):
         with db.session(self.engine) as opened:
             report = managed_enrich.Report(cancelled=managed_enrich.settle(opened, at))
             if client:
-                managed_enrich.plan_all(opened, self.settings, immich.Client.at(self.settings), at, report)
+                client = immich.Client.at(self.settings)
+                managed_enrich.plan_all(opened, self.settings, managed_enrich.fillable(opened, self.settings, client, at, report), client, at, report)
             return report
 
     def job(self, at=NOW):
@@ -345,19 +347,19 @@ class PlanningTests(World):
         self.assertEqual((report.planned, report.linked, report.reads), (1, 1, 1))
         self.assertEqual(self.links(), [(1, first), (1, second)])
 
-    def test_a_person_not_opted_in_paused_or_signed_out_is_never_read(self):
+    def test_a_person_turned_off_or_paused_or_without_a_key_is_never_read(self):
         self.immich_asset()
         self.receipt()
         with db.session(self.engine) as opened:
             opened.get(Person, self.person_id).managed_enrichment = "paused"
         self.assertEqual((self.job().reads, self.fake.requests()), (0, []))
         with db.session(self.engine) as opened:
-            opened.get(Person, self.person_id).managed_enrichment = "on"
-            opened.execute(select(User)).scalar_one().access_ended_at = NOW - 1
+            opened.get(Person, self.person_id).managed_enrichment = None
+            opened.get(Person, self.person_id).immich_api_key_sealed = None
         self.assertEqual((self.job().reads, self.fake.requests()), (0, []))
         with db.session(self.engine) as opened:
-            opened.execute(select(User)).scalar_one().access_ended_at = None
-            enrich_gate.opt_out(opened, self.settings, opened.get(Person, self.person_id), NOW, "test")
+            opened.get(Person, self.person_id).immich_api_key_sealed = secretbox.seal(KEY, SECRET)
+            enrich_gate.turn_off(opened, opened.get(Person, self.person_id), NOW, "test")
         self.assertEqual((self.job().reads, self.fake.requests(), self.rows()), (0, [], []))
 
     def test_no_immich_address_settles_but_plans_nothing(self):
@@ -389,23 +391,15 @@ class SettleTests(World):
         self.assertEqual(self.rows()[0][0], "planned")
         return receipt_id
 
-    def test_opting_out_cancels_planned_rows_in_the_same_transaction_and_opting_in_plans_again(self):
+    def test_turning_off_cancels_planned_rows_in_the_same_transaction_and_turning_on_plans_again(self):
         receipt_id = self.planned()
         with db.session(self.engine) as opened:
-            enrich_gate.opt_out(opened, self.settings, opened.get(Person, self.person_id), NOW, "test")
-        self.assertEqual([(state, result) for state, _, _, result in self.rows()], [("cancelled", {"row": "opted_out"})])
+            enrich_gate.turn_off(opened, opened.get(Person, self.person_id), NOW, "test")
+        self.assertEqual([(state, result) for state, _, _, result in self.rows()], [("cancelled", {"row": "turned_off"})])
         with db.session(self.engine) as opened:
-            enrich_gate.opt_in(opened, self.settings, opened.get(Person, self.person_id), secretbox.seal(KEY, SECRET), NOW + 1, "test")
+            enrich_gate.turn_on(opened, opened.get(Person, self.person_id), NOW + 1, "test")
         self.run_once(NOW + 2)
         self.assertEqual([(state, linked) for state, linked, _, _ in self.rows()], [("cancelled", receipt_id), ("planned", receipt_id)])
-
-    def test_a_sign_in_end_found_by_the_sweep_cancels_planned_rows(self):
-        self.planned()
-        with db.session(self.engine) as opened:
-            opened.execute(select(User)).scalar_one().access_refused_at = NOW
-        with db.session(self.engine) as opened:
-            self.assertEqual(enrich_gate.sweep_keys(opened, self.settings, NOW + 1), 1)
-        self.assertEqual(self.rows()[0][3], {"row": "sign_in_ended"})
 
     def test_a_planned_row_whose_receipt_was_accepted_or_changed_is_cancelled_by_the_settle(self):
         receipt_id = self.planned()
@@ -424,7 +418,7 @@ class SettleTests(World):
         self.assertEqual(self.run_once(NOW + 300).cancelled, 0)
         self.assertEqual(self.rows()[0][0], "planned")
 
-    def test_a_person_whose_key_form_is_gone_has_their_planned_rows_cancelled(self):
+    def test_a_person_whose_immich_user_changed_has_their_planned_rows_cancelled(self):
         self.planned()
         with db.session(self.engine) as opened:
             row = opened.get(ManagedEnrichment, 1)
@@ -489,7 +483,6 @@ class JobTests(World):
     def test_the_scheduled_job_plans_and_is_never_offered_to_an_assistant(self):
         scheduler = jobs.build(self.settings, self.engine, NOW)
         self.assertIn(jobs.ENRICH_JOB, scheduler.jobs)
-        self.fake.state.key_permissions = {KEY: ("all",)}
         self.immich_asset()
         self.receipt()
         with contextlib.redirect_stderr(io.StringIO()):
@@ -499,8 +492,8 @@ class JobTests(World):
 
 
 PLANNING = ("plan_all", "plan_person", "look", "record", "link_to_kept", "candidates_of", "blocked", "settle", "decide", "code_of", "date_code", "plan_of",
-            "entry_of", "reader_of")
-SEND_PATH = ("send_one", "read_back", "recover", "claim", "hand_back", "finish_all", "send_all", "key_of", "still_linked", "receipts_of", "enricher_of")
+            "entry_of", "reader_of", "planned_for", "has_work", "fillable", "key_may_fill")
+SEND_PATH = ("send_one", "read_back", "recover", "claim", "hand_back", "finish_all", "send_all", "key_of", "still_linked", "receipts_of", "enricher_of", "owner_changed")
 WRITES = frozenset({"EnrichReader", "fill", "update_asset", "upload", "transfer_trash", "trash_asset", "open", "call", "enriching"})
 ALLOWED_WRITES = {"enricher_of": frozenset({"EnrichReader"}), "send_one": frozenset({"fill", "EnrichReader"})}
 
@@ -518,4 +511,4 @@ class ReadsOnlyTests(unittest.TestCase):
                 self.assertEqual(names & WRITES - ALLOWED_WRITES.get(name or "", frozenset()), set())
         readers = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "ManagedReader"]
         self.assertEqual(len(readers), 1)
-        self.assertEqual({(word.arg, ast.literal_eval(word.value)) for word in readers[0].keywords}, {("access", "read")})
+        self.assertEqual({(word.arg, ast.literal_eval(word.value)) for word in readers[0].keywords}, {("access", "read_or_import")})
