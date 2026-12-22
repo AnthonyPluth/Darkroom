@@ -64,6 +64,7 @@ RESUMED_EVENT: Final = "enrichment_resumed"
 PAUSED_KIND: Final = "enrich_paused"
 PERSON_OFF: Final = "person_off"
 PERSON_PAUSED: Final = "person_paused"
+IMMICH_NOT_SET_UP: Final = "immich_not_set_up"
 NO_USABLE_KEY: Final = "no_usable_key"
 KEY_MAY_NOT_EDIT: Final = "key_may_not_edit"
 OTHER_IMMICH_OWNER: Final = "other_immich_owner"
@@ -75,8 +76,8 @@ UNREADABLE_METADATA: Final = "unreadable_metadata"
 NOTHING_TO_PLAN: Final = "nothing_to_plan"
 ALREADY_PLANNED: Final = "already_planned"
 WOULD_BE_PLANNED: Final = "would_be_planned"
-FILL_REASONS: Final = (PERSON_OFF, PERSON_PAUSED, NO_USABLE_KEY, KEY_MAY_NOT_EDIT, OTHER_IMMICH_OWNER, NOT_BYTES_VERIFIED, LIVE_PHOTO_HALF, OPEN_DECISION,
-                       OUTCOME_NOT_FILLED, UNREADABLE_METADATA, NOTHING_TO_PLAN, ALREADY_PLANNED, WOULD_BE_PLANNED)
+FILL_REASONS: Final = (PERSON_OFF, PERSON_PAUSED, IMMICH_NOT_SET_UP, NO_USABLE_KEY, KEY_MAY_NOT_EDIT, OTHER_IMMICH_OWNER, NOT_BYTES_VERIFIED, LIVE_PHOTO_HALF,
+                       OPEN_DECISION, OUTCOME_NOT_FILLED, UNREADABLE_METADATA, NOTHING_TO_PLAN, ALREADY_PLANNED, WOULD_BE_PLANNED)
 NOT_AUTHORIZED: Final = "not_authorized"
 RECEIPT_CHANGED: Final = "receipt_changed"
 NOT_SENT_FIELD: Final = "not_sent_field"
@@ -341,7 +342,11 @@ def person_gate(opened: Session, settings: config.Settings, person: Person) -> s
         return PERSON_OFF
     if not enrich_gate.is_on(person):
         return PERSON_PAUSED
-    if key_of(settings, person, True) is None:
+    try:
+        client = immich.Client.at(settings)
+    except immich.NotConfigured:
+        return IMMICH_NOT_SET_UP
+    if reader_of(settings, person, client) is None:
         return NO_USABLE_KEY
     return KEY_MAY_NOT_EDIT if enrich_gate.told_of_permission(opened, person.id) else None
 

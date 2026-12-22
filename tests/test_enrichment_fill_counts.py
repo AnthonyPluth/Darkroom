@@ -110,10 +110,15 @@ class ReasonTests(FillCountsWorld):
         for values, reason in (({"managed_enrichment": "off"}, "person_off"), ({"managed_enrichment": "paused"}, "person_paused"),
                                ({"managed_enrichment": None, "immich_api_key_sealed": None}, "no_usable_key"),
                                ({"immich_api_key_sealed": secretbox.seal(KEY, "another")}, "no_usable_key"),
-                               ({"immich_api_key_sealed": secretbox.seal(KEY, SECRET)}, "would_be_planned")):
+                               ({"immich_api_key_sealed": secretbox.seal("admin-key", SECRET)}, "no_usable_key"),
+                               ({"immich_api_key_sealed": secretbox.seal(KEY, SECRET), "immich_user_id": "not-an-id"}, "no_usable_key"),
+                               ({"immich_user_id": OWNER}, "would_be_planned")):
             with self.subTest(reason=reason):
                 self.change(**values)
                 self.assertEqual(self.counted(), {reason: 1})
+                self.assertEqual(managed_enrich.WOULD_BE_PLANNED == reason, self.run_once().planned == 1)
+        with db.session(self.engine) as opened:
+            opened.get(ManagedEnrichment, 1).state = "cancelled"
         self.permit(*IMPORT_GRANTS)
         self.assertEqual(self.send().not_permitted, 1)
         self.assertEqual(self.counted(), {"key_may_not_edit": 1})
@@ -157,6 +162,12 @@ class ReasonTests(FillCountsWorld):
         with no_leaks(self, KEY):
             print(self.fill())
         self.assertEqual(self.counted(), {"no_usable_key": 1})
+
+    def test_without_an_immich_address_nothing_would_be_planned(self):
+        self.receipt()
+        self.settings = settings_from(**{name: value for name, value in self.values.items() if name != "IMMICH_URL"})
+        jobs.plan_enrichment(self.settings, self.engine, NOW)
+        self.assertEqual((self.counted(), self.rows()), ({"immich_not_set_up": 1}, []))
 
 
 class LoggedTests(FillCountsWorld):

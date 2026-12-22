@@ -52,7 +52,8 @@ BACKFILL_DIAGNOSTICS = {"backfill pending causes": "causes", "backfill pending b
 FILL_REASONS = {
     managed_enrich.PERSON_OFF: "filling is turned off for the person",
     managed_enrich.PERSON_PAUSED: "filling is paused for the person",
-    managed_enrich.NO_USABLE_KEY: "no Immich user and key is saved for the person, or the key can't be opened",
+    managed_enrich.IMMICH_NOT_SET_UP: "Darkroom has no Immich address",
+    managed_enrich.NO_USABLE_KEY: "no Immich user and key is saved for the person, or the key can't be opened or used",
     managed_enrich.KEY_MAY_NOT_EDIT: "the alert that the person's Immich key can't edit photos is open",
     managed_enrich.OTHER_IMMICH_OWNER: "it was sent for another Immich user than the person has now",
     managed_enrich.NOT_BYTES_VERIFIED: "Immich's copy is not proven to hold its bytes",
