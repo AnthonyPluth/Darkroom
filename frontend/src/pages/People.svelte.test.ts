@@ -74,6 +74,13 @@ describe("the People page with data", () => {
     expect(rows[1]).toHaveTextContent("Pixel 8 (also Jo Example)");
   });
 
+  it("shows a saved password only where it needs someone", async () => {
+    const accounts = [{ ...joAccount, google_password: "refused" }, { ...familyAccount, google_password: "saved" }];
+    show({ ...seeded(), "GET /api/accounts": { accounts } });
+    expect(await screen.findByText("Password not accepted")).toBeInTheDocument();
+    expect(screen.queryByText(/password is saved/i)).not.toBeInTheDocument();
+  });
+
   it("lists accounts with their session and a sign-in link only where one is needed", async () => {
     show(seeded());
     const table = await screen.findByRole("table", { name: "Google accounts" });

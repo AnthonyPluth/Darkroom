@@ -98,6 +98,17 @@ describe("the Remote browser page", () => {
     expect(screen.getByTitle("Remote browser")).toHaveAttribute("src", VNC);
   });
 
+  it("says where to save the right password when Google didn't accept the saved one, and not for a wrong account", async () => {
+    const refused = { ...familyAccount, google_password: "refused" };
+    const joSaved = { ...joAccount, google_password: "refused" };
+    show(world({ accounts: [refused, joSaved], jobs: [{ ...waitingConnect, message: "verify" }, { ...waitingConnect, id: 7, account_id: 10, message: "wrong_account" }] }));
+    const [first, second] = await screen.findAllByRole("region", { name: "Sign-in task" });
+    const told = [first, second].filter((task) => within(task).queryByText(/Google didn't accept the saved password/));
+    expect(told).toHaveLength(1);
+    expect(told[0]).toHaveTextContent("Sign in to family.photos@example.com");
+    expect(within(told[0]).getByRole("link", { name: "People page" })).toHaveAttribute("href", "/people");
+  });
+
   it("shows no sign-in task for a signed-out account while no job is waiting for it", async () => {
     show({ "GET /api/browser/view": { vnc_url: VNC, worker_last_seen: 995 }, "GET /api/accounts": { accounts: [joAccount, familyAccount] }, "GET /api/browser/jobs": { jobs: [] } });
     await screen.findByText("Connected");

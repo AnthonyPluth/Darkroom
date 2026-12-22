@@ -20,7 +20,7 @@ from darkroom_browser.jobs import session
 from darkroom_browser.stall import FolderState
 from darkroom_browser.context import Cancelled, DownloadInterrupted, JobContext, Look, PartClick
 from darkroom_browser.jobs import REGISTRY, download, stagger
-from tests.browser.scripted import Clock
+from tests.browser.scripted import Clock, NoPrompt
 from tests.browser.test_classify import EMAIL_CANARY, NAME_CANARY, ODD_PAGE, REAUTH_UNWORDED, REAUTH_URL, SECRET_FIELD_ONLY, SIGN_IN_NEEDED, SIGNED_IN, TOKEN_CANARY, VERIFY
 from tests.browser.takeout_pages import (COMPLETED_ID, LIVE_BASE, MADE_UP_USER, archive, archive_url, detail_blocks, embedded_export, embedded_part, items_linked, part_item, part_names,
                                          with_blocks)
@@ -110,7 +110,7 @@ class DomainReporter:
             return downloads.part_failed(opened, job_id, number, body["reason"], NOW)
 
 
-class DownloadBrowser:
+class DownloadBrowser(NoPrompt):
     folders_seconds = 0.0
     start_seconds = 0.0
 

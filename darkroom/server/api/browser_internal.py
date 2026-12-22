@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from darkroom import monitoring, validate
 from darkroom.dates import utc_now
-from darkroom.domain import browser_jobs, claim_signal, downloads, exports, lost_jobs, renewal
+from darkroom.domain import browser_jobs, claim_signal, downloads, exports, google_password, lost_jobs, renewal
 from darkroom.server import contract
 from darkroom.server.common import Request, Response, error_response, json_response
 from darkroom.storage import db
@@ -164,6 +164,31 @@ def on_screen(request: Annotated[Request, contract.OnScreenBody]) -> Annotated[R
         return browser_jobs.on_screen(opened, job_id_of(request), moment)
 
     return answer(request, work)
+
+
+def password(request: Annotated[Request, contract.PasswordBody]) -> Annotated[Response, contract.PasswordReply]:
+    half = google_password.share_half(request.settings)
+
+    def work(opened: Session, moment: float) -> dict[str, object]:
+        body_of(request)
+        handed = google_password.hand_out(opened, request.settings, half, job_id_of(request), moment)
+        return {"password": None, "saved": None} if handed is None else {"password": handed[0], "saved": handed[1]}
+
+    return reply_with(request, work)
+
+
+def password_outcome(request: Annotated[Request, contract.PasswordOutcomeBody]) -> Annotated[Response, contract.WorkerReply]:
+    def work(opened: Session, moment: float) -> dict[str, object]:
+        body = body_of(request)
+        outcome, saved = validate.text(body, "outcome", limit=20), body.get("saved")
+        if outcome not in ("accepted", "refused"):
+            raise validate.Invalid("outcome must be accepted or refused")
+        if isinstance(saved, bool) or not isinstance(saved, int | float):
+            raise validate.Invalid("saved must be a number")
+        google_password.settle(opened, job_id_of(request), saved, outcome == "accepted", moment)
+        return {"job": None}
+
+    return reply_with(request, work)
 
 
 def waiting(request: Annotated[Request, contract.WaitingBody]) -> Annotated[Response, contract.WorkerReply]:

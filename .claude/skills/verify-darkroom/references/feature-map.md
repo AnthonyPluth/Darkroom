@@ -137,6 +137,30 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **What usually breaks:**
   - Starts signed in on People, clears the session cookie and reloads, so the last screenshot is the sign-in page.
 
+## People and devices (`people-passwords`)
+
+- **Reach it:** the navigation's Setup (`/manage`), then People and devices, at `/people`; control `tools/control goto people-passwords`.
+- **Drive it:** `tools/control goto people-passwords`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="people-passwords"`.
+- **What usually breaks:**
+  - `make verify` answers the page's account list with made-up states of a saved Google password (`frontend/verify/account-states.mjs`): the first account refused, the second one unreadable. A plain visit shows the demo's accounts with none saved.
+
+## People and devices (`account-form`)
+
+- **Reach it:** the navigation's Setup (`/manage`), then People and devices, at `/people`; control `tools/control goto account-form`.
+- **Drive it:** `tools/control goto account-form`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="account-form"`.
+- **What usually breaks:**
+  - `make verify` opens the form after the page loads: `account-form` with Add account, `account-form-saved` and `account-form-refused` with Edit on the first account, whose state is made up. `tools/control goto account-form` opens only the People page: click the button yourself.
+
+## People and devices (`account-form-saved`)
+
+- **Reach it:** the navigation's Setup (`/manage`), then People and devices, at `/people`; control `tools/control goto account-form-saved`.
+- **Drive it:** `tools/control goto account-form-saved`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="account-form-saved"`.
+
+## People and devices (`account-form-refused`)
+
+- **Reach it:** the navigation's Setup (`/manage`), then People and devices, at `/people`; control `tools/control goto account-form-refused`.
+- **Drive it:** `tools/control goto account-form-refused`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="account-form-refused"`.
+
 ## Exports (`exports`)
 
 - **Reach it:** the navigation's Exports, at `/exports`; control `tools/control goto exports`.
@@ -313,6 +337,7 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **What usually breaks:**
   - A plain demo visit has no VNC address and shows the not-set-up state. `make verify` with `browser` or one of the `browser-*` pages, and the `browser-*` flows, use a synthetic viewer served from the session's own loopback address, labelled as made-up demo data, and answer the page's job list and its Sign in from `frontend/verify/browser-states.mjs`. This checks each state of the page, viewer sizing and full-screen controls without opening Google or a real VNC server.
   - The pages show one state each: `browser` closed with a sign-in needed, `browser-opening`, `browser-failed`, `browser-closed` with nothing needed, `browser-waiting` with the viewer open, `browser-loading` with the browser open while Google's page still loads, and `browser-two` with one account's browser open while another account's sign-in opens.
+  - `browser-refused` is `browser-waiting` for an account whose saved Google password was refused.
 
 ### Flows on Browser
 
@@ -363,6 +388,11 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 
 - **Reach it:** `/browser?sign_in=1`; control `tools/control goto browser-two`.
 - **Drive it:** `tools/control goto browser-two`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="browser-two"`.
+
+## Browser (`browser-refused`)
+
+- **Reach it:** the navigation's Setup (`/manage`), then Browser, at `/browser`; control `tools/control goto browser-refused`.
+- **Drive it:** `tools/control goto browser-refused`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="browser-refused"`.
 
 ## Move photos (`transfer`)
 

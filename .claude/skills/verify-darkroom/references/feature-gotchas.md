@@ -15,6 +15,12 @@ Hand-edited. `tools/user_feature_map.py` merges these into [feature-map.md](feat
 - Every person, account and Pixel has its own Edit button: name it with the person (`click button "Edit Avery Example"`) or pass `--nth`.
 - Forms here change demo data only; `reset` puts it back. Put no real email, name or Immich key in one.
 
+## people-passwords
+- `make verify` answers the page's account list with made-up states of a saved Google password (`frontend/verify/account-states.mjs`): the first account refused, the second one unreadable. A plain visit shows the demo's accounts with none saved.
+
+## account-form
+- `make verify` opens the form after the page loads: `account-form` with Add account, `account-form-saved` and `account-form-refused` with Edit on the first account, whose state is made up. `tools/control goto account-form` opens only the People page: click the button yourself.
+
 ## open-people
 - Starts on Status and follows Status's own link into People and devices, which opens the page directly, not the Setup list. People is no longer in the navigation: it is under Setup (`/manage`).
 
@@ -36,6 +42,7 @@ Hand-edited. `tools/user_feature_map.py` merges these into [feature-map.md](feat
 ## browser
 - A plain demo visit has no VNC address and shows the not-set-up state. `make verify` with `browser` or one of the `browser-*` pages, and the `browser-*` flows, use a synthetic viewer served from the session's own loopback address, labelled as made-up demo data, and answer the page's job list and its Sign in from `frontend/verify/browser-states.mjs`. This checks each state of the page, viewer sizing and full-screen controls without opening Google or a real VNC server.
 - The pages show one state each: `browser` closed with a sign-in needed, `browser-opening`, `browser-failed`, `browser-closed` with nothing needed, `browser-waiting` with the viewer open, `browser-loading` with the browser open while Google's page still loads, and `browser-two` with one account's browser open while another account's sign-in opens.
+- `browser-refused` is `browser-waiting` for an account whose saved Google password was refused.
 
 ## setup-welcome
 - The `setup-*` images come from `make verify`'s own walk through the wizard, on two empty servers with `DARKROOM_WIZARD=1` and a made-up sign-in provider (`frontend/verify/setup.mjs`), one per width; `make verify PAGES="setup-welcome"` runs the whole walk.

@@ -1181,6 +1181,37 @@ class OwnerFieldReader(SkippingReader):
             self.identity = True
 
 
+EMAIL = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+NAMING_ATTRIBUTES = (*IDENTITY_ATTRIBUTES, "aria-label")
+
+
+class NamedAccountsReader(SkippingReader):
+    def __init__(self) -> None:
+        super().__init__()
+        self.named: set[str] = set()
+
+    def look(self, words: str) -> None:
+        self.named.update(found.lower() for found in EMAIL.findall(words))
+
+    def opened(self, tag: str, attributes: dict[str, str]) -> None:
+        for name in (*NAMING_ATTRIBUTES, "value") if tag == "input" else NAMING_ATTRIBUTES:
+            self.look(attributes.get(name, ""))
+
+    def text(self, data: str) -> None:
+        self.look(data)
+
+
+def accounts_named(page: str) -> set[str]:
+    reader = NamedAccountsReader()
+    reader.feed(page)
+    reader.close()
+    return reader.named
+
+
+def at_googles_sign_in(address: str) -> bool:
+    return host_category(address) == "accounts" and address.lower().startswith(f"https://{selectors.ACCOUNTS_HOST}/")
+
+
 def owner_fields(page: str) -> OwnerFieldReader:
     reader = OwnerFieldReader()
     reader.feed(page)

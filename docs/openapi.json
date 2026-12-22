@@ -29,6 +29,9 @@
           },
           "email": {
             "type": "string"
+          },
+          "google_password": {
+            "type": "string"
           }
         },
         "required": [
@@ -45,6 +48,16 @@
           },
           "email": {
             "type": "string"
+          },
+          "google_password": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [],
@@ -116,6 +129,14 @@
           "email": {
             "type": "string"
           },
+          "google_password": {
+            "enum": [
+              "none",
+              "saved",
+              "refused",
+              "unreadable"
+            ]
+          },
           "id": {
             "type": "integer"
           },
@@ -173,6 +194,7 @@
           "created",
           "default_person_id",
           "email",
+          "google_password",
           "id",
           "renew_from",
           "schedule_created",
@@ -4863,6 +4885,61 @@
           "gave_up",
           "part",
           "paused_for_space"
+        ],
+        "type": "object"
+      },
+      "PasswordBody": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "PasswordOutcomeBody": {
+        "additionalProperties": false,
+        "properties": {
+          "outcome": {
+            "enum": [
+              "accepted",
+              "refused"
+            ]
+          },
+          "saved": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "outcome",
+          "saved"
+        ],
+        "type": "object"
+      },
+      "PasswordReply": {
+        "additionalProperties": false,
+        "properties": {
+          "password": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "saved": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "password",
+          "saved"
         ],
         "type": "object"
       },
@@ -9767,6 +9844,68 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PartReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "worker"
+      }
+    },
+    "/internal/browser/jobs/{id}/password": {
+      "post": {
+        "operationId": "password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasswordReply"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-auth": "worker"
+      }
+    },
+    "/internal/browser/jobs/{id}/password-outcome": {
+      "post": {
+        "operationId": "password_outcome",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordOutcomeBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerReply"
                 }
               }
             },

@@ -3,20 +3,31 @@ from __future__ import annotations
 from typing import Annotated
 
 from darkroom import validate
-from darkroom.domain import accounts, browser_jobs, dedupe, renewal
+from darkroom.domain import accounts, browser_jobs, dedupe, google_password, renewal
 from darkroom.server import contract
 from darkroom.server.common import Request, Response, engine_of, error_response, json_response, now, path_id
-from darkroom.storage import db
+from darkroom.storage import db, secretbox
 from darkroom.storage.paths import Photos, ProfileNotRemoved, browser_state
 
 MAX_BODY = 16 * 1024
 NO_ACCOUNT = "no such Google account"
 NO_PERSON = "no such person"
+MAX_PASSWORD = 200
+NO_SECRET = "Darkroom has no DARKROOM_SECRET_KEY, so it cannot keep a Google password"
+
+
+def password_of(body: dict[str, object]) -> str | None:
+    return None if body.get("google_password") is None else validate.exact_text(body, "google_password", limit=MAX_PASSWORD)
+
+
+def shown(request: Request, account_id: int) -> dict[str, object]:
+    with db.session(engine_of(request)) as opened:
+        return accounts.as_dicts(opened, request.settings, [accounts.get(opened, account_id)])[0]
 
 
 def list_accounts(request: Request) -> Annotated[Response, contract.Accounts]:
     with db.session(engine_of(request)) as opened:
-        listed = [accounts.as_dict(opened, account) for account in accounts.listing(opened)]
+        listed = accounts.as_dicts(opened, request.settings, accounts.listing(opened))
     return json_response({"accounts": listed})
 
 
@@ -25,15 +36,21 @@ def create_account(request: Annotated[Request, contract.AccountCreateBody]) -> A
         body = validate.json_object(request.body, limit=MAX_BODY)
         email = validate.email(body, "email")
         person_id = validate.whole_number(body, "default_person_id", minimum=1)
+        password = password_of(body)
+        half = None if password is None else google_password.share_half_to_save(engine_of(request), request.settings)
         with db.session(engine_of(request), writing=True) as opened:
             account = accounts.create(opened, email, person_id, now())
-            reply = accounts.as_dict(opened, account)
+            if password is not None and half is not None:
+                google_password.save(opened, request.settings, half, account.id, password, now())
+        reply = shown(request, account.id)
     except validate.Invalid as error:
         return error_response(str(error), 400)
     except accounts.NoSuchPerson:
         return error_response(NO_PERSON, 404)
-    except accounts.EmailTaken as error:
+    except (accounts.EmailTaken, google_password.ShareNotReady) as error:
         return error_response(str(error), 409)
+    except secretbox.Unreadable:
+        return error_response(NO_SECRET, 503)
     return json_response({"account": reply}, 201)
 
 
@@ -45,12 +62,18 @@ def update_account(request: Annotated[Request, contract.AccountPatchBody]) -> An
         body = validate.json_object(request.body, limit=MAX_BODY)
         email = validate.email(body, "email") if validate.present(body, "email") else None
         person_id = validate.whole_number(body, "default_person_id", minimum=1) if validate.present(body, "default_person_id") else None
+        password = password_of(body)
+        half = None if password is None else google_password.share_half_to_save(engine_of(request), request.settings)
         with db.session(engine_of(request)) as opened:
             accounts.lock(opened, account_id)
             before = accounts.served_people(opened, account_id)
             account = accounts.update(opened, account_id, email, person_id, now())
             dedupe.confirm_newly_served(opened, account.id, before)
-            reply = accounts.as_dict(opened, account)
+            if password is not None and half is not None:
+                google_password.save(opened, request.settings, half, account.id, password, now())
+            elif validate.present(body, "google_password"):
+                google_password.forget(opened, account.id, now())
+        reply = shown(request, account.id)
     except validate.Invalid as error:
         return error_response(str(error), 400)
     except accounts.NoSuchAccount:
@@ -59,8 +82,10 @@ def update_account(request: Annotated[Request, contract.AccountPatchBody]) -> An
         return error_response(NO_PERSON, 404)
     except browser_jobs.Busy as error:
         return error_response(str(error), 503)
-    except (accounts.EmailTaken, accounts.StillConfirming, accounts.JobOpen) as error:
+    except (accounts.EmailTaken, accounts.StillConfirming, accounts.JobOpen, google_password.ShareNotReady) as error:
         return error_response(str(error), 409)
+    except secretbox.Unreadable:
+        return error_response(NO_SECRET, 503)
     return json_response({"account": reply})
 
 

@@ -62,6 +62,14 @@ class Browser(Protocol):
 
     def bring_to_front(self) -> None: ...
 
+    def prompt_ready(self, email: str, own_tab: bool) -> bool: ...
+
+    def answer_prompt(self, email: str, own_tab: bool, text: str) -> bool: ...
+
+    def prompt_there(self) -> bool | None: ...
+
+    def take_back(self, text: str) -> None: ...
+
     def close(self) -> None: ...
 
 
@@ -78,8 +86,14 @@ class Reporter(Protocol):
 
     def part(self, job_id: int, number: int, body: dict[str, object]) -> dict[str, Any]: ...
 
+    def post(self, path: str, body: dict[str, object]) -> dict[str, Any]: ...
+
 
 class Cancelled(Exception):
+    pass
+
+
+class NotTyped(Exception):
     pass
 
 
@@ -139,6 +153,13 @@ class Screen:
 
 
 @dataclass
+class Prompts:
+    accepted_at: float | None = None
+    left_to_the_person: bool = False
+    nothing_to_type: bool = False
+
+
+@dataclass
 class JobContext:
     job_id: int
     kind: str
@@ -157,6 +178,7 @@ class JobContext:
     shown: int | None = None
     told: bool = True
     opening_told: bool = True
+    prompts: Prompts = field(default_factory=Prompts)
 
     def state_root(self) -> Path:
         return self.photos_root / "_browser" if self.browser_root is None else self.browser_root

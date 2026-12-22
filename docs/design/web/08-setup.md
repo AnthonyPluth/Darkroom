@@ -235,7 +235,7 @@ The calls are the People page's own, made with the tested session; their errors 
 | Part | Copy |
 | --- | --- |
 | Heading | Google accounts |
-| Text | Add each Google account whose Google Photos Darkroom exports, and sign it in once in the remote browser. Darkroom never sees the password; you type it into Google yourself. |
+| Text | Add each Google account whose Google Photos Darkroom exports, and sign it in once in the remote browser. You type the password into Google yourself, or save it here and Darkroom types it when Google asks. (The last sentence changed with [13-google-password.md](13-google-password.md), awaiting the owner's sign-off; the boards show "Darkroom never sees the password; you type it into Google yourself.") |
 | Content | The People page's Google account parts, exactly as on boards `03-people-*`, including its "Sign in" button, which opens the Remote browser page (boards `07-browser-*`) |
 | Empty state | No Google accounts yet. You can add them now or later on the People page. |
 | Primary button | Continue |

@@ -5,11 +5,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from darkroom_browser import saved_answer
 from darkroom_browser.context import Browser, Cancelled, DownloadInterrupted, JobContext, LeaseLost, PartClick, Refused, Unreachable
 from darkroom_browser.jobs import download
 from darkroom_browser.jobs.session import SIGN_IN_STATES, WAIT_LIMIT_SECONDS, SignInTimedOut, ensure_signed_in, waiting_reason
 from darkroom_browser.jobs.status import SignedOut
 from darkroom_browser.jobs.telemetry import Clicks
+from darkroom_browser.pages import takeout
 from darkroom_browser.stall import StallWatch, Verdict
 
 POLL_SECONDS = 5.0
@@ -49,6 +51,7 @@ class OnePartAtATime:
         self.flight: Flight | None = None
         self.waiting: Waiting | None = None
         self.signing_in: float | None = None
+        self.person_asked = False
         self.counted: dict[int, int] = {}
         self.fetched = 0
         self.paused_until: float | None = None
@@ -89,6 +92,12 @@ class OnePartAtATime:
     def signed_in(self) -> bool:
         return ensure_signed_in(self.ctx, self.browser, self.tell)
 
+    def answer_or_ask(self, state: str) -> None:
+        if saved_answer.answer(self.ctx, self.browser) or self.person_asked:
+            return
+        self.ctx.wait_for_user(waiting_reason(state))
+        self.person_asked = True
+
     def requeue(self, part: dict[str, Any]) -> None:
         self.queue.insert(0, part)
 
@@ -121,7 +130,8 @@ class OnePartAtATime:
         except SignedOut as signed_out:
             self.requeue(part)
             self.signing_in = self.ctx.clock()
-            self.ctx.wait_for_user(waiting_reason(signed_out.state))
+            self.person_asked = False
+            self.answer_or_ask(signed_out.state)
             return
         google = listed.google_downloads
         send_count = google is not None and (number not in self.counted or google > self.counted[number])
@@ -194,7 +204,8 @@ class OnePartAtATime:
         number = waiting.part["number"]
         self.clicks.prompted(number, 0)
         self.waiting = waiting
-        self.ctx.wait_for_user("verify")
+        self.person_asked = False
+        self.answer_or_ask(takeout.VERIFY_ITS_YOU)
 
     def adopt_late(self, waiting: Waiting) -> bool:
         if waiting.reported:
@@ -232,6 +243,7 @@ class OnePartAtATime:
         if state in SIGN_IN_STATES:
             if self.ctx.clock() - self.signing_in > WAIT_LIMIT_SECONDS:
                 raise SignInTimedOut("nobody signed in to the right Google account within 48 hours")
+            self.answer_or_ask(state)
             return
         self.signing_in = None
         self.signed_in()
@@ -256,6 +268,7 @@ class OnePartAtATime:
         if state in SIGN_IN_STATES:
             if now - waiting.since > WAIT_LIMIT_SECONDS:
                 raise SignInTimedOut("nobody confirmed it was them within 48 hours")
+            self.answer_or_ask(takeout.VERIFY_ITS_YOU)
             return
         if self.adopt_late(Waiting(waiting.part, waiting.click, waiting.since, False, waiting.reported)):
             self.clicks.answered()

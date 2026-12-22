@@ -7,9 +7,9 @@ from pathlib import Path
 from typing import Any
 
 from darkroom_browser import leftover, monitoring, selectors
-from darkroom_browser.context import DownloadInterrupted, Look, PageMoving, PartClick
+from darkroom_browser.context import DownloadInterrupted, Look, NotTyped, PageMoving, PartClick
 from darkroom_browser.jobs.download import downloads_folder, remove_download, share_tree, sweep_downloads
-from darkroom_browser.launch import CHROME_CHANNEL, BrowserLaunchFailed, choose_channel, launch_failure_reason, launch_options
+from darkroom_browser.launch import CHROME_CHANNEL, BrowserLaunchFailed, choose_channel, launch_failure_reason, launch_options, never_offer_to_save
 from darkroom_browser.pages import takeout
 from darkroom_browser.stall import IN_PROGRESS_SUFFIX, FolderState, file_state
 
@@ -20,6 +20,18 @@ FILE_POLL_MS = 200
 MOVING = "the page is navigating"
 MOVING_TRIES = 10
 MOVING_POLL_MS = 200
+PASSWORD_FIELD = 'input[type="password"][name="Passwd"]'
+ANY_PASSWORD_FIELD = 'input[type="password"]'
+PASSWORD_FIELD_SHOWN_OR_NOT = 'input[name="Passwd"]'
+TYPING_TIMEOUT_MS = 5_000
+TYPED_BY_HAND = 'input:not([type="checkbox"]):not([type="radio"]), textarea'
+AN_EMPTY_FIELD_AT_GOOGLES_SIGN_IN = '''(field, selector) => {
+  const shown = field.ownerDocument.defaultView;
+  return shown !== null && shown === shown.top && shown.location.origin === "https://accounts.google.com" && field.isConnected && field.matches(selector) && field.value === "";
+}'''
+STILL_LOADING = "() => document.readyState === 'loading' || document.body === null || document.body.innerText.trim() === ''"
+HOLDS = "(field, typed) => field.value.includes(typed)"
+NOT_TYPED = "the saved password could not be typed into Google's prompt"
 
 
 class NotTypeable(ValueError):
@@ -41,6 +53,7 @@ class Live:
         self.flights: dict[str, Any] = {}
         self.before_click: set[str] = set()
         self.last_click: PartClick | None = None
+        self.answered: Any = None
 
     def watch_downloads(self) -> None:
         if self.context is None:
@@ -88,6 +101,50 @@ class Live:
         if selector not in selectors.TYPEABLE:
             raise NotTypeable("the worker types only into selectors listed in selectors.TYPEABLE, never into a sign-in form")
         self.page.fill(selector, text, timeout=DEFAULT_TIMEOUT_MS)
+
+    def empty_prompt(self, email: str, own_tab: bool) -> tuple[Any, Any] | None:
+        for page in [self.page] if own_tab else self.open_pages():
+            field = empty_password_field(page, email)
+            if field is not None:
+                return page, field
+        return None
+
+    def prompt_ready(self, email: str, own_tab: bool) -> bool:
+        return self.empty_prompt(email, own_tab) is not None
+
+    def answer_prompt(self, email: str, own_tab: bool, text: str) -> bool:
+        found = self.empty_prompt(email, own_tab)
+        if found is None:
+            return False
+        self.answered, field = found
+        typed = False
+        with contextlib.suppress(Exception):
+            field.fill(text, timeout=TYPING_TIMEOUT_MS)
+            field.press("Enter", timeout=TYPING_TIMEOUT_MS)
+            typed = True
+        if not typed:
+            raise NotTyped(NOT_TYPED)
+        return True
+
+    def prompt_there(self) -> bool | None:
+        if self.answered is None or self.answered.is_closed():
+            return False
+        try:
+            if takeout.host_category(self.answered.url) != "accounts":
+                return False
+            if any(field.is_visible() for field in self.answered.query_selector_all(PASSWORD_FIELD_SHOWN_OR_NOT)):
+                return True
+            return None if self.answered.evaluate(STILL_LOADING) else False
+        except Exception:
+            return None
+
+    def take_back(self, text: str) -> None:
+        if self.answered is None:
+            return
+        with contextlib.suppress(Exception):
+            for field in self.answered.query_selector_all(PASSWORD_FIELD_SHOWN_OR_NOT):
+                if field.evaluate(HOLDS, text):
+                    field.fill("", timeout=TYPING_TIMEOUT_MS)
 
     def wait_for(self, selector: str, timeout_ms: int = DEFAULT_TIMEOUT_MS) -> None:
         self.page.wait_for_selector(selector, timeout=timeout_ms)
@@ -204,7 +261,7 @@ class Live:
 
     def screenshot(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        self.page.screenshot(path=str(path), full_page=True)
+        self.page.screenshot(path=str(path), full_page=True, mask=[self.page.locator(TYPED_BY_HAND)])
 
     def bring_to_front(self) -> None:
         self.page.bring_to_front()
@@ -236,6 +293,20 @@ def read_page(page: Any) -> str:
     return text if isinstance(text, str) else ""
 
 
+def empty_password_field(page: Any, email: str) -> Any | None:
+    try:
+        if not takeout.at_googles_sign_in(str(page.url)):
+            return None
+        shown = [field for field in page.query_selector_all(ANY_PASSWORD_FIELD) if field.is_visible()]
+        if len(shown) != 1 or not shown[0].is_enabled() or not shown[0].evaluate(AN_EMPTY_FIELD_AT_GOOGLES_SIGN_IN, PASSWORD_FIELD):
+            return None
+        if takeout.accounts_named(page.content()) != {email}:
+            return None
+        return shown[0] if shown[0].evaluate(AN_EMPTY_FIELD_AT_GOOGLES_SIGN_IN, PASSWORD_FIELD) else None
+    except Exception:
+        return None
+
+
 def launch_context(playwright: Any, profile_dir: Path, downloads: Path, channel: str | None) -> Any:
     channels = (channel, None) if channel is not None else (None,)
     for candidate in channels:
@@ -259,6 +330,8 @@ def open_context(profile_dir: Path, working_root: Path, channel: str = CHROME_CH
     profile_dir.mkdir(parents=True, exist_ok=True)
     if leftover.clear_stale_lock(profile_dir):
         monitoring.log("cleared the profile lock a stopped browser left behind")
+    if not never_offer_to_save(profile_dir):
+        monitoring.log("could not turn off the browser's own offer to save what is typed")
     ready = time.monotonic()
     playwright = sync_playwright().start()
     try:

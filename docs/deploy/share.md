@@ -4,6 +4,8 @@ Darkroom places and prunes the Pixels' copies (`_pixels/`) on the working share 
 
 The check never repairs itself. Only `python run.py bind-share` writes a sentinel.
 
+The share root may hold a second small file, `.darkroom-google-key` (mode 0600): half of the key that seals saved Google passwords, made the first time one is saved and only on a share that passes the check. Darkroom never replaces or deletes it, and nothing syncs it to a Pixel. Without it, saved passwords can't be read and have to be saved again ([runbook](../runbook.md#a-saved-google-password)).
+
 ## First setup and upgrades
 
 An existing deployment has no sentinel, so from this version on placing and pruning stop until you bind the share once. Nothing else changes, and nothing is deleted while they are stopped. `python run.py check-config` warns `the working share is not bound (...)` until you do.

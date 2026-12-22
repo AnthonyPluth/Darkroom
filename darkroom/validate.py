@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import unicodedata
 
 
 class Invalid(ValueError):
@@ -47,6 +48,19 @@ def text(body: dict[str, object], name: str, *, required: bool = True, limit: in
     if required and not stripped:
         raise Invalid(f"{name} is required")
     return stripped
+
+
+def exact_text(body: dict[str, object], name: str, *, limit: int) -> str:
+    value = body.get(name)
+    if value is None or value == "":
+        raise Invalid(f"{name} is required")
+    if not isinstance(value, str):
+        raise Invalid(f"{name} must be text")
+    if len(value) > limit:
+        raise Invalid(f"{name} is too long")
+    if any(unicodedata.category(character) in ("Cc", "Cs") for character in value):
+        raise Invalid(f"{name} has a character that can't be typed")
+    return value
 
 
 def whole_number(body: dict[str, object], name: str, *, minimum: int = 0, maximum: int = 2**31 - 1) -> int:

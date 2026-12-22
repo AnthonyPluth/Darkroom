@@ -108,6 +108,7 @@
         "tests/test_demo.py",
         "tests/test_demo_session.py",
         "tests/test_every_route.py",
+        "tests/test_google_password.py",
         "tests/test_imports_api.py",
         "tests/test_pixels_api.py",
         "tests/test_secretbox.py",
@@ -226,6 +227,7 @@
         "tests/test_busy_api.py",
         "tests/test_db.py",
         "tests/test_every_route.py",
+        "tests/test_google_password.py",
         "tests/test_immich_controls_api.py",
         "tests/test_people_api.py",
         "tests/test_pixels_api.py",
@@ -249,6 +251,7 @@
         "tests/test_busy_api.py",
         "tests/test_db.py",
         "tests/test_every_route.py",
+        "tests/test_google_password.py",
         "tests/test_immich_controls_api.py",
         "tests/test_people_api.py",
         "tests/test_pixels_api.py",
@@ -317,6 +320,7 @@
       "tests": [
         "tests/test_assistant_connector.py",
         "tests/test_every_route.py",
+        "tests/test_google_password.py",
         "tests/test_logs_api.py",
         "tests/test_mcp_run_job.py",
         "tests/test_settings_page.py",
@@ -333,6 +337,7 @@
       "tests": [
         "tests/test_assistant_connector.py",
         "tests/test_every_route.py",
+        "tests/test_google_password.py",
         "tests/test_logs_api.py",
         "tests/test_mcp_run_job.py",
         "tests/test_settings_page.py",
@@ -349,6 +354,7 @@
       "tests": [
         "tests/test_assistant_connector.py",
         "tests/test_every_route.py",
+        "tests/test_google_password.py",
         "tests/test_logs_api.py"
       ]
     },
@@ -388,6 +394,7 @@
         "tests/test_accounts_jobs_api.py",
         "tests/test_busy_api.py",
         "tests/test_every_route.py",
+        "tests/test_google_password.py",
         "tests/test_pixels_api.py",
         "tests/test_served_people_guard.py",
         "tests/test_sign_in_now.py"
@@ -405,6 +412,7 @@
         "tests/test_accounts_jobs_api.py",
         "tests/test_busy_api.py",
         "tests/test_every_route.py",
+        "tests/test_google_password.py",
         "tests/test_pixels_api.py",
         "tests/test_served_people_guard.py",
         "tests/test_sign_in_now.py"
@@ -613,6 +621,7 @@
         "tests/test_accounts_jobs_api.py",
         "tests/test_browser_internal_api.py",
         "tests/test_exports_api.py",
+        "tests/test_google_password.py",
         "tests/test_tools.py"
       ]
     },
@@ -625,6 +634,7 @@
         "tests/test_accounts_jobs_api.py",
         "tests/test_browser_internal_api.py",
         "tests/test_exports_api.py",
+        "tests/test_google_password.py",
         "tests/test_tools.py"
       ]
     },
@@ -1413,6 +1423,7 @@
       "tests": [
         "tests/test_assistant_connector.py",
         "tests/test_every_route.py",
+        "tests/test_google_password.py",
         "tests/test_mcp_run_job.py",
         "tests/test_mcp_tools.py",
         "tests/test_migrations.py"
@@ -1426,6 +1437,7 @@
       "tests": [
         "tests/test_assistant_connector.py",
         "tests/test_every_route.py",
+        "tests/test_google_password.py",
         "tests/test_mcp_run_job.py",
         "tests/test_mcp_tools.py",
         "tests/test_migrations.py"
@@ -1556,6 +1568,7 @@
         "tests/test_end_to_end.py",
         "tests/test_every_route.py",
         "tests/test_exports_api.py",
+        "tests/test_google_password.py",
         "tests/test_sign_in_now.py"
       ]
     },
@@ -1600,6 +1613,24 @@
       "route": "POST /internal/browser/jobs/{id}/on-screen",
       "auth": "worker",
       "handler": "darkroom.server.api.browser_internal.on_screen",
+      "frontend": [],
+      "tests": [
+        "tests/test_browser_internal_api.py"
+      ]
+    },
+    {
+      "route": "POST /internal/browser/jobs/{id}/password",
+      "auth": "worker",
+      "handler": "darkroom.server.api.browser_internal.password",
+      "frontend": [],
+      "tests": [
+        "tests/test_browser_internal_api.py"
+      ]
+    },
+    {
+      "route": "POST /internal/browser/jobs/{id}/password-outcome",
+      "auth": "worker",
+      "handler": "darkroom.server.api.browser_internal.password_outcome",
       "frontend": [],
       "tests": [
         "tests/test_browser_internal_api.py"

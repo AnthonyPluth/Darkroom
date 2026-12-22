@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-export const BROWSER_STATES = { browser: "needed", "browser-opening": "opening", "browser-failed": "failed", "browser-closed": "closed", "browser-waiting": "waiting", "browser-loading": "loading", "browser-two": "two" };
+export const BROWSER_STATES = { browser: "needed", "browser-opening": "opening", "browser-failed": "failed", "browser-closed": "closed", "browser-waiting": "waiting", "browser-loading": "loading", "browser-two": "two", "browser-refused": "refused" };
 export const QUEUED_LOOKS = 2;
 const SESSIONS = { closed: () => "ok", two: (account, index) => (index < 2 ? "needs_sign_in" : "ok") };
 
@@ -21,7 +21,7 @@ export function browserJobs(state, seconds) {
       return { job };
     },
     list(...neededIds) {
-      if (state === "waiting") job ??= made(neededIds[0], "waiting_for_user", "sign_in");
+      if (state === "waiting" || state === "refused") job ??= made(neededIds[0], "waiting_for_user", state === "refused" ? "verify" : "sign_in");
       if (job?.status === "queued" && state === "failed") job = made(job.account_id, "failed", "the worker stopped reporting");
       if (job?.status === "queued" && state === "needed" && ++looks > QUEUED_LOOKS) job = made(job.account_id, "waiting_for_user", "sign_in");
       if (job?.status === "queued" && opensAtOnce) job = made(job.account_id, "running");
