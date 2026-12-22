@@ -28,6 +28,8 @@ SHA1 = hashlib.sha1(DATA, usedforsecurity=False).hexdigest()
 TAKEN = "2024-01-02T03:04:05+00:00"
 READ = frozenset({"user.read", "server.about", "asset.read", "asset.download"})
 IMPORT = READ | {"asset.upload"}
+FILL = tuple(sorted(IMPORT | {"asset.update"}))
+FILL_REFUSAL = "exactly the approved import permissions and asset.update"
 ME = ("GET", "/api/users/me")
 KEYS = ("GET", "/api/api-keys/me")
 ASSET_READ = ("GET", f"/api/assets/{ASSET}")
@@ -128,7 +130,7 @@ class EveryMethodDropsThePassTests(World):
                     self.fake.state.requests.clear()
                     with mock.patch.object(immich.ManagedReader, name, immich.guarded(ending)), self.assertRaises(type(failure)):
                         call(reader)
-                    self.fake.state.permissions = (*sorted(IMPORT), "asset.update")
+                    self.fake.state.permissions = (*sorted(IMPORT), "asset.delete")
                     self.fake.state.requests.clear()
                     with self.assertRaisesRegex(immich.ImmichFailed, "approved import permissions"):
                         reader.get_asset(SECOND)
@@ -182,16 +184,15 @@ class OneCheckPerRunTests(World):
             reader.get_asset(ASSET)
         self.assertEqual(self.checks(), (1, 0))
 
-    def test_the_all_form_is_checked_once_with_its_own_refusal_text(self):
-        self.fake.state.permissions = ("all",)
-        reader = immich.ManagedReader(self.client, KEY, OWNER, access="read", form="all")
+    def test_the_fill_access_is_checked_once_with_its_own_refusal_text(self):
+        self.fake.state.permissions = FILL
+        reader = self.reader("fill")
         for _ in range(3):
             reader.get_asset(ASSET)
         self.assertEqual(self.checks(), (1, 1))
         self.fake.state.permissions = tuple(sorted(READ))
-        fresh = immich.ManagedReader(self.client, KEY, OWNER, access="read", form="all")
-        with self.assertRaisesRegex(immich.ImmichFailed, "exactly the all permission"):
-            fresh.get_asset(ASSET)
+        with self.assertRaisesRegex(immich.ImmichFailed, FILL_REFUSAL):
+            self.reader("fill").get_asset(ASSET)
 
     def calls(self):
         reader = self.reader()
@@ -425,7 +426,7 @@ class UploadNeedsAPassTests(World):
 
     def test_an_over_broad_key_sends_neither_the_upload_nor_its_check_nor_a_read(self):
         reader = self.importer()
-        self.fake.state.permissions = (*sorted(IMPORT), "asset.update")
+        self.fake.state.permissions = (*sorted(IMPORT), "asset.delete")
         sent = []
         with self.assertRaisesRegex(immich.ImmichFailed, "approved import permissions"):
             reader.upload(upload_body(), lambda: sent.append(1))
@@ -467,7 +468,7 @@ class UploadNeedsAPassTests(World):
         reader = self.importer()
         reader.bulk_check(SHA1)
         reader.passes.drop()
-        self.fake.state.permissions = (*sorted(IMPORT), "asset.update")
+        self.fake.state.permissions = (*sorted(IMPORT), "asset.delete")
         with self.assertRaises(immich.ImmichFailed):
             reader.bulk_check(SHA1)
         self.assertEqual(len(self.posts()), 1)
@@ -476,7 +477,7 @@ class UploadNeedsAPassTests(World):
 class EnrichPassTests(World):
     def setUp(self):
         super().setUp()
-        self.fake.state.permissions = ("all",)
+        self.fake.state.permissions = FILL
         self.fake.state.assets[0].exif = {"description": None}
         self.fake.state.assets[1].exif = {"description": None}
         self.enricher = immich.EnrichReader(self.client, KEY, OWNER)
@@ -489,7 +490,7 @@ class EnrichPassTests(World):
         self.fake.state.assets[0].exif = {"description": None}
         with self.assertRaises(immich.NotPermitted):
             self.enricher.fill(ASSET, {"description": "three"}, lambda: None)
-        with self.assertRaisesRegex(immich.ImmichFailed, "exactly the all permission"):
+        with self.assertRaisesRegex(immich.ImmichFailed, FILL_REFUSAL):
             self.enricher.fill(SECOND, {"description": "four"}, lambda: None)
         self.assertEqual(self.checks(), (2, 2))
         self.assertEqual(len(self.fake.updates()), 2)
@@ -499,7 +500,7 @@ class EnrichPassTests(World):
         with self.assertRaises(immich.NotMissing):
             self.enricher.fill(ASSET, {"description": "again"}, lambda: None)
         self.fake.state.permissions = ("asset.read",)
-        with self.assertRaisesRegex(immich.ImmichFailed, "exactly the all permission"):
+        with self.assertRaisesRegex(immich.ImmichFailed, FILL_REFUSAL):
             self.enricher.fill(SECOND, {"description": "two"}, lambda: None)
         self.assertEqual(self.checks(), (2, 2))
 

@@ -17,21 +17,10 @@ def one_of(column: str, values: tuple[str, ...], name: str) -> CheckConstraint:
     return CheckConstraint(f"{column} IN ({', '.join(repr(v) for v in values)})", name=name)
 
 
-PEOPLE_ENRICHMENT_KEY = ("(managed_enrichment IS NULL AND immich_key_form IS NULL) OR "
-                         "(managed_enrichment IS NOT NULL AND immich_key_form = 'all' AND immich_api_key_sealed IS NOT NULL AND immich_key_set_at IS NOT NULL)")
-PEOPLE_KEY_ENDED = ("(immich_key_ended_at IS NULL AND immich_key_ended_reason IS NULL) OR "
-                    "(immich_key_ended_at IS NOT NULL AND immich_key_ended_reason IS NOT NULL AND immich_api_key_sealed IS NULL)")
-
-
 class Person(Base):
     __tablename__ = "people"
     __table_args__ = (one_of("managed_imports", ("pausing", "on", "stopped"), "ck_people_managed_imports"),
-                      one_of("managed_enrichment", ("on", "paused"), "ck_people_managed_enrichment"),
-                      one_of("immich_key_form", ("all",), "ck_people_immich_key_form"),
-                      one_of("immich_key_ended_reason", ("removed", "opted_out", "sign_in_ended", "owner_changed", "refused", "key_unreadable"),
-                             "ck_people_immich_key_ended_reason"),
-                      CheckConstraint(PEOPLE_ENRICHMENT_KEY, name="ck_people_enrichment_key"),
-                      CheckConstraint(PEOPLE_KEY_ENDED, name="ck_people_immich_key_ended"))
+                      one_of("managed_enrichment", ("paused", "off"), "ck_people_managed_enrichment"))
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String, nullable=False)
     slug: Mapped[str] = mapped_column(String, nullable=False, unique=True)
@@ -50,11 +39,6 @@ class Person(Base):
     managed_backfill: Mapped[str | None] = mapped_column(String)
     managed_backfill_skip_gps: Mapped[bool | None] = mapped_column(Boolean)
     managed_enrichment: Mapped[str | None] = mapped_column(String)
-    immich_key_form: Mapped[str | None] = mapped_column(String)
-    immich_key_set_at: Mapped[float | None] = mapped_column(Float)
-    immich_key_verified_at: Mapped[float | None] = mapped_column(Float)
-    immich_key_ended_at: Mapped[float | None] = mapped_column(Float)
-    immich_key_ended_reason: Mapped[str | None] = mapped_column(String)
 
 
 class GoogleAccount(Base):

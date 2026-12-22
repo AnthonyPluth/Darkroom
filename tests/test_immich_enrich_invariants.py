@@ -11,7 +11,7 @@ from tests.fakes.immich import FakeAsset, FakeImmich, FakePerson
 ROOT = Path(immich.__file__).resolve().parents[2]
 PROVIDER = Path(immich.__file__).resolve()
 ONLY = {PROVIDER, ROOT / "darkroom" / "domain" / "managed_enrich.py"}
-WATCHED = {"EnrichReader", "update_asset", "enriching", "description_to_fill", "NotMissing", "NotPermitted", "ALL_PERMISSIONS", "ALL_REFUSAL",
+WATCHED = {"EnrichReader", "update_asset", "enriching", "description_to_fill", "NotMissing", "NotPermitted", "UPDATING_PERMISSIONS", "may_update",
            "ENRICH_BODY_FIELDS", "enrichment_body", "require_missing", "require_date_missing", "taken_to_fill", "degrees_to_fill"}
 FILE_OR_DELETE_CALLS = {"unlink", "remove", "rmtree", "rename", "replace", "write_bytes", "write_text", "mkdir", "move", "copy", "copyfile",
                         "upload", "bulk_check", "delete", "trash", "rescan_library", "open", "chmod", "symlink", "link", "makedirs"}
@@ -54,17 +54,17 @@ class EnrichInvariants(unittest.TestCase):
             with self.subTest(path=str(path.relative_to(ROOT))):
                 self.assertEqual(named & WATCHED, set())
 
-    def test_nothing_outside_the_provider_asks_for_the_all_form(self):
+    def test_nothing_outside_the_provider_asks_for_the_fill_access(self):
         for path in sources():
             if path == PROVIDER:
                 continue
             given = set()
             for node in ast.walk(parsed(path)):
                 if isinstance(node, ast.Call):
-                    given |= {keyword.arg for keyword in node.keywords if isinstance(node.func, ast.Name | ast.Attribute)
+                    given |= {ast.unparse(keyword.value) for keyword in node.keywords if keyword.arg == "access" and isinstance(node.func, ast.Name | ast.Attribute)
                               and getattr(node.func, "id", getattr(node.func, "attr", "")) == "ManagedReader"}
             with self.subTest(path=str(path.relative_to(ROOT))):
-                self.assertNotIn("form", given)
+                self.assertNotIn("'fill'", given)
 
     def test_only_the_enrich_reader_calls_update_asset_inside_the_provider(self):
         tree = ast.parse(PROVIDER.read_text())
@@ -100,7 +100,7 @@ class EnrichInvariants(unittest.TestCase):
         called = {node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "") for node in ast.walk(enrich) if isinstance(node, ast.Call)}
         self.assertEqual(called & FILE_OR_DELETE_CALLS, set())
         self.assertLessEqual(called, {"check_access", "update_asset", "_read_custody", "enrichment_body", "require_missing", "instant_shown", "is_canonical_id", "get", "isinstance",
-                                      "strip", "ManagedReader", "sending", "NotMissing", "ImmichFailed", "NotPermitted", "__setattr__", "NotCustody", "field", "dataclass", "guard"})
+                                      "strip", "ManagedReader", "sending", "NotMissing", "ImmichFailed", "NotPermitted", "__setattr__", "NotCustody", "field", "dataclass", "guard", "call", "all", "isdisjoint"})
 
     def test_a_fill_requests_only_reads_and_one_put_and_leaves_every_folder_untouched(self):
         person = FakePerson("jo", OWNER, "lib-jo", KEY)
@@ -110,7 +110,7 @@ class EnrichInvariants(unittest.TestCase):
                 (data / name).parent.mkdir(parents=True, exist_ok=True)
                 (data / name).write_bytes(name.encode())
             before = tree_hash(data)
-            fake.state.permissions = ("all",)
+            fake.state.permissions = tuple(sorted(immich.MANAGED_FILL_PERMISSIONS))
             fake.add_asset(FakeAsset(ASSET, OWNER, b"bytes", exif={"description": None}))
             reader = immich.EnrichReader(immich.Client(fake.url, "admin-invariants", timeout=3), KEY, OWNER)
             reader.fill(ASSET, {"description": "generated text"}, lambda: None)
