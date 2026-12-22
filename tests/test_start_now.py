@@ -68,8 +68,7 @@ class BackfillTests(ControlsCase):
         woken, asked, saw = self.presses.taken()
         self.assertEqual((woken, asked), ([], [({self.jo["id"]}, set())]))
         self.assertEqual(saw[0][self.jo["id"]], "on")
-        self.assertIn(managed_backfill_command.STARTED_NOTE, reply["notes"])
-        self.assertNotIn(managed_backfill_command.ON_NOTE, reply["notes"])
+        self.assertEqual(reply["notes"], [], "the page shows no note: the backfill reads On and has started")
 
     def test_turning_it_on_again_off_or_off_again_starts_nothing(self):
         self.backfill(self.jo, on=True)
@@ -95,7 +94,6 @@ class BackfillTests(ControlsCase):
         status, reply = self.backfill(self.jo, on=True)
         self.assertEqual((status, reply["person"]["backfill"]["on"]), (200, True))
         self.assertIn(managed_backfill_command.ON_NOTE, reply["notes"])
-        self.assertNotIn(managed_backfill_command.STARTED_NOTE, reply["notes"])
 
 
 class PixelFolderLimitTests(ApiCase):
