@@ -115,7 +115,7 @@ class PreUploadResolutionTests(unittest.TestCase):
     def test_extra_key_grants_keep_the_plan_applied_without_an_upload(self):
         world, _, receipt_id = self.imports()
         resolution_id = self.resolve(world, receipt_id)
-        world.fake.state.permissions = (*GRANTS, "asset.update")
+        world.fake.state.permissions = (*GRANTS, "asset.delete")
         self.tick(world, NOW + 2 * DAY)
         self.assertEqual(world.opened.get(ManagedHoldResolution, resolution_id).state, "applied")
         self.assertEqual(world.opened.get(ManagedImportReceipt, receipt_id).state, "prepared")

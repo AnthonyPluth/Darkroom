@@ -21,6 +21,7 @@ DATA = b"generated managed original bytes"
 SHA1 = hashlib.sha1(DATA, usedforsecurity=False).hexdigest()
 READ_GRANTS = frozenset({"user.read", "server.about", "asset.read", "asset.download"})
 IMPORT_GRANTS = READ_GRANTS | {"asset.upload"}
+FILL_GRANTS = IMPORT_GRANTS | {"asset.update"}
 EXTRA_GRANTS = ("asset.delete", "asset.update", "asset.replace", "asset.copy", "asset.share", "asset.view", "asset.statistics",
                 "library.read", "library.update", "user.update", "userProfileImage.update", "adminUser.read", "adminUser.update",
                 "adminAuth.unlinkAll", "apiKey.create", "partner.read", "sharedLink.create", "trash.delete", "trash.restore",
@@ -240,23 +241,24 @@ class ManagedAccessTests(unittest.TestCase):
         refused += [(*READ_GRANTS, extra) for extra in EXTRA_GRANTS]
         self.check_grants(self.reader, accepted, refused, "approved read permissions")
 
-    def test_import_path_requires_exactly_the_four_read_grants_and_asset_upload(self):
+    def test_import_path_requires_exactly_the_four_read_grants_and_asset_upload_with_or_without_asset_update(self):
         self.fake.state.version = "v3.4.1"
         reader = self.importer()
-        accepted = [tuple(IMPORT_GRANTS), (*READ_GRANTS, "asset.upload"), ("asset.upload", *sorted(READ_GRANTS, reverse=True))]
+        accepted = [tuple(IMPORT_GRANTS), (*READ_GRANTS, "asset.upload"), ("asset.upload", *sorted(READ_GRANTS, reverse=True)), tuple(FILL_GRANTS)]
         refused = [(), tuple(READ_GRANTS), ("asset.upload",), ("all",), (*IMPORT_GRANTS, "all")]
         refused += [tuple(IMPORT_GRANTS - {missing}) for missing in IMPORT_GRANTS]
-        refused += [(*IMPORT_GRANTS, extra) for extra in EXTRA_GRANTS]
+        refused += [(*IMPORT_GRANTS, extra) for extra in EXTRA_GRANTS if extra != "asset.update"] + [(*FILL_GRANTS, extra) for extra in EXTRA_GRANTS if extra not in FILL_GRANTS]
+        refused += [tuple(FILL_GRANTS - {missing}) for missing in IMPORT_GRANTS]
         refused += [tuple(IMPORT_GRANTS - {"asset.upload"} | {"asset.update"}), tuple(IMPORT_GRANTS - {"asset.download"} | {"asset.delete"})]
         self.check_grants(reader, accepted, refused, "approved import permissions")
 
     def test_the_pixel_path_takes_exactly_the_read_or_exactly_the_import_grants_and_only_reads(self):
         self.fake.state.version = "v3.4.1"
         reader = immich.ManagedReader(self.client, PERSON_KEY, OWNER, access="read_or_import")
-        accepted = [tuple(READ_GRANTS), tuple(IMPORT_GRANTS)]
+        accepted = [tuple(READ_GRANTS), tuple(IMPORT_GRANTS), tuple(FILL_GRANTS)]
         refused = [(), ("asset.upload",), ("all",), (*IMPORT_GRANTS, "all")]
         refused += [tuple(READ_GRANTS - {missing}) for missing in READ_GRANTS]
-        refused += [(*IMPORT_GRANTS, extra) for extra in EXTRA_GRANTS] + [(*READ_GRANTS, extra) for extra in EXTRA_GRANTS if extra != "asset.upload"]
+        refused += [(*IMPORT_GRANTS, extra) for extra in EXTRA_GRANTS if extra != "asset.update"] + [(*FILL_GRANTS, "asset.delete"), (*FILL_GRANTS, "all")] + [(*READ_GRANTS, extra) for extra in EXTRA_GRANTS if extra != "asset.upload"]
         self.fake.state.requests.clear()
         self.check_grants(reader, accepted, refused, "approved read or import permissions")
         self.assertEqual({method for method, _ in self.fake.requests()}, {"GET"})
@@ -275,7 +277,7 @@ class ManagedAccessTests(unittest.TestCase):
         self.fake.state.version = "v3.4.1"
         reader = self.browser()
         counting = "asset.statistics"
-        accepted = [tuple(READ_GRANTS), tuple(IMPORT_GRANTS), (*READ_GRANTS, counting), (*IMPORT_GRANTS, counting)]
+        accepted = [tuple(READ_GRANTS), tuple(IMPORT_GRANTS), (*READ_GRANTS, counting), (*IMPORT_GRANTS, counting), tuple(FILL_GRANTS)]
         refused = [(), ("asset.upload",), (counting,), ("all",), (*IMPORT_GRANTS, "all"), (*READ_GRANTS, "all", counting)]
         refused += [tuple(READ_GRANTS - {missing}) for missing in READ_GRANTS]
         refused += [(*READ_GRANTS, extra) for extra in EXTRA_GRANTS if extra != counting]
@@ -614,7 +616,7 @@ class ManagedAccessTests(unittest.TestCase):
     def test_a_grant_added_after_a_successful_import_check_ends_access(self):
         reader = self.importer()
         reader.get_asset(ASSET)
-        for extra in ("asset.delete", "asset.update", "all"):
+        for extra in ("asset.delete", "asset.statistics", "all"):
             self.fake.state.permissions = (*IMPORT_GRANTS, extra)
             with self.subTest(extra=extra), self.assertRaises(immich.ImmichFailed):
                 list(next_run(reader).original_chunks(ASSET, SHA1))

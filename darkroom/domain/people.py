@@ -53,9 +53,6 @@ class InUse(ValueError):
     pass
 
 
-LockedWhileOn = enrich_gate.LockedWhileOn
-
-
 def slugify(name: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:63].strip("-")
     return slug
@@ -129,7 +126,6 @@ PLAIN_FIELDS = ("name", "email", "immich_user_id", "immich_library_id")
 def update(opened: Session, person_id: int, changes: dict[str, str | None], change_key: bool, sealed_key: str | None, now: float) -> Person:
     db.write_lock(opened)
     person = get(opened, person_id)
-    enrich_gate.require_unlocked(person, changes, change_key)
     if "immich_user_id" in changes and changes["immich_user_id"] != person.immich_user_id:
         person.immich_reconciled_until = None
         opened.execute(delete_rows(ImmichAsset).where(ImmichAsset.person_id == person.id, ImmichAsset.status != "stored"))
@@ -140,8 +136,7 @@ def update(opened: Session, person_id: int, changes: dict[str, str | None], chan
         had_key = bool(person.immich_api_key_sealed)
         person.immich_api_key_sealed = sealed_key
         if sealed_key:
-            person.immich_key_ended_at, person.immich_key_ended_reason = None, None
-            alerts.close(opened, enrich_gate.alert_key(person), now)
+            alerts.close(opened, enrich_gate.ended_key_alert(person.id), now)
             events.record(opened, now, "immich_key_set", person.slug)
         elif had_key:
             events.record(opened, now, "immich_key_removed", person.slug)
@@ -167,11 +162,11 @@ def blockers(opened: Session, person_id: int) -> list[str]:
 def delete(opened: Session, person_id: int, now: float) -> None:
     db.write_lock(opened)
     person = get(opened, person_id)
-    enrich_gate.require_deletable(person)
     found = blockers(opened, person_id)
     if found:
         raise InUse(f"{person.name} still has {', '.join(found)}; remove those first")
     slug = person.slug
+    enrich_gate.close_alerts(opened, person.id, now)
     opened.delete(person)
     opened.flush()
     events.record(opened, now, "person_deleted", slug)

@@ -336,7 +336,7 @@ class RefusalTests(TransferWorld):
             reader.transfer_trash(source.id)
         self.assertNotIn(DELETE, self.fake.requests())
         self.fake.state.admins = ("jo",)
-        for bad in (immich.ManagedReader(self.client, JO_KEY, OWNER, access="import"), immich.ManagedReader(self.client, JO_KEY, OWNER, access="read", form="all")):
+        for bad in (immich.ManagedReader(self.client, JO_KEY, OWNER, access="import"), immich.ManagedReader(self.client, JO_KEY, OWNER, access="read"), immich.ManagedReader(self.client, JO_KEY, OWNER, access="fill")):
             with self.assertRaises(immich.NotPermitted):
                 bad.transfer_trash(source.id)
         with self.assertRaises(immich.ImmichFailed):

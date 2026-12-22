@@ -54,33 +54,17 @@ class PeopleApiTests(ApiCase):
         self.assertEqual(self.call("POST", "/api/people", raw=b"not json"), (400, {"error": "the request is not valid JSON"}))
         self.assertEqual(self.call("POST", "/api/people", raw=b"[]"), (400, {"error": "the request must be a JSON object"}))
 
-    def test_an_opted_in_persons_key_user_and_email_are_refused_with_a_fixed_reason_and_kept(self):
-        person = self.person("Jo", email="jo@example.test", immich_user_id="u-1", immich_api_key=IMMICH_KEY)
-        with db.session(self.engine) as opened:
-            stored = opened.get(Person, person["id"])
-            stored.managed_enrichment, stored.immich_key_form, stored.immich_key_set_at = "on", "all", 1.0
-        for body in ({"immich_api_key": "another-key-canary-000000"}, {"immich_api_key": None}, {"immich_user_id": "u-2"}, {"email": "new@example.test"}):
-            with self.subTest(body=body):
-                status, reply = self.call("PATCH", f"/api/people/{person['id']}", body)
-                self.assertEqual((status, reply["error"]), (409, "turn enrichment off for this person first: their Immich key, Immich user and email can't change while it is on"))
-        with db.session(self.engine) as opened:
-            stored = opened.get(Person, person["id"])
-            self.assertEqual((stored.immich_user_id, stored.email, stored.managed_enrichment), ("u-1", "jo@example.test", "on"))
-            self.assertEqual(secretbox.unseal(stored.immich_api_key_sealed or "", SECRET_KEY), IMMICH_KEY)
-        status, reply = self.call("PATCH", f"/api/people/{person['id']}", {"name": "Joanna", "email": "jo@example.test", "immich_user_id": "u-1"})
-        self.assertEqual((status, reply["person"]["name"], reply["person"]["has_immich_key"]), (200, "Joanna", True))
-
-    def test_an_opted_in_person_is_not_deleted_and_keeps_their_key(self):
-        person = self.person("Jo", email="jo@example.test", immich_user_id="u-1", immich_api_key=IMMICH_KEY)
-        with db.session(self.engine) as opened:
-            stored = opened.get(Person, person["id"])
-            stored.managed_enrichment, stored.immich_key_form, stored.immich_key_set_at = "on", "all", 1.0
-        status, reply = self.call("DELETE", f"/api/people/{person['id']}")
-        self.assertEqual((status, reply["error"]), (409, "turn enrichment off for this person first: a person can't be deleted while it is on"))
-        with db.session(self.engine) as opened:
-            stored = opened.get(Person, person["id"])
-            self.assertEqual((stored.managed_enrichment, stored.immich_key_form), ("on", "all"))
-            self.assertEqual(secretbox.unseal(stored.immich_api_key_sealed or "", SECRET_KEY), IMMICH_KEY)
+    def test_a_person_whose_photos_are_filled_by_default_or_paused_is_edited_and_deleted_like_any_other(self):
+        for state in (None, "paused", "off"):
+            with self.subTest(state=state):
+                person = self.person(f"Jo {state}", email="jo@example.test", immich_user_id="u-1", immich_api_key=IMMICH_KEY)
+                with db.session(self.engine) as opened:
+                    opened.get(Person, person["id"]).managed_enrichment = state
+                for body in ({"immich_api_key": "another-key-canary-000000"}, {"immich_api_key": None}, {"immich_user_id": "u-2"}, {"email": f"{state}@example.test"}):
+                    self.assertEqual(self.call("PATCH", f"/api/people/{person['id']}", body)[0], 200)
+                with db.session(self.engine) as opened:
+                    self.assertEqual(opened.get(Person, person["id"]).managed_enrichment, state)
+                self.assertEqual(self.call("DELETE", f"/api/people/{person['id']}")[0], 200)
 
     def test_a_new_immich_user_restarts_the_reconcile_window_and_drops_unfinished_rows_only(self):
         person = self.person("Jo", immich_user_id="u-1")
