@@ -44,6 +44,12 @@ def gap_of(receipt: ManagedImportReceipt, intended: managed_metadata.Intended, s
     return found if json.loads(found)["differs"] else None
 
 
+def linked_as_intended(intended: managed_metadata.Intended, asset: immich.Asset, video_id: str | None) -> bool:
+    if intended.role == "single":
+        return True
+    return asset.live_video_id == video_id and (intended.role != "live_still" or video_id is not None)
+
+
 def inspect(reader: immich.ManagedReader, receipt: ManagedImportReceipt, intended: managed_metadata.Intended,
             action: str, pause: Callable[[float], None] = time.sleep, automatic: bool = False, polls: int = managed_metadata.POLLS,
             final: bool = True, video_id: str | None = None) -> Result | None:
@@ -65,7 +71,7 @@ def inspect(reader: immich.ManagedReader, receipt: ManagedImportReceipt, intende
             asset, seen = reader.extracted(asset_id)
             if asset.sha1 != receipt.source_sha1:
                 return unusable("other_bytes")
-            if asset.kind != intended.kind or asset.live_video_id != video_id or (intended.role == "live_still" and video_id is None):
+            if asset.kind != intended.kind or not linked_as_intended(intended, asset, video_id):
                 return unusable("unavailable")
             if seen is not None and automatic and not check and other_than_enrichment(intended, seen, receipt.metadata_hold):
                 break

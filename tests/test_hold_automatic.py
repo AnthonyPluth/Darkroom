@@ -437,8 +437,9 @@ class AutomaticRecordTests(Duplicates, unittest.TestCase):
                 found = holds.listing(world.opened, None, None, None, NOW)[0]
                 self.assertEqual((receipt.state, receipt.metadata_hold, json.loads(receipt.hold_facts), [row["hold"] for row in found]),
                                  ("bytes_verified", "unusable", {"kind": kind}, ["unusable"]))
+                checked = [("recheck", "superseded", "still_unusable")] if kind == "unavailable" else []
                 self.assertEqual(([(row[1], row[3], row[4]) for row in self.rows(world)], self.gaps(world), world.files()),
-                                 ([("record_offset", "superseded", "still_unusable")], [], before))
+                                 ([("record_offset", "superseded", "still_unusable"), *checked], [], before))
                 self.assertIn(asset, world.fake.state.assets)
 
     def test_an_immich_copy_that_went_to_the_trash_or_that_immich_no_longer_shows_is_declined_neither_shown_nor_recorded_again_and_nothing_is_deleted(self):
