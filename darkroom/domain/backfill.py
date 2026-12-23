@@ -1644,13 +1644,18 @@ class Backfill:
         if row is None:
             row = ManagedBackfillItem(person_id=self.person.id, item_id=video_id, outcome="exception", reason="pending", checked_at=self.now, since=self.now)
             self.opened.add(row)
-        outcome = "exception" if kept is None else COVERED
+        trashed = held is not None and held.outcome == DECLINED
+        if trashed:
+            reason = None
+        outcome = DECLINED if trashed else "exception" if kept is None else COVERED
         if (row.outcome, row.reason) != (outcome, reason):
             row.since = self.now
         row.outcome, row.reason, row.version_id, row.receipt_id, row.checked_at = outcome, reason, None if kept is None else kept.version_id, None, self.now
         row.covered_by_item_id, row.motion = still_id, COVERED
         self.opened.commit()
-        if reason is None:
+        if trashed:
+            self.report.declined += 1
+        elif reason is None:
             self.report.covered += 1
         else:
             self.report.exceptions[reason] += 1

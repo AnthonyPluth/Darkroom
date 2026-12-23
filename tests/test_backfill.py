@@ -1659,6 +1659,42 @@ class MotionPhotoTests(unittest.TestCase):
         self.assertEqual((summary.mapped, summary.covered, world.report(), self.row(world, video).outcome, self.left(world)), (1, 1, {}, "covered", 0))
         self.assertEqual(len([asset for asset in world.fake.state.assets if sha1(asset.data) == still.sha1]), 1)
 
+    def trash_still(self, world, still):
+        trashed = FakeAsset(str(uuid.uuid4()), OWNER, world.data(still), name=MOTION_STILL, exif=world.extracted(still), trashed=True)
+        world.fake.add_asset(trashed)
+        return trashed
+
+    def assert_both_declined_for_good(self, world, still, video, at):
+        self.assertEqual((world.report(), self.left(world)), ({}, 0))
+        for item in (still, video):
+            row = self.row(world, item)
+            self.assertEqual((row.outcome, row.reason, row.version_id, row.receipt_id), ("declined", None, None, None))
+        self.assertEqual((self.row(world, video).covered_by_item_id, self.row(world, video).motion), (still.id, backfill.COVERED))
+        seen = len(world.fake.requests())
+        again = world.backfill(at=at)
+        self.assertEqual((again.handled, again.declined, dict(again.exceptions), len(world.fake.requests())), (0, 0, {}, seen))
+
+    def test_a_separate_video_whose_still_is_in_immichs_trash_is_declined_with_it_and_not_left_to_retry(self):
+        world, still, video = self.world()
+        trashed = self.trash_still(world, still)
+        before = world.library()
+        summary = world.backfill()
+        self.assertEqual((summary.mapped, summary.covered, summary.declined, dict(summary.exceptions)), (0, 0, 2, {}))
+        self.assert_both_declined_for_good(world, still, video, NOW + 300)
+        self.assertEqual((world.library(), trashed.trashed, world.fake.state.assets), (before, True, [trashed]))
+
+    def test_a_separate_video_left_pending_behind_a_declined_still_by_an_earlier_version_is_declined_on_the_next_run(self):
+        world, still, video = self.world()
+        self.trash_still(world, still)
+        world.backfill()
+        row = self.row(world, video)
+        row.outcome, row.reason = "exception", "pending"
+        world.opened.commit()
+        self.assertEqual(self.left(world), 1)
+        summary = world.backfill(at=NOW + 3700)
+        self.assertEqual((summary.handled, dict(summary.exceptions)), (1, {}))
+        self.assert_both_declined_for_good(world, still, video, NOW + 7300)
+
     def test_a_separate_video_mirrors_its_stills_hold_and_both_come_back_when_the_hold_is_resolved(self):
         world, still, video = self.world()
         backfill.note(world.opened, world.jo(), still.id, "unknown_offset", NOW)
