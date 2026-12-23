@@ -392,9 +392,10 @@ def remember_user(opened: Session, who: Identity, now: float) -> User:
 
 def access_ended(opened: Session, sub: str, now: float) -> None:
     db.write_lock(opened)
-    user = opened.get(User, sub)
+    opened.execute(update(User).where(User.sub == sub).values(access_ended_at=now))
+    user = opened.get(User, sub, populate_existing=True)
     if user is not None:
-        user.access_ended_at, user.access_refused_at = now, max(now, utc_now().timestamp())
+        user.access_refused_at = max(now, utc_now().timestamp())
         opened.flush()
 
 
