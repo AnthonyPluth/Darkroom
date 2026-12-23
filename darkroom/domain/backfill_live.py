@@ -9,7 +9,6 @@ from typing import Final
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from darkroom.domain import media
 from darkroom.domain.ingest import pairing
 from darkroom.storage.models import DedupeDecision, Export, ManagedCompound, ManagedCompoundMember, ManagedImportIntent, TakeoutEntry
 
@@ -19,6 +18,7 @@ SEVERAL_STILLS: Final = "several_stills"
 SEVERAL_VIDEOS: Final = "several_videos"
 CONFLICTING_PAIRS: Final = "conflicting_pairs"
 OTHER_HALF_NOT_A_SOURCE: Final = "other_half_not_a_source"
+ROWS: Final = 1000
 
 
 @dataclass(frozen=True)
@@ -77,14 +77,16 @@ def recorded(opened: Session, person_id: int, candidates: Collection[int], sourc
     eligible = (select(decision.export_id).where(decision.takeout_item_id.in_(candidates), decision.person_id == person_id)
                 if export_id is None else [export_id])
     finished = select(Export.id).where(Export.id.in_(eligible), Export.status == "imported")
-    decisions: dict[int, dict[Path, DedupeDecision]] = defaultdict(dict)
-    for row in opened.scalars(select(decision).where(decision.export_id.in_(finished), decision.source_path.is_not(None))
-                              .execution_options(populate_existing=True)):
-        decisions[row.export_id][Path(str(row.source_path))] = row
-    names: dict[int, set[Path]] = defaultdict(set)
-    for owner, name in opened.execute(select(TakeoutEntry.export_id, TakeoutEntry.name).where(TakeoutEntry.export_id.in_(finished),
-                                                                                           TakeoutEntry.kind == "media")):
-        names[owner].add(Path(name))
+    decisions: dict[int, dict[str, int | None]] = defaultdict(dict)
+    rows = (select(decision.export_id, decision.source_path, decision.takeout_item_id, decision.person_id, decision.reversed_at)
+            .where(decision.export_id.in_(finished), decision.source_path.is_not(None)))
+    for owner, source, item, decided_for, reversed_at in opened.execute(rows.execution_options(yield_per=ROWS)):
+        decisions[owner][str(source)] = item if reversed_at is None and decided_for == person_id and item in sources else None
+    names: dict[int, set[str]] = defaultdict(set)
+    ledger = select(TakeoutEntry.export_id, TakeoutEntry.name).where(TakeoutEntry.export_id.in_(finished), TakeoutEntry.kind == "media")
+    for owner, name in opened.execute(ledger.execution_options(yield_per=ROWS)):
+        if owner in decisions and name not in decisions[owner]:
+            names[owner].add(name)
     proposals: dict[int, set[Pair]] = defaultdict(set)
     holds: dict[int, str] = {}
     causes: dict[int, str] = {}
@@ -94,17 +96,15 @@ def recorded(opened: Session, person_id: int, candidates: Collection[int], sourc
             if replace or item not in holds:
                 holds[item], causes[item] = reason, cause
 
-    for export, entries in decisions.items():
-        by_path = {path: pairing.TakeoutItem(path, "", (path,), None) for path in sorted(set(entries) | names[export])
-                   if pairing.special_of(path.parent) != "trash"}
-        roles = {path: item for path, row in entries.items() if row.reversed_at is None and row.person_id == person_id and path in by_path
-                 and (item := row.takeout_item_id) is not None and item in sources}
-        index = pairing.stills_by_stem(by_path)
+    for export in sorted(decisions):
+        entries = decisions.pop(export)
+        groups = {video: stills for video, stills in pairing.live_groups([*entries, *names.pop(export, ())]).items()
+                  if pairing.special_of(video.parent) != "trash"}
+        halves = {path for video, stills in groups.items() for path in (video, *stills)}
+        decided = {path: item for name, item in entries.items() if (path := Path(name)) in halves}
+        roles = {path: item for path, item in decided.items() if item is not None}
         claims: dict[Path, list[Path]] = defaultdict(list)
-        for path, video in by_path.items():
-            if path.suffix.lower() not in media.VIDEO_SUFFIXES:
-                continue
-            stills = pairing.live_candidates(video, index)
+        for path, stills in groups.items():
             if len(stills) > 1:
                 hold([item for ambiguous in (*stills, path) if (item := roles.get(ambiguous)) is not None], "live_ambiguous", SEVERAL_STILLS)
             for still in stills:
@@ -119,7 +119,7 @@ def recorded(opened: Session, person_id: int, candidates: Collection[int], sourc
                     pair = Pair(still_id, video_id, export)
                     for item in pair.items:
                         proposals[item].add(pair)
-            elif still in entries and videos[0] in entries:
+            elif still in decided and videos[0] in decided:
                 hold(ids, "live_partial", OTHER_HALF_NOT_A_SOURCE, replace=False)
     result = {}
     for item, possibilities in proposals.items():

@@ -8,11 +8,11 @@ import os
 import re
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from typing import BinaryIO, Final
+from typing import BinaryIO, Final, NamedTuple
 
 from sqlalchemy import ColumnElement, Select, String, and_, exists, false, func, or_, select, union, update
 from sqlalchemy.orm import Session, aliased
@@ -338,6 +338,14 @@ def decided(opened: Session, item_id: int, action: str) -> ManagedBackfillDecisi
                           .order_by(ManagedBackfillDecision.id.desc()).limit(1).execution_options(populate_existing=True)).first()
 
 
+class Source(NamedTuple):
+    id: int
+    path: str
+    captured_utc: float | None
+    export_id: int | None
+    sidecar_from_still: bool
+
+
 @dataclass(frozen=True)
 class Planned:
     clip: int
@@ -383,7 +391,7 @@ def alone_chosen(opened: Session, item_id: int) -> bool:
     return found is not None and found.action in OWNER_ALONE
 
 
-def chosen_pair(still: MediaItem, video: MediaItem) -> backfill_live.Pair | None:
+def chosen_pair(still: MediaItem | Source, video: MediaItem | Source) -> backfill_live.Pair | None:
     if not (is_still(PurePosixPath(still.path)) and is_video(PurePosixPath(video.path))):
         still, video = video, still
     if not (is_still(PurePosixPath(still.path)) and is_video(PurePosixPath(video.path))) or still.export_id is None or still.export_id != video.export_id:
@@ -391,7 +399,7 @@ def chosen_pair(still: MediaItem, video: MediaItem) -> backfill_live.Pair | None
     return backfill_live.Pair(still.id, video.id, still.export_id)
 
 
-def chosen_pairs(choices: dict[int, Choice], sources: dict[int, MediaItem]) -> dict[int, backfill_live.Pair]:
+def chosen_pairs(choices: dict[int, Choice], sources: dict[int, Source]) -> dict[int, backfill_live.Pair]:
     found = {}
     for item_id, choice in choices.items():
         partner = choice.partner
@@ -568,7 +576,7 @@ class Backfill:
         self.unpaired: set[int] = set()
         self.chosen: dict[int, backfill_live.Pair] = {}
         self.stalled: dict[int, backfill_diagnostics.Stalled] = {}
-        self.sources: Sequence[MediaItem] | None = None
+        self.sources: Sequence[Source] | None = None
         self.base, self.began = now, tools.clock()
 
     def mapped(self, item: MediaItem, version: ManagedAssetVersion, reason: str | None, receipt_id: int | None, queue: bool) -> None:
@@ -1952,15 +1960,16 @@ class Backfill:
         if pending:
             self.sources = takeouts
         halves = live_halves(self.opened, self.person, takeouts, pending) if pending else set()
-        sources = {item.id: item for item in takeouts}
+        rows = {item.id: item for item in takeouts}
         pending_ids = {item.id for item in pending}
         frozen = backfill_live.frozen(self.opened, self.person.id, self.owner_id, pending_ids) if pending else backfill_live.Groups({}, {})
         choices = live_choices(self.opened, pending_ids)
         choices |= live_choices(self.opened, {choice.partner for choice in choices.values() if choice.partner is not None} - choices.keys())
         alone = {item_id for item_id, choice in choices.items() if choice.action in OWNER_ALONE}
-        chosen = self.chosen = {item_id: pair for item_id, pair in chosen_pairs(choices, sources).items() if not frozen.pairs.keys() & set(pair.items)}
-        recorded = backfill_live.recorded(self.opened, self.person.id, halves - frozen.holds.keys(), sources.keys()) if halves else backfill_live.Groups({}, {})
+        chosen = self.chosen = {item_id: pair for item_id, pair in chosen_pairs(choices, rows).items() if not frozen.pairs.keys() & set(pair.items)}
+        recorded = backfill_live.recorded(self.opened, self.person.id, halves - frozen.holds.keys(), rows.keys()) if halves else backfill_live.Groups({}, {})
         paired = recorded.pairs | chosen | frozen.pairs
+        sources = whole_items(self.opened, {half for item in waiting if (pair := paired.get(item.id)) is not None for half in pair.items} & rows.keys())
         halves_paired = {half for pair in paired.values() for half in pair.items} - choices.keys()
         apart = alone | {item_id for item_id, choice in live_choices(self.opened, halves_paired).items() if choice.action in OWNER_ALONE}
         pairs = {item_id: pair for item_id, pair in paired.items() if not apart & set(pair.items)}
@@ -2109,9 +2118,17 @@ def google_only(person: Person) -> ColumnElement[bool]:
     return and_(MediaItem.source == "takeout", MediaItem.path.startswith(f"{person.slug}/google-only/"))
 
 
-def takeout_sources(opened: Session, person: Person) -> Sequence[MediaItem]:
-    return opened.scalars(select(MediaItem).where(MediaItem.person_id == person.id, known_contents(), google_only(person),
-                                                  transfer_ledger.not_transferred(person.id, MediaItem.sha1)).order_by(MediaItem.id)).all()
+def takeout_sources(opened: Session, person: Person, *more: ColumnElement[bool]) -> Sequence[Source]:
+    rows = (select(MediaItem.id, MediaItem.path, MediaItem.captured_utc, MediaItem.export_id, MediaItem.sidecar_from_still)
+            .where(MediaItem.person_id == person.id, known_contents(), google_only(person), transfer_ledger.not_transferred(person.id, MediaItem.sha1), *more)
+            .order_by(MediaItem.id))
+    return [Source._make(row) for row in opened.execute(rows.execution_options(yield_per=backfill_live.ROWS))]
+
+
+def whole_items(opened: Session, item_ids: Collection[int]) -> dict[int, MediaItem]:
+    if not item_ids:
+        return {}
+    return {item.id: item for item in opened.scalars(select(MediaItem).where(MediaItem.id.in_(sorted(item_ids))))}
 
 
 def immich_originals(person: Person) -> ColumnElement[bool]:
@@ -2243,8 +2260,7 @@ def takeout_held(opened: Session, person: Person, item: MediaItem) -> bool:
 
 def paired(opened: Session, person: Person, item: MediaItem) -> bool:
     folder = str(PurePosixPath(item.path).parent)
-    own = (MediaItem.person_id == person.id, known_contents(), google_only(person), transfer_ledger.not_transferred(person.id, MediaItem.sha1))
-    beside = opened.scalars(select(MediaItem).where(*own, MediaItem.path.startswith(f"{folder}/", autoescape=True)).order_by(MediaItem.id)).all()
+    beside = takeout_sources(opened, person, MediaItem.path.startswith(f"{folder}/", autoescape=True))
     if item.id in live_halves(opened, person, [source for source in beside if str(PurePosixPath(source.path).parent) == folder], [item]):
         return True
     frozen = backfill_live.frozen(opened, person.id, str(person.immich_user_id), [item.id])
@@ -2265,9 +2281,7 @@ def live_of(opened: Session, wanted: Sequence[tuple[Person, MediaItem]]) -> set[
         people.setdefault(person.id, (person, []))[1].append(item)
     for person, mine in people.values():
         folders = sorted({str(PurePosixPath(item.path).parent) for item in mine})
-        own = (MediaItem.person_id == person.id, known_contents(), google_only(person), transfer_ledger.not_transferred(person.id, MediaItem.sha1))
-        nearby = or_(*(MediaItem.path.startswith(f"{folder}/", autoescape=True) for folder in folders))
-        beside = opened.scalars(select(MediaItem).where(*own, nearby).order_by(MediaItem.id)).all()
+        beside = takeout_sources(opened, person, or_(*(MediaItem.path.startswith(f"{folder}/", autoescape=True) for folder in folders)))
         for folder in folders:
             here = [source for source in beside if str(PurePosixPath(source.path).parent) == folder]
             halves |= live_halves(opened, person, here, [item for item in mine if str(PurePosixPath(item.path).parent) == folder])
@@ -2349,8 +2363,13 @@ def named_together(one: PurePosixPath, other: PurePosixPath) -> bool:
     return mine is not None and theirs is not None and theirs[0] == OTHER[mine[0]] and one.parent == other.parent and bool(mine[1] & theirs[1])
 
 
+def seconds_near(second: int) -> tuple[int, int, int]:
+    return second - 1, second, second + 1
+
+
 class Companions:
-    def __init__(self) -> None:
+    def __init__(self, names: Collection[str] | None = None, seconds: Collection[int] | None = None) -> None:
+        self.names, self.seconds = names, seconds
         self.named: set[tuple[str, object, str, str]] = set()
         self.timed: dict[tuple[str, object, int], list[float]] = defaultdict(list)
         self.lookups = 0
@@ -2360,8 +2379,8 @@ class Companions:
         if found is None:
             return
         kind, names = found
-        self.named.update((kind, scope, str(path.parent), name) for name in names)
-        if captured is not None and math.isfinite(captured):
+        self.named.update((kind, scope, str(path.parent), name) for name in names if self.names is None or name in self.names)
+        if captured is not None and math.isfinite(captured) and (self.seconds is None or math.floor(captured) in self.seconds):
             self.timed[(kind, scope, math.floor(captured))].append(captured)
 
     def named_companion(self, scope: object, path: PurePosixPath) -> bool:
@@ -2378,16 +2397,24 @@ class Companions:
             return False
         self.lookups += 3
         second = math.floor(captured)
-        return any(abs(other - captured) <= LIVE_SECONDS for nearby in (second - 1, second, second + 1)
+        return any(abs(other - captured) <= LIVE_SECONDS for nearby in seconds_near(second)
                    for other in self.timed.get((OTHER[found[0]], scope, nearby), ()))
 
 
-def live_halves(opened: Session, person: Person, items: Sequence[MediaItem], candidates: Sequence[MediaItem], index: Companions | None = None) -> set[int]:
+def companions_for(candidates: Sequence[MediaItem | Source], sources: Mapping[int, Sequence[tuple[int, PurePosixPath]]]) -> Companions:
+    names: set[str] = set()
+    seconds: set[int] = set()
+    for item in candidates:
+        for path in (PurePosixPath(item.path), *(source for _, source in sources.get(item.id, ()))):
+            found = keys(path)
+            names.update(() if found is None else found[1])
+        if item.captured_utc is not None and math.isfinite(item.captured_utc):
+            seconds.update(seconds_near(math.floor(item.captured_utc)))
+    return Companions(names, seconds)
+
+
+def live_halves(opened: Session, person: Person, items: Sequence[MediaItem | Source], candidates: Sequence[MediaItem | Source], index: Companions | None = None) -> set[int]:
     wanted = {item.id for item in candidates}
-    found = index or Companions()
-    for item in items:
-        path = PurePosixPath(item.path)
-        found.add(("library", str(path.parent)), path, item.captured_utc)
     own = opened.execute(select(DedupeDecision.takeout_item_id, DedupeDecision.export_id, DedupeDecision.source_path)
                          .join(MediaItem, MediaItem.id == DedupeDecision.takeout_item_id)
                          .where(MediaItem.person_id == person.id, MediaItem.source == "takeout", DedupeDecision.source_path.is_not(None),
@@ -2397,17 +2424,24 @@ def live_halves(opened: Session, person: Person, items: Sequence[MediaItem], can
         if item_id in wanted:
             sources[item_id].append((export_id, PurePosixPath(str(source))))
     exports = {export_id for listed in sources.values() for export_id, _ in listed} | {item.export_id for item in candidates if item.export_id is not None}
+    ledger = select(TakeoutEntry.export_id, TakeoutEntry.name).where(TakeoutEntry.export_id.in_(exports), TakeoutEntry.kind == "media")
+    if exports:
+        for export_id, name, item_id in opened.execute(ledger.add_columns(TakeoutEntry.item_id).where(TakeoutEntry.item_id.in_(sorted(wanted)))):
+            if item_id is not None:
+                sources[item_id].append((export_id, PurePosixPath(name)))
+    found = index or companions_for(candidates, sources)
+    for item in items:
+        path = PurePosixPath(item.path)
+        found.add(("library", str(path.parent)), path, item.captured_utc)
     if exports:
         for export_id, source in opened.execute(select(DedupeDecision.export_id, DedupeDecision.source_path)
-                                                .where(DedupeDecision.export_id.in_(exports), DedupeDecision.source_path.is_not(None))).all():
+                                                .where(DedupeDecision.export_id.in_(exports), DedupeDecision.source_path.is_not(None))
+                                                .execution_options(yield_per=backfill_live.ROWS)):
             found.add(export_id, PurePosixPath(str(source)), None)
-        ledger = select(TakeoutEntry.export_id, TakeoutEntry.name, TakeoutEntry.captured_utc, TakeoutEntry.item_id)
-        for export_id, name, captured, item_id in opened.execute(ledger.where(TakeoutEntry.export_id.in_(exports), TakeoutEntry.kind == "media")):
+        for export_id, name, captured in opened.execute(ledger.add_columns(TakeoutEntry.captured_utc).execution_options(yield_per=backfill_live.ROWS)):
             path = PurePosixPath(name)
             found.add(export_id, path, None)
             found.add(("ledger", export_id), path, captured)
-            if item_id is not None and item_id in wanted:
-                sources[item_id].append((export_id, path))
     halves: set[int] = set()
     for item in candidates:
         path = PurePosixPath(item.path)
@@ -2441,7 +2475,7 @@ def represented_companions(opened: Session, candidates: Sequence[MediaItem], by:
     if BY_MATCH not in by:
         kept = aliased(MediaItem)
         matched = and_(matched, exists(select(kept.id).where(kept.id == DedupeDecision.matched_item_id, kept.source == "phone")))
-    found = Companions()
+    found = companions_for(candidates, sources)
     if BY_MATCH in by or BY_PHONE_MATCH in by:
         for export_id, source in opened.execute(select(DedupeDecision.export_id, DedupeDecision.source_path)
                                                 .where(DedupeDecision.export_id.in_(exports), DedupeDecision.source_path.is_not(None), matched)):

@@ -3,9 +3,10 @@ from __future__ import annotations
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
+from itertools import batched
 from pathlib import Path
 from time import monotonic
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.engine import CursorResult
@@ -28,6 +29,7 @@ SKIP_NOTE = "set aside and tried again in a day or when the file changes"
 RETRY_SET_ASIDE_SECONDS = 86400.0
 UNKNOWN_SHA1 = models.UNKNOWN_SHA1
 ISOLATION_SECONDS = 300.0
+ROWS = 1000
 
 
 class Unusable(ValueError):
@@ -186,14 +188,27 @@ class Seen:
     mtime: float
 
 
-def phone_items(opened: Session, person: Person) -> dict[str, MediaItem]:
-    query = select(MediaItem).where(MediaItem.person_id == person.id, MediaItem.source == "phone").execution_options(populate_existing=True)
-    return {item.path: item for item in opened.execute(query).scalars()}
+class Indexed(NamedTuple):
+    id: int
+    bytes: int
+    mtime: float | None
+
+
+def phone_items(opened: Session, person: Person) -> dict[str, Indexed]:
+    query = select(MediaItem.path, MediaItem.id, MediaItem.bytes, MediaItem.mtime).where(MediaItem.person_id == person.id, MediaItem.source == "phone")
+    return {path: Indexed(item_id, size, mtime) for path, item_id, size, mtime in opened.execute(query.execution_options(yield_per=ROWS))}
+
+
+def whole_items(opened: Session, item_ids: list[int]) -> dict[int, MediaItem]:
+    found: dict[int, MediaItem] = {}
+    for some in batched(item_ids, ROWS, strict=False):
+        found.update({item.id: item for item in opened.scalars(select(MediaItem).where(MediaItem.id.in_(some)).execution_options(populate_existing=True))})
+    return found
 
 
 def to_index(opened: Session, person: Person, seen: list[Seen], now: float) -> tuple[list[Pending], int, int]:
     existing, skips = phone_items(opened, person), skips_of(opened, person)
-    pending: list[Pending] = []
+    changed: list[tuple[Seen, int | None]] = []
     unchanged = skipped = 0
     for file in seen:
         item = existing.get(file.key)
@@ -202,7 +217,9 @@ def to_index(opened: Session, person: Person, seen: list[Seen], now: float) -> t
         elif still_set_aside(skips.get(file.key), file.size, file.mtime, now):
             skipped += 1
         else:
-            pending.append(Pending(file.path, file.key, item, file.size, file.mtime))
+            changed.append((file, None if item is None else item.id))
+    items = whole_items(opened, [item_id for _file, item_id in changed if item_id is not None])
+    pending = [Pending(file.path, file.key, None if item_id is None else items.get(item_id), file.size, file.mtime) for file, item_id in changed]
     return pending, unchanged, skipped
 
 

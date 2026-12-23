@@ -5,7 +5,7 @@ import os
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -450,18 +450,38 @@ def lends_sidecar(video: TakeoutItem, sibling: Path) -> bool:
 Stills = dict[tuple[Path, str], list[tuple[int, Path, TakeoutItem]]]
 
 
+def still_key(still: Path) -> tuple[Path, str]:
+    return still.parent, still.stem.lower()
+
+
+def still_keys_of(video: Path) -> set[tuple[Path, str]]:
+    stems = {video.stem.lower()} | ({video.name.lower()} if video.suffix.lower() == MOTION_CLIP_SUFFIX else set())
+    return {(video.parent, stem) for stem in stems}
+
+
 def stills_by_stem(by_copy: dict[Path, TakeoutItem]) -> Stills:
     found: Stills = {}
     for position, (sibling, item) in enumerate(by_copy.items()):
         if sibling.suffix.lower() in STILL_SUFFIXES:
-            found.setdefault((sibling.parent, sibling.stem.lower()), []).append((position, sibling, item))
+            found.setdefault(still_key(sibling), []).append((position, sibling, item))
     return found
 
 
 def live_candidates(video: TakeoutItem, index: Stills) -> dict[Path, Path]:
-    stems = {video.path.stem.lower()} | ({video.path.name.lower()} if video.path.suffix.lower() == MOTION_CLIP_SUFFIX else set())
-    siblings = sorted(found for stem in stems for found in index.get((video.path.parent, stem), ()))
+    siblings = sorted(found for key in still_keys_of(video.path) for found in index.get(key, ()))
     return {item.path: sibling for _, sibling, item in siblings}
+
+
+def live_groups(names: Collection[str]) -> dict[Path, list[Path]]:
+    videos = sorted({path for name in names if (path := Path(name)).suffix.lower() in media.VIDEO_SUFFIXES})
+    stills: dict[tuple[Path, str], set[Path]] = {}
+    wanted = {key for video in videos for key in still_keys_of(video)}
+    for name in names:
+        path = Path(name)
+        if path.suffix.lower() in STILL_SUFFIXES and (key := still_key(path)) in wanted:
+            stills.setdefault(key, set()).add(path)
+    groups = {video: sorted(still for key in still_keys_of(video) for still in stills.get(key, ())) for video in videos}
+    return {video: found for video, found in groups.items() if found}
 
 
 def live_match(video: TakeoutItem, by_copy: dict[Path, TakeoutItem], stills_of: Stills | None = None) -> tuple[Path, Path] | None:
