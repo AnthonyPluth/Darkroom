@@ -170,6 +170,11 @@ jobs:
         continue-on-error: true
         run: |
           docker run --rm --cap-drop=ALL --security-opt no-new-privileges:true --security-opt seccomp=deploy/browser/seccomp.json --shm-size=1g -v "$PWD/tests:/opt/worker/app/tests:ro" -w /opt/worker/app darkroom:smoke bash -c 'Xvfb :99 -screen 0 1280x900x24 -nolisten tcp -nolisten local & for _ in $(seq 1 30); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 1; done; DISPLAY=:99 /opt/worker/bin/python -m tests.browser.two_windows'
+      - name: Check that DevTools, typed javascript, view-source, chrome and file addresses are blocked in both browsers by the policy the image carries, which the worker cannot write, and that the same browsers without it open all of them and are never typed into (tests/browser/locked_browser.py)
+        if: matrix.leg == 'chromium'
+        run: |
+          docker run --rm --cap-drop=ALL --security-opt no-new-privileges:true --security-opt seccomp=deploy/browser/seccomp.json --shm-size=1g -v "$PWD/tests:/opt/worker/app/tests:ro" -w /opt/worker/app darkroom:smoke bash -c 'Xvfb :99 -screen 0 1280x900x24 -nolisten tcp -nolisten local & for _ in $(seq 1 30); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 1; done; DISPLAY=:99 /opt/worker/bin/python -m tests.browser.locked_browser locked'
+          docker run --rm --cap-drop=ALL --security-opt no-new-privileges:true --security-opt seccomp=deploy/browser/seccomp.json --shm-size=1g --tmpfs /etc/opt --tmpfs /etc/chromium -v "$PWD/tests:/opt/worker/app/tests:ro" -w /opt/worker/app darkroom:smoke bash -c 'Xvfb :99 -screen 0 1280x900x24 -nolisten tcp -nolisten local & for _ in $(seq 1 30); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 1; done; DISPLAY=:99 /opt/worker/bin/python -m tests.browser.locked_browser open'
       - name: Copy browser profiles across mounts with the deployment sandbox, where cp -a is refused
         if: matrix.leg == 'chromium'
         run: |

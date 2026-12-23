@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from darkroom_browser import leftover, monitoring, selectors
+from darkroom_browser import leftover, monitoring, policy, selectors
 from darkroom_browser.context import DownloadInterrupted, Look, NotTyped, PageMoving, PartClick
 from darkroom_browser.jobs.download import downloads_folder, remove_download, share_tree, sweep_downloads
 from darkroom_browser.launch import CHROME_CHANNEL, BrowserLaunchFailed, choose_channel, launch_failure_reason, launch_options, never_offer_to_save
@@ -25,12 +25,33 @@ ANY_PASSWORD_FIELD = 'input[type="password"]'
 PASSWORD_FIELD_SHOWN_OR_NOT = 'input[name="Passwd"]'
 TYPING_TIMEOUT_MS = 5_000
 TYPED_BY_HAND = 'input:not([type="checkbox"]):not([type="radio"]), textarea'
-AN_EMPTY_FIELD_AT_GOOGLES_SIGN_IN = '''(field, selector) => {
+WHERE_AN_EMPTY_FIELD_IS = '''(field, selector) => {
   const shown = field.ownerDocument.defaultView;
-  return shown !== null && shown === shown.top && shown.location.origin === "https://accounts.google.com" && field.isConnected && field.matches(selector) && field.value === "";
+  return shown !== null && shown === shown.top && field.isConnected && field.matches(selector) && field.value === "" ? shown.location.href : "";
 }'''
+EMPTY_ONE = '''(field) => {
+  const kind = field.type;
+  field.value = "";
+  field.removeAttribute("data-initial-value");
+  field.type = "hidden";
+  field.type = kind;
+}'''
+KEEP_IT_HIDDEN = f'''(field, selector) => {{
+  const empty = {EMPTY_ONE};
+  const page = field.ownerDocument;
+  const each = (work) => page.querySelectorAll(selector).forEach(work);
+  const hide = () => each((found) => {{ if (found.type !== "password") found.type = "password"; }});
+  const watcher = new MutationObserver(hide);
+  watcher.observe(page, {{ subtree: true, childList: true, attributes: true, attributeFilter: ["type", "name"] }});
+  page.defaultView.addEventListener("pagehide", () => each(empty));
+  page.addEventListener("darkroom-emptied", () => watcher.disconnect(), {{ once: true }});
+}}'''
+EMPTY_ALL = f'''(selector) => {{
+  document.dispatchEvent(new Event("darkroom-emptied"));
+  document.querySelectorAll(selector).forEach({EMPTY_ONE});
+}}'''
+LET_GO = '() => document.dispatchEvent(new Event("darkroom-emptied"))'
 STILL_LOADING = "() => document.readyState === 'loading' || document.body === null || document.body.innerText.trim() === ''"
-HOLDS = "(field, typed) => field.value.includes(typed)"
 NOT_TYPED = "the saved password could not be typed into Google's prompt"
 
 
@@ -41,6 +62,7 @@ class NotTypeable(ValueError):
 class Live:
     folders_seconds = 0.0
     start_seconds = 0.0
+    may_type = False
 
     def __init__(self, page: Any, context: Any = None, playwright: Any = None, downloads: Path | None = None, profile: Path | None = None) -> None:
         self.page = page
@@ -54,6 +76,9 @@ class Live:
         self.before_click: set[str] = set()
         self.last_click: PartClick | None = None
         self.answered: Any = None
+        self.typed_into: Any = None
+        self.clicking = False
+        self.opened_while_clicking: list[Any] = []
 
     def watch_downloads(self) -> None:
         if self.context is None:
@@ -63,6 +88,8 @@ class Live:
             self.watch_page(page)
 
     def watch_page(self, page: Any) -> None:
+        if self.clicking:
+            self.opened_while_clicking.append(page)
         page.on("download", self.remember)
 
     def remember(self, download: Any) -> None:
@@ -102,8 +129,14 @@ class Live:
             raise NotTypeable("the worker types only into selectors listed in selectors.TYPEABLE, never into a sign-in form")
         self.page.fill(selector, text, timeout=DEFAULT_TIMEOUT_MS)
 
+    def tab_the_click_opened(self) -> list[Any]:
+        opened = [page for page in self.opened_while_clicking if opened_from(page, self.page)]
+        return [page for page in opened if not page.is_closed()] if len(opened) == 1 else []
+
     def empty_prompt(self, email: str, own_tab: bool) -> tuple[Any, Any] | None:
-        for page in [self.page] if own_tab else self.open_pages():
+        if not self.may_type:
+            return None
+        for page in [self.page] if own_tab else [self.page, *self.tab_the_click_opened()]:
             field = empty_password_field(page, email)
             if field is not None:
                 return page, field
@@ -113,12 +146,19 @@ class Live:
         return self.empty_prompt(email, own_tab) is not None
 
     def answer_prompt(self, email: str, own_tab: bool, text: str) -> bool:
+        self.answered = self.typed_into = None
         found = self.empty_prompt(email, own_tab)
         if found is None:
             return False
         self.answered, field = found
         typed = False
         with contextlib.suppress(Exception):
+            field.evaluate(KEEP_IT_HIDDEN, PASSWORD_FIELD_SHOWN_OR_NOT)
+            if not at_an_empty_prompt(field):
+                page, self.answered = self.answered, None
+                page.evaluate(LET_GO)
+                return False
+            self.typed_into = field
             field.fill(text, timeout=TYPING_TIMEOUT_MS)
             field.press("Enter", timeout=TYPING_TIMEOUT_MS)
             typed = True
@@ -138,13 +178,17 @@ class Live:
         except Exception:
             return None
 
-    def take_back(self, text: str) -> None:
+    def take_back(self) -> None:
         if self.answered is None:
             return
         with contextlib.suppress(Exception):
             for field in self.answered.query_selector_all(PASSWORD_FIELD_SHOWN_OR_NOT):
-                if field.evaluate(HOLDS, text):
+                if field.is_visible() and field.is_enabled():
                     field.fill("", timeout=TYPING_TIMEOUT_MS)
+        with contextlib.suppress(Exception):
+            self.answered.evaluate(EMPTY_ALL, PASSWORD_FIELD_SHOWN_OR_NOT)
+        with contextlib.suppress(Exception):
+            self.typed_into.evaluate(EMPTY_ONE)
 
     def wait_for(self, selector: str, timeout_ms: int = DEFAULT_TIMEOUT_MS) -> None:
         self.page.wait_for_selector(selector, timeout=timeout_ms)
@@ -199,8 +243,12 @@ class Live:
             raise DownloadInterrupted("downloading a part needs Chromium's download folder")
         before = self.stems()
         self.clicked, self.before_click, self.last_click = selector, before, part
-        with self.page.expect_download(timeout=DEFAULT_TIMEOUT_MS) as started:
-            self.page.click(selector, timeout=DEFAULT_TIMEOUT_MS)
+        self.opened_while_clicking, self.clicking = [], True
+        try:
+            with self.page.expect_download(timeout=DEFAULT_TIMEOUT_MS) as started:
+                self.page.click(selector, timeout=DEFAULT_TIMEOUT_MS)
+        finally:
+            self.clicking = False
         download = started.value
         self.arrived[:] = [each for each in self.arrived if each is not download]
         handle = self.own_file(download, before)
@@ -293,16 +341,27 @@ def read_page(page: Any) -> str:
     return text if isinstance(text, str) else ""
 
 
+def opened_from(page: Any, opener: Any) -> bool:
+    try:
+        return page.opener() is opener
+    except Exception:
+        return False
+
+
+def at_an_empty_prompt(field: Any) -> bool:
+    return takeout.signs_in_to_takeout(str(field.evaluate(WHERE_AN_EMPTY_FIELD_IS, PASSWORD_FIELD)))
+
+
 def empty_password_field(page: Any, email: str) -> Any | None:
     try:
-        if not takeout.at_googles_sign_in(str(page.url)):
+        if not takeout.signs_in_to_takeout(str(page.url)):
             return None
         shown = [field for field in page.query_selector_all(ANY_PASSWORD_FIELD) if field.is_visible()]
-        if len(shown) != 1 or not shown[0].is_enabled() or not shown[0].evaluate(AN_EMPTY_FIELD_AT_GOOGLES_SIGN_IN, PASSWORD_FIELD):
+        if len(shown) != 1 or not shown[0].is_enabled() or not at_an_empty_prompt(shown[0]):
             return None
         if takeout.accounts_named(page.content()) != {email}:
             return None
-        return shown[0] if shown[0].evaluate(AN_EMPTY_FIELD_AT_GOOGLES_SIGN_IN, PASSWORD_FIELD) else None
+        return shown[0] if at_an_empty_prompt(shown[0]) else None
     except Exception:
         return None
 
@@ -330,8 +389,7 @@ def open_context(profile_dir: Path, working_root: Path, channel: str = CHROME_CH
     profile_dir.mkdir(parents=True, exist_ok=True)
     if leftover.clear_stale_lock(profile_dir):
         monitoring.log("cleared the profile lock a stopped browser left behind")
-    if not never_offer_to_save(profile_dir):
-        monitoring.log("could not turn off the browser's own offer to save what is typed")
+    saving_off = never_offer_to_save(profile_dir)
     ready = time.monotonic()
     playwright = sync_playwright().start()
     try:
@@ -342,5 +400,9 @@ def open_context(profile_dir: Path, working_root: Path, channel: str = CHROME_CH
     page = context.pages[0] if context.pages else context.new_page()
     opened = Live(page, context, playwright, downloads, profile_dir)
     opened.watch_downloads()
+    locked = policy.in_force(page)
+    opened.may_type = saving_off and locked
+    if not opened.may_type:
+        monitoring.log("this browser is not locked down, so every prompt is left to a person", saving_off=saving_off, policy=locked)
     opened.folders_seconds, opened.start_seconds = ready - began, time.monotonic() - ready
     return opened

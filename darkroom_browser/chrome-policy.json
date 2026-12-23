@@ -1,0 +1,8 @@
+{
+  "AllowFileSelectionDialogs": false,
+  "ExtensionInstallBlocklist": ["*"],
+  "NewTabPageLocation": "about:blank",
+  "PasswordManagerEnabled": false,
+  "URLAllowlist": ["chrome://omnibox-popup.top-chrome"],
+  "URLBlocklist": ["chrome-untrusted://*", "chrome://*", "devtools://*", "file://*", "javascript://*", "view-source:*"]
+}

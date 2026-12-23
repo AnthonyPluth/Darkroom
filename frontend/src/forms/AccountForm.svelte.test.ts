@@ -42,7 +42,7 @@ describe("AccountForm", () => {
     render(AccountForm, { account: null, people: [jo], onsaved: vi.fn(), oncancel: vi.fn() });
     const field = screen.getByLabelText("Google password");
     expect(field).toHaveAttribute("type", "password");
-    expect(field).toHaveAttribute("autocomplete", "off");
+    expect(field).toHaveAttribute("autocomplete", "new-password");
     expect(field).toHaveAccessibleDescription(/^Optional. Stored encrypted/);
     expect(screen.queryByLabelText("Remove the saved password")).not.toBeInTheDocument();
     await userEvent.type(screen.getByLabelText("Google account email"), "new@example.com");

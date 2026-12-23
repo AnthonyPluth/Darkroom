@@ -8,7 +8,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from sqlalchemy import Engine, delete, select
 from sqlalchemy.orm import Session
 
-from darkroom import monitoring
+from darkroom import monitoring, oidc
 from darkroom.config import Settings
 from darkroom.domain import browser_jobs, events, share_check
 from darkroom.storage import db, secretbox, share_key, stored_settings
@@ -79,10 +79,10 @@ def states(opened: Session, settings: Settings, account_ids: list[int]) -> dict[
     return found
 
 
-def save(opened: Session, settings: Settings, half: bytes, account_id: int, plain: str, now: float) -> None:
+def save(opened: Session, settings: Settings, half: bytes, account_id: int, plain: str, member: str, now: float) -> None:
     db.write_lock(opened)
     sealed = secretbox.seal(plain, sealing_key(settings, half, account_id))
-    db.upsert(opened, GooglePassword, {"account_id": account_id, "password_sealed": sealed, "saved_at": now, "refused_at": None, "unconfirmed": 0}, ("account_id",))
+    db.upsert(opened, GooglePassword, {"account_id": account_id, "password_sealed": sealed, "saved_at": now, "saved_by": member, "refused_at": None, "unconfirmed": 0}, ("account_id",))
     events.record(opened, now, SAVED, str(account_id))
 
 
@@ -92,6 +92,21 @@ def forget(opened: Session, account_id: int, now: float) -> bool:
     if gone is not None:
         events.record(opened, now, REMOVED, str(account_id))
     return gone is not None
+
+
+def whose_member_is_gone(opened: Session, settings: Settings, now: float) -> list[int]:
+    rows = opened.execute(select(GooglePassword.account_id, GooglePassword.saved_by, GooglePassword.saved_at).order_by(GooglePassword.account_id)).all()
+    return [row.account_id for row in rows if oidc.access_ended_since(opened, settings, row.saved_by, row.saved_at, now)]
+
+
+def forget_ended(engine: Engine, settings: Settings, now: float) -> int:
+    with db.session(engine) as opened:
+        if not whose_member_is_gone(opened, settings, now):
+            return 0
+    with db.session(engine, writing=True) as opened:
+        gone = [forget(opened, account_id, now) for account_id in whose_member_is_gone(opened, settings, now)]
+    monitoring.log("saved google passwords forgotten; whoever saved them can no longer sign in", count=sum(gone))
+    return sum(gone)
 
 
 def told(kind: str, outcome: str) -> None:
@@ -105,6 +120,13 @@ def hand_out(opened: Session, settings: Settings, half: bytes | None, job_id: in
     row = opened.get(GooglePassword, job.account_id, populate_existing=True)
     if row is None or account is None or browser_jobs.email_of(job) != account.email.strip().lower():
         told(job.kind, "none")
+        return None
+    if oidc.access_ended_since(opened, settings, row.saved_by, row.saved_at, now):
+        forget(opened, row.account_id, now)
+        told(job.kind, "ended")
+        return None
+    if oidc.member_gone(opened, settings, row.saved_by, None, now) is not None:
+        told(job.kind, "lapsed")
         return None
     if is_refused(row):
         told(job.kind, "refused")

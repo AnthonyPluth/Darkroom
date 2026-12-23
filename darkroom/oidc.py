@@ -17,17 +17,19 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
 from darkroom import tls
-from darkroom.config import Settings, demo_allowed, local_host, oidc_configured
+from darkroom.config import Settings, demo_allowed, local_host, no_auth_allowed, oidc_configured
 from darkroom.storage import db, secretbox
 from darkroom.storage.models import AuthPending, AuthSession, OAuthCode, OAuthGrant, OAuthToken, User
 
 LOGIN_TTL = 600.0
 DEMO_SUB = "demo:"
+LOCAL_SUB = "local"
 MAX_PENDING = 10_000
 DISCOVERY_TTL = 3600.0
 RENEW_COOKIE_AFTER = 86_400.0
 COOKIE_MAX_AGE = 400 * 86_400
 NO_RECHECK_DAYS = 30
+RECHECK_RUN = 900.0
 RECHECK_AFTER = 86_400.0
 LEEWAY = 60
 MAX_REPLY = 1_000_000
@@ -39,6 +41,7 @@ USER_AGENT = "Darkroom/0.1"
 REFUSED_STATUSES = (400, 401, 403)
 APPLY_ATTEMPTS = 3
 GONE = "gone"
+ENDED_FOR_GOOD = frozenset(("user_removed", "sign_in_changed"))
 
 configured = oidc_configured
 
@@ -519,6 +522,33 @@ def access_lapsed(opened: Session, settings: Settings, sub: str | None, email: s
     if not by_email and (user.last_seen is None or now - user.last_seen > NO_RECHECK_DAYS * 86_400):
         return "sign_in_lapsed"
     return None
+
+
+def member_gone(opened: Session, settings: Settings, sub: str | None, email: str | None, now: float) -> str | None:
+    if not sub:
+        return "user_removed"
+    if sub == LOCAL_SUB:
+        return None if no_auth_allowed(settings) else "sign_in_changed"
+    if is_demo_sub(sub):
+        return None if demo_allowed(settings) else "sign_in_changed"
+    if no_auth_allowed(settings) or not configured(settings):
+        return "sign_in_changed"
+    lapsed = access_lapsed(opened, settings, sub, email, now)
+    if lapsed:
+        return lapsed
+    user = opened.get(User, sub)
+    if user is None or user.last_seen is None or now - user.last_seen > NO_RECHECK_DAYS * 86_400:
+        return "approver_not_seen"
+    return None
+
+
+def access_ended_since(opened: Session, settings: Settings, sub: str, since: float, now: float) -> bool:
+    if member_gone(opened, settings, sub, None, now) in ENDED_FOR_GOOD:
+        return True
+    user = opened.get(User, sub)
+    if user is None or user.access_refused_at is None:
+        return False
+    return user.access_refused_at >= since - (RECHECK_RUN if user.access_ended_at is not None else 0.0)
 
 
 def sweep_expired(opened: Session, now: float) -> None:

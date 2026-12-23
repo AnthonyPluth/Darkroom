@@ -22,7 +22,8 @@ from tests.privacy import no_leaks
 CANARY = "made-up-google-canary-0123"
 WRONG = "made-up-wrong-canary-0123"
 EMAIL = "jo@example.test"
-SIGN_IN = "https://accounts.google.com/v3/signin/challenge/pwd?TL=x"
+TO_TAKEOUT = "continue=https%3A%2F%2Ftakeout.google.com%2F"
+SIGN_IN = f"https://accounts.google.com/v3/signin/challenge/pwd?TL=x&{TO_TAKEOUT}"
 PROMPT = f'<html><head><title>Google Accounts</title></head><body><h1>Welcome</h1><div data-identifier="{EMAIL}">{EMAIL}</div><p>Enter your password</p><input type="password" name="Passwd"></body></html>'
 CODE = "<html><head><title>Google Accounts</title></head><body><h1>2-Step Verification</h1><p>Check your phone</p></body></html>"
 PASSWORD, CODES, IN = "password", "code", "in"
@@ -39,7 +40,7 @@ class GoogleAsking(NoPrompt):
         self.right = right
         self.typing = typing
         self.answers = []
-        self.taken_back = []
+        self.taken_back = 0
         self.own_tabs = []
 
     @property
@@ -61,8 +62,8 @@ class GoogleAsking(NoPrompt):
     def prompt_there(self):
         return bool(self.stages) and self.stage == PASSWORD
 
-    def take_back(self, text):
-        self.taken_back.append(text)
+    def take_back(self):
+        self.taken_back += 1
 
 
 class SignInBrowser(GoogleAsking, ScriptedBrowser):
@@ -104,7 +105,7 @@ class SignInTests(unittest.TestCase):
         ctx, _, reporter = signing_in(browser, handed())
         with no_leaks(self, CANARY):
             self.assertTrue(session.ensure_signed_in(ctx, browser))
-        self.assertEqual((browser.answers, browser.taken_back, reporter.events), ([CANARY], [], []))
+        self.assertEqual((browser.answers, browser.taken_back, reporter.events), ([CANARY], 1, []))
         self.assertEqual(reporter.posts, [("password", {}), ("password-outcome", {"saved": 5.0, "outcome": "accepted"})])
         self.assertEqual(set(browser.own_tabs), {True})
 
@@ -128,7 +129,7 @@ class SignInTests(unittest.TestCase):
         moves_on_after(ctx, browser, 60)
         with no_leaks(self, WRONG):
             self.assertEqual(connect(ctx), {"session_state": "ok"})
-        self.assertEqual((browser.answers, browser.taken_back), ([WRONG], [WRONG]))
+        self.assertEqual((browser.answers, browser.taken_back), ([WRONG], 1))
         self.assertEqual(reporter.posts, [("password", {}), ("password-outcome", {"saved": 5.0, "outcome": "refused"})])
         self.assertEqual(reporter.kinds("waiting"), ["verify"])
 
@@ -193,7 +194,7 @@ class SignInTests(unittest.TestCase):
                 with mock.patch.object(browser, "prompt_there", return_value=None):
                     self.assertFalse(saved_answer.answer(ctx, browser))
                 self.assertFalse(saved_answer.answer(ctx, browser))
-                self.assertEqual((browser.answers, browser.taken_back, reporter.posts), ([CANARY], [CANARY], [("password", {})]))
+                self.assertEqual((browser.answers, browser.taken_back, reporter.posts), ([CANARY], 1, [("password", {})]))
 
     def test_darkroom_out_of_reach_leaves_it_to_the_person_and_a_lost_lease_ends_the_job(self):
         for error in (Unreachable("TimeoutError"), Refused(500, CANARY), json.JSONDecodeError("bad", CANARY, 0)):
@@ -231,7 +232,7 @@ class SignInTests(unittest.TestCase):
         ctx.sleep = sleep
         with self.assertRaises(Cancelled):
             saved_answer.answer(ctx, browser)
-        self.assertEqual(browser.taken_back, [CANARY])
+        self.assertEqual(browser.taken_back, 1)
 
     def test_what_holds_the_password_never_prints_it(self):
         self.assertNotIn(CANARY, repr(saved_answer.Handed(CANARY, 5.0)) + str(saved_answer.Handed(CANARY, 5.0)))
@@ -339,7 +340,7 @@ class DownloadTests(StaggerWorld):
         browser.tabs = tabs
         with no_leaks(self, WRONG, database=self.engine):
             self.run_job(browser)
-        self.assertEqual((browser.answers, browser.taken_back, self.waits()), ([WRONG], [WRONG], ["verify"]))
+        self.assertEqual((browser.answers, browser.taken_back, self.waits()), ([WRONG], 1, ["verify"]))
         self.assertEqual([path for path, _ in self.reporter.posts], ["password", "password-outcome"])
 
     def test_each_new_prompt_is_answered_when_google_asks_for_every_part(self):
@@ -373,10 +374,18 @@ class Field:
     def is_enabled(self):
         return self.enabled
 
-    def evaluate(self, script, argument=None):
-        if script == live.HOLDS:
-            return argument in self.value
-        return self.page.top == "https://accounts.google.com" and self.value == "" and self.kind == "password" and self.name == "Passwd"
+    def evaluate(self, script, selector=None):
+        self.page.asked.append(script)
+        if script == live.EMPTY_ONE:
+            self.value = ""
+            return None
+        if script == live.KEEP_IT_HIDDEN:
+            assert selector == live.PASSWORD_FIELD_SHOWN_OR_NOT
+            self.page.url = self.page.moves_to or self.page.url
+            self.value = self.page.a_person_types
+            return None
+        assert (script, selector) == (live.WHERE_AN_EMPTY_FIELD_IS, live.PASSWORD_FIELD)
+        return self.page.url if self.page.top and self.value == "" and self.kind == "password" and self.name == "Passwd" else ""
 
     def fill(self, text, timeout):
         if self.page.breaks:
@@ -388,8 +397,12 @@ class Field:
 
 
 class PromptPage:
-    def __init__(self, address=SIGN_IN, html=PROMPT, fields=None, top="https://accounts.google.com", breaks=False):
-        self.url, self.html, self.top, self.breaks = address, html, top, breaks
+    def __init__(self, address=SIGN_IN, html=PROMPT, fields=None, top=True, breaks=False, moves_to=None, a_person_types=""):
+        self.url, self.html, self.top, self.breaks, self.moves_to = address, html, top, breaks, moves_to
+        self.a_person_types = a_person_types
+        self.asked = []
+        self.let_go = False
+        self.opened_by = None
         self.fields = [Field(self, **each) for each in ([{}] if fields is None else fields)]
         self.closed = False
         self.loading = False
@@ -401,9 +414,22 @@ class PromptPage:
     def content(self):
         return self.html
 
-    def evaluate(self, script):
+    def evaluate(self, script, selector=None):
+        if script == live.EMPTY_ALL:
+            for field in self.query_selector_all(selector):
+                field.value = ""
+            return None
+        if script == live.LET_GO:
+            self.let_go = True
+            return None
         assert script == live.STILL_LOADING
         return self.loading
+
+    def opener(self):
+        return self.opened_by
+
+    def on(self, event, handler):
+        return None
 
     def is_closed(self):
         return self.closed
@@ -420,9 +446,15 @@ class Tabs:
         self.pages = list(pages)
 
 
+def typing(page, *tabs):
+    browser = live.Live(page, Tabs(page, *tabs))
+    browser.may_type = True
+    return browser
+
+
 class TypingTests(unittest.TestCase):
     def typed(self, page, email=EMAIL):
-        browser = live.Live(page)
+        browser = typing(page)
         ready = browser.prompt_ready(email, True)
         self.assertEqual(browser.answer_prompt(email, True, CANARY), ready)
         return ready, [field.value for field in page.fields if field.value == CANARY]
@@ -438,7 +470,7 @@ class TypingTests(unittest.TestCase):
             "http": {"address": SIGN_IN.replace("https", "http")}, "a port": {"address": SIGN_IN.replace(".com/", ".com:8443/")},
             "a look-alike host": {"address": SIGN_IN.replace("google.com", "google.com.example.test")}, "another Google host": {"address": SIGN_IN.replace("accounts", "myaccount")},
             "a name before the host": {"address": SIGN_IN.replace("//accounts", "//x@accounts")}, "takeout": {"address": "https://takeout.google.com/"},
-            "a blank address": {"address": "about:blank"}, "the page moved on under it": {"top": "https://example.test"}, "another account": {"html": other},
+            "a blank address": {"address": "about:blank"}, "the prompt inside a frame": {"top": False}, "another account": {"html": other},
             "two accounts": {"html": PROMPT.replace("</body>", "<p>sam@example.test</p></body>")}, "no account": {"html": PROMPT.replace(EMAIL, "")},
             "no field": {"fields": []}, "two fields": {"fields": [{}, {}]}, "a new password beside it": {"fields": [{}, {"name": "ConfirmPasswd"}]},
             "another field": {"fields": [{"name": "pin"}]}, "a hidden field": {"fields": [{"visible": False}]}, "a disabled field": {"fields": [{"enabled": False}]},
@@ -449,38 +481,132 @@ class TypingTests(unittest.TestCase):
                 self.assertEqual(self.typed(PromptPage(**change)), (False, []))
         self.assertEqual(self.typed(PromptPage(), "sam@example.test"), (False, []))
 
-    def test_it_finds_the_prompt_in_another_tab_only_when_it_may_look_there(self):
-        first, second = PromptPage(address="https://takeout.google.com/", html=SIGNED_IN, fields=[]), PromptPage()
-        browser = live.Live(first, Tabs(first, second))
+    def test_it_types_only_where_the_address_says_the_sign_in_is_for_takeout(self):
+        base = "https://accounts.google.com/v3/signin/challenge/pwd"
+        for query in (TO_TAKEOUT, f"{TO_TAKEOUT}&hl=en", "TL=x&continue=https://takeout.google.com/settings/takeout?pli=1", "continue=https%3a%2f%2ftakeout%2egoogle%2ecom", f"{TO_TAKEOUT}#frag"):
+            with self.subTest(allowed=query):
+                self.assertEqual(self.typed(PromptPage(address=f"{base}?{query}")), (True, [CANARY]))
+        elsewhere = {
+            "missing": "TL=x", "empty": "continue=", "no value": "continue", "twice": f"{TO_TAKEOUT}&{TO_TAKEOUT}", "twice with another": f"{TO_TAKEOUT}&continue=https%3A%2F%2Fmyaccount.google.com%2F",
+            "an escaped second name": f"{TO_TAKEOUT}&%63ontinue=https%3A%2F%2Fmyaccount.google.com%2F", "only an escaped name": "%63ontinue=https%3A%2F%2Ftakeout.google.com%2F",
+            "another case": "Continue=https%3A%2F%2Ftakeout.google.com%2F", "both cases": f"{TO_TAKEOUT}&CONTINUE=https%3A%2F%2Fmyaccount.google.com%2F",
+            "only after the hash": f"TL=x#{TO_TAKEOUT}", "another name": "followup=https%3A%2F%2Ftakeout.google.com%2F", "settings": "continue=https%3A%2F%2Fmyaccount.google.com%2Fsecurity",
+            "mail": "continue=https%3A%2F%2Fmail.google.com%2F", "http": "continue=http%3A%2F%2Ftakeout.google.com%2F", "no scheme": "continue=%2F%2Ftakeout.google.com%2F", "a path": "continue=%2Fsettings",
+            "a port": "continue=https%3A%2F%2Ftakeout.google.com%3A444%2F", "its usual port": "continue=https%3A%2F%2Ftakeout.google.com%3A443%2F", "a name before the host": "continue=https%3A%2F%2Ftakeout.google.com%40example.test%2F",
+            "a name before the right host": "continue=https%3A%2F%2Fx%40takeout.google.com%2F", "a longer host": "continue=https%3A%2F%2Ftakeout.google.com.example.test%2F", "a host before it": "continue=https%3A%2F%2Fx.takeout.google.com%2F",
+            "a trailing dot": "continue=https%3A%2F%2Ftakeout.google.com.%2F", "a backslash": "continue=https%3A%2F%2Fexample.test%5C%40takeout.google.com%2F", "a backslash after": "continue=https%3A%2F%2Ftakeout.google.com%5C.example.test%2F",
+            "escaped twice": "continue=https%253A%252F%252Ftakeout.google.com%252F", "a tab inside": "continue=https%3A%2F%2Ftakeout.google.com%09.example.test%2F", "a space first": "continue=%20https%3A%2F%2Ftakeout.google.com%2F",
+            "a line first": "continue=https%3A%2F%2Fexample.test%0Ahttps%3A%2F%2Ftakeout.google.com%2F", "a semicolon": f"TL=x;{TO_TAKEOUT}", "javascript": "continue=javascript%3A%2F%2Ftakeout.google.com%2F",
+        }
+        for label, query in elsewhere.items():
+            with self.subTest(label):
+                page = PromptPage(address=f"{base}?{query}")
+                self.assertEqual(self.typed(page), (False, []))
+                self.assertEqual(page.asked, [])
+
+    def test_the_address_is_read_again_right_before_it_types(self):
+        for label, address in (("for another service", SIGN_IN.replace("takeout", "myaccount")), ("no longer Google's", "https://example.test/")):
+            with self.subTest(label):
+                page = PromptPage(moves_to=address)
+                browser = typing(page)
+                self.assertTrue(browser.prompt_ready(EMAIL, True))
+                self.assertFalse(browser.answer_prompt(EMAIL, True, CANARY))
+                self.assertEqual((page.fields[0].value, page.fields[0].pressed), ("", []))
+        page = PromptPage()
+        typing(page).answer_prompt(EMAIL, True, CANARY)
+        self.assertEqual(page.asked[-2:], [live.KEEP_IT_HIDDEN, live.WHERE_AN_EMPTY_FIELD_IS])
+
+    def test_what_a_person_starts_typing_right_before_it_types_is_theirs(self):
+        page = PromptPage(a_person_types="a person's own")
+        browser = typing(page)
+        self.assertFalse(browser.answer_prompt(EMAIL, True, CANARY))
+        browser.take_back()
+        self.assertEqual((page.fields[0].value, page.fields[0].pressed, page.let_go), ("a person's own", [], True))
+
+    def test_it_types_nothing_in_a_browser_that_is_not_locked_down(self):
+        page = PromptPage()
+        browser = live.Live(page)
+        self.assertFalse(browser.prompt_ready(EMAIL, True))
+        self.assertFalse(browser.answer_prompt(EMAIL, True, CANARY))
+        self.assertEqual((page.fields[0].value, page.asked), ("", []))
+
+    def after_a_click(self, *opened, before=(), after=()):
+        own = PromptPage(address="https://takeout.google.com/", html=SIGNED_IN, fields=[])
+        for page, opener in opened:
+            page.opened_by = own if opener is None else opener
+        browser = typing(own, *before, *(page for page, _ in opened), *after)
+        browser.clicking = True
+        for page, _ in opened:
+            browser.watch_page(page)
+        browser.clicking = False
+        for page in after:
+            page.opened_by = own
+            browser.watch_page(page)
+        return browser
+
+    def test_it_finds_the_prompt_in_the_tab_its_own_click_opened_only_when_it_may_look_there(self):
+        second = PromptPage()
+        browser = self.after_a_click((second, None))
         self.assertFalse(browser.prompt_ready(EMAIL, True))
         self.assertTrue(browser.answer_prompt(EMAIL, False, CANARY))
         self.assertEqual(second.fields[0].value, CANARY)
         self.assertTrue(browser.prompt_there())
-        browser.take_back(CANARY)
+        browser.take_back()
         self.assertEqual(second.fields[0].value, "")
         second.closed = True
         self.assertFalse(browser.prompt_there())
 
+    def test_a_tab_a_person_opened_is_never_answered(self):
+        class Unreadable(PromptPage):
+            def opener(self):
+                raise RuntimeError("closed")
+
+        prompt = PromptPage()
+        cases = {
+            "it was already there": self.after_a_click(before=[prompt]), "it opened after the click": self.after_a_click(after=[prompt]),
+            "it opened while the click was waiting, from no tab": self.after_a_click((prompt, False)), "it opened from another tab": self.after_a_click((prompt, PromptPage())),
+            "two opened, and one is a person's": self.after_a_click((prompt, None), (PromptPage(address="about:blank"), None)), "its opener cannot be read": self.after_a_click((Unreadable(), None)),
+        }
+        for label, browser in cases.items():
+            with self.subTest(label):
+                self.assertFalse(browser.prompt_ready(EMAIL, False))
+                self.assertFalse(browser.answer_prompt(EMAIL, False, CANARY))
+        closed = PromptPage()
+        browser = self.after_a_click((closed, None))
+        closed.closed = True
+        self.assertFalse(browser.prompt_ready(EMAIL, False))
+
     def test_a_playwright_error_that_quotes_the_password_never_gets_out(self):
-        browser = live.Live(PromptPage(breaks=True))
+        browser = typing(PromptPage(breaks=True))
         with self.assertRaises(NotTyped) as raised:
             browser.answer_prompt(EMAIL, True, CANARY)
         error = raised.exception
         self.assertEqual((str(error), error.__cause__, error.__context__), (live.NOT_TYPED, None, None))
         self.assertNotIn(CANARY, runner.failure_message(error))
 
-    def test_what_a_person_typed_since_is_left_alone(self):
+    def test_nothing_is_left_in_the_field_however_it_went(self):
         page = PromptPage()
-        browser = live.Live(page)
-        browser.take_back(CANARY)
-        browser.answer_prompt(EMAIL, True, CANARY)
+        browser = typing(page)
         page.fields[0].value = "a person's own"
-        browser.take_back(CANARY)
-        self.assertEqual(page.fields[0].value, "a person's own")
+        browser.take_back()
+        self.assertEqual(page.fields[0].value, "a person's own", "a page it never typed into is not touched")
+        page.fields[0].value = ""
+        browser.answer_prompt(EMAIL, True, CANARY)
+        page.fields[0].kind = "text"
+        browser.take_back()
+        self.assertEqual(page.fields[0].value, "")
+
+    def test_an_answer_that_was_not_typed_forgets_the_page_of_the_one_before(self):
+        page = PromptPage()
+        browser = typing(page)
+        browser.answer_prompt(EMAIL, True, CANARY)
+        page.url = "https://takeout.google.com/"
+        self.assertFalse(browser.answer_prompt(EMAIL, True, CANARY))
+        self.assertIsNone(browser.answered)
 
     def test_a_page_between_two_addresses_is_neither_there_nor_gone(self):
         page = PromptPage()
-        browser = live.Live(page)
+        browser = typing(page)
         self.assertFalse(browser.prompt_there())
         browser.answer_prompt(EMAIL, True, CANARY)
         with mock.patch.object(page, "query_selector_all", side_effect=RuntimeError("navigating")):

@@ -20,12 +20,19 @@ def password_of(body: dict[str, object]) -> str | None:
     return None if body.get("google_password") is None else validate.exact_text(body, "google_password", limit=MAX_PASSWORD)
 
 
+def member_of(request: Request) -> str:
+    if request.user is None:
+        raise RuntimeError("this route needs a signed-in member")
+    return request.user.sub
+
+
 def shown(request: Request, account_id: int) -> dict[str, object]:
     with db.session(engine_of(request)) as opened:
         return accounts.as_dicts(opened, request.settings, [accounts.get(opened, account_id)])[0]
 
 
 def list_accounts(request: Request) -> Annotated[Response, contract.Accounts]:
+    google_password.forget_ended(engine_of(request), request.settings, now())
     with db.session(engine_of(request)) as opened:
         listed = accounts.as_dicts(opened, request.settings, accounts.listing(opened))
     return json_response({"accounts": listed})
@@ -41,7 +48,7 @@ def create_account(request: Annotated[Request, contract.AccountCreateBody]) -> A
         with db.session(engine_of(request), writing=True) as opened:
             account = accounts.create(opened, email, person_id, now())
             if password is not None and half is not None:
-                google_password.save(opened, request.settings, half, account.id, password, now())
+                google_password.save(opened, request.settings, half, account.id, password, member_of(request), now())
         reply = shown(request, account.id)
     except validate.Invalid as error:
         return error_response(str(error), 400)
@@ -70,7 +77,7 @@ def update_account(request: Annotated[Request, contract.AccountPatchBody]) -> An
             account = accounts.update(opened, account_id, email, person_id, now())
             dedupe.confirm_newly_served(opened, account.id, before)
             if password is not None and half is not None:
-                google_password.save(opened, request.settings, half, account.id, password, now())
+                google_password.save(opened, request.settings, half, account.id, password, member_of(request), now())
             elif validate.present(body, "google_password"):
                 google_password.forget(opened, account.id, now())
         reply = shown(request, account.id)

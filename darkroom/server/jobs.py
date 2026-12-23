@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from darkroom import config, monitoring, oidc
 from darkroom.config import Settings
-from darkroom.domain import alert_push, alerts, backfill, browser_jobs, downloads, events, exports, immich_reconcile, immich_watch, index, lost_jobs, managed_enrich, managed_switch, managed_switch_command, pixel_check, pixel_folder, renewal, retention_gate, run_requests, share_check, syncthing_version, third_copies, transfer_camera_move, transfer_engine, transfer_library, transport, transport_status
+from darkroom.domain import alert_push, alerts, backfill, browser_jobs, downloads, events, exports, google_password, immich_reconcile, immich_watch, index, lost_jobs, managed_enrich, managed_switch, managed_switch_command, pixel_check, pixel_folder, renewal, retention_gate, run_requests, share_check, syncthing_version, third_copies, transfer_camera_move, transfer_engine, transfer_library, transport, transport_status
 from darkroom.domain.ingest import cleanup, finish_export, heartbeat, part_free, part_ingest, run, run_now, tick_steps
 from darkroom.providers import immich, resend, syncthing
 from darkroom.providers.push_note import Pusher
@@ -446,7 +446,10 @@ def build(settings: Settings, engine: Engine, now: float = 0.0, pusher: Pusher |
             alerts.tick(opened, current, at)
 
     def tick_sessions(at: float) -> None:
-        recheck_sessions(live(), engine, at)
+        try:
+            recheck_sessions(live(), engine, at)
+        finally:
+            google_password.forget_ended(engine, live(), at)
 
     def index_originals(at: float) -> None:
         photos = Photos(settings.photos_root)

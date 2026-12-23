@@ -74,6 +74,9 @@ RUN /opt/worker/bin/python -m playwright install --with-deps --no-shell chromium
 WORKDIR /opt/worker/app
 COPY darkroom_browser ./darkroom_browser
 COPY deploy/browser/smoke.sh ./smoke.sh
+RUN for browser in opt/chrome opt/chrome_for_testing chromium; do \
+        install -D -o root -g root -m 0644 darkroom_browser/chrome-policy.json "/etc/$browser/policies/managed/darkroom.json" || exit 1; \
+    done
 
 WORKDIR /app
 COPY --from=deps /app/.venv ./.venv

@@ -60,10 +60,12 @@ class GooglePassword(Base):
     __table_args__ = (
         CheckConstraint("length(password_sealed) > 0", name="ck_google_passwords_sealed"),
         CheckConstraint("unconfirmed >= 0", name="ck_google_passwords_unconfirmed"),
+        CheckConstraint("length(saved_by) > 0", name="ck_google_passwords_saved_by"),
     )
     account_id: Mapped[int] = mapped_column(ForeignKey("google_accounts.id", ondelete="CASCADE"), primary_key=True)
     password_sealed: Mapped[str] = mapped_column(Text, nullable=False)
     saved_at: Mapped[float] = mapped_column(Float, nullable=False)
+    saved_by: Mapped[str] = mapped_column(String, nullable=False)
     refused_at: Mapped[float | None] = mapped_column(Float)
     unconfirmed: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
 

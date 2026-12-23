@@ -73,19 +73,16 @@ def wait_until_moved_on(ctx: JobContext, browser: Browser, own_tab: bool) -> Non
 
 
 def type_and_watch(ctx: JobContext, browser: Browser, email: str, own_tab: bool, handed: Handed) -> bool | None:
-    accepted: bool | None = None
     try:
         if not browser.answer_prompt(email, own_tab, handed.password):
             ctx.prompts.nothing_to_type = True
             ctx.prompts.left_to_the_person = False
             return None
-        accepted = went_away(ctx, browser)
+        return went_away(ctx, browser)
     except NotTyped:
         return None
     finally:
-        if not accepted:
-            browser.take_back(handed.password)
-    return accepted
+        browser.take_back()
 
 
 def answer(ctx: JobContext, browser: Browser, own_tab: bool = False) -> bool:

@@ -58,7 +58,7 @@ class NoPrompt:
     def prompt_there(self) -> bool | None:
         raise AssertionError("there is no prompt to watch here")
 
-    def take_back(self, text: str) -> None:
+    def take_back(self) -> None:
         raise AssertionError("nothing was typed here")
 
 

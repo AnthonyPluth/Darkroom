@@ -698,12 +698,16 @@ PERCENT_ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
 GOOGLE_DOWNLOAD_DOMAINS = ("google.com", "googleusercontent.com")
 
 
+def unescaped(text: str) -> str:
+    return PERCENT_ESCAPE.sub(lambda escape: chr(int(escape.group(1), 16)), text)
+
+
 def single_parameters(href: str) -> dict[str, str] | None:
     query = href.partition("#")[0].partition("?")[2]
     found: dict[str, str] = {}
     for pair in query.split("&"):
         name, _, value = pair.partition("=")
-        decoded = PERCENT_ESCAPE.sub(lambda escape: chr(int(escape.group(1), 16)), name)
+        decoded = unescaped(name)
         if decoded not in SINGLE_PARAMETERS:
             continue
         if name != decoded or decoded in found:
@@ -1181,6 +1185,8 @@ class OwnerFieldReader(SkippingReader):
             self.identity = True
 
 
+CONTINUE = "continue"
+TAKEOUT_ADDRESS = re.compile(rf"https://{re.escape(selectors.TAKEOUT_HOST)}(?:[/?#]|\Z)")
 EMAIL = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 NAMING_ATTRIBUTES = (*IDENTITY_ATTRIBUTES, "aria-label")
 
@@ -1210,6 +1216,17 @@ def accounts_named(page: str) -> set[str]:
 
 def at_googles_sign_in(address: str) -> bool:
     return host_category(address) == "accounts" and address.lower().startswith(f"https://{selectors.ACCOUNTS_HOST}/")
+
+
+def signs_in_to_takeout(address: str) -> bool:
+    if not at_googles_sign_in(address):
+        return False
+    pairs = [pair.partition("=") for pair in address.partition("#")[0].partition("?")[2].split("&")]
+    leads_to = [(name, value) for name, _, value in pairs if unescaped(name).replace("+", " ").strip().lower() == CONTINUE]
+    if len(leads_to) != 1 or leads_to[0][0] != CONTINUE:
+        return False
+    target = unescaped(leads_to[0][1])
+    return host_category(target) == "takeout" and TAKEOUT_ADDRESS.match(target) is not None
 
 
 def owner_fields(page: str) -> OwnerFieldReader:

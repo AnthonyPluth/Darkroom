@@ -176,8 +176,16 @@ class SingleImageTests(unittest.TestCase):
         self.assertNotIn("file:", job)
         self.assertIn("tags: darkroom:smoke", job)
         run_lines = [line.strip() for line in job.splitlines() if line.strip().startswith("docker run")]
-        self.assertEqual(len(run_lines), 6)
-        smoke, links, windows, copy, init, lease = run_lines
+        self.assertEqual(len(run_lines), 8)
+        smoke, links, windows, locked, unlocked, copy, init, lease = run_lines
+        for line, mode in ((locked, "locked"), (unlocked, "open")):
+            self.assertIn(f"{SANDBOX} --shm-size=1g", line)
+            self.assertIn('-v "$PWD/tests:/opt/worker/app/tests:ro" -w /opt/worker/app darkroom:smoke', line)
+            self.assertTrue(line.endswith(f"DISPLAY=:99 /opt/worker/bin/python -m tests.browser.locked_browser {mode}'"))
+        self.assertNotIn("--tmpfs", locked)
+        self.assertIn("--tmpfs /etc/opt --tmpfs /etc/chromium", unlocked, "the same check without the policy has to find everything open, or it proves nothing")
+        step = job[job.rindex("- name:", 0, job.index(locked)):job.index(unlocked)]
+        self.assertNotIn("continue-on-error", step)
         build_lines = [line.strip() for line in build.splitlines() if line.strip().startswith("docker run")]
         self.assertEqual(len(build_lines), 3)
         healthz = build_lines[1]
