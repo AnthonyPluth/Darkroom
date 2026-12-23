@@ -11,11 +11,11 @@ from typing import ClassVar
 from unittest import mock
 from urllib.parse import parse_qs
 
-from darkroom_browser import capture, launch, live, saved_answer
-from darkroom_browser.context import JobContext, NotTyped
+from darkroom_browser import capture, launch, live, policy, saved_answer
+from darkroom_browser.context import JobContext, NotTyped, PartClick
 from darkroom_browser.jobs import session
 from tests.browser.scripted import Reporter
-from tests.browser.test_chromium_downloads import TAKEOUT, ChromiumWorld
+from tests.browser.test_chromium_downloads import PART_1, REQUIRED, TAKEOUT, ChromiumWorld, NoDownloadInTime
 from tests.browser.test_classify import SIGNED_IN
 
 ACCOUNTS = "accounts.google.com"
@@ -24,8 +24,9 @@ EMAIL = "jo@example.test"
 RIGHT = 'made-up "canary" <right> &é'
 WRONG = "made-up-canary-wrong"
 PROMPT = "/v3/signin/challenge/pwd"
-PROMPT_URL = f"https://{ACCOUNTS}{PROMPT}"
-FORM = """<form method="post" action="/v3/signin/challenge/pwd"><input type="email" name="identifier" value="{email}" style="display:none">
+TO_TAKEOUT = "continue=https%3A%2F%2Ftakeout.google.com%2F"
+PROMPT_URL = f"https://{ACCOUNTS}{PROMPT}?{TO_TAKEOUT}"
+FORM = """<form method="post" action="/v3/signin/challenge/pwd?continue=https%3A%2F%2Ftakeout.google.com%2F"><input type="email" name="identifier" value="{email}" style="display:none">
 <input type="password" name="Passwd" id="secret" {extra}><input type="checkbox" id="show"><button type="button">Try another way</button></form>
 <script>
 const secret = document.getElementById("secret");
@@ -33,6 +34,7 @@ secret.addEventListener("input", () => secret.setAttribute("data-initial-value",
 secret.addEventListener("keydown", (event) => {{ if (event.key === "Enter") {{ event.preventDefault(); secret.form.submit(); }} }});
 document.getElementById("show").addEventListener("change", (event) => {{ secret.type = event.target.checked ? "text" : "password"; }});
 </script>"""
+STAYS = FORM.replace("secret.form.submit();", "")
 WORDS = '<div data-identifier="{email}"><span>{email}</span></div>'
 
 
@@ -106,6 +108,10 @@ class ChromiumPasswordTests(ChromiumWorld):
         SignInStandIn.signed_out = False
         SignInStandIn.slow_seconds = 0.0
         super().setUp()
+        self.locked = self.browser.may_type
+        if REQUIRED:
+            self.assertTrue(self.locked, "the image's own policy has to be in force, or nothing is ever typed there")
+        self.browser.may_type = True
 
     def job(self, *passwords):
         reporter = Reporter()
@@ -149,14 +155,106 @@ class ChromiumPasswordTests(ChromiumWorld):
             self.assertFalse(saved_answer.answer(ctx, self.browser, own_tab=True))
         self.assertEqual((SignInStandIn.typed, reporter.posts[1][1]["outcome"]), ([WRONG], "refused"))
 
-    def test_a_prompt_in_a_new_tab_is_found(self):
-        with self.browser.page.context.expect_page():
-            self.browser.page.evaluate("address => { window.open(address); }", PROMPT_URL)
+    def click_a_link_to(self, address, attributes=""):
+        self.browser.page.evaluate("link => { document.body.innerHTML = link; }", f'<a id="part" target="_blank" {attributes} href="{address}">a part</a>')
+        with self.assertRaises(NoDownloadInTime):
+            self.browser.start_download("#part", PartClick("#part", PART_1, 1))
         self.browser.open_pages()[-1].wait_for_load_state()
-        ctx, _ = self.job(RIGHT)
-        self.assertFalse(saved_answer.answer(ctx, self.browser, own_tab=True))
-        self.assertTrue(saved_answer.answer(ctx, self.browser))
-        self.assertEqual(SignInStandIn.typed, [RIGHT])
+
+    def test_a_prompt_in_the_tab_its_own_click_opened_is_found(self):
+        for attributes in ("", 'rel="opener"', 'rel="noopener noreferrer"'):
+            with self.subTest(attributes=attributes):
+                SignInStandIn.typed = []
+                self.browser.goto(f"https://{TAKEOUT}/")
+                self.click_a_link_to(PROMPT_URL, attributes)
+                ctx, _ = self.job(RIGHT)
+                self.assertFalse(saved_answer.answer(ctx, self.browser, own_tab=True))
+                self.assertTrue(saved_answer.answer(ctx, self.browser))
+                self.assertEqual(SignInStandIn.typed, [RIGHT])
+
+    def test_a_prompt_in_a_tab_a_person_opened_is_left_to_them(self):
+        def by_hand():
+            self.browser.context.new_page().goto(PROMPT_URL)
+
+        def from_the_jobs_own_page():
+            with self.browser.context.expect_page():
+                self.browser.page.evaluate("address => { window.open(address); }", PROMPT_URL)
+
+        for opens in (by_hand, from_the_jobs_own_page):
+            with self.subTest(opens.__name__):
+                opens()
+                self.browser.open_pages()[-1].wait_for_load_state()
+                ctx, reporter = self.job(RIGHT)
+                self.assertFalse(saved_answer.answer(ctx, self.browser))
+                self.assertEqual((SignInStandIn.typed, reporter.posts), ([], []))
+
+    def test_a_sign_in_for_another_google_service_is_left_to_the_person(self):
+        base = f"https://{ACCOUNTS}{PROMPT}"
+        for query in ("", "?continue=https%3A%2F%2Fmyaccount.google.com%2Fsecurity", f"?{TO_TAKEOUT}&continue=https%3A%2F%2Fmyaccount.google.com%2F", f"#{TO_TAKEOUT}"):
+            with self.subTest(query=query):
+                self.browser.goto("about:blank")
+                self.browser.goto(base + query)
+                ctx, reporter = self.job(RIGHT)
+                self.assertFalse(saved_answer.answer(ctx, self.browser, own_tab=True))
+                self.assertEqual((SignInStandIn.typed, reporter.posts), ([], []))
+        self.browser.goto(PROMPT_URL)
+        found = self.browser.empty_prompt(EMAIL, True)
+        self.browser.page.evaluate("() => history.replaceState(null, '', '?continue=https%3A%2F%2Fmyaccount.google.com%2F')")
+        with mock.patch.object(self.browser, "empty_prompt", return_value=found):
+            self.assertFalse(self.browser.answer_prompt(EMAIL, True, RIGHT), "the address is read again right before it types")
+        self.assertEqual((SignInStandIn.typed, self.held()), ([], ""))
+
+    def shown_as(self):
+        return self.browser.page.evaluate("() => document.querySelector('[name=Passwd]').type")
+
+    def test_show_password_shows_nothing_while_it_is_there_and_an_empty_field_after(self):
+        SignInStandIn.page = prompt(form=STAYS)
+        self.browser.goto(PROMPT_URL)
+        ctx, _ = self.job(WRONG)
+        original, seen = ctx.sleep, []
+
+        def sleep(seconds):
+            self.browser.page.click("#show")
+            original(seconds)
+            seen.append((self.held(), self.shown_as()))
+
+        ctx.sleep = sleep
+        with mock.patch.object(saved_answer, "GONE_SECONDS", 3.0):
+            self.assertFalse(saved_answer.answer(ctx, self.browser, own_tab=True))
+        self.assertGreater(len(seen), 1)
+        self.assertEqual(set(seen), {(WRONG, "password")})
+        self.assertEqual(self.held(), "")
+        self.assertNotIn(WRONG, self.browser.content())
+        self.browser.page.uncheck("#show")
+        self.browser.page.check("#show")
+        self.assertEqual((self.held(), self.shown_as()), ("", "text"), "the control is the person's again once the field is empty")
+        self.assertEqual(self.undone_and_redone(), {""})
+
+    def undone_and_redone(self):
+        self.browser.page.click("#secret")
+        found = set()
+        for keys in ("Control+z", "Control+z", "Control+y", "Control+Shift+z", "Control+Shift+z", "Control+z"):
+            self.browser.page.keyboard.press(keys)
+            found.add(self.held())
+        return found
+
+    def test_a_field_google_takes_off_the_page_and_puts_back_is_empty(self):
+        SignInStandIn.page = prompt(form=STAYS)
+        self.browser.goto(PROMPT_URL)
+        self.assertTrue(self.browser.answer_prompt(EMAIL, True, WRONG))
+        self.browser.page.evaluate("() => { window.kept = document.querySelector('[name=Passwd]'); window.form = kept.parentElement; kept.remove(); }")
+        self.assertFalse(self.browser.prompt_there())
+        self.browser.take_back()
+        self.browser.page.evaluate("() => { form.append(kept); }")
+        self.assertEqual((self.held(), self.undone_and_redone()), ("", {""}))
+
+    def test_leaving_the_page_empties_the_field(self):
+        SignInStandIn.page = prompt(form=STAYS)
+        self.browser.goto(PROMPT_URL)
+        self.assertTrue(self.browser.answer_prompt(EMAIL, True, WRONG))
+        self.assertEqual(self.held(), WRONG)
+        self.browser.page.evaluate("() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })); }")
+        self.assertEqual((self.held(), self.undone_and_redone()), ("", {""}))
 
     def test_nothing_is_typed_on_any_other_page(self):
         framed = f'<iframe src="{PROMPT_URL}?framed" width="400" height="300"></iframe>'
@@ -198,11 +296,14 @@ class ChromiumPasswordTests(ChromiumWorld):
             self.browser.page.evaluate("() => document.activeElement.blur()")
             capture.capture(self.browser, Path(folder) / "failure")
             self.assertEqual((captured.folder / "screenshot.png").read_bytes(), with_text, "the picture is the same whatever the field holds")
-        self.browser.take_back(WRONG)
 
     def test_the_browser_keeps_its_offer_to_save_passwords_off(self):
-        self.browser.goto("chrome://settings/")
-        for name in ("credentials_enable_service", "credentials_enable_autosignin"):
+        if self.locked:
+            with self.assertRaisesRegex(Exception, policy.REFUSED):
+                self.browser.goto("chrome://settings/")
+        else:
+            self.browser.goto("chrome://settings/")
+        for name in () if self.locked else ("credentials_enable_service", "credentials_enable_autosignin"):
             with self.subTest(name):
                 self.assertIs(self.browser.page.evaluate("name => new Promise((done) => chrome.settingsPrivate.getPref(name, (found) => done(found.value)))", name), False)
         kept = json.loads((self.root / "_browser" / "3" / "profile" / launch.PREFERENCES).read_text())

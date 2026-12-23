@@ -131,14 +131,14 @@ class FakePlaywright:
 
 
 class OpenContextTests(unittest.TestCase):
-    def open(self, fake, requested="chrome"):
-        from darkroom_browser import live
+    def open(self, fake, requested="chrome", locked=True, saving_off=True):
+        from darkroom_browser import live, policy
 
         module = types.SimpleNamespace(sync_playwright=lambda: fake)
         stderr = io.StringIO()
         with (tempfile.TemporaryDirectory() as directory, mock.patch.dict(sys.modules, {"playwright.sync_api": module, "playwright": types.SimpleNamespace(sync_api=module)}),
               mock.patch.dict("os.environ", {"BROWSER_CHANNEL": "chromium"}), mock.patch.object(live, "choose_channel", lambda r: "chrome" if r == "chrome" else None),
-              contextlib.redirect_stderr(stderr)):
+              mock.patch.object(policy, "in_force", return_value=locked), mock.patch.object(live, "never_offer_to_save", return_value=saving_off), contextlib.redirect_stderr(stderr)):
             try:
                 opened = live.open_context(Path(directory) / "_browser" / "3" / "profile", Path(directory)) if requested == "chrome" else \
                     live.open_context(Path(directory) / "_browser" / "3" / "profile", Path(directory), requested)
@@ -153,6 +153,14 @@ class OpenContextTests(unittest.TestCase):
         self.assertEqual(result.page, fake.page)
         self.assertEqual(fake.stopped, 0)
         self.assertEqual(log, "")
+
+    def test_it_may_type_only_with_the_policy_in_force_and_the_offer_to_save_off(self):
+        for locked, saving_off in ((True, True), (True, False), (False, True), (False, False)):
+            with self.subTest(locked=locked, saving_off=saving_off):
+                result, log = self.open(FakePlaywright([None]), locked=locked, saving_off=saving_off)
+                self.assertIs(result.may_type, locked and saving_off)
+                if not result.may_type:
+                    self.assertEqual(json.loads(log), {"event": "this browser is not locked down, so every prompt is left to a person", "saving_off": saving_off, "policy": locked})
 
     def test_how_long_the_folders_and_the_start_took_is_kept_apart(self):
         from darkroom_browser import live

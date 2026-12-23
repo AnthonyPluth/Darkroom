@@ -3,21 +3,23 @@ import dataclasses
 import json
 import os
 import stat
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from sqlalchemy import select
 
+from darkroom import oidc
 from darkroom.domain import browser_jobs, google_password, share_check
-from darkroom.server import mcp
+from darkroom.server import auth, jobs, mcp
 from darkroom.server.api import accounts as accounts_api
 from darkroom.server.common import Request
 from darkroom.storage import db, secret_key, secretbox, share, share_key
-from darkroom.storage.models import BrowserJob, Event, GoogleAccount, GooglePassword
+from darkroom.storage.models import AuthSession, BrowserJob, Event, GoogleAccount, GooglePassword, User
 from tests.api_world import SECRET_KEY, ApiCase
 from tests.privacy import no_leaks
-from tests.shared import VIEWER_SECRET, bound_share, worker_fetch
+from tests.shared import VIEWER_SECRET, bound_share, fetch, settings_from, worker_fetch
 
 ROOT = Path(__file__).resolve().parent.parent
 TOKEN = "google-password-worker-token-canary-0123456789abcdef"
@@ -100,7 +102,7 @@ class SavingTests(PasswordWorld):
                                                    ("another share key", self.settings, b"x" * 32, row.account_id), ("another account", self.settings, half, row.account_id + 1),
                                                    ("no share key", self.settings, None, row.account_id)):
             with self.subTest(label):
-                moved = GooglePassword(account_id=account_id, password_sealed=row.password_sealed, saved_at=1.0, unconfirmed=0)
+                moved = GooglePassword(account_id=account_id, password_sealed=row.password_sealed, saved_at=1.0, saved_by="local", unconfirmed=0)
                 self.assertIsNone(google_password.unsealed(settings, other, moved))
         with self.assertRaises(secretbox.Unreadable):
             secretbox.unseal(row.password_sealed, SECRET_KEY)
@@ -308,6 +310,174 @@ class HandingOutTests(PasswordWorld):
         self.assertEqual(self.state(), "saved")
 
 
+JO, SAM = "made-up-sub-jo", "made-up-sub-sam"
+DAY = 86_400.0
+
+
+class MemberWorld(PasswordWorld):
+    extra_env = {"browser_token": TOKEN, "viewer_secret": VIEWER_SECRET, "DARKROOM_ALLOW_NO_AUTH": "", "OIDC_ISSUER": "https://id.example", "OIDC_CLIENT_ID": "darkroom",
+                 "OIDC_ALLOWED_EMAILS": "jo@example.test,sam@example.test"}
+    member = JO
+
+    def signed_in(self, sub, when=None, refresh_token=None):
+        with db.session(self.engine, writing=True) as opened:
+            oidc.remember_user(opened, oidc.Identity(sub, f"{sub.removeprefix('made-up-sub-')}@example.test", None, (), True), when or time.time())
+            return oidc.new_session(opened, self.settings, sub, when or time.time(), refresh_token)
+
+    def call(self, method, path, body=None, raw=None):
+        headers = {"Cookie": f"{auth.SESSION_COOKIE}={self.signed_in(self.member)}"} | ({"Content-Type": "application/json", "Origin": self.base} if method != "GET" else {})
+        status, _, reply = fetch(self.base, method, path, headers, None if method == "GET" else json.dumps(body or {}).encode())
+        self.replies.append(reply)
+        return status, json.loads(reply) if reply else None
+
+    def saved_by(self):
+        return [row.saved_by for row in self.rows()]
+
+    def forget_ended(self, settings=None, now=None):
+        return google_password.forget_ended(self.engine, settings or self.settings, now or time.time())
+
+    def recheck(self, answer, now):
+        with mock.patch.object(oidc, "ask_provider", return_value=oidc.Asked(answer)):
+            jobs.build(self.settings, self.engine).run_one("sessions.recheck", now)
+
+
+class WhoSavedItTests(MemberWorld):
+    def test_it_belongs_to_whoever_saved_it_last_and_nobody_is_named(self):
+        with no_leaks(self, JO, SAM, replies=self.replies):
+            self.save()
+            self.assertEqual(self.saved_by(), [JO])
+            self.member = SAM
+            self.assertEqual(self.save(OTHER)["google_password"], "saved")
+            self.assertEqual(self.saved_by(), [SAM])
+        status, reply = self.call("POST", "/api/accounts", {"email": "sam.photos@example.test", "default_person_id": self.person_id, "google_password": PASSWORD})
+        self.assertEqual((status, reply["account"]["google_password"], self.saved_by()), (201, "saved", [SAM, SAM]))
+        without_jo = dataclasses.replace(self.settings, oidc_allowed_emails=("sam@example.test",))
+        self.assertEqual((self.forget_ended(without_jo), len(self.rows())), (0, 2))
+
+    def test_it_is_forgotten_once_that_member_may_no_longer_sign_in(self):
+        def removed():
+            with db.session(self.engine, writing=True) as opened:
+                opened.delete(opened.get(User, JO))
+            return self.settings
+
+        cases = {
+            "off the list of who may sign in": lambda: dataclasses.replace(self.settings, oidc_allowed_emails=("sam@example.test",)),
+            "only a group they are not in may": lambda: dataclasses.replace(self.settings, oidc_allowed_emails=(), oidc_allowed_groups=("parents",)),
+            "sign-in was turned off": lambda: settings_from(DARKROOM_ALLOW_NO_AUTH="1"), "no sign-in is set up": lambda: settings_from(), "it is a demo now": lambda: settings_from(DARKROOM_DEMO="1"),
+            "no longer known": removed,
+        }
+        for label, change in cases.items():
+            with self.subTest(label):
+                self.save()
+                settings = change()
+                self.assertEqual(self.forget_ended(settings), 1)
+                self.assertEqual((self.rows(), self.kinds()[-1]), ([], ("google_password_removed", str(self.account_id), None)))
+                self.assertEqual(self.forget_ended(settings), 0)
+
+    def test_a_refusal_at_the_session_recheck_forgets_it_in_the_same_run(self):
+        for answer in ("refused", "not_allowed"):
+            with self.subTest(answer):
+                self.save()
+                self.signed_in(JO, time.time() - 2 * DAY, "made-up-refresh")
+                self.signed_in(JO)
+                self.recheck("unreachable", time.time())
+                self.assertEqual(self.saved_by(), [JO])
+                self.recheck(answer, time.time())
+                self.assertEqual(self.rows(), [])
+                with db.session(self.engine, writing=True) as opened:
+                    opened.query(AuthSession).delete()
+
+    def test_signing_in_again_does_not_bring_back_what_a_refusal_ended_and_a_new_one_is_kept(self):
+        self.save()
+        job_id = self.job()
+        with db.session(self.engine, writing=True) as opened:
+            oidc.access_ended(opened, JO, time.time())
+        self.signed_in(JO)
+        self.assertEqual(self.ask(job_id), (200, NOTHING))
+        self.assertEqual(self.rows(), [])
+        self.save(OTHER)
+        self.assertEqual((self.forget_ended(), self.ask(job_id)[1]["password"]), (0, OTHER))
+
+    def test_one_saved_while_the_recheck_that_refused_them_was_running_is_forgotten_too(self):
+        began = time.time()
+        self.save()
+        with db.session(self.engine, writing=True) as opened:
+            oidc.access_ended(opened, JO, began)
+        self.assertEqual(self.forget_ended(), 1)
+
+    def test_another_session_that_passes_the_same_recheck_does_not_save_one_from_a_refusal(self):
+        began = time.time()
+        self.save()
+        job_id = self.job()
+        with db.session(self.engine, writing=True) as opened:
+            oidc.access_ended(opened, JO, began)
+        with db.session(self.engine, writing=True) as opened:
+            user = opened.get(User, JO)
+            oidc.remember_user(opened, oidc.Identity(JO, user.email, user.name, (), True), began)
+        self.assertEqual(self.ask(job_id), (200, NOTHING))
+        self.assertEqual(self.rows(), [])
+
+    def test_nothing_is_handed_out_once_their_access_ended_and_the_page_shows_it_gone(self):
+        self.save()
+        self.member = SAM
+        job_id = self.job()
+        with db.session(self.engine, writing=True) as opened:
+            oidc.access_ended(opened, JO, time.time())
+        self.assertEqual(self.state(), "none")
+        self.assertEqual(self.ask(job_id), (200, NOTHING))
+        self.assertEqual(self.rows(), [])
+
+    def test_a_member_not_seen_for_a_month_has_it_withheld_and_it_works_again_once_they_are_back(self):
+        self.save()
+        self.member = SAM
+        job_id = self.job()
+        with db.session(self.engine, writing=True) as opened:
+            opened.get(User, JO).last_seen = time.time() - (oidc.NO_RECHECK_DAYS + 1) * DAY
+        self.assertEqual((self.ask(job_id), self.forget_ended(), self.state(), self.rows()[0].unconfirmed), ((200, NOTHING), 0, "saved", 0))
+        self.signed_in(JO)
+        self.assertEqual(self.ask(job_id)[1]["password"], PASSWORD)
+
+    def test_a_group_sign_in_that_lapsed_withholds_it_and_does_not_forget_it(self):
+        self.save()
+        by_group = dataclasses.replace(self.settings, oidc_allowed_emails=(), oidc_allowed_groups=("parents",))
+        with db.session(self.engine, writing=True) as opened:
+            user = opened.get(User, JO)
+            user.groups, user.last_seen = '["parents"]', time.time() - (oidc.NO_RECHECK_DAYS + 1) * DAY
+        job_id = self.job_for_nobody()
+        with db.session(self.engine, writing=True) as opened:
+            self.assertIsNone(google_password.hand_out(opened, by_group, share_key.read(self.photos), job_id, time.time()))
+        self.assertEqual((self.forget_ended(by_group), self.saved_by()), (0, [JO]))
+
+    def job_for_nobody(self):
+        self.member = SAM
+        return self.job()
+
+
+class WithoutSignInTests(PasswordWorld):
+    def test_without_sign_in_it_is_the_local_owners_until_sign_in_is_set_up(self):
+        self.save()
+        self.assertEqual([row.saved_by for row in self.rows()], [oidc.LOCAL_SUB])
+        self.assertEqual(google_password.forget_ended(self.engine, self.settings, time.time() + 1000 * DAY), 0)
+        signed = settings_from(OIDC_ISSUER="https://id.example", OIDC_CLIENT_ID="darkroom", OIDC_ALLOWED_EMAILS="jo@example.test")
+        self.assertEqual((google_password.forget_ended(self.engine, signed, time.time()), self.rows()), (1, []))
+
+    def test_a_demo_members_lasts_as_long_as_the_demo(self):
+        self.save()
+        with db.session(self.engine, writing=True) as opened:
+            opened.get(GooglePassword, self.account_id).saved_by = f"{oidc.DEMO_SUB}avery"
+        demo = settings_from(DARKROOM_DEMO="1")
+        self.assertEqual(google_password.forget_ended(self.engine, demo, time.time() + 1000 * DAY), 0)
+        self.assertEqual((google_password.forget_ended(self.engine, self.settings, time.time()), self.rows()), (1, []))
+
+    def test_the_hourly_recheck_forgets_even_when_asking_the_provider_failed(self):
+        self.save()
+        with db.session(self.engine, writing=True) as opened:
+            opened.get(GooglePassword, self.account_id).saved_by = JO
+        with mock.patch.object(oidc, "recheck_due", side_effect=RuntimeError("no")), self.assertRaises(RuntimeError):
+            jobs.build(self.settings, self.engine).run_one("sessions.recheck", time.time())
+        self.assertEqual(self.rows(), [])
+
+
 class OneModuleUnsealsTests(unittest.TestCase):
     def test_only_the_password_module_reaches_the_sealed_password(self):
         reads, calls, keys = set(), set(), set()
@@ -322,7 +492,8 @@ class OneModuleUnsealsTests(unittest.TestCase):
                     calls.add(name)
                 if isinstance(node, ast.ImportFrom) and any(alias.name == "share_key" for alias in node.names):
                     keys.add(name)
-        self.assertEqual(reads, {"darkroom/domain/google_password.py", "darkroom/storage/models.py", "darkroom/storage/secret_key.py", "darkroom/storage/migrations/versions/0097_google_passwords.py"})
+        self.assertEqual(reads, {"darkroom/domain/google_password.py", "darkroom/storage/models.py", "darkroom/storage/secret_key.py", "darkroom/storage/migrations/versions/0097_google_passwords.py",
+                                 "darkroom/storage/migrations/versions/0098_google_password_saver.py"})
         self.assertEqual(calls, {"darkroom/server/api/browser_internal.py"})
         self.assertEqual(keys, {"darkroom/domain/google_password.py"})
 

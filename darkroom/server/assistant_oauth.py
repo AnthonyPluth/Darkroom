@@ -15,8 +15,8 @@ from sqlalchemy import CursorResult, delete, exists, or_, select, update
 from sqlalchemy.orm import Session
 
 from darkroom import oidc
-from darkroom.config import Settings, demo_allowed, local_host, no_auth_allowed
-from darkroom.storage.models import OAUTH_AUTH_METHODS, OAuthClient, OAuthCode, OAuthConsent, OAuthGrant, OAuthToken, User
+from darkroom.config import Settings, demo_allowed, local_host
+from darkroom.storage.models import OAUTH_AUTH_METHODS, OAuthClient, OAuthCode, OAuthConsent, OAuthGrant, OAuthToken
 
 SCOPE = "assistant"
 SCOPES = (SCOPE,)
@@ -25,7 +25,7 @@ ACCESS_PREFIX = "dra_"
 REFRESH_PREFIX = "drr_"
 CODE_PREFIX = "drc_"
 CLIENT_PREFIX = "drk_"
-LOCAL_SUB = "local"
+LOCAL_SUB = oidc.LOCAL_SUB
 ACCESS_TTL = 3600.0
 REFRESH_TTL = 90 * 86_400.0
 CODE_TTL = 600.0
@@ -393,21 +393,7 @@ def approve(opened: Session, params: dict[str, Any], scope: frozenset[str], sub:
 
 
 def approver_gone(opened: Session, settings: Settings, sub: str | None, email: str | None, now: float) -> str | None:
-    if not sub:
-        return "user_removed"
-    if sub == LOCAL_SUB:
-        return None if no_auth_allowed(settings) else "sign_in_changed"
-    if oidc.is_demo_sub(sub):
-        return None if demo_allowed(settings) else "sign_in_changed"
-    if no_auth_allowed(settings) or not oidc.configured(settings):
-        return "sign_in_changed"
-    lapsed = oidc.access_lapsed(opened, settings, sub, email, now)
-    if lapsed:
-        return lapsed
-    user = opened.get(User, sub)
-    if user is None or user.last_seen is None or now - user.last_seen > APPROVER_SEEN_DAYS * 86_400:
-        return "approver_not_seen"
-    return None
+    return oidc.member_gone(opened, settings, sub, email, now)
 
 
 def revoke_grant(opened: Session, grant_id: int, reason: str, now: float) -> bool:

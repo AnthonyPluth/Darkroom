@@ -208,12 +208,23 @@ Failure captures are served to signed-in users only, at `/api/browser/failures/<
 
 ## A saved Google password
 
-A household member can save an account's Google password on the People page. The worker asks Darkroom for it, over the private socket, only when Google's password prompt is on screen, and types it only when all of these hold: the page's address is `https://accounts.google.com`; it shows exactly one password field, Google's own (`Passwd`), enabled and empty (you may be typing); and the page names the job's account and no other. The address and the field are checked again right before typing. Then it presses Enter and waits up to 30 seconds for the prompt to go.
+A household member can save an account's Google password on the People page. The worker asks Darkroom for it, over the private socket, only when Google's password prompt is on screen, and types it only when all of these hold: the browser is locked down (below); the prompt is in the job's own tab, or in the one tab that opened from it while the job's own click on a part was waiting; the page's address is `https://accounts.google.com` with exactly one `continue`, an address on `https://takeout.google.com`; it shows exactly one password field, Google's own (`Passwd`), enabled and empty (you may be typing); and the page names the job's account and no other. The address, with its `continue`, and the field are checked again right before typing. Then it presses Enter and waits up to 30 seconds for the prompt to go.
 
 - Gone, or followed by another prompt such as a code: accepted. No wait and no alert, unless the next page needs you.
-- Still there: refused. The worker clears the field, never tries again and waits for you; Darkroom stops handing the password out until it is saved again.
+- Still there: refused. The worker never tries again and waits for you; Darkroom stops handing the password out until it is saved again.
 - Google asks before each part of a large export, so a later prompt in the same job is answered again; one within two minutes of the last answer is left to you for the rest of that job.
 
-Chrome's own offer to save passwords is turned off in each account's profile before it starts, so the password is not stored there too. Failure captures cover every field you or the worker can type in, in the screenshot and in the saved page.
+**Who can see it.** Every signed-in member can watch and drive this Chrome in the Remote browser, so while the password is in the field:
 
-Google's page (the field's name, and where it shows the account) is matched from general knowledge of it and has not been checked against a real account. If it differs, nothing is typed and the job waits for you as before.
+- It stays dots: "Show password" is undone at once. The field is emptied when Google has replied, when the page is left and when the job stops, whatever is in it by then.
+- A prompt in a tab a person opened, or for another Google service, is never answered.
+- The image carries a Chrome policy (`darkroom_browser/chrome-policy.json`, installed as root in the managed policy folders of Chrome, Chrome for Testing and Chromium, which the worker cannot write). It blocks DevTools, `javascript:`, `view-source:`, `chrome:` and `file:` addresses, extensions, file dialogs and Chrome's password manager, for you in the Remote browser too. DevTools is blocked by its address, because Chrome's own switch for it (`DeveloperToolsAvailability`) also stops Playwright from starting the browser.
+- When a job opens its browser, the worker checks that those files are in place, root's and unchanged, and that this very browser refuses a DevTools address. If not, as when you run the worker by hand on your own machine, or if the offer to save passwords could not be turned off in the profile, it types nothing in that job and logs `this browser is not locked down, so every prompt is left to a person`.
+
+What is left: a member who can open the Remote browser can already use the accounts signed in there, and can steer the job's own tab. Right after Darkroom answers a prompt, Google may let whoever is driving do other sensitive things in that account without asking again; how long has not been checked.
+
+**Whose it is.** The password belongs to the member who saved it last, and ends as an assistant's connection does: forgotten when they may no longer sign in (off the list or out of the group, refused when their session is re-checked about once a day, or sign-in set up, turned off or swapped for the demo), and not handed out while they have been away for more than 30 days, until they sign in again. Without sign-in it belongs to the server's one local user. A forgotten password shows as none saved; one that is only withheld still shows as saved. Passwords saved before Darkroom recorded who saved them (migration 0098) were forgotten by that upgrade and have to be saved again.
+
+Chrome's own offer to save passwords is also turned off in each account's profile before it starts, so the password is not stored there too. Failure captures cover every field you or the worker can type in, in the screenshot and in the saved page.
+
+Google's page (the field's name, where it shows the account, and the `continue` in its address) is matched from general knowledge of it and has not been checked against a real account. If it differs, nothing is typed and the job waits for you as before.

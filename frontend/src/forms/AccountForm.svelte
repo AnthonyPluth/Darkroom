@@ -61,7 +61,7 @@
     {#snippet children(field)}
       {#if warning}<p class="text-warn">{warning}</p>{/if}
       {#if moving}<p class="text-warn">Changing the email removes the saved password.</p>{/if}
-      <input id={field.id} aria-describedby={field.describedby} class="input" name="google_password" type="password" autocomplete="off" maxlength="200" bind:value={password} />
+      <input id={field.id} aria-describedby={field.describedby} class="input" name="google_password" type="password" autocomplete="new-password" maxlength="200" bind:value={password} />
     {/snippet}
   </Field>
   {#if kept}

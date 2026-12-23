@@ -17,6 +17,8 @@ A field "Google password" under "Default person", of type password, always empty
 
 - While the email is changed and a password is saved, the form also says "Changing the email removes the saved password."
 - The checkbox can't be used while a new password is typed. Nothing changes until Save.
+- A saved password goes back to "None saved" by itself when the member who saved it last may no longer sign in to Darkroom. Nothing says who saved it or why it went. While that member has only been away for more than 30 days it still shows as saved, though Darkroom does not use it until they sign in again.
+- Every password saved before Darkroom recorded who saved it goes back to "None saved" once, at that upgrade (migration 0098). Nothing on screen says why.
 - "Refused" is also what shows after three attempts in a row whose outcome Darkroom never learnt (a crash or a restart in the middle of a sign-in).
 
 ## People
