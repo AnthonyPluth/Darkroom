@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
+from typing import get_args
 from unittest import mock
 
 from sqlalchemy import select
@@ -19,6 +20,7 @@ from darkroom.server.api import browser_internal
 from darkroom.storage import db
 from darkroom.storage.models import Alert, BrowserJob, GoogleAccount
 from darkroom.storage.paths import Photos
+from darkroom_browser.context import LeftBecause
 from darkroom_browser.launch import LAUNCH_FAILURES
 from tests.privacy import no_leaks
 from tests.shared import VIEWER_SECRET, fetch, own_database, plenty_of_space, private_socket_folder, serve_in_thread, settings_from, start_server, worker_fetch
@@ -295,6 +297,19 @@ class OpeningTimesTests(WorkerApiServer):
 
     def test_the_reasons_darkroom_keeps_are_the_workers(self):
         self.assertEqual(set(browser_jobs.LAUNCH_REASONS), set(LAUNCH_FAILURES))
+        self.assertEqual({*browser_jobs.PROMPT_LEFT_REASONS, ""}, set(get_args(LeftBecause)))
+
+    def test_why_a_prompt_was_left_to_the_person_is_logged_as_a_fixed_word_only(self):
+        for sent, logged in (({"left_because": "other_account"}, {"left_because": "other_account"}), ({"left_because": "jo@example.test"}, {"left_because": "other"}), ({"left_because": ""}, {}), ({}, {})):
+            with self.subTest(sent=sent):
+                job_id = self.enqueue()
+                self.at(1_001.0, job_id, "claim")
+                self.assertEqual(self.at(1_005.0, job_id, "waiting", {"reason": "verify", **sent}), [{"event": "browser job waiting for a person", "kind": "noop", "reason": "verify", **logged}])
+                self.at(1_006.0, job_id, "done", {"result": {}})
+        job_id = self.enqueue()
+        self.at(1_001.0, job_id, "claim")
+        for wrong in (5, "x" * 41):
+            self.assertEqual(self.worker("POST", f"/internal/browser/jobs/{job_id}/waiting", {"reason": "verify", "left_because": wrong})[0], 400)
 
     def test_an_opening_needs_its_times_and_a_running_job(self):
         job_id = self.enqueue()

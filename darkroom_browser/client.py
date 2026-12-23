@@ -12,7 +12,7 @@ from collections.abc import Buffer, Callable
 from pathlib import Path
 from typing import Any, final
 
-from darkroom_browser.context import LeaseLost, Refused, Unreachable
+from darkroom_browser.context import LeaseLost, LeftBecause, Refused, Unreachable
 
 TIMEOUT = 30.0
 CLAIM_MARGIN = 10.0
@@ -181,8 +181,8 @@ class Client:
     def progress(self, job_id: int, message: str) -> None:
         self.post(f"/internal/browser/jobs/{job_id}/progress", {"message": message})
 
-    def waiting(self, job_id: int, reason: str) -> None:
-        self.post(f"/internal/browser/jobs/{job_id}/waiting", {"reason": reason})
+    def waiting(self, job_id: int, reason: str, left_because: LeftBecause = "") -> None:
+        self.post(f"/internal/browser/jobs/{job_id}/waiting", {"reason": reason, **({"left_because": left_because} if left_because else {})})
 
     def on_screen(self, job_id: int) -> None:
         self.post(f"/internal/browser/jobs/{job_id}/on-screen", {})

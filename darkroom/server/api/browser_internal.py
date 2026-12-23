@@ -193,10 +193,13 @@ def password_outcome(request: Annotated[Request, contract.PasswordOutcomeBody]) 
 
 def waiting(request: Annotated[Request, contract.WaitingBody]) -> Annotated[Response, contract.WorkerReply]:
     def work(opened: Session, moment: float) -> BrowserJob:
-        reason = validate.text(body_of(request), "reason", limit=20)
+        body = body_of(request)
+        reason = validate.text(body, "reason", limit=20)
+        why = validate.text(body, "left_because", required=False, limit=40)
         waited = browser_jobs.has_waited(opened, job_id_of(request))
         job = browser_jobs.waiting(opened, request.settings, job_id_of(request), reason, moment)
-        monitoring.log("browser job waiting for a person", kind=job.kind, reason=reason, **({} if waited else since("since_open_seconds", job.browser_opened, moment)))
+        named = {"left_because": why if why in browser_jobs.PROMPT_LEFT_REASONS else "other"} if why else {}
+        monitoring.log("browser job waiting for a person", kind=job.kind, reason=reason, **named, **({} if waited else since("since_open_seconds", job.browser_opened, moment)))
         return job
 
     return answer(request, work)

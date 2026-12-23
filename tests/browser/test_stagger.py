@@ -431,9 +431,9 @@ class StaggeredDownloadTests(StaggerWorld):
         waits = []
         real_waiting = self.reporter.waiting
 
-        def waiting(job_id, reason):
+        def waiting(job_id, reason, left_because=""):
             waits.append((self.clock.now, reason))
-            real_waiting(job_id, reason)
+            real_waiting(job_id, reason, left_because)
 
         self.reporter.waiting = waiting
         start = self.clock.now

@@ -27,8 +27,8 @@ class PushingReporter(DomainReporter):
         self.sender = sender
         self.alerts_seen = []
 
-    def waiting(self, job_id, reason):
-        super().waiting(job_id, reason)
+    def waiting(self, job_id, reason, left_because=""):
+        super().waiting(job_id, reason, left_because)
         with self.session() as opened:
             self.alerts_seen += [(alert.kind, alert.link, alert.closed) for alert in opened.execute(select(Alert)).scalars()]
         jobs.push_alerts(self.settings, self.engine, self.sender, NOW)

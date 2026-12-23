@@ -53,12 +53,18 @@ class Expecting:
     def __exit__(self, *exc):
         return False
 
+    def is_done(self):
+        return bool(self.tab.started)
+
     @property
     def value(self):
         return self.tab.started[-1]
 
 
 class TimedOutClick:
+    def is_done(self):
+        return True
+
     def __enter__(self):
         return self
 
@@ -356,6 +362,120 @@ class LiveStaggerTests(unittest.TestCase):
             browser.start_download(CLICK_1.selector, CLICK_1)
         self.assertEqual(browser.download_state("guid-1"), FolderState(0, 0, False))
         browser.remove_files("guid-1")
+
+
+ASKING = "https://accounts.google.com/v3/signin/challenge/pwd?continue=https%3A%2F%2Ftakeout.google.com%2F"
+
+
+class ShownField:
+    def __init__(self, shown=True):
+        self.shown = shown
+
+    def is_visible(self):
+        return self.shown
+
+    def evaluate(self, script, *arguments):
+        return ""
+
+
+class AskingTab(StaggerTab):
+    def __init__(self, clock, folder, on_click):
+        super().__init__(clock, folder)
+        self.on_click = on_click
+        self.fields = []
+
+    def query_selector_all(self, selector):
+        return self.fields
+
+    def ask(self, *fields):
+        self.url, self.fields = ASKING, list(fields)
+
+    def let_through(self):
+        super().click('a[href="1"]', 0)
+
+    def expect_download(self, timeout):
+        return Until(self, self.clock.now + timeout / 1000)
+
+    def click(self, selector, timeout):
+        self.on_click(self)
+
+
+class Until(Expecting):
+    def __init__(self, tab, until):
+        super().__init__(tab)
+        self.until = until
+
+    def is_done(self):
+        return super().is_done() or self.tab.clock.now >= self.until
+
+    def __exit__(self, kind, error, trace):
+        while kind is None and not self.is_done():
+            self.tab.wait_for_timeout(500)
+        if kind is None and not self.tab.started:
+            raise TimeoutError("no download within 30 seconds")
+        return False
+
+
+class AskedWhileWaitingTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.downloads = Path(folder.name) / "_inbox" / ".downloads" / "3"
+        self.downloads.mkdir(parents=True)
+        self.clock = Clock()
+
+    def click(self, on_click, *already_open):
+        self.tab = AskingTab(self.clock, self.downloads, on_click)
+        self.context = Context([self.tab, *already_open])
+        self.browser = live.Live(self.tab, self.context, None, self.downloads, None)
+        self.browser.watch_downloads()
+        started = self.clock.now
+        try:
+            found = self.browser.start_download(CLICK_1.selector, CLICK_1)
+        except Exception as error:
+            found = type(error)
+        return found, self.clock.now - started
+
+    def another_tab(self, *fields):
+        tab = AskingTab(self.clock, self.downloads, None)
+        tab.ask(*fields)
+        return tab
+
+    def test_a_prompt_in_the_jobs_own_tab_ends_the_wait_at_the_second_look(self):
+        self.assertEqual(self.click(lambda tab: tab.ask(ShownField())), (live.AskedInstead, 0.5))
+        self.assertFalse(self.browser.clicking)
+
+    def test_a_prompt_in_the_tab_the_click_opened_ends_the_wait_too(self):
+        self.assertEqual(self.click(lambda tab: self.context.open(self.another_tab(ShownField()))), (live.AskedInstead, 0.5))
+
+    def test_a_page_seen_once_or_without_a_shown_field_does_not_end_the_wait(self):
+        def passes_through(tab):
+            tab.ask(ShownField())
+            tab.steps.append(tab.let_through)
+            tab.steps.append(lambda: None)
+
+        def once(tab):
+            tab.ask(ShownField())
+            tab.steps.append(lambda: tab.fields.clear())
+
+        self.assertEqual(self.click(passes_through), ("guid-1", 0.5))
+        self.assertEqual(self.click(once), (TimeoutError, 30.0))
+        for fields in ([], [ShownField(False)]):
+            with self.subTest(fields=len(fields)):
+                self.assertEqual(self.click(lambda tab, fields=fields: tab.ask(*fields)), (TimeoutError, 30.0))
+
+    def test_a_prompt_a_person_already_had_open_or_one_that_cannot_be_read_does_not_end_the_wait(self):
+        self.assertEqual(self.click(lambda tab: None, self.another_tab(ShownField())), (TimeoutError, 30.0))
+        self.assertEqual(self.click(lambda tab: tab.ask(mock.Mock(is_visible=mock.Mock(side_effect=RuntimeError("navigating"))))), (TimeoutError, 30.0))
+
+    def test_an_answered_prompt_counts_as_gone_once_the_clicked_parts_own_download_started_and_not_anothers(self):
+        self.click(lambda tab: tab.ask(ShownField()))
+        self.browser.answered = self.tab
+        self.assertTrue(self.browser.prompt_there())
+        self.tab.emit("download", Download(self.downloads, "guid-2", REDIRECTED_2, "takeout-20261102T031000Z-002.zip", self.tab))
+        self.assertTrue(self.browser.prompt_there())
+        self.tab.emit("download", Download(self.downloads, "guid-1", REDIRECTED_1, "takeout-20261102T031000Z-001.zip", self.tab))
+        self.assertFalse(self.browser.prompt_there())
 
 
 if __name__ == "__main__":

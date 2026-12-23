@@ -81,6 +81,9 @@ class Started:
     def __init__(self, download):
         self.value = download
 
+    def is_done(self):
+        return True
+
     def __enter__(self):
         return self
 

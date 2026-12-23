@@ -3,7 +3,7 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
-from darkroom_browser.context import JobContext
+from darkroom_browser.context import JobContext, LeftBecause
 
 
 class Clock:
@@ -25,6 +25,7 @@ class Reporter:
         self.opens: list[int] = []
         self.handed: list[dict[str, object]] = []
         self.posts: list[tuple[str, dict[str, object]]] = []
+        self.left_because: list[str] = []
 
     def post(self, path: str, body: dict[str, object]) -> dict[str, object]:
         self.posts.append((path.rpartition("/")[2], body))
@@ -35,8 +36,9 @@ class Reporter:
     def progress(self, job_id: int, message: str) -> None:
         self.events.append(("progress", message))
 
-    def waiting(self, job_id: int, reason: str) -> None:
+    def waiting(self, job_id: int, reason: str, left_because: str = "") -> None:
         self.events.append(("waiting", reason))
+        self.left_because.append(left_because)
 
     def on_screen(self, job_id: int) -> None:
         self.events.append(("on_screen", str(job_id)))
@@ -49,6 +51,8 @@ class Reporter:
 
 
 class NoPrompt:
+    not_ready: LeftBecause = "no_field"
+
     def prompt_ready(self, email: str, own_tab: bool) -> bool:
         return False
 
