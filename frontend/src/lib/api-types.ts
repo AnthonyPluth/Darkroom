@@ -1344,6 +1344,7 @@ export interface Version {
 
 export interface WaitingBody {
   reason: string;
+  left_because?: string;
 }
 
 export interface WaitingDevice {

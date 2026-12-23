@@ -461,6 +461,7 @@ class OpenedBody(TypedDict):
 
 class WaitingBody(TypedDict):
     reason: str
+    left_because: NotRequired[str]
 
 
 class PasswordBody(TypedDict):

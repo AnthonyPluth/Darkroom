@@ -48,8 +48,8 @@ class ConnectStateMachineTests(unittest.TestCase):
         ctx, _, reporter = context_for(browser)
         original = reporter.waiting
 
-        def waiting(job_id, reason):
-            original(job_id, reason)
+        def waiting(job_id, reason, left_because=""):
+            original(job_id, reason, left_because)
             self.assertEqual(browser.fronted, 0, "the window comes forward after Darkroom has been told the job waits")
 
         reporter.waiting = waiting
@@ -170,7 +170,7 @@ class ConnectStateMachineTests(unittest.TestCase):
             with self.subTest(page=page[:60]):
                 ctx, clock, reporter = context_for(ScriptedBrowser([(page, ACCOUNTS)] * 4 + [(SIGNED_IN, selectors.TAKEOUT_URL)]))
                 reported_after = []
-                ctx.reporter.waiting = lambda job_id, reason, told=reporter.waiting, clock=clock, after=reported_after: (after.append(sum(clock.slept)), told(job_id, reason))
+                ctx.reporter.waiting = lambda job_id, reason, left_because="", told=reporter.waiting, clock=clock, after=reported_after: (after.append(sum(clock.slept)), told(job_id, reason, left_because))
                 self.assertEqual(connect(ctx), {"session_state": "ok"})
                 self.assertEqual(reporter.kinds("waiting"), ["verify"])
                 self.assertEqual(reported_after, [session.LOOK_SECONDS])

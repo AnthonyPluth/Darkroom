@@ -6954,6 +6954,9 @@
       "WaitingBody": {
         "additionalProperties": false,
         "properties": {
+          "left_because": {
+            "type": "string"
+          },
           "reason": {
             "type": "string"
           }

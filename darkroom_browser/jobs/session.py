@@ -124,7 +124,7 @@ def ensure_signed_in(ctx: JobContext, browser: Browser, say: Callable[[str], Non
                 continue
             group = "wrong_account" if state == WRONG_ACCOUNT else "sign_in"
             if reported != group:
-                ctx.wait_for_user(waiting_reason(state))
+                ctx.wait_for_user(waiting_reason(state), ctx.prompts.left_because if group == "sign_in" else "")
                 reported = group
         if now - started > WAIT_LIMIT_SECONDS:
             raise SignInTimedOut("nobody signed in to the right Google account within 48 hours")

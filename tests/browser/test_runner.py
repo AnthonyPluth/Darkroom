@@ -824,6 +824,13 @@ class ScreenTests(unittest.TestCase):
         client_of(fake).opened(4, 0.1234, 2.0)
         self.assertEqual(fake.calls, [("/internal/browser/jobs/4/opened", {"folders_ms": 123, "start_ms": 2000})])
 
+    def test_a_wait_goes_to_darkroom_with_why_a_prompt_was_left_only_when_there_is_a_why(self):
+        fake = FakeDarkroom().start()
+        self.addCleanup(fake.stop)
+        client_of(fake).waiting(4, "verify", "other_account")
+        client_of(fake).waiting(4, "wrong_account")
+        self.assertEqual(fake.calls, [("/internal/browser/jobs/4/waiting", {"reason": "verify", "left_because": "other_account"}), ("/internal/browser/jobs/4/waiting", {"reason": "wrong_account"})])
+
     def test_a_window_that_cannot_come_to_the_front_is_logged_and_the_job_goes_on(self):
         class Stuck(FakeBrowser):
             def bring_to_front(self):
@@ -1085,7 +1092,7 @@ class UnrecordedScheduleTests(unittest.TestCase):
             def progress(self, job, message):
                 return None
 
-            def waiting(self, job, reason):
+            def waiting(self, job, reason, left_because=""):
                 return None
 
             def done(self, job, result):

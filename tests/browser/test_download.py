@@ -63,6 +63,7 @@ class DomainReporter:
         self.events = []
         self.telemetry = []
         self.attempts = []
+        self.left_because = []
 
     def session(self):
         return db.session(self.engine)
@@ -80,8 +81,9 @@ class DomainReporter:
         with self.session() as opened:
             browser_jobs.progress(opened, job_id, message, NOW)
 
-    def waiting(self, job_id, reason):
+    def waiting(self, job_id, reason, left_because=""):
         self.events.append(("waiting", reason))
+        self.left_because.append(left_because)
         with self.session() as opened:
             browser_jobs.waiting(opened, self.settings, job_id, reason, NOW)
 

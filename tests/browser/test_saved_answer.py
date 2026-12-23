@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from typing import get_args
 from unittest import mock
 
 from sqlalchemy import select
@@ -9,7 +10,7 @@ from sqlalchemy import select
 from darkroom.storage import db
 from darkroom.storage.models import Alert
 from darkroom_browser import capture, launch, live, runner, saved_answer
-from darkroom_browser.context import Cancelled, LeaseLost, Look, NotTyped, Refused, Unreachable
+from darkroom_browser.context import Cancelled, LeaseLost, LeftBecause, Look, NotTyped, Refused, Unreachable
 from darkroom_browser.jobs import session
 from darkroom_browser.jobs.connect import connect
 from darkroom_browser.pages import takeout
@@ -108,6 +109,38 @@ class SignInTests(unittest.TestCase):
         self.assertEqual((browser.answers, browser.taken_back, reporter.events), ([CANARY], 1, []))
         self.assertEqual(reporter.posts, [("password", {}), ("password-outcome", {"saved": 5.0, "outcome": "accepted"})])
         self.assertEqual(set(browser.own_tabs), {True})
+
+    def test_a_prompt_left_to_the_person_is_reported_with_a_fixed_word_for_why(self):
+        asked_again, others = SignInBrowser(PASSWORD, IN, right="something else"), SignInBrowser(PASSWORD, IN)
+        asked_again.prompt_there = lambda: False
+        others.prompt_ready, others.not_ready = lambda email, own_tab: False, "other_account"
+        for word, browser, replies in (
+            ("other_account", others, [handed()]), ("nothing_handed", SignInBrowser(PASSWORD, IN), []), ("refused", SignInBrowser(PASSWORD, IN, right="something else"), [handed(WRONG)]),
+            ("outcome_unknown", SignInBrowser(PASSWORD, IN, typing=NotTyped("fixed words")), [handed()]), ("asked_again", asked_again, [handed(), handed()]),
+        ):
+            with self.subTest(word), no_leaks(self, CANARY, WRONG, EMAIL):
+                ctx, _, reporter = signing_in(browser, *replies)
+                moves_on_after(ctx, browser, 60)
+                self.assertEqual(connect(ctx), {"session_state": "ok"})
+                self.assertEqual((reporter.kinds("waiting"), reporter.left_because), (["verify"], [word]))
+                self.assertIn(word, get_args(LeftBecause))
+
+    def test_a_prompt_that_changed_before_it_was_typed_into_is_reported_with_what_changed(self):
+        browser = SignInBrowser(PASSWORD, IN)
+        ctx, _, reporter = signing_in(browser, handed())
+        browser.not_ready = "field_not_ready"
+        browser.answer_prompt = lambda email, own_tab, text: False
+        moves_on_after(ctx, browser, 4)
+        connect(ctx)
+        self.assertEqual(reporter.left_because, ["field_not_ready"])
+
+    def test_the_wrong_account_is_reported_without_a_word_about_a_prompt(self):
+        browser = SignInBrowser(PASSWORD, IN)
+        ctx, _, reporter = signing_in(browser)
+        states = iter([takeout.SIGN_IN_NEEDED, session.WRONG_ACCOUNT, takeout.SIGNED_IN])
+        with mock.patch.object(session, "read_state", lambda *seen: next(states)):
+            session.ensure_signed_in(ctx, browser)
+        self.assertEqual((reporter.kinds("waiting"), reporter.left_because), (["sign_in", "wrong_account"], ["nothing_handed", ""]))
 
     def test_a_code_after_the_password_goes_to_the_person(self):
         browser = SignInBrowser(PASSWORD, CODES, IN)
@@ -481,6 +514,38 @@ class TypingTests(unittest.TestCase):
                 self.assertEqual(self.typed(PromptPage(**change)), (False, []))
         self.assertEqual(self.typed(PromptPage(), "sam@example.test"), (False, []))
 
+    def test_a_prompt_it_may_not_answer_is_named_with_a_fixed_word(self):
+        class Unreadable(PromptPage):
+            def query_selector_all(self, selector):
+                raise RuntimeError("navigating")
+
+        two = PROMPT.replace("</body>", "<p>sam@example.test</p></body>")
+        cases = (
+            ("other_address", PromptPage(address=SIGN_IN.replace("takeout", "myaccount"))), ("other_address", PromptPage(address="https://takeout.google.com/")), ("no_field", PromptPage(fields=[])),
+            ("no_field", PromptPage(fields=[{"visible": False}])), ("field_not_ready", PromptPage(fields=[{"value": "x"}])), ("field_not_ready", PromptPage(fields=[{}, {}])),
+            ("field_not_ready", PromptPage(fields=[{"enabled": False}])), ("field_not_ready", PromptPage(top=False)), ("no_account", PromptPage(html=PROMPT.replace(EMAIL, ""))),
+            ("other_account", PromptPage(html=two)), ("other_account", PromptPage(html=PROMPT.replace(EMAIL, "sam@example.test"))), ("unreadable", Unreadable()),
+        )
+        for word, page in cases:
+            with self.subTest(word):
+                browser = typing(page)
+                self.assertFalse(browser.prompt_ready(EMAIL, True))
+                self.assertEqual(browser.not_ready, word)
+        browser = live.Live(PromptPage())
+        self.assertFalse(browser.prompt_ready(EMAIL, True))
+        self.assertEqual(browser.not_ready, "not_locked_down")
+
+    def test_of_two_tabs_it_names_what_stopped_the_one_that_came_closest(self):
+        browser = self.after_a_click((PromptPage(html=PROMPT.replace(EMAIL, "sam@example.test")), None))
+        self.assertFalse(browser.prompt_ready(EMAIL, False))
+        self.assertEqual(browser.not_ready, "other_account")
+
+    def test_a_prompt_in_a_tab_it_may_not_answer_is_named_as_one(self):
+        browser = self.after_a_click((PromptPage(), False))
+        self.assertFalse(browser.prompt_ready(EMAIL, False))
+        self.assertEqual(browser.not_ready, "other_tab")
+        self.assertEqual(browser.context.pages[1].fields[0].value, "")
+
     def test_it_types_only_where_the_address_says_the_sign_in_is_for_takeout(self):
         base = "https://accounts.google.com/v3/signin/challenge/pwd"
         for query in (TO_TAKEOUT, f"{TO_TAKEOUT}&hl=en", "TL=x&continue=https://takeout.google.com/settings/takeout?pli=1", "continue=https%3a%2f%2ftakeout%2egoogle%2ecom", f"{TO_TAKEOUT}#frag"):
@@ -512,6 +577,7 @@ class TypingTests(unittest.TestCase):
                 self.assertTrue(browser.prompt_ready(EMAIL, True))
                 self.assertFalse(browser.answer_prompt(EMAIL, True, CANARY))
                 self.assertEqual((page.fields[0].value, page.fields[0].pressed), ("", []))
+                self.assertEqual(browser.not_ready, "field_not_ready")
         page = PromptPage()
         typing(page).answer_prompt(EMAIL, True, CANARY)
         self.assertEqual(page.asked[-2:], [live.KEEP_IT_HIDDEN, live.WHERE_AN_EMPTY_FIELD_IS])

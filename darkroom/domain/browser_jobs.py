@@ -38,6 +38,7 @@ WAITING_EVENT = "browser_job_waiting"
 KIND = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 MAX_LIST = 200
 LAUNCH_REASONS = ("launch_timeout", "sandbox_unavailable", "profile_in_use", "permission_denied", "display_unavailable", "browser_missing", "browser_exited")
+PROMPT_LEFT_REASONS = ("not_locked_down", "other_address", "unreadable", "no_field", "field_not_ready", "no_account", "other_account", "other_tab", "nothing_handed", "refused", "asked_again", "outcome_unknown")
 CAPTURE_FILES = ("screenshot.png", "page.html")
 FOUND = "found"
 MISSING = "missing"

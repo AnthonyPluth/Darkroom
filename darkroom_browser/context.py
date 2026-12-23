@@ -6,10 +6,13 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from darkroom_browser import monitoring
 from darkroom_browser.stall import FolderState
+
+LeftBecause = Literal["", "not_locked_down", "other_address", "unreadable", "no_field", "field_not_ready", "no_account", "other_account", "other_tab",
+                      "nothing_handed", "refused", "asked_again", "outcome_unknown"]
 
 
 @dataclass(frozen=True)
@@ -29,6 +32,7 @@ class PartClick:
 class Browser(Protocol):
     folders_seconds: float
     start_seconds: float
+    not_ready: LeftBecause
 
     def goto(self, url: str) -> None: ...
 
@@ -76,7 +80,7 @@ class Browser(Protocol):
 class Reporter(Protocol):
     def progress(self, job_id: int, message: str) -> None: ...
 
-    def waiting(self, job_id: int, reason: str) -> None: ...
+    def waiting(self, job_id: int, reason: str, left_because: LeftBecause = "") -> None: ...
 
     def on_screen(self, job_id: int) -> None: ...
 
@@ -157,6 +161,7 @@ class Prompts:
     accepted_at: float | None = None
     left_to_the_person: bool = False
     nothing_to_type: bool = False
+    left_because: LeftBecause = ""
 
 
 @dataclass
@@ -250,9 +255,9 @@ class JobContext:
         self.reporter.progress(self.job_id, message)
         self.screen.resumed(self.job_id)
 
-    def wait_for_user(self, reason: str) -> None:
+    def wait_for_user(self, reason: str, left_because: LeftBecause = "") -> None:
         self.check()
-        self.reporter.waiting(self.job_id, reason)
+        self.reporter.waiting(self.job_id, reason, left_because)
         self.screen.waits(self.job_id)
         self.show_if_first()
 

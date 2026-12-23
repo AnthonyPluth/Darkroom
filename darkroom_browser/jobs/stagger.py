@@ -95,7 +95,7 @@ class OnePartAtATime:
     def answer_or_ask(self, state: str) -> None:
         if saved_answer.answer(self.ctx, self.browser) or self.person_asked:
             return
-        self.ctx.wait_for_user(waiting_reason(state))
+        self.ctx.wait_for_user(waiting_reason(state), self.ctx.prompts.left_because)
         self.person_asked = True
 
     def requeue(self, part: dict[str, Any]) -> None:

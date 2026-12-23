@@ -77,6 +77,7 @@ def type_and_watch(ctx: JobContext, browser: Browser, email: str, own_tab: bool,
         if not browser.answer_prompt(email, own_tab, handed.password):
             ctx.prompts.nothing_to_type = True
             ctx.prompts.left_to_the_person = False
+            ctx.prompts.left_because = browser.not_ready
             return None
         return went_away(ctx, browser)
     except NotTyped:
@@ -92,9 +93,11 @@ def answer(ctx: JobContext, browser: Browser, own_tab: bool = False) -> bool:
         return False
     if not browser.prompt_ready(email, own_tab):
         prompts.nothing_to_type = False
+        prompts.left_because = browser.not_ready
         return False
     if prompts.accepted_at is not None and ctx.clock() - prompts.accepted_at < TOO_SOON_SECONDS:
         prompts.left_to_the_person = True
+        prompts.left_because = "asked_again"
         monitoring.log("google asked again too soon; the rest is left to the person", job=ctx.job_id)
         return False
     if prompts.nothing_to_type:
@@ -103,16 +106,20 @@ def answer(ctx: JobContext, browser: Browser, own_tab: bool = False) -> bool:
     handed = ask_darkroom(ctx)
     if handed is None:
         prompts.nothing_to_type = True
+        prompts.left_because = "nothing_handed"
         return False
     prompts.left_to_the_person = True
+    prompts.left_because = "outcome_unknown"
     accepted = type_and_watch(ctx, browser, email, own_tab, handed)
     if accepted is None:
         monitoring.log("the saved answer's outcome is not known", job=ctx.job_id)
         return False
     tell_darkroom(ctx, handed.saved, "accepted" if accepted else "refused")
     if not accepted:
+        prompts.left_because = "refused"
         return False
     prompts.accepted_at = ctx.clock()
     prompts.left_to_the_person = False
+    prompts.left_because = ""
     wait_until_moved_on(ctx, browser, own_tab)
     return True

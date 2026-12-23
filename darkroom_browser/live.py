@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from darkroom_browser import leftover, monitoring, policy, selectors
-from darkroom_browser.context import DownloadInterrupted, Look, NotTyped, PageMoving, PartClick
+from darkroom_browser.context import DownloadInterrupted, LeftBecause, Look, NotTyped, PageMoving, PartClick
 from darkroom_browser.jobs.download import downloads_folder, remove_download, share_tree, sweep_downloads
 from darkroom_browser.launch import CHROME_CHANNEL, BrowserLaunchFailed, choose_channel, launch_failure_reason, launch_options, never_offer_to_save
 from darkroom_browser.pages import takeout
@@ -24,6 +24,9 @@ PASSWORD_FIELD = 'input[type="password"][name="Passwd"]'
 ANY_PASSWORD_FIELD = 'input[type="password"]'
 PASSWORD_FIELD_SHOWN_OR_NOT = 'input[name="Passwd"]'
 TYPING_TIMEOUT_MS = 5_000
+PROMPT_POLL_MS = 500
+LOOKS_TO_BE_THERE = 2
+NEARER_LAST: tuple[LeftBecause, ...] = ("other_address", "unreadable", "no_field", "field_not_ready", "no_account", "other_account")
 TYPED_BY_HAND = 'input:not([type="checkbox"]):not([type="radio"]), textarea'
 WHERE_AN_EMPTY_FIELD_IS = '''(field, selector) => {
   const shown = field.ownerDocument.defaultView;
@@ -59,9 +62,14 @@ class NotTypeable(ValueError):
     pass
 
 
+class AskedInstead(Exception):
+    pass
+
+
 class Live:
     folders_seconds = 0.0
     start_seconds = 0.0
+    not_ready: LeftBecause = ""
     may_type = False
 
     def __init__(self, page: Any, context: Any = None, playwright: Any = None, downloads: Path | None = None, profile: Path | None = None) -> None:
@@ -71,6 +79,7 @@ class Live:
         self.downloads = downloads
         self.profile = profile
         self.arrived: list[Any] = []
+        self.arrived_before_typing: list[Any] = []
         self.clicked: str | None = None
         self.flights: dict[str, Any] = {}
         self.before_click: set[str] = set()
@@ -135,11 +144,19 @@ class Live:
 
     def empty_prompt(self, email: str, own_tab: bool) -> tuple[Any, Any] | None:
         if not self.may_type:
+            self.not_ready = "not_locked_down"
             return None
-        for page in [self.page] if own_tab else [self.page, *self.tab_the_click_opened()]:
-            field = empty_password_field(page, email)
+        pages = [self.page] if own_tab else [self.page, *self.tab_the_click_opened()]
+        found: list[LeftBecause] = []
+        for page in pages:
+            field, why = empty_password_field(page, email)
             if field is not None:
+                self.not_ready = ""
                 return page, field
+            found.append(why)
+        nearest = max(found, key=NEARER_LAST.index)
+        elsewhere = nearest == "other_address" and any(asks_for_a_password(page) for page in self.open_pages() if page not in pages)
+        self.not_ready = "other_tab" if elsewhere else nearest
         return None
 
     def prompt_ready(self, email: str, own_tab: bool) -> bool:
@@ -156,10 +173,12 @@ class Live:
             field.evaluate(KEEP_IT_HIDDEN, PASSWORD_FIELD_SHOWN_OR_NOT)
             if not at_an_empty_prompt(field):
                 page, self.answered = self.answered, None
+                self.not_ready = "field_not_ready"
                 page.evaluate(LET_GO)
                 return False
             self.typed_into = field
             field.fill(text, timeout=TYPING_TIMEOUT_MS)
+            self.arrived_before_typing = list(self.arrived)
             field.press("Enter", timeout=TYPING_TIMEOUT_MS)
             typed = True
         if not typed:
@@ -172,11 +191,18 @@ class Live:
         try:
             if takeout.host_category(self.answered.url) != "accounts":
                 return False
-            if any(field.is_visible() for field in self.answered.query_selector_all(PASSWORD_FIELD_SHOWN_OR_NOT)):
+            asking = any(field.is_visible() for field in self.answered.query_selector_all(PASSWORD_FIELD_SHOWN_OR_NOT))
+            if self.let_the_part_through():
+                return False
+            if asking:
                 return True
             return None if self.answered.evaluate(STILL_LOADING) else False
         except Exception:
             return None
+
+    def let_the_part_through(self) -> bool:
+        since = [each for each in self.arrived if not any(each is early for early in self.arrived_before_typing)]
+        return self.last_click is not None and any(self.is_from(each, self.last_click) for each in since)
 
     def take_back(self) -> None:
         if self.answered is None:
@@ -247,6 +273,7 @@ class Live:
         try:
             with self.page.expect_download(timeout=DEFAULT_TIMEOUT_MS) as started:
                 self.page.click(selector, timeout=DEFAULT_TIMEOUT_MS)
+                self.watch_for_a_prompt(started)
         finally:
             self.clicking = False
         download = started.value
@@ -255,6 +282,14 @@ class Live:
         self.flights[handle] = download
         self.last_click = None
         return handle
+
+    def watch_for_a_prompt(self, started: Any) -> None:
+        looks = 0
+        while not started.is_done():
+            looks = looks + 1 if any(asks_for_a_password(page) for page in (self.page, *self.opened_while_clicking)) else 0
+            if looks >= LOOKS_TO_BE_THERE and not started.is_done():
+                raise AskedInstead("Google asked for a password before it let the part through")
+            self.page.wait_for_timeout(PROMPT_POLL_MS)
 
     def late_download(self, part: PartClick) -> str | None:
         own = [each for each in self.arrived if self.is_from(each, part)]
@@ -348,22 +383,32 @@ def opened_from(page: Any, opener: Any) -> bool:
         return False
 
 
+def asks_for_a_password(page: Any) -> bool:
+    try:
+        return takeout.at_googles_sign_in(str(page.url)) and any(field.is_visible() for field in page.query_selector_all(ANY_PASSWORD_FIELD))
+    except Exception:
+        return False
+
+
 def at_an_empty_prompt(field: Any) -> bool:
     return takeout.signs_in_to_takeout(str(field.evaluate(WHERE_AN_EMPTY_FIELD_IS, PASSWORD_FIELD)))
 
 
-def empty_password_field(page: Any, email: str) -> Any | None:
+def empty_password_field(page: Any, email: str) -> tuple[Any | None, LeftBecause]:
     try:
         if not takeout.signs_in_to_takeout(str(page.url)):
-            return None
+            return None, "other_address"
         shown = [field for field in page.query_selector_all(ANY_PASSWORD_FIELD) if field.is_visible()]
+        if not shown:
+            return None, "no_field"
         if len(shown) != 1 or not shown[0].is_enabled() or not at_an_empty_prompt(shown[0]):
-            return None
-        if takeout.accounts_named(page.content()) != {email}:
-            return None
-        return shown[0] if at_an_empty_prompt(shown[0]) else None
+            return None, "field_not_ready"
+        named = takeout.accounts_named(page.content())
+        if named != {email}:
+            return None, "other_account" if named else "no_account"
+        return (shown[0], "") if at_an_empty_prompt(shown[0]) else (None, "field_not_ready")
     except Exception:
-        return None
+        return None, "unreadable"
 
 
 def launch_context(playwright: Any, profile_dir: Path, downloads: Path, channel: str | None) -> Any:

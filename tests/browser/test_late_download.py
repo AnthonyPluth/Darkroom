@@ -25,6 +25,9 @@ UNNAMED = "https://takeout-download.usercontent.google.com/download/some-opaque-
 
 
 class TimedOut:
+    def is_done(self):
+        return True
+
     def __enter__(self):
         return self
 
