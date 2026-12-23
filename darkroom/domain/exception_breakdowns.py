@@ -130,6 +130,8 @@ def custody_of(raw: str | None) -> str:
     kind = facts.get("kind")
     if kind is None:
         return "none_recorded"
+    if facts.get("link") in managed_metadata.LINK_CAUSES:
+        return str(facts["link"])
     return kind if isinstance(kind, str) and kind in UNUSABLE_KINDS else "other"
 
 

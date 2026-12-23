@@ -104,6 +104,8 @@ def receipt_need(opened: Session, intent: ManagedImportIntent, key: str, sha1: s
         return Dependency(reason=RECEIPT_NOT_COMMITTED)
     if receipt.compound_key == key:
         return Dependency((Need(intent.owner_id, receipt.asset_id, receipt.source_sha1),))
+    if managed_metadata.linked_elsewhere(opened, key):
+        return Dependency(reason=KEEPER_NOT_MANAGED)
     members = opened.execute(select(ManagedCompoundMember.role, ManagedImportReceipt.asset_id, ManagedImportReceipt.source_sha1,
                                     ManagedImportReceipt.committed_at).join_from(ManagedImportReceipt,
         ManagedCompoundMember, (ManagedCompoundMember.intent_id == intent.id) & (ManagedCompoundMember.resource_key == ManagedImportReceipt.resource_key)
@@ -150,7 +152,7 @@ def metadata_shown(raw: str | None, offset_minutes: int | None, seen: object) ->
 
 def keeper_need(opened: Session, intent: ManagedImportIntent, decision: DedupeDecision, raw: str | None, metadata_pending: bool = False) -> Dependency:
     item = None if decision.matched_item_id is None else opened.get(MediaItem, decision.matched_item_id)
-    if item is None or item.person_id != intent.person_id:
+    if item is None or item.person_id != intent.person_id or managed_metadata.linked_elsewhere(opened, f"media-item:{item.id}"):
         return Dependency(reason=KEEPER_NOT_MANAGED)
     version = opened.execute(select(ManagedAssetVersion).join(ManagedBackfillItem, ManagedBackfillItem.version_id == ManagedAssetVersion.id).where(
         ManagedBackfillItem.item_id == item.id, ManagedBackfillItem.person_id == intent.person_id, ManagedBackfillItem.outcome == "mapped",

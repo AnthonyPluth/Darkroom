@@ -15,7 +15,7 @@ from darkroom.storage.models import HOLD_ACTIONS, HOLD_RESOLUTION_OFFSET_ACTIONS
 
 SOURCES: Final = ("import", "kept", "backfill")
 LIST_LIMIT: Final = 100
-FACT_KEYS: Final = ("wall_clock", "file_utc", "google_utc", "place_known", "description_length", "description_unwritable", "kind", "differs",
+FACT_KEYS: Final = ("wall_clock", "file_utc", "google_utc", "place_known", "description_length", "description_unwritable", "kind", "link", "differs",
                     "immich_taken", "immich_offset", "intended_taken", "intended_offset")
 CAUSES: Final = {
     "unknown_offset": "The photo says what time it was on the clock, but not which time zone, and Google's time and the place don't settle it.",

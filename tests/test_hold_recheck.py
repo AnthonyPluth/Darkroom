@@ -255,7 +255,7 @@ class NotSettledWithoutFactsTests(Rechecks, unittest.TestCase):
         self.assertEqual((self.receipt(world).metadata_hold, self.receipt(world).hold_facts, asset.trashed), ("not_settled", None, False))
 
 
-class BackfillPairTests(unittest.TestCase):
+class BackfillPairs(unittest.TestCase):
     def tick(self, world, at):
         start = len(world.fake.requests())
         with mock.patch.object(hold_readback.time, "sleep"), no_leaks(self, KEY, SECRET, "IMG_3001", world.fake.url):
@@ -307,6 +307,8 @@ class BackfillPairTests(unittest.TestCase):
         self.assertEqual((len(world.uploads()), self.rechecks(world)), (uploads, 1))
         self.assertEqual([method for method, _ in world.fake.requests() if method in ("DELETE", "PUT", "PATCH")], [])
 
+
+class BackfillPairTests(BackfillPairs):
     def test_a_still_that_immich_now_shows_as_sent_commits_its_live_photo_and_both_photos_leave_the_list_at_once(self):
         world = self.pair("live_still")
         before = world.library()
@@ -363,8 +365,8 @@ class BackfillPairTests(unittest.TestCase):
         world.backfill(at=NOW + 300)
         self.assert_mapped(world, 2)
 
-    def test_a_still_with_no_link_or_another_link_in_immich_ends_held_as_unavailable_and_is_not_checked_again(self):
-        for link in (None, str(uuid.uuid4())):
+    def test_a_still_with_no_link_or_a_link_immich_does_not_show_ends_held_as_unavailable_and_is_not_checked_again(self):
+        for link, cause in ((None, "still_not_linked"), (str(uuid.uuid4()), "linked_video_unusable")):
             with self.subTest(link=link):
                 world = self.pair("live_still")
                 still, = (asset for asset in world.fake.state.assets if asset.kind == "IMAGE")
@@ -373,7 +375,7 @@ class BackfillPairTests(unittest.TestCase):
                 rows, sent = self.rows(world), len(world.fake.requests())
                 self.assertEqual(rows, [("not_settled", "recheck", "superseded", "still_unusable")])
                 receipt, = self.held_receipts(world)
-                self.assertEqual((receipt.metadata_hold, receipt.hold_facts, receipt.state), ("unusable", UNAVAILABLE, "bytes_verified"))
+                self.assertEqual((receipt.metadata_hold, json.loads(receipt.hold_facts), receipt.state), ("unusable", {"kind": "unavailable", "link": cause}, "bytes_verified"))
                 for number in range(4):
                     self.tick(world, NOW + 300 + number * 7200)
                     world.backfill(at=NOW + 400 + number * 7200)

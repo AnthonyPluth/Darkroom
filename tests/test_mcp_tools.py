@@ -370,6 +370,8 @@ class ExceptionBreakdownTests(ToolCase):
             self.receipt(opened, 12, "unusable", {"kind": "other_owner"}, expected=planned(hold=None), sent=True)
             self.receipt(opened, 13, "unusable", {"kind": "offline"}, expected=planned(hold=None), sent=True)
             self.receipt(opened, 14, "unusable", {"kind": "offline"}, expected=planned(hold=None), sent=True)
+            for number, link in enumerate(("still_not_linked", "linked_video_unusable", "sent_video_missing", HELD_CAPTION_CANARY), start=15):
+                self.receipt(opened, number, "unusable", {"kind": "unavailable", "link": link}, expected=planned(role="live_still", hold=None), half=True, sent=True)
             opened.flush()
             self.decided(opened, 11, "unusable", "recheck", "superseded", "still_unusable", by=self.jo["id"])
             self.decided(opened, 12, "unusable", "skip", "undone")
@@ -382,6 +384,7 @@ class ExceptionBreakdownTests(ToolCase):
             plain | {"custody": "offline", "count": 2},
             plain | {"custody": "other_owner"}, plain | {"custody": "none_recorded"},
             plain | {"custody": "none_recorded", "role": "live_half", "media_kind": "video"},
+            *(plain | {"custody": link, "role": "live_half"} for link in ("still_not_linked", "linked_video_unusable", "sent_video_missing", "unavailable")),
             plain | {"custody": "other_owner", "decided_by": "person", "action": "recheck", "result": "still_unusable"},
             plain | {"custody": "other_owner", "decided_by": "automatic", "action": "recheck", "result": "rehold"}])
         self.assertSumsToItsGroup(exceptions, "unusable_holds", "unusable")

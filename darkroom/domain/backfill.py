@@ -614,10 +614,16 @@ class Backfill:
                 return False
         return True
 
+    def pair_linked(self, still: immich.Asset, video: immich.Asset, receipt: ManagedImportReceipt | None) -> bool:
+        if still.live_video_id == video.id:
+            return video.visibility == "hidden"
+        accepted = None if receipt is None else managed_metadata.shown_link(receipt)
+        return accepted is not None and accepted == still.live_video_id and managed_metadata.own_hidden_video(self.reader, still)
+
     def verify_pair(self, items: tuple[MediaItem, MediaItem], ids: tuple[str, str],
                     receipts: tuple[ManagedImportReceipt | None, ManagedImportReceipt | None]) -> tuple[Verified, Verified]:
         still, video = (self.reader.get_asset(asset_id) for asset_id in ids)
-        if still.kind != "IMAGE" or video.kind != "VIDEO" or still.id == video.id or still.live_video_id != video.id or video.visibility != "hidden":
+        if still.kind != "IMAGE" or video.kind != "VIDEO" or still.id == video.id or not self.pair_linked(still, video, receipts[0]):
             raise immich.NotCustody("Immich's assets are not one linked Live Photo")
         verified = []
         for item, asset, receipt in zip(items, (still, video), receipts, strict=True):
@@ -637,7 +643,8 @@ class Backfill:
         mapped = []
         for item, member in zip(items, found, strict=True):
             asset, receipt = member.asset, member.receipt
-            version = version_of(self.opened, self.person, asset.id, item.sha1, item.bytes, asset.kind, asset.live_video_id, member.snapshot, self.now)
+            linked = asset.live_video_id if asset.live_video_id == found[1].asset.id else None
+            version = version_of(self.opened, self.person, asset.id, item.sha1, item.bytes, asset.kind, linked, member.snapshot, self.now)
             origin(self.opened, version, kind, item, receipt, self.now)
             receipt_id = None if receipt is None else receipt.id
             record(self.opened, self.person, item.id, None, self.now, version.id, receipt_id)

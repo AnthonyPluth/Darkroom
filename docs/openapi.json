@@ -2962,6 +2962,9 @@
           "kind": {
             "type": "string"
           },
+          "link": {
+            "type": "string"
+          },
           "place_known": {
             "type": "boolean"
           },

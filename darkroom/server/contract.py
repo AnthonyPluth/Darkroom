@@ -758,6 +758,7 @@ class HoldFacts(TypedDict, total=False):
     description_length: int | None
     description_unwritable: bool
     kind: str
+    link: str
     differs: list[str]
     immich_taken: str | None
     immich_offset: int | None

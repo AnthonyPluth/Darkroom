@@ -1856,3 +1856,21 @@ It extends the owner's decision of 2026-12-17, which was to fill the about 295 o
 | A pair whose other half is unusable | When the commit finds the other half unusable, the decision ends `still_unusable` instead of staying applied and asking Immich again on every tick |
 | Not changed | No screen, setting, environment variable or migration; nothing is uploaded, linked, edited or deleted in Immich by the check, and what may be deleted on Unraid (promise 2) is unchanged |
 | Held by | `tests/test_hold_recheck.py` |
+
+## A Live Photo that Immich linked to another video is accepted as Immich has it (#747, 2026-12-23)
+
+**Awaiting the owner's answer.** Relayed by the coordinating session on 2026-12-23: the owner is being asked whether Darkroom may accept such a Live Photo without asking for each one. This section describes the proposal as built; it is a rule only once the owner agrees. It amends "a half of a Live Photo is as strict as before" in the section above.
+
+| Item | As built |
+| --- | --- |
+| What happens in Immich | Immich links a still to a video itself when both carry the same Apple content identifier (`docs/spikes/immich-disposable-evidence.md`, L1). When the phone's copy of the video is already there, Immich may link the Takeout still to that one rather than to the one Darkroom sent. That this is what happened to the photos now held is inferred: the earlier hold did not record the link |
+| What is accepted | The still passes the checks it always had (the person's own, not trashed, offline or external, its SHA-1 and size), Immich links it to another asset, and that asset, read with the person's key, is the person's own video, hidden, not trashed, offline or in an external library (`managed_metadata.own_hidden_video`). The video Darkroom sent must also still pass its own custody, SHA-1 and size check (`sent_video_refusal`); if it does not, it is held itself and neither photo finishes |
+| What Darkroom does then | Both receipts and both backfill rows finish, as "Accept Immich's parts as they are" does for its owner. Immich is only read: nothing is linked, unlinked, hidden, uploaded or deleted. The still's recorded version names no linked video of its own; its evidence keeps the one Immich showed, and the parity check compares with that |
+| New ones | An import or a backfill whose still Immich links elsewhere waits a day as before, and the one automatic check then accepts it. A link that changes only after the metadata was verified is accepted at the commit. A move to another person (`transfer`) is as strict as before |
+| Ones already held | One further automatic check, with its own event `managed_hold_auto_other_video`, for a Live Photo's still held `unusable` with exactly the facts `{"kind": "unavailable"}`, the only form that an earlier version wrote. A receipt with that event is never checked this way again, and what the check records names the link, so it no longer matches either |
+| What stays held, and why | The kind stays `unavailable`, so the page's text is unchanged, and `link` says why: `still_not_linked`, `linked_video_unusable` (gone, another person's, trashed, offline, external, not a video, or not hidden) or `sent_video_missing` (the video Darkroom was to send has no Immich copy on record). The assistants' `exceptions` tool counts them apart under `unusable_holds` |
+| A person decides first | No further check for a receipt with an open decision on either half, nor while a person's choice stands on either half's backfill row (left out, or any Live Photo choice) |
+| The Pixels | No Pixel copy is made for either photo. As for any mapped photo, a copy that already existed is moved to the Immich original |
+| What may be deleted | Nothing more than before. Darkroom's files of such a pair are refused as third copies (`pair_link_differs`), whatever other files they are grouped with: the sent video's bytes are in Immich, but no still leads to it there. For the same reason the pair proves nothing for an export's ZIP or a held copy (`keeper_not_managed`), so those bytes are kept as they were while the photo was held |
+| Not changed | No screen, wording, setting, environment variable or migration |
+| Held by | `tests/test_live_photo_other_video.py`, `tests/test_hold_recheck.py`, `tests/test_mcp_tools.py` |

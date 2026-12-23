@@ -9,7 +9,7 @@ A file in a person's `google-only/` or `originals/immich/` folder, and only when
 - Immich holds that person's own copy, not in the trash, not offline and not in an external library, with exactly the same bytes (SHA-1 and size). Darkroom reads this from Immich again just before each removal, for every file, including the ones that were already waiting when this version started, and the person must still have the same Immich user then. An earlier check is never enough on its own: if Immich's checksum or size differs at that moment, the file stays.
 - Nothing in Darkroom still needs the file: a Pixel copy that has no Immich source (Darkroom would read this file to place it, or to place it again), a review, a held or unfinished Immich import, a hold, metadata still to be filled into Immich, a move to another person, an unfinished Takeout or one whose zips are still kept, a person whose imports are not yet Immich-managed, or a sidecar that may hold Google's only metadata.
 - The file on disk still has the bytes that were proved. Darkroom hashes it again after setting it aside, before the removal.
-- A Live Photo or motion photo goes only whole, with every half proven.
+- A Live Photo or motion photo goes only whole, with every half proven. One that Immich links to another video than the one Darkroom sent never goes: both files are refused as `pair_link_differs`.
 
 Google Photos does not need to hold the photo first, and there is no minimum age. When a Takeout has already matched the photo automatically (tier 1 or 2), the tier is recorded with the removal, for information only; otherwise the record says it was not yet seen in a Takeout.
 

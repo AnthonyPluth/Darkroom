@@ -348,7 +348,8 @@ def compound_fault(opened: Session, reader: immich.ManagedReader, compound_id: i
         return "unreadable"
     if not isinstance(seen, immich.Asset) or seen.kind != "IMAGE":
         return "link_broken"
-    return link_fault(reader, seen, video.asset_id)
+    other = managed_metadata.shown_link(still)
+    return link_fault(reader, seen, video.asset_id if other is None or seen.live_video_id == video.asset_id else other)
 
 
 def run(opened: Session, person: Person, reader: immich.ManagedReader, start: Cursor | None = None, read_back: bool = True, limit: int | None = None) -> Report:
