@@ -1,21 +1,27 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Final
 
-from sqlalchemy import ColumnElement, Exists, exists, or_, select
+from sqlalchemy import ColumnElement, Exists, String, and_, exists, literal, or_, select
+from sqlalchemy import cast as sql_cast
 from sqlalchemy.orm import InstrumentedAttribute, Session
 
-from darkroom.domain import enrich_gate, events, hold_resolutions, holds, managed_metadata, run_requests
+from darkroom.domain import enrich_gate, events, hold_resolutions, holds, managed_metadata, managed_upload, run_requests, transfer_ledger
 from darkroom.domain.ingest import tick_steps
 from darkroom.storage import db
-from darkroom.storage.models import Event, ManagedEnrichment, ManagedEnrichmentReceipt, ManagedHoldResolution, ManagedImportReceipt, Person
+from darkroom.storage.models import Event, ManagedEnrichment, ManagedEnrichmentReceipt, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, Person
 
 HOLD: Final = "not_enriched"
 SETTLED_LATE: Final = "not_settled"
 HOLDS: Final = (HOLD, SETTLED_LATE)
 DECISIONS: Final = ("accept", "record_offset")
+RECHECK: Final = "recheck"
+RECHECKED_HOLDS: Final = (managed_upload.UNUSABLE, SETTLED_LATE)
+UNAVAILABLE: Final = "unavailable"
 FILLING: Final = ("planned", "outcome_unknown", "written")
 RECORDED_EVENT: Final = "managed_hold_auto_recorded"
+RECHECKED_EVENT: Final = "managed_hold_auto_recheck"
 RECORDED_TEXT: Final = "Immich already had this photo, so its copy was accepted as it is and what it lacks was kept for enrichment, without the owner"
 SETTLED_TEXT: Final = ("Immich showed another capture time or description than Google's for a day, or a place where Darkroom had none to send, "
                        "so its copy was accepted as it is and Google's values were kept for enrichment, without the owner")
@@ -42,42 +48,95 @@ def filling(receipt_id: ColumnElement[int] | InstrumentedAttribute[int]) -> Exis
                           or_(Person.managed_enrichment.is_(None), Person.managed_enrichment != enrich_gate.OFF))
 
 
-def due(opened: Session, only: int | None = None) -> list[int]:
-    receipt, resolution = ManagedImportReceipt, ManagedHoldResolution
-    decided = exists().where(resolution.receipt_id == receipt.id, or_(resolution.state.in_(hold_resolutions.OPEN),
-                                                                     resolution.hold.in_(HOLDS) & resolution.action.in_(DECISIONS)))
+def noted(kind: str, receipt_id: ColumnElement[int] | InstrumentedAttribute[int], *when: ColumnElement[bool]) -> Exists:
+    subject = literal("receipt ") + sql_cast(receipt_id, String)
+    return select(Event.id).where(Event.type == kind, Event.subject == subject, *when).correlate(ManagedImportReceipt, ManagedHoldResolution).exists()
+
+
+def rechecked_since() -> ColumnElement[bool]:
+    row = ManagedHoldResolution
+    return and_(row.state == "superseded", row.result.is_not_distinct_from("still_unusable"), row.decided_by_person_id.is_(None),
+                noted(RECORDED_EVENT, row.receipt_id, Event.time == row.decided_at), noted(RECHECKED_EVENT, row.receipt_id, Event.time > row.decided_at))
+
+
+def waiting(opened: Session, among: tuple[str, ...], only: int | None,
+            *more: ColumnElement[bool]) -> list[tuple[int, str, dict[str, object] | None, managed_metadata.Intended]]:
+    receipt = ManagedImportReceipt
     query = (select(receipt.id, receipt.resource_key, receipt.compound_key, receipt.hold_facts, receipt.expected_metadata, receipt.metadata_hold)
-             .where(receipt.metadata_hold.in_(HOLDS), receipt.state.in_(hold_resolutions.POST_UPLOAD_STATES), receipt.asset_id.is_not(None),
-                    ~decided, ~filling(receipt.id), *(() if only is None else (receipt.id == only,)))
+             .where(receipt.metadata_hold.in_(among), receipt.state.in_(hold_resolutions.POST_UPLOAD_STATES), receipt.asset_id.is_not(None),
+                    ~filling(receipt.id), *more, *(() if only is None else (receipt.id == only,)))
              .order_by(receipt.id))
     found = []
     for receipt_id, resource_key, compound_key, facts, snapshot, hold in opened.execute(query).all():
         intended = managed_metadata.intended_of(snapshot)
-        single = intended is not None and intended.role == "single" and resource_key == compound_key
-        half = intended is not None and intended.role in hold_resolutions.LIVE_ROLES and resource_key != compound_key
-        if holds.source_of(resource_key) is not None and (single or half) and decision_of(holds.facts_of(facts), hold, intended) is not None:
-            found.append(receipt_id)
+        if intended is None or holds.source_of(resource_key) is None:
+            continue
+        single = intended.role == "single" and resource_key == compound_key
+        half = intended.role in hold_resolutions.LIVE_ROLES and resource_key != compound_key
+        if single or half:
+            found.append((receipt_id, str(hold), holds.facts_of(facts), intended))
     return found
+
+
+def due(opened: Session, only: int | None = None) -> list[int]:
+    resolution = ManagedHoldResolution
+    decided = exists().where(resolution.receipt_id == ManagedImportReceipt.id,
+                             or_(resolution.state.in_(hold_resolutions.OPEN),
+                                 and_(resolution.hold.in_(HOLDS), resolution.action.in_(DECISIONS), ~rechecked_since())))
+    return [receipt_id for receipt_id, hold, facts, intended in waiting(opened, HOLDS, only, ~decided) if decision_of(facts, hold, intended) is not None]
+
+
+def worth_a_recheck(hold: str, facts: dict[str, object] | None, intended: managed_metadata.Intended) -> bool:
+    if hold == managed_upload.UNUSABLE:
+        return intended.role == "single" and facts is not None and facts.get("kind") == UNAVAILABLE
+    differs = None if facts is None else facts.get("differs")
+    return hold == SETTLED_LATE and not (isinstance(differs, list) and differs and all(isinstance(name, str) for name in differs))
+
+
+def rechecks_due(opened: Session, only: int | None = None) -> list[int]:
+    resolution = ManagedHoldResolution
+    undecided = ~exists().where(resolution.receipt_id == ManagedImportReceipt.id, resolution.state.in_(hold_resolutions.OPEN))
+    never = ~noted(RECHECKED_EVENT, ManagedImportReceipt.id)
+    return [receipt_id for receipt_id, hold, facts, intended in waiting(opened, RECHECKED_HOLDS, only, undecided, never)
+            if worth_a_recheck(hold, facts, intended) and not moved_away(opened, receipt_id)]
+
+
+def moved_away(opened: Session, receipt_id: int) -> bool:
+    receipt = ManagedImportReceipt
+    person_id, sha1 = opened.execute(select(ManagedImportIntent.person_id, receipt.source_sha1).join(receipt, receipt.intent_id == ManagedImportIntent.id)
+                                     .where(receipt.id == receipt_id)).one()
+    return transfer_ledger.transferred(opened, person_id, sha1)
 
 
 def record(opened: Session, now: float) -> int:
     recorded = 0
-    waiting = due(opened)
+    decisions, rechecks = due(opened), rechecks_due(opened)
     opened.rollback()
-    for receipt_id in waiting:
+    for receipt_id in decisions:
         recorded += record_held(opened, receipt_id, now)
+    for receipt_id in rechecks:
+        recorded += record_held(opened, receipt_id, now, recheck_one)
     return recorded
 
 
-def record_held(opened: Session, receipt_id: int, now: float) -> int:
+def record_held(opened: Session, receipt_id: int, now: float, one: Callable[[Session, int, float], int] | None = None) -> int:
     with tick_steps.ITEMS.one_at_a_time(tick_steps.RECEIPT, receipt_id):
         try:
-            recorded = record_one(opened, receipt_id, now)
+            recorded = (one or record_one)(opened, receipt_id, now)
             opened.commit()
         except (hold_resolutions.Refused, hold_resolutions.Conflict, hold_resolutions.NoSuchHold):
             opened.rollback()
             return 0
     return recorded
+
+
+def recheck_one(opened: Session, receipt_id: int, now: float) -> int:
+    db.write_lock(opened)
+    if not rechecks_due(opened, receipt_id):
+        return 0
+    row = hold_resolutions.chosen_without_a_person(opened, receipt_id, RECHECK, now)
+    events.record(opened, now, RECHECKED_EVENT, f"receipt {receipt_id}", f"{row.hold} {RECHECK}")
+    return 1
 
 
 def record_one(opened: Session, receipt_id: int, now: float) -> int:

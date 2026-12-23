@@ -130,8 +130,14 @@ def revisit(opened: Session, receipt: ManagedImportReceipt, intent: ManagedImpor
         backfill.revisit_resolution(opened, person, intent, receipt, item_id, hold, now)
 
 
+def revisit_members(opened: Session, receipt: ManagedImportReceipt, intent: ManagedImportIntent, person: Person, now: float) -> None:
+    for member in opened.scalars(select(ManagedImportReceipt).where(ManagedImportReceipt.intent_id == intent.id,
+                                                                    ManagedImportReceipt.compound_key == receipt.compound_key)).all():
+        revisit(opened, member, intent, person, None, now)
+
+
 def resolved(opened: Session, receipt: ManagedImportReceipt, intent: ManagedImportIntent, person: Person, now: float) -> None:
-    revisit(opened, receipt, intent, person, None, now)
+    revisit_members(opened, receipt, intent, person, now)
     close_held(opened, receipt, intent, now)
 
 
@@ -244,8 +250,8 @@ def post_upload(opened: Session, settings: config.Settings, row: ManagedHoldReso
         db.write_lock(opened)
         if opened.scalar(select(bound)):
             current = opened.get(ManagedHoldResolution, row.id, populate_existing=True)
-            if current is not None and current.state == "superseded" and current.result in ("cleared", "rechecked"):
-                current.result = "still_unusable"
+            if current is not None and current.state in ("applied", "superseded") and current.result in ("cleared", "rechecked"):
+                current.state, current.result = "superseded", "still_unusable"
                 events.record(opened, now, hold_resolutions.APPLIED_EVENT, f"receipt {receipt.id}", current.result)
             seen = opened.scalar(select(ManagedImportReceipt.metadata_hold).where(ManagedImportReceipt.id == receipt.id))
             held_again(opened, receipt, intent, person, managed_ingest.DECLINED if seen == managed_ingest.DECLINED else managed_ingest.UNUSABLE, now)
@@ -257,9 +263,7 @@ def send_rest(opened: Session, settings: config.Settings, photos: Photos | None,
               now: float, tools: run.Tools) -> bool:
     if intent.kind == backfill.KIND:
         db.write_lock(opened)
-        for member in opened.scalars(select(ManagedImportReceipt).where(ManagedImportReceipt.intent_id == intent.id,
-                                                                        ManagedImportReceipt.compound_key == receipt.compound_key)).all():
-            revisit(opened, member, intent, person, None, now)
+        revisit_members(opened, receipt, intent, person, now)
         opened.commit()
         return False
     if photos is None or intent.kind != "import" or intent.export_id is None:
