@@ -9,7 +9,7 @@ from sqlalchemy import ColumnElement, case, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from darkroom import dates
-from darkroom.domain import hold_states, managed_ingest, managed_metadata, review
+from darkroom.domain import hold_states, managed_ingest, managed_metadata, review, transfer_ledger
 from darkroom.domain.ingest import metadata as ingest_metadata
 from darkroom.storage.models import HOLD_ACTIONS, HOLD_RESOLUTION_OFFSET_ACTIONS, DedupeDecision, ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, MediaItem, ReviewItem, TakeoutEntry
 
@@ -126,6 +126,7 @@ def source_column() -> ColumnElement[str | None]:
 
 def held(person_id: int | None, source: str | None, hold: str | None = None) -> list[ColumnElement[bool]]:
     where: list[ColumnElement[bool]] = [ManagedImportReceipt.metadata_hold.in_(tuple(ACTIONS)), ManagedImportReceipt.state != "committed", ManagedImportIntent.kind != "transfer",
+                                  ~transfer_ledger.moved_receipt(),
                                   ~exists().where(ManagedHoldResolution.receipt_id == ManagedImportReceipt.id, ManagedHoldResolution.state.in_(OPEN_RESOLUTION_STATES),
                                                   ManagedHoldResolution.action.in_(HOLD_RESOLUTION_OFFSET_ACTIONS))]
     if person_id is not None:

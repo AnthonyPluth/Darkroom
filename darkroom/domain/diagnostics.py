@@ -36,7 +36,8 @@ def exception_counts(opened: Session, settings: config.Settings, now: float | No
             "not_settled_none_recorded": exception_breakdowns.not_settled_none_recorded(unrecorded_not_settled(opened)),
             "backfill_not_settled_items": exception_breakdowns.backfill_not_settled_items(opened),
             "unknown_offset_holds": exception_breakdowns.unknown_offset_holds(opened, at), "unusable_holds": exception_breakdowns.unusable_holds(opened),
-            "compound_conflicts": exception_breakdowns.compound_conflicts(opened), "enrichment_fill": exception_breakdowns.enrichment_fill(opened, settings)}
+            "compound_conflicts": exception_breakdowns.compound_conflicts(opened), "enrichment_fill": exception_breakdowns.enrichment_fill(opened, settings),
+            "moved_photos": exception_breakdowns.moved_photos(opened)}
 
 
 DIFFERENCES: Final = ("capture_time", "offset", "place", "description")
@@ -155,7 +156,8 @@ def immich_person(opened: Session, person: Person) -> dict[str, object]:
             "last_failure": event_view(last_event(opened, ("immich_reconcile_failed",), person.slug)),
             "backfill": {"on": progress.on, "mapped": progress.mapped, "already_in_immich": progress.duplicates, "left": progress.left,
                          "declined": progress.declined, "left_out": progress.left_out, "last_run": when(progress.last_run),
-                         "exceptions": [{"reason": reason, "count": count} for reason, count, _text in progress.exceptions]}}
+                         "exceptions": [{"reason": reason, "count": count} for reason, count, _text in progress.exceptions],
+                         "moved": [{"reason": reason, "count": count} for reason, count in progress.moved]}}
 
 
 def immich_people(opened: Session) -> list[dict[str, object]]:

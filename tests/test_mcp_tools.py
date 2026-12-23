@@ -36,7 +36,7 @@ HELD_PATH_CANARY = "jo/google-only/held-path-canary/IMG_HELD_CANARY.HEIC"
 HELD_CLOCK_CANARY = "2013-03-13T13:13:13"
 PLACEHOLDER = r"(?:\?|%\(\w+\)s|%s|\$\d+)(?:::\w+)?"
 BREAKDOWNS = ("not_settled_differences", "not_settled_none_recorded", "backfill_not_settled_items", "unknown_offset_holds", "unusable_holds", "compound_conflicts",
-              "enrichment_fill")
+              "enrichment_fill", "moved_photos")
 
 
 def sent(place, description):

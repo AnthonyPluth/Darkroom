@@ -451,7 +451,8 @@ def waiting_photos(opened: Session, person: Person, rows: Sequence[Listed]) -> i
                    ManagedImportIntent.export_id)
             .outerjoin(ManagedImportReceipt, ManagedImportReceipt.id == ManagedBackfillItem.receipt_id)
             .outerjoin(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
-            .where(ManagedBackfillItem.person_id == person.id, ManagedBackfillItem.reason.is_not(None))):
+            .join(MediaItem, MediaItem.id == ManagedBackfillItem.item_id)
+            .where(ManagedBackfillItem.person_id == person.id, ManagedBackfillItem.reason.is_not(None), ~transfer_ledger.moved(person.id))):
         token: Token = ("m", item_id)
         if receipt_id is not None and resource_key is not None and intent_id is not None and compound_key is not None:
             found.link(token, found.receipt(receipt_id, resource_key, intent_id, compound_key, export_id))
@@ -463,7 +464,8 @@ def waiting_photos(opened: Session, person: Person, rows: Sequence[Listed]) -> i
         for receipt_id, resource_key, intent_id, compound_key, export_id in opened.execute(receipts_query):
             found.count(found.receipt(receipt_id, resource_key, intent_id, compound_key, export_id))
     open_compounds = (select(ManagedCompound.id, ManagedCompound.intent_id, ManagedCompound.compound_key, ManagedImportIntent.export_id)
-                      .join(ManagedImportIntent, ManagedImportIntent.id == ManagedCompound.intent_id).where(in_person, ManagedCompound.committed_at.is_(None)))
+                      .join(ManagedImportIntent, ManagedImportIntent.id == ManagedCompound.intent_id).where(in_person, ManagedCompound.committed_at.is_(None),
+                                                                                                                       ~transfer_ledger.moved_compound(person.id)))
     tokens: dict[int, Token] = {}
     for compound_id, intent_id, compound_key, export_id in opened.execute(open_compounds):
         tokens[compound_id] = ("c", intent_id, compound_key)
@@ -495,8 +497,8 @@ def waiting_photos(opened: Session, person: Person, rows: Sequence[Listed]) -> i
 
 def listed(opened: Session, person: Person) -> tuple[Listed, ...]:
     rows: list[Listed] = []
-    items = opened.execute(select(ManagedBackfillItem.reason, func.count(ManagedBackfillItem.id)).where(ManagedBackfillItem.person_id == person.id,
-                                                                                                      ManagedBackfillItem.reason.is_not(None))
+    items = opened.execute(select(ManagedBackfillItem.reason, func.count(ManagedBackfillItem.id)).join(MediaItem, MediaItem.id == ManagedBackfillItem.item_id)
+                           .where(ManagedBackfillItem.person_id == person.id, ManagedBackfillItem.reason.is_not(None), ~transfer_ledger.moved(person.id))
                            .group_by(ManagedBackfillItem.reason).order_by(ManagedBackfillItem.reason)).all()
     rows += [Listed("backfill", str(reason), found, backfill.REASONS.get(str(reason), UNKNOWN_HOLD)) for reason, found in items]
     recorded = opened.scalar(select(func.count(ManagedHoldResolution.id)).join(ManagedImportReceipt, ManagedImportReceipt.id == ManagedHoldResolution.receipt_id)
@@ -517,7 +519,8 @@ def listed(opened: Session, person: Person) -> tuple[Listed, ...]:
         else:
             rows.append(Listed("held", str(hold), found, backfill.REASONS.get(str(hold)) or managed_metadata.REASONS.get(str(hold), UNKNOWN_HOLD)))
     compounds = opened.execute(select(ManagedCompound.hold, func.count(ManagedCompound.id)).join(ManagedImportIntent, ManagedImportIntent.id == ManagedCompound.intent_id)
-                               .where(ManagedImportIntent.person_id == person.id, ManagedCompound.committed_at.is_(None)).group_by(ManagedCompound.hold)
+                               .where(ManagedImportIntent.person_id == person.id, ManagedCompound.committed_at.is_(None), ~transfer_ledger.moved_compound(person.id))
+                               .group_by(ManagedCompound.hold)
                                .order_by(ManagedCompound.hold)).all()
     for hold, found in compounds:
         why = EXCEPTIONS["compound_open"] if hold is None else f"{EXCEPTIONS['compound_held']}: {backfill.REASONS.get(str(hold), UNKNOWN_HOLD)}"

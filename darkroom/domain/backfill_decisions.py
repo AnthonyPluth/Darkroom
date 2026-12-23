@@ -10,7 +10,7 @@ from sqlalchemy import ColumnElement, and_, exists, or_, select
 from sqlalchemy.orm import Session
 
 from darkroom.domain import (accounts, backfill, backfill_live, dedupe, events, hold_resolutions, managed_compound, media, pixel_folder,
-                             run_requests, takeout_copies, xmp)
+                             run_requests, takeout_copies, transfer_ledger, xmp)
 from darkroom.storage import db, paths
 from darkroom.storage.models import (DedupeDecision, Export, GoogleAccount, ManagedBackfillDecision, ManagedBackfillItem, ManagedCompound,
                                      ManagedCompoundMember, ManagedImportIntent, MediaItem, Person, RunRequest, made_for)
@@ -343,7 +343,8 @@ def candidates_of(opened: Session, asked: list[Pairing]) -> dict[int, list[Pairi
     found = opened.execute(select(ManagedBackfillItem, MediaItem).join(MediaItem, MediaItem.id == ManagedBackfillItem.item_id)
                            .where(ManagedBackfillItem.person_id.in_({row.person_id for row, _ in asked}), ManagedBackfillItem.outcome == "exception",
                                   ManagedBackfillItem.reason == LIVE_FOR[COMPANION], ManagedBackfillItem.motion.is_(None), MediaItem.source == "takeout",
-                                  MediaItem.person_id == ManagedBackfillItem.person_id, MediaItem.export_id.in_({item.export_id for _, item in asked}))
+                                  MediaItem.person_id == ManagedBackfillItem.person_id, MediaItem.export_id.in_({item.export_id for _, item in asked}),
+                                  ~transfer_ledger.moved(ManagedBackfillItem.person_id))
                            .order_by(MediaItem.path, MediaItem.id)).all()
     others = [(other_row, other) for other_row, other in found if side_of(other.path) is not None]
     wanted = {item.id for _, item in asked} | {other.id for _, other in others}

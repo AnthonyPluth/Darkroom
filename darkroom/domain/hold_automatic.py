@@ -124,10 +124,9 @@ def other_videos_due(opened: Session, only: int | None = None) -> list[int]:
 
 
 def moved_away(opened: Session, receipt_id: int) -> bool:
-    receipt = ManagedImportReceipt
-    person_id, sha1 = opened.execute(select(ManagedImportIntent.person_id, receipt.source_sha1).join(receipt, receipt.intent_id == ManagedImportIntent.id)
-                                     .where(receipt.id == receipt_id)).one()
-    return transfer_ledger.transferred(opened, person_id, sha1)
+    receipt, intent = ManagedImportReceipt, ManagedImportIntent
+    away = or_(transfer_ledger.covers(intent.person_id, receipt.source_sha1), transfer_ledger.moved_receipt())
+    return opened.scalar(select(receipt.id).join(intent, intent.id == receipt.intent_id).where(receipt.id == receipt_id, away)) is not None
 
 
 def record(opened: Session, now: float) -> int:

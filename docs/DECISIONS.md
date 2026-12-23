@@ -1874,3 +1874,20 @@ It extends the owner's decision of 2026-12-17, which was to fill the about 295 o
 | What may be deleted | Nothing more than before. Darkroom's files of such a pair are refused as third copies (`pair_link_differs`), whatever other files they are grouped with: the sent video's bytes are in Immich, but no still leads to it there. For the same reason the pair proves nothing for an export's ZIP or a held copy (`keeper_not_managed`), so those bytes are kept as they were while the photo was held |
 | Not changed | No screen, wording, setting, environment variable or migration |
 | Held by | `tests/test_live_photo_other_video.py`, `tests/test_hold_recheck.py`, `tests/test_mcp_tools.py` |
+
+## A photo moved to another person is no longer an open exception (#669, #747, 2026-12-23)
+
+**Awaiting the owner's answer.** Relayed by the coordinating session on 2026-12-23: the owner is being asked whether photos moved to another person may leave the Exceptions page. This section describes the proposal as built; it is a rule only once the owner agrees.
+
+| Item | As built |
+| --- | --- |
+| What was wrong | A backfill row written before its photo was moved is never updated, because the backfill does not select a moved photo. It stayed listed for ever as one Darkroom is on, and so did a Pixel refusal recorded as `transferred`. When only one half of a frozen Live Photo has the bytes that were moved (Immich's still can have other bytes than the export's), the other half was tried on every run and always ended `live_partial` |
+| What counts as moved | A photo whose bytes the person's transfer ledger covers (`transfer_ledger.covers`: a transfer whose trash was requested or done). Also the other half of a covered one, only when the backfill recorded the two as one frozen Live Photo of that person (`backfill-live:`), that Live Photo is not committed, the half still has the bytes that were frozen, and it is not mapped to an Immich asset of its own. Names and folders are never compared |
+| What it changes | Such a photo's backfill row, backfill hold and Pixel refusal are not open exceptions: they leave the page, its counts, groups and Run all now, the person's backfill exceptions, the parity report (with its unfinished Live Photo), the alerts and the assistants' counts, all through one predicate (`transfer_ledger.moved`, `moved_receipt` and `moved_compound`) |
+| Never sent | The run, Check again, the lone-half, motion-clip, safe-name, account, description and held-pair steps skip it, an owner's send choice is refused because the photo is not listed, it is not offered as another photo's companion, and the check before every upload (`backfill.gate`) refuses it |
+| If the move no longer stands | Everything is derived when read, and no row is rewritten, so the photo comes back as it was as soon as its transfer leaves the ledger, and the next run tries it again |
+| Still countable | `moved_photos` in the assistants' `exceptions` tool (kind, type and count) and `moved` in each person's backfill in `immich`. The batch's `backfill held live photo halves` and `backfill held motion clips` lines still count such a photo, under `transferred` |
+| Import holds | Not included: a hold on a photo of a managed import stays listed even if its bytes were moved, because the hold is also why that export's ZIP is kept |
+| What may be deleted | Nothing more than before: third copies and the ZIP and held-copy checks do not use the new predicate, and nothing on disk or in Immich changes |
+| Not changed | No screen, wording, setting, environment variable or migration |
+| Held by | `tests/test_moved_photos.py`, `tests/test_exceptions_plans.py`, `tests/test_mcp_tools.py` |

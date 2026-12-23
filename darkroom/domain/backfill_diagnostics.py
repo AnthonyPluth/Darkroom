@@ -10,8 +10,9 @@ from typing import Final
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from darkroom.domain import transfer_ledger
 from darkroom.providers import immich
-from darkroom.storage.models import ManagedBackfillItem
+from darkroom.storage.models import ManagedBackfillItem, MediaItem
 
 PHOTOS: Final = {"jpg": "jpeg", "jpeg": "jpeg", "jfif": "jpeg", "heic": "heic", "heif": "heic", "hif": "heic", "png": "png", "gif": "gif", "webp": "webp",
                  "avif": "avif", "tif": "tiff", "tiff": "tiff", "bmp": "bmp", "dng": "raw", "cr2": "raw", "cr3": "raw", "nef": "raw", "arw": "raw", "orf": "raw",
@@ -73,9 +74,9 @@ def bytes_by_cause(found: Mapping[int, Stalled]) -> dict[str, int]:
 
 
 def pending_ages(opened: Session, person_id: int, now: float) -> dict[str, int]:
-    rows = opened.execute(select(ManagedBackfillItem.since, ManagedBackfillItem.checked_at)
+    rows = opened.execute(select(ManagedBackfillItem.since, ManagedBackfillItem.checked_at).join(MediaItem, MediaItem.id == ManagedBackfillItem.item_id)
                           .where(ManagedBackfillItem.person_id == person_id, ManagedBackfillItem.outcome == "exception",
-                                 ManagedBackfillItem.reason == PENDING)).tuples().all()
+                                 ManagedBackfillItem.reason == PENDING, ~transfer_ledger.moved(person_id))).tuples().all()
     if not rows:
         return {}
     ages = Counter(age_of(max(now - since, 0.0)) for since, _checked in rows)

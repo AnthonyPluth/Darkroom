@@ -4,7 +4,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from typing import Final
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from darkroom import config
@@ -258,6 +258,12 @@ def compound_conflicts(opened: Session) -> list[dict[str, object]]:
                      ("compound_held_as_conflict", any(compound.hold == managed_compound.CONFLICT and compound.committed_at is None for compound in pairs)),
                      ("sent_before", any(was_sent(found) for found in related)), ("owner_choice", choices.get(row.id, "none"))))
     return tallied(keys)
+
+
+def moved_photos(opened: Session) -> list[dict[str, object]]:
+    items = exceptions.moved_items()
+    found = opened.execute(select(items.c.kind, items.c.type, func.count()).group_by(items.c.kind, items.c.type).order_by(items.c.kind, items.c.type)).all()
+    return [{"kind": str(kind), "type": str(found_type), "count": int(number)} for kind, found_type, number in found]
 
 
 def enrichment_fill(opened: Session, settings: config.Settings) -> list[dict[str, object]]:

@@ -11,7 +11,7 @@ from sqlalchemy import cast as sql_cast
 from sqlalchemy.orm import Session, aliased
 
 from darkroom.domain import (backfill, backfill_decisions, exports, hold_automatic, hold_resolutions, holds, immich_catalogue, managed_ingest, review, run_requests,
-                             takeout_copies)
+                             takeout_copies, transfer_ledger)
 from darkroom.domain.ingest import hold_apply, offset_release, same_shot_apply, tick_steps
 from darkroom.storage import db
 from darkroom.storage.models import (DedupeDecision, Event, Export, GoogleAccount, ImmichAsset, ManagedBackfillDecision, ManagedBackfillItem, ManagedEnrichmentGap, ManagedHoldResolution, ManagedImportIntent,
@@ -159,7 +159,7 @@ def hold_detail(opened: Session, receipt_id: int, now: float) -> dict[str, objec
     state = "on_it" if in_flight is not None else "needs_you" if unfinished and current in holds.ACTIONS else FINISHED
     hold = str(current) if current in holds.ACTIONS or current == DECLINED or not rows else rows[-1].hold
     facts = holds.facts_of(receipt.hold_facts)
-    actions = hold_actions(opened, receipt, hold, facts, now) if state == "needs_you" else []
+    actions = hold_actions(opened, receipt, hold, facts, now) if state == "needs_you" and listed(opened, "hold", receipt_id) else []
     if in_flight is not None and hold_resolutions.undoable(receipt, in_flight):
         actions = ["undo"]
     return {"kind": "hold", "id": receipt_id, "type": hold if in_flight is None else in_flight_type(in_flight.action), "state": state, "person_id": intent.person_id,
@@ -249,7 +249,11 @@ def hold_listed(opened_decision: ColumnElement[bool]) -> tuple[ColumnElement[boo
             or_(opened_decision, ManagedImportReceipt.metadata_hold.in_(tuple(holds.ACTIONS))))
 
 
-def hold_items() -> Item:
+def kept_apart(moved: ColumnElement[bool], wanted: bool) -> ColumnElement[bool]:
+    return moved if wanted else ~moved
+
+
+def hold_items(moved: bool = False) -> Item:
     source = holds.source_column()
     kind = case((OpenResolution.id.is_(None), ManagedImportReceipt.metadata_hold), (OpenResolution.action == SKIP, text(SKIPPED)),
                 (OpenResolution.action.in_(hold_resolutions.POST_UPLOAD), text(READ_BACK)), else_=text(DECISION))
@@ -259,7 +263,7 @@ def hold_items() -> Item:
                    source.label("source"), since.label("since"), ManagedImportIntent.export_id.label("export_id"))
             .select_from(ManagedImportReceipt).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
             .outerjoin(OpenResolution, and_(OpenResolution.receipt_id == ManagedImportReceipt.id, OpenResolution.state.in_(hold_resolutions.OPEN)))
-            .where(*hold_listed(OpenResolution.id.is_not(None))))
+            .where(*hold_listed(OpenResolution.id.is_not(None)), kept_apart(transfer_ledger.moved_receipt(), moved)))
 
 
 def review_items() -> Item:
@@ -277,7 +281,7 @@ def backfill_state() -> ColumnElement[str]:
     return case((backfill_retried(), text("on_it")), else_=text("needs_you"))
 
 
-def backfill_items() -> Item:
+def backfill_items(moved: bool = False) -> Item:
     row = ManagedBackfillItem
     item_id = sql_cast(row.item_id, String)
     opened_decision = exists().where(ManagedHoldResolution.receipt_id == ManagedImportReceipt.id, ManagedHoldResolution.state.in_(hold_resolutions.OPEN))
@@ -288,7 +292,7 @@ def backfill_items() -> Item:
     return (select(text("backfill").label("kind"), row.id.label("id"), (text(BACKFILL) + row.reason).label("type"), backfill_state().label("state"),
                    row.person_id.label("person_id"), text("backfill").label("source"), row.since.label("since"), MediaItem.export_id.label("export_id"))
             .select_from(row).join(MediaItem, MediaItem.id == row.item_id).outerjoin(Export, Export.id == MediaItem.export_id)
-            .where(row.reason.is_not(None), ~shown_as_hold))
+            .where(row.reason.is_not(None), ~shown_as_hold, kept_apart(transfer_ledger.moved(row.person_id), moved)))
 
 
 def not_on_every_pixel() -> ColumnElement[bool]:
@@ -296,13 +300,14 @@ def not_on_every_pixel() -> ColumnElement[bool]:
     return select(PixelPerson.pixel_id).where(PixelPerson.person_id == ImmichAsset.person_id, ~copy.exists()).correlate(ImmichAsset).exists()
 
 
-def pixel_items() -> Item:
+def pixel_items(moved: bool = False) -> Item:
     asset = ImmichAsset
+    away = or_(transfer_ledger.covers(asset.person_id, asset.sha1), transfer_ledger.covers(asset.person_id, MediaItem.sha1))
     return (select(text("pixel").label("kind"), asset.id.label("id"), (text(PIXEL) + asset.pixel_refusal).label("type"), text("on_it").label("state"),
                    asset.person_id.label("person_id"), text("pixel").label("source"), func.coalesce(asset.pixel_checked_at, asset.seen_at).label("since"),
                    MediaItem.export_id.label("export_id"))
             .select_from(asset).join(MediaItem, MediaItem.id == asset.original_item_id).where(asset.pixel_refusal.is_not(None), asset.status.in_((immich_catalogue.CATALOGED, "stored")), asset.original_item_id.is_not(None),
-                                      not_on_every_pixel()))
+                                      not_on_every_pixel(), kept_apart(away, moved)))
 
 
 def part_entry_items() -> Item:
@@ -316,6 +321,10 @@ def part_entry_items() -> Item:
 def everything(export: int | None = None) -> Subquery:
     found = union_all(*(items() for items in ITEMS)).subquery("exception_items")
     return found if export is None else select(found).where(found.c.export_id == export).subquery("export_items")
+
+
+def moved_items() -> Subquery:
+    return union_all(hold_items(moved=True), backfill_items(moved=True), pixel_items(moved=True)).subquery("moved_items")
 
 
 def filters(items: Subquery, wanted: Wanted) -> list[ColumnElement[bool]]:

@@ -731,7 +731,7 @@ class VerificationTests(unittest.TestCase):
     def test_the_outside_causes_name_another_person_and_a_photo_moved_to_another_person(self):
         world = self.world()
         jo = world.jo()
-        item = SimpleNamespace(person_id=jo.id, sha1="1" * 40, source="takeout", path=f"{jo.slug}/google-only/x.jpg")
+        item = SimpleNamespace(id=0, person_id=jo.id, sha1="1" * 40, source="takeout", path=f"{jo.slug}/google-only/x.jpg")
         self.assertEqual(backfill.outside_cause(world.opened, jo, SimpleNamespace(**{**vars(item), "person_id": jo.id + 99}), None), "other_person")
         self.assertEqual(backfill.outside_cause(world.opened, jo, item, "failed"), "other")
         with mock.patch.object(backfill.transfer_ledger, "transferred", return_value=True):
