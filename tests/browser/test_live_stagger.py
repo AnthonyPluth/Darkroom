@@ -477,6 +477,26 @@ class AskedWhileWaitingTests(unittest.TestCase):
         self.tab.emit("download", Download(self.downloads, "guid-1", REDIRECTED_1, "takeout-20261102T031000Z-001.zip", self.tab))
         self.assertFalse(self.browser.prompt_there())
 
+    def test_a_download_that_had_started_before_the_password_was_typed_does_not_count_as_accepted(self):
+        self.click(lambda tab: tab.ask(ShownField()))
+        early, later = (Download(self.downloads, guid, REDIRECTED_1, "takeout-20261102T031000Z-001.zip", self.tab) for guid in ("guid-1", "guid-2"))
+        self.tab.emit("download", early)
+        field = mock.Mock(evaluate=mock.Mock(return_value=ASKING))
+        with mock.patch.object(self.browser, "empty_prompt", return_value=(self.tab, field)):
+            self.assertTrue(self.browser.answer_prompt("jo@example.test", True, "made-up-canary"))
+        self.assertTrue(self.browser.prompt_there())
+        self.tab.emit("download", later)
+        self.assertFalse(self.browser.prompt_there())
+
+    def test_a_download_that_starts_during_the_second_look_is_kept(self):
+        def lets_through_while_looked_at(tab):
+            field = ShownField()
+            looks = iter((lambda: None, tab.let_through))
+            field.is_visible = lambda: next(looks)() is None
+            tab.ask(field)
+
+        self.assertEqual(self.click(lets_through_while_looked_at), ("guid-1", 1.0))
+
 
 if __name__ == "__main__":
     unittest.main()

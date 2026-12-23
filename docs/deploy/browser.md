@@ -211,7 +211,7 @@ Failure captures are served to signed-in users only, at `/api/browser/failures/<
 A household member can save an account's Google password on the People page. The worker asks Darkroom for it, over the private socket, only when Google's password prompt is on screen, and types it only when all of these hold: the browser is locked down (below); the prompt is in the job's own tab, or in the one tab that opened from it while the job's own click on a part was waiting; the page's address is `https://accounts.google.com` with exactly one `continue`, an address on `https://takeout.google.com`; it shows exactly one password field, Google's own (`Passwd`), enabled and empty (you may be typing); and the page names the job's account and no other. The address, with its `continue`, and the field are checked again right before typing. Then it presses Enter and waits up to 30 seconds for the prompt to go.
 
 - Gone, or followed by another prompt such as a code: accepted. No wait and no alert, unless the next page needs you.
-- Still on the page, but the download of the part the job clicked has started: accepted too, because a download leaves the page as it was.
+- Still on the page, but the download of the part the job clicked has started since the password was typed: accepted too, because a download leaves the page as it was.
 - Still there and no such download: refused. The worker never tries again and waits for you; Darkroom stops handing the password out until it is saved again.
 - Google asks before each part of a large export, so a later prompt in the same job is answered again; one within two minutes of the last answer is left to you for the rest of that job.
 

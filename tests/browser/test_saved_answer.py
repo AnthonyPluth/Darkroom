@@ -577,6 +577,7 @@ class TypingTests(unittest.TestCase):
                 self.assertTrue(browser.prompt_ready(EMAIL, True))
                 self.assertFalse(browser.answer_prompt(EMAIL, True, CANARY))
                 self.assertEqual((page.fields[0].value, page.fields[0].pressed), ("", []))
+                self.assertEqual(browser.not_ready, "field_not_ready")
         page = PromptPage()
         typing(page).answer_prompt(EMAIL, True, CANARY)
         self.assertEqual(page.asked[-2:], [live.KEEP_IT_HIDDEN, live.WHERE_AN_EMPTY_FIELD_IS])

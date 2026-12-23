@@ -79,6 +79,7 @@ class Live:
         self.downloads = downloads
         self.profile = profile
         self.arrived: list[Any] = []
+        self.arrived_before_typing: list[Any] = []
         self.clicked: str | None = None
         self.flights: dict[str, Any] = {}
         self.before_click: set[str] = set()
@@ -172,10 +173,12 @@ class Live:
             field.evaluate(KEEP_IT_HIDDEN, PASSWORD_FIELD_SHOWN_OR_NOT)
             if not at_an_empty_prompt(field):
                 page, self.answered = self.answered, None
+                self.not_ready = "field_not_ready"
                 page.evaluate(LET_GO)
                 return False
             self.typed_into = field
             field.fill(text, timeout=TYPING_TIMEOUT_MS)
+            self.arrived_before_typing = list(self.arrived)
             field.press("Enter", timeout=TYPING_TIMEOUT_MS)
             typed = True
         if not typed:
@@ -198,7 +201,8 @@ class Live:
             return None
 
     def let_the_part_through(self) -> bool:
-        return self.last_click is not None and any(self.is_from(each, self.last_click) for each in self.arrived)
+        since = [each for each in self.arrived if not any(each is early for early in self.arrived_before_typing)]
+        return self.last_click is not None and any(self.is_from(each, self.last_click) for each in since)
 
     def take_back(self) -> None:
         if self.answered is None:
@@ -283,7 +287,7 @@ class Live:
         looks = 0
         while not started.is_done():
             looks = looks + 1 if any(asks_for_a_password(page) for page in (self.page, *self.opened_while_clicking)) else 0
-            if looks >= LOOKS_TO_BE_THERE:
+            if looks >= LOOKS_TO_BE_THERE and not started.is_done():
                 raise AskedInstead("Google asked for a password before it let the part through")
             self.page.wait_for_timeout(PROMPT_POLL_MS)
 
