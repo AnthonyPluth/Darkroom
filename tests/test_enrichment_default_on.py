@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
 
@@ -370,7 +371,7 @@ class MarkerTests(DefaultOnWorld):
                                    last_checked=NOW, expires=None if sealed else NOW + DAY))
 
     def answer(self, token, asked):
-        with db.session(self.engine) as opened:
+        with db.session(self.engine) as opened, mock.patch.object(oidc, "utc_now", return_value=datetime.fromtimestamp(NOW + 10, UTC)):
             return oidc.apply_answer(opened, self.settings, opened.get(AuthSession, token), asked, NOW + 10)
 
     def marks(self):

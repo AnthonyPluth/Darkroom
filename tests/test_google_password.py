@@ -19,7 +19,7 @@ from darkroom.storage import db, secret_key, secretbox, share, share_key
 from darkroom.storage.models import AuthSession, BrowserJob, Event, GoogleAccount, GooglePassword, User
 from tests.api_world import SECRET_KEY, ApiCase
 from tests.privacy import no_leaks
-from tests.shared import VIEWER_SECRET, bound_share, fetch, settings_from, worker_fetch
+from tests.shared import VIEWER_SECRET, bound_share, fetch, settings_from, worker_fetch, writers_during
 
 ROOT = Path(__file__).resolve().parent.parent
 TOKEN = "google-password-worker-token-canary-0123456789abcdef"
@@ -416,6 +416,17 @@ class WhoSavedItTests(MemberWorld):
             oidc.remember_user(opened, oidc.Identity(JO, user.email, user.name, (), True), began)
         self.assertEqual(self.ask(job_id), (200, NOTHING))
         self.assertEqual(self.rows(), [])
+
+    def test_a_refusal_is_stamped_once_no_other_save_can_be_under_way(self):
+        self.save()
+        began = time.time() - 60
+        for again in (False, True):
+            with self.subTest(again=again), db.session(self.engine) as opened, writers_during(self, self.engine, oidc, "utc_now") as seen:
+                before = time.time()
+                oidc.access_ended(opened, JO, began)
+                user = opened.get(User, JO)
+                self.assertEqual((seen, user.access_ended_at), (["locked"], began))
+                self.assertGreaterEqual(user.access_refused_at, before)
 
     def test_nothing_is_handed_out_once_their_access_ended_and_the_page_shows_it_gone(self):
         self.save()
