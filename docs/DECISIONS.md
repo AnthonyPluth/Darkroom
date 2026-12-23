@@ -1859,7 +1859,7 @@ It extends the owner's decision of 2026-12-17, which was to fill the about 295 o
 
 ## A Live Photo that Immich linked to another video is accepted as Immich has it (#747, 2026-12-23)
 
-**Awaiting the owner's answer.** Relayed by the coordinating session on 2026-12-23: the owner is being asked whether Darkroom may accept such a Live Photo without asking for each one. This section describes the proposal as built; it is a rule only once the owner agrees. It amends "a half of a Live Photo is as strict as before" in the section above.
+**The owner's decision of 2026-12-23, paraphrased (relayed by the coordinating session from a decision-card tap on [the project thread](https://claude.ai/code/project/chan_019zQBof4SZJ9T8HjmSnd983?thread=cmsg_019zQBof4SZJ9T8HjmSnd983DvQpNUMDn6kLdgGzUN2Mvw), not the owner's own text):** Darkroom accepts such a Live Photo without asking for each one when its check passes, and one that fails stays listed with the reason recorded. It amends "a half of a Live Photo is as strict as before" in the section above.
 
 | Item | As built |
 | --- | --- |
@@ -1877,7 +1877,7 @@ It extends the owner's decision of 2026-12-17, which was to fill the about 295 o
 
 ## A photo moved to another person is no longer an open exception (#669, #747, 2026-12-23)
 
-**Awaiting the owner's answer.** Relayed by the coordinating session on 2026-12-23: the owner is being asked whether photos moved to another person may leave the Exceptions page. This section describes the proposal as built; it is a rule only once the owner agrees.
+**The owner's decision of 2026-12-23, paraphrased (relayed by the coordinating session from a decision-card tap on [the project thread](https://claude.ai/code/project/chan_019zQBof4SZJ9T8HjmSnd983?thread=cmsg_019zQBof4SZJ9T8HjmSnd983DvQpNUMDn6kLdgGzUN2Mvw), not the owner's own text):** photos moved to another person leave the Exceptions page, the leftover half of a moved Live Photo included; nothing is sent or deleted.
 
 | Item | As built |
 | --- | --- |
