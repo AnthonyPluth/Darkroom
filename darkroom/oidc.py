@@ -18,6 +18,7 @@ from sqlalchemy.orm.exc import StaleDataError
 
 from darkroom import tls
 from darkroom.config import Settings, demo_allowed, local_host, no_auth_allowed, oidc_configured
+from darkroom.dates import utc_now
 from darkroom.storage import db, secretbox
 from darkroom.storage.models import AuthPending, AuthSession, OAuthCode, OAuthGrant, OAuthToken, User
 
@@ -29,7 +30,6 @@ DISCOVERY_TTL = 3600.0
 RENEW_COOKIE_AFTER = 86_400.0
 COOKIE_MAX_AGE = 400 * 86_400
 NO_RECHECK_DAYS = 30
-RECHECK_RUN = 900.0
 RECHECK_AFTER = 86_400.0
 LEEWAY = 60
 MAX_REPLY = 1_000_000
@@ -391,9 +391,10 @@ def remember_user(opened: Session, who: Identity, now: float) -> User:
 
 
 def access_ended(opened: Session, sub: str, now: float) -> None:
+    db.write_lock(opened)
     user = opened.get(User, sub)
     if user is not None:
-        user.access_ended_at, user.access_refused_at = now, now
+        user.access_ended_at, user.access_refused_at = now, max(now, utc_now().timestamp())
         opened.flush()
 
 
@@ -546,9 +547,7 @@ def access_ended_since(opened: Session, settings: Settings, sub: str, since: flo
     if member_gone(opened, settings, sub, None, now) in ENDED_FOR_GOOD:
         return True
     user = opened.get(User, sub)
-    if user is None or user.access_refused_at is None:
-        return False
-    return user.access_refused_at >= since - (RECHECK_RUN if user.access_ended_at is not None else 0.0)
+    return user is not None and user.access_refused_at is not None and user.access_refused_at >= since
 
 
 def sweep_expired(opened: Session, now: float) -> None:

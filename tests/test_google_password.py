@@ -405,6 +405,18 @@ class WhoSavedItTests(MemberWorld):
             oidc.access_ended(opened, JO, began)
         self.assertEqual(self.forget_ended(), 1)
 
+    def test_another_session_that_passes_the_same_recheck_does_not_save_one_from_a_refusal(self):
+        began = time.time()
+        self.save()
+        job_id = self.job()
+        with db.session(self.engine, writing=True) as opened:
+            oidc.access_ended(opened, JO, began)
+        with db.session(self.engine, writing=True) as opened:
+            user = opened.get(User, JO)
+            oidc.remember_user(opened, oidc.Identity(JO, user.email, user.name, (), True), began)
+        self.assertEqual(self.ask(job_id), (200, NOTHING))
+        self.assertEqual(self.rows(), [])
+
     def test_nothing_is_handed_out_once_their_access_ended_and_the_page_shows_it_gone(self):
         self.save()
         self.member = SAM

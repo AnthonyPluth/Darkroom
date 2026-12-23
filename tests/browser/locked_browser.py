@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from darkroom_browser import live, policy
+from darkroom_browser import launch, live, policy
 
 EXECUTABLE = os.environ.get("DARKROOM_CHROMIUM_EXECUTABLE")
 CHANNELS = ("chromium",) if EXECUTABLE else ("chrome", "chromium")
@@ -23,7 +23,12 @@ SHIFT = 0xFFE1
 WORDS = "a page to look into"
 PAGE = f"<title>before</title><body><p>{WORDS}</p></body>".encode()
 LOCKED = {"may type": True, "inspector": False, "typed script": False, "typed source": False, "typed settings": False, "typed file": False, "policy writable": False}
-OPEN = {"may type": False, "inspector": True, "typed script": True, "typed source": True, "typed settings": True, "typed file": True, "policy writable": False}
+OPEN = {"may type": False, "inspector": True, "typed script": True, "typed source": True, "typed settings": True, "typed file": True, "policy writable": False,
+        "saving off": True, "signing in by itself off": True, "saving enforced": False}
+SAVING = {"may type": False, "saving off": True, "signing in by itself off": True, "saving enforced": True}
+SETTINGS = "chrome://settings/"
+EXPECTED = {"locked": LOCKED, "open": OPEN, "saving": SAVING}
+READ_SETTING = "name => new Promise((done) => chrome.settingsPrivate.getPref(name, done))"
 
 
 class Page(BaseHTTPRequestHandler):
@@ -127,6 +132,19 @@ def look(browser: live.Live, hands: Hands, home: str) -> dict[str, bool]:
     return seen
 
 
+def saving(browser: live.Live) -> dict[str, bool]:
+    browser.goto(SETTINGS)
+    offer, by_itself = (browser.page.evaluate(READ_SETTING, name) for name in launch.SAVING_OFF)
+    return {"saving off": offer["value"] is False, "signing in by itself off": by_itself["value"] is False, "saving enforced": offer.get("enforcement") == "ENFORCED"}
+
+
+def looked(mode: str, browser: live.Live, hands: Hands, home: str) -> dict[str, bool]:
+    if mode == "saving":
+        return {"may type": browser.may_type, **saving(browser)}
+    seen = look(browser, hands, home)
+    return seen if mode == "locked" else {**seen, **saving(browser)}
+
+
 def opened(channel: str, root: Path) -> live.Live:
     original = live.launch_options
 
@@ -140,7 +158,8 @@ def opened(channel: str, root: Path) -> live.Live:
         return live.open_context(profile, root, channel)
 
 
-def main(expected: dict[str, bool]) -> int:
+def main(mode: str) -> int:
+    expected = EXPECTED[mode]
     server = ThreadingHTTPServer(("127.0.0.1", 0), Page)
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.005}, daemon=True).start()
     hands, right = Hands(), True
@@ -148,7 +167,7 @@ def main(expected: dict[str, bool]) -> int:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
             browser = opened(channel, Path(folder))
             try:
-                seen = look(browser, hands, f"http://127.0.0.1:{server.server_address[1]}/")
+                seen = looked(mode, browser, hands, f"http://127.0.0.1:{server.server_address[1]}/")
             finally:
                 browser.close()
         print(json.dumps({"browser": channel, "as expected": seen == expected, **seen}), flush=True)
@@ -157,4 +176,4 @@ def main(expected: dict[str, bool]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main({"locked": LOCKED, "open": OPEN}[sys.argv[1]]))
+    sys.exit(main(sys.argv[1]))
