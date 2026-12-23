@@ -70,11 +70,12 @@ ENRICHMENT_FILL = ("enrichment_fill counts what the fill of a capture time and p
                    "duplicate, Immich already had it or the upload was found again after an uncertain answer; none, no answer yet), enrichment_state (the state of its "
                    "fill, or null) and fill, the first of these that applies: " + "; ".join(f"{code} ({text})" for code, text in FILL_REASONS.items())
                    + ". It asks Immich nothing, so whether Immich still lacks a value is not known here. ")
-HELD_LIVE_HALVES = ("held_live_halves counts the person's photos held in Needs you as live_partial or live_ambiguous, as the newest batch found them: items (how many), "
+HELD_LIVE_HALVES = ("held_live_halves counts the person's photos held as live_partial or live_ambiguous, as the newest batch found them (all are in Needs you except those counted as "
+                    "transferred, which are no longer listed): items (how many), "
                     "and one count per <reason>__<source>__<half>__<cause>, where reason is live_partial or live_ambiguous, source is phone, takeout or other, "
                     "half is still, video or other (from the file's kind), and cause is the first thing, in the order the backfill applies them, that keeps it held, "
                     "so the counts add up to items: " + "; ".join(f"{code} ({text})" for code, text in backfill.HELD_CAUSES.items()) + ". ")
-HELD_MOTION_CLIPS = ("held_motion_clips counts the person's motion-photo video clips held in Needs you as live_partial with a recorded motion outcome "
+HELD_MOTION_CLIPS = ("held_motion_clips counts the person's motion-photo video clips held as live_partial (in Needs you, except those counted as transferred) with a recorded motion outcome "
                      "(covered, differs or not_extracted), as the newest batch left them after its motion-clip step: items (how many), and one count per "
                      "<motion>__<still>__<cause>, where motion is the recorded outcome, still is the state of the still a covered clip's row names, or, "
                      "for a differs or not_extracted clip, of the one still of its export in its folder named with it whose row records the same outcome, "
@@ -357,7 +358,8 @@ TOOLS: list[dict[str, Any]] = [
      "waiting.",
      "inputSchema": schema(), "run": read_syncthing},
     {"name": "immich", "description": "Per person: whether an Immich key is saved, the import state, how far the reconcile has read, the last reconcile "
-     "(time and counts) and last failure, and backfill progress (mapped, left, exceptions by reason, last run); its newest backfill diagnostics "
+     "(time and counts) and last failure, and backfill progress (mapped, left, exceptions by reason, last run, and moved: the photos no longer counted as exceptions because they, or the "
+     "other half of a Live Photo frozen but not finished, were moved to another person, by the reason still recorded); its newest backfill diagnostics "
      "(photos left pending by cause, by cause and file kind, by cause and size, their bytes, how long they have been pending, how many photos Darkroom says it is on "
      "that the batch no longer selects, by reason and by why, and the person's Immich quota, usage and server version, or the fixed class of why that read failed); "
      + HELD_LIVE_HALVES + HELD_MOTION_CLIPS + "Plus the reconcile job, the minute check and when it last saw a change.",
@@ -375,11 +377,15 @@ TOOLS: list[dict[str, Any]] = [
      "usable or unreadable), place_known, media_kind, role, sent_before (tried or sent to Immich already), the newest decision on it (none, open, "
      "undone or superseded) and offset_release (due when the automatic release would take it now, resting when it would but waits after a failed "
      "try, not_due when it never selects it); unusable_holds, the Copy unavailable in Immich holds, by what Immich said of its copy (custody: other_owner, external, offline, unavailable, "
-     "not_visible, other_bytes, other, none_recorded or unreadable), role, media_kind and the newest decision (decided_by none, person or automatic, "
+     "not_visible, other_bytes, other, none_recorded or unreadable; or, for a Live Photo's still whose own copy is fine, still_not_linked: Immich links it to "
+     "no video, linked_video_unusable: Immich links it to another video that is not the person's own hidden one, or sent_video_missing: the video Darkroom "
+     "was to send with it has no Immich copy on record), role, media_kind and the newest decision (decided_by none, person or automatic, "
      "with its action and result); and compound_conflicts, the backfill photos listed as Live Photo conflicts in Immich, by which step wrote them (written_by: "
      "copied_pair, two copies already sent alone sharing one receipt, or pair_preflight, the pair's own check, or no_receipt), whether the pair's "
      "Live Photo is held as a conflict (compound_held_as_conflict), whether any of its receipts was sent before, and the owner's choice (none, "
-     "new_live or accept_parts). " + ENRICHMENT_FILL + "Counts only.",
+     "new_live or accept_parts). " + ENRICHMENT_FILL + "moved_photos counts, by kind and type, the photos left off the page and out of every count above "
+     "because they were moved to another person, or are one half of a Live Photo the backfill froze but never finished whose other half was moved: Darkroom sends "
+     "none of them, and they are listed again if the move no longer stands. Counts only.",
      "inputSchema": schema(), "run": read_exceptions},
     {"name": "settings", "description": "The Settings page's values and Darkroom's configuration. Keys, secrets and email addresses show only whether "
      "they are set.",

@@ -26,8 +26,9 @@ class Result:
     gap: str | None = None
 
 
-def unusable(kind: str) -> Result:
-    return Result("still_unusable", managed_upload.unusable_hold(kind), json.dumps({"kind": kind}, sort_keys=True))
+def unusable(kind: str, link: str | None = None) -> Result:
+    facts = {"kind": kind} if link is None else {"kind": kind, "link": link}
+    return Result("still_unusable", managed_upload.unusable_hold(kind), json.dumps(facts, sort_keys=True))
 
 
 def other_than_enrichment(intended: managed_metadata.Intended, seen: immich.Extracted, hold: str | None = NOT_ENRICHED) -> bool:
@@ -42,12 +43,6 @@ def gap_of(receipt: ManagedImportReceipt, intended: managed_metadata.Intended, s
         return None
     found = managed_metadata.differences(intended, seen)
     return found if json.loads(found)["differs"] else None
-
-
-def linked_as_intended(intended: managed_metadata.Intended, asset: immich.Asset, video_id: str | None) -> bool:
-    if intended.role == "single":
-        return True
-    return asset.live_video_id == video_id and (intended.role != "live_still" or video_id is not None)
 
 
 def inspect(reader: immich.ManagedReader, receipt: ManagedImportReceipt, intended: managed_metadata.Intended,
@@ -71,11 +66,13 @@ def inspect(reader: immich.ManagedReader, receipt: ManagedImportReceipt, intende
             asset, seen = reader.extracted(asset_id)
             if asset.sha1 != receipt.source_sha1:
                 return unusable("other_bytes")
-            if asset.kind != intended.kind or not linked_as_intended(intended, asset, video_id):
+            if asset.kind != intended.kind or (intended.role == "live_video" and asset.live_video_id != video_id):
                 return unusable("unavailable")
+            if intended.role == "live_still" and (link := managed_metadata.link_cause(reader, asset, video_id)) is not None:
+                return unusable("unavailable", link)
             if seen is not None and automatic and not check and other_than_enrichment(intended, seen, receipt.metadata_hold):
                 break
-            if seen is not None and (not check or managed_metadata.problem(intended, asset, seen, video_id) is None):
+            if seen is not None and (not check or managed_metadata.problem(intended, asset, seen, asset.live_video_id) is None):
                 return Result("rechecked" if check else "cleared", None, evidence=managed_metadata.evidence(asset, seen),
                               gap=gap_of(receipt, intended, seen, check))
     except (immich.NotCustody, immich.NotVisible) as error:

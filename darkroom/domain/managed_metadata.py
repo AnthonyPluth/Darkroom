@@ -14,8 +14,8 @@ from pathlib import PurePosixPath
 from typing import Any, BinaryIO, Final, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import select, update
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, select, update
+from sqlalchemy.orm import Session, aliased
 
 from darkroom import dates
 from darkroom.domain import managed_manifest, managed_upload, media, xmp
@@ -74,6 +74,11 @@ REASONS = {
 }
 VERIFIED = Report("verified", "Immich shows the intended metadata")
 WAITING = frozenset(REASONS[hold] for hold in ("not_extracted", "mismatch", "not_linked", "not_enriched"))
+STILL_NOT_LINKED: Final = "still_not_linked"
+LINKED_VIDEO_UNUSABLE: Final = "linked_video_unusable"
+SENT_VIDEO_MISSING: Final = "sent_video_missing"
+LINK_CAUSES: Final = (STILL_NOT_LINKED, LINKED_VIDEO_UNUSABLE, SENT_VIDEO_MISSING)
+LINKED_AS_IMMICH_HAS_IT: Final = ("import", "backfill")
 NOT_ONE_LIVE_PHOTO = Report("pending", "the receipts are not one Live Photo's video and still")
 CHECKED = ("returned", "bytes_verified", "metadata_verified", "committed")
 Turn = Literal["sent", "waiting"]
@@ -542,6 +547,10 @@ def evidence(asset: immich.Asset, seen: immich.Extracted | None) -> str:
     return json.dumps(shown | {"kind": asset.kind, "live_video_id": asset.live_video_id}, sort_keys=True)
 
 
+def with_link(raw: str | None, video_id: str) -> str:
+    return json.dumps(json.loads(raw or "{}") | {"live_video_id": video_id}, sort_keys=True)
+
+
 def verify_metadata(opened: Session, reader: immich.ManagedReader, receipt_id: int, intended: Intended, now: float,
                     pause: Callable[[float], None], video_id: str | None, polls: int = POLLS, last: bool = True) -> Report:
     found = "not_extracted"
@@ -628,6 +637,69 @@ def linked(intents: list[Intended], assets: list[immich.Asset]) -> bool:
     return not any(asset.live_video_id in ids for asset in assets)
 
 
+def own_hidden_video(reader: immich.ManagedReader, still: immich.Asset) -> bool:
+    if still.live_video_id is None or still.live_video_id == still.id:
+        return False
+    try:
+        found = reader.get_asset(still.live_video_id)
+    except (immich.NotCustody, immich.NotVisible):
+        return False
+    except immich.ImmichFailed as error:
+        if error.status == 404:
+            return False
+        raise
+    return found.kind == "VIDEO" and found.visibility == "hidden"
+
+
+def link_cause(reader: immich.ManagedReader, still: immich.Asset, sent_video_id: str | None) -> str | None:
+    if sent_video_id is None:
+        return SENT_VIDEO_MISSING
+    if still.live_video_id is None:
+        return STILL_NOT_LINKED
+    return None if still.live_video_id == sent_video_id or own_hidden_video(reader, still) else LINKED_VIDEO_UNUSABLE
+
+
+def shown_link(receipt: ManagedImportReceipt) -> str | None:
+    try:
+        found = json.loads(receipt.metadata_evidence or "null")
+    except ValueError:
+        return None
+    link = found.get("live_video_id") if isinstance(found, dict) else None
+    return link if isinstance(link, str) else None
+
+
+def linked_elsewhere(opened: Session, resource_key: str) -> bool:
+    receipt, mate = ManagedImportReceipt, aliased(ManagedImportReceipt)
+    rows = opened.scalars(select(mate).join(receipt, and_(mate.intent_id == receipt.intent_id, mate.compound_key == receipt.compound_key))
+                          .where(receipt.resource_key == resource_key, receipt.compound_key != resource_key)).all()
+    compounds: dict[tuple[int, str], dict[str | None, ManagedImportReceipt]] = {}
+    for row in rows:
+        compounds.setdefault((row.intent_id, row.compound_key), {})[role_of(row)] = row
+    return any(shown_link(found["live_still"]) not in (None, found["live_video"].asset_id) for found in compounds.values()
+               if found.keys() == {"live_still", "live_video"})
+
+
+def linked_to_another(opened: Session, reader: immich.ManagedReader, intent_id: int, intents: list[Intended], assets: list[immich.Asset]) -> str | None:
+    by_role = {intent.role: asset for intent, asset in zip(intents, assets, strict=True)}
+    still, video = by_role.get("live_still"), by_role.get("live_video")
+    if still is None or video is None or still.kind != "IMAGE" or video.kind != "VIDEO" or still.live_video_id in (None, video.id):
+        return None
+    kind = opened.scalar(select(ManagedImportIntent.kind).where(ManagedImportIntent.id == intent_id))
+    opened.commit()
+    return still.live_video_id if kind in LINKED_AS_IMMICH_HAS_IT and own_hidden_video(reader, still) else None
+
+
+def sent_video_refusal(opened: Session, reader: immich.ManagedReader, sent: ManagedImportReceipt, now: float) -> Report | None:
+    try:
+        reader.verify_stored(str(sent.asset_id), sent.source_sha1, sent.expected_bytes)
+    except (immich.NotCustody, immich.NotVisible) as error:
+        return managed_upload.hold_unusable(opened, sent, ("metadata_verified",), now, managed_upload.kind_of(error),
+                                            "the video Darkroom sent is not an available managed original of this person")
+    except immich.ChecksumMismatch:
+        return managed_upload.hold_unusable(opened, sent, ("metadata_verified",), now, "other_bytes", "the video Darkroom sent has another size in Immich")
+    return None
+
+
 def role_of(row: ManagedImportReceipt) -> str | None:
     intended = intended_of(row.expected_metadata)
     return None if intended is None else intended.role
@@ -685,8 +757,18 @@ def commit_compound(opened: Session, reader: immich.ManagedReader, intent_id: in
     for asset, row in zip(assets, rows, strict=True):
         if asset.sha1 != row.source_sha1:
             return managed_upload.hold_unusable(opened, row, ("metadata_verified",), now, "other_bytes", "an asset of the item holds other bytes than its source")
-    if not linked([intent for intent in intents if intent is not None], assets):
-        return Report("pending", REASONS["not_linked"] if "live_still" in roles else "separate assets of the item are linked")
+    known = [intent for intent in intents if intent is not None]
+    other: str | None = None
+    if not linked(known, assets):
+        try:
+            other = linked_to_another(opened, reader, intent_id, known, assets)
+            refused = None if other is None else sent_video_refusal(opened, reader, rows[[intent.role for intent in known].index("live_video")], now)
+        except immich.ImmichFailed:
+            return Report("pending", "the item's assets could not be read again")
+        if refused is not None:
+            return refused
+        if other is None:
+            return Report("pending", REASONS["not_linked"] if "live_still" in roles else "separate assets of the item are linked")
     opened.commit()
     db.write_lock(opened)
     if current is not None and not current():
@@ -700,9 +782,10 @@ def commit_compound(opened: Session, reader: immich.ManagedReader, intent_id: in
     changed = 0
     for row in rows:
         if row.state == "metadata_verified":
+            relinked = {"metadata_evidence": with_link(row.metadata_evidence, other)} if other is not None and role_of(row) == "live_still" else {}
             changed += opened.connection().execute(update(receipt).where(receipt.id == row.id, receipt.state == "metadata_verified", receipt.asset_id == row.asset_id,
                                                                         receipt.updated_at == row.updated_at, receipt.metadata_hold.is_(None))
-                                                   .values(state="committed", committed_at=now, updated_at=now)).rowcount
+                                                   .values(state="committed", committed_at=now, updated_at=now, **relinked)).rowcount
     present = set(opened.scalars(select(receipt.id).where(receipt.intent_id == intent_id, receipt.compound_key == compound_key)))
     if changed != sum(row.state == "metadata_verified" for row in rows) or present != {row.id for row in rows}:
         opened.rollback()

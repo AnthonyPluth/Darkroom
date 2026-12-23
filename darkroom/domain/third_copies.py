@@ -15,7 +15,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from darkroom import config, dates, monitoring
-from darkroom.domain import accounts, backfill, events, immich_reconcile, same_shot, transfer_ledger
+from darkroom.domain import accounts, backfill, events, immich_reconcile, managed_metadata, same_shot, transfer_ledger
 from darkroom.providers import immich
 from darkroom.storage import db, paths
 from darkroom.storage.models import (DedupeDecision, DuplicateRemoval, Export, ExportPart, ImmichAsset, ManagedAssetVersion, ManagedBackfillItem, ManagedEnrichmentGap,
@@ -254,6 +254,8 @@ def dependency(opened: Session, person: Person, item: MediaItem, version: Manage
               .where(ReviewItem.status.in_(("pending", "kept_both")), or_(DedupeDecision.matched_item_id == item.id, DedupeDecision.takeout_item_id == item.id)))
     if opened.execute(review.limit(1)).first() is not None:
         return "review_open"
+    if managed_metadata.linked_elsewhere(opened, f"{backfill.SOURCE}{item.id}"):
+        return "pair_link_differs"
     receipts = receipts_of(opened, item)
     backfilled = opened.scalars(select(ManagedBackfillItem.receipt_id).where(ManagedBackfillItem.item_id == item.id)).one_or_none()
     if backfilled is not None and backfilled not in {receipt.id for receipt in receipts}:

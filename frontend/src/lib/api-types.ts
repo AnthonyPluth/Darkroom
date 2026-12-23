@@ -531,6 +531,7 @@ export interface HoldFacts {
   description_length?: number | null;
   description_unwritable?: boolean;
   kind?: string;
+  link?: string;
   differs?: string[];
   immich_taken?: string | null;
   immich_offset?: number | null;

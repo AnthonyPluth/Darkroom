@@ -98,7 +98,7 @@ HELD_CAUSES: Final[dict[str, str]] = {
     "other_person": "the photo now belongs to another person",
     "unknown_contents": "its file changed and could not be fingerprinted",
     "outside_folders": "it is no longer in the person's google-only/ or originals/immich/ folder",
-    "transferred": "it was moved to another person in Immich",
+    "transferred": "it, or the other half of the Live Photo it was frozen in, was moved to another person in Immich, so it is no longer listed",
     MOTION_RECORDED: ("its row records a motion-photo outcome, which the lone-half step never looks at; the motion-clip step covers or sends a video half "
                       "of a motion photo, and held_motion_clips says why one stays"),
     "export_missing": "its export's record is gone",
@@ -303,8 +303,8 @@ def copied_of(opened: Session, item_ids: Sequence[int], besides: int | None = No
 
 def exceptions(opened: Session, person_id: int) -> dict[str, list[int]]:
     found: dict[str, list[int]] = defaultdict(list)
-    rows = opened.execute(select(ManagedBackfillItem.reason, ManagedBackfillItem.item_id).where(ManagedBackfillItem.person_id == person_id,
-                                                                                               ManagedBackfillItem.reason.is_not(None))
+    rows = opened.execute(select(ManagedBackfillItem.reason, ManagedBackfillItem.item_id).join(MediaItem, MediaItem.id == ManagedBackfillItem.item_id)
+                          .where(ManagedBackfillItem.person_id == person_id, ManagedBackfillItem.reason.is_not(None), ~transfer_ledger.moved(person_id))
                           .order_by(ManagedBackfillItem.item_id)).all()
     for reason, item_id in rows:
         found[str(reason)].append(item_id)
@@ -614,10 +614,16 @@ class Backfill:
                 return False
         return True
 
+    def pair_linked(self, still: immich.Asset, video: immich.Asset, receipt: ManagedImportReceipt | None) -> bool:
+        if still.live_video_id == video.id:
+            return video.visibility == "hidden"
+        accepted = None if receipt is None else managed_metadata.shown_link(receipt)
+        return accepted is not None and accepted == still.live_video_id and managed_metadata.own_hidden_video(self.reader, still)
+
     def verify_pair(self, items: tuple[MediaItem, MediaItem], ids: tuple[str, str],
                     receipts: tuple[ManagedImportReceipt | None, ManagedImportReceipt | None]) -> tuple[Verified, Verified]:
         still, video = (self.reader.get_asset(asset_id) for asset_id in ids)
-        if still.kind != "IMAGE" or video.kind != "VIDEO" or still.id == video.id or still.live_video_id != video.id or video.visibility != "hidden":
+        if still.kind != "IMAGE" or video.kind != "VIDEO" or still.id == video.id or not self.pair_linked(still, video, receipts[0]):
             raise immich.NotCustody("Immich's assets are not one linked Live Photo")
         verified = []
         for item, asset, receipt in zip(items, (still, video), receipts, strict=True):
@@ -637,7 +643,8 @@ class Backfill:
         mapped = []
         for item, member in zip(items, found, strict=True):
             asset, receipt = member.asset, member.receipt
-            version = version_of(self.opened, self.person, asset.id, item.sha1, item.bytes, asset.kind, asset.live_video_id, member.snapshot, self.now)
+            linked = asset.live_video_id if asset.live_video_id == found[1].asset.id else None
+            version = version_of(self.opened, self.person, asset.id, item.sha1, item.bytes, asset.kind, linked, member.snapshot, self.now)
             origin(self.opened, version, kind, item, receipt, self.now)
             receipt_id = None if receipt is None else receipt.id
             record(self.opened, self.person, item.id, None, self.now, version.id, receipt_id)
@@ -1113,7 +1120,7 @@ class Backfill:
         query = (select(MediaItem).join(row, row.item_id == MediaItem.id)
                  .where(row.person_id == self.person.id, row.outcome == "exception", row.reason == LIVE_DEAD_END, row.motion.is_(None),
                         MediaItem.person_id == self.person.id, known_contents(), google_only(self.person), imported,
-                        transfer_ledger.not_transferred(self.person.id, MediaItem.sha1), *(() if only is None else (MediaItem.id == only,)))
+                        ~transfer_ledger.moved(self.person.id), *(() if only is None else (MediaItem.id == only,)))
                  .order_by(MediaItem.id))
         found = self.opened.scalars(query).all()
         if not found:
@@ -1139,7 +1146,7 @@ class Backfill:
     def motion_backlog(self, only: int | None) -> None:
         imported = or_(MediaItem.export_id.is_(None), exists(select(Export.id).where(Export.id == MediaItem.export_id, Export.status == IMPORTED)))
         found = self.held_clips(only, MediaItem.person_id == self.person.id, known_contents(), google_only(self.person), imported,
-                                transfer_ledger.not_transferred(self.person.id, MediaItem.sha1))
+                                ~transfer_ledger.moved(self.person.id))
         planned = [Planned(clip.id, contents(clip), str(held.motion), *self.planned_still(held, plan[0])) for held, clip in found
                    if (plan := self.clip_plan(clip, held))[2] is None and (held.motion != COVERED or plan[0] is not None)]
         for one in planned:
@@ -1292,7 +1299,7 @@ class Backfill:
         query = (select(MediaItem).join(row, row.item_id == MediaItem.id)
                  .where(row.person_id == self.person.id, row.outcome == "exception", row.reason == NAME_REFUSED, row.motion.is_(None), ~owner_chose(OWNER_NAME),
                         MediaItem.person_id == self.person.id, known_contents(), google_only(self.person),
-                        transfer_ledger.not_transferred(self.person.id, MediaItem.sha1), *(() if only is None else (MediaItem.id == only,)))
+                        ~transfer_ledger.moved(self.person.id), *(() if only is None else (MediaItem.id == only,)))
                  .order_by(MediaItem.id))
         found = [item for item in self.opened.scalars(query).all() if safe_name(PurePosixPath(item.path).name) is not None]
         if not found:
@@ -1343,7 +1350,7 @@ class Backfill:
             return
         found = list(self.opened.scalars(select(row.item_id).join(MediaItem, MediaItem.id == row.item_id)
                                         .where(row.person_id == self.person.id, row.outcome == "mapped", row.reason == NO_SOURCE, MediaItem.person_id == self.person.id,
-                                               ~owner_chose(OWNER_ACCOUNT), ~owner_chose(OWNER_OFF_PIXELS), *(() if only is None else (row.item_id == only,)))
+                                               ~transfer_ledger.moved(self.person.id), ~owner_chose(OWNER_ACCOUNT), ~owner_chose(OWNER_OFF_PIXELS), *(() if only is None else (row.item_id == only,)))
                                         .order_by(row.item_id)))
         removing = copy_removals.removing(self.opened, found)
         chosen = 0
@@ -1400,7 +1407,8 @@ class Backfill:
         found = {int(held.resource_key.removeprefix(KEY)): held for held in self.opened.scalars(query).all() if held.resource_key.removeprefix(KEY).isdigit()}
         if not found:
             return
-        items = {item.id: item for item in self.opened.scalars(select(MediaItem).where(MediaItem.id.in_(found), MediaItem.person_id == self.person.id))}
+        items = {item.id: item for item in self.opened.scalars(select(MediaItem).where(MediaItem.id.in_(found), MediaItem.person_id == self.person.id,
+                                                                                          ~transfer_ledger.moved(self.person.id)))}
         ready = [held.id for item_id, held in sorted(found.items(), key=lambda pair: pair[1].id)
                  if item_id in items and (items[item_id].sha1, items[item_id].bytes) == (held.source_sha1, held.expected_bytes)
                  and getattr(managed_metadata.intended_of(held.expected_metadata), "role", None) == "single"]
@@ -1417,7 +1425,7 @@ class Backfill:
         found = self.opened.execute(select(compound.id, intent.id).join(intent, intent.id == compound.intent_id)
                                     .where(intent.kind == KIND, intent.person_id == self.person.id, intent.owner_id == self.owner_id,
                                            compound.compound_key.startswith(backfill_live.LIVE_KEY, autoescape=True), compound.hold == OFFSET_HOLD,
-                                           compound.committed_at.is_(None), *mine)
+                                           compound.committed_at.is_(None), ~transfer_ledger.moved_compound(self.person.id), *mine)
                                     .order_by(compound.id)).tuples().all()
         self.opened.commit()
         for compound_id, intent_id in found:
@@ -1969,7 +1977,8 @@ class Backfill:
         chosen = self.chosen = {item_id: pair for item_id, pair in chosen_pairs(choices, rows).items() if not frozen.pairs.keys() & set(pair.items)}
         recorded = backfill_live.recorded(self.opened, self.person.id, halves - frozen.holds.keys(), rows.keys()) if halves else backfill_live.Groups({}, {})
         paired = recorded.pairs | chosen | frozen.pairs
-        sources = whole_items(self.opened, {half for item in waiting if (pair := paired.get(item.id)) is not None for half in pair.items} & rows.keys())
+        sources = whole_items(self.opened, {half for item in waiting if (pair := paired.get(item.id)) is not None for half in pair.items} & rows.keys(),
+                              ~transfer_ledger.moved(self.person.id))
         halves_paired = {half for pair in paired.values() for half in pair.items} - choices.keys()
         apart = alone | {item_id for item_id, choice in live_choices(self.opened, halves_paired).items() if choice.action in OWNER_ALONE}
         pairs = {item_id: pair for item_id, pair in paired.items() if not apart & set(pair.items)}
@@ -2057,13 +2066,14 @@ def retried_of(opened: Session, row_ids: Collection[int]) -> set[int]:
     if not row_ids:
         return set()
     return set(opened.scalars(select(ManagedBackfillItem.id).join(MediaItem, MediaItem.id == ManagedBackfillItem.item_id)
-                              .where(ManagedBackfillItem.id.in_(sorted(set(row_ids))), ManagedBackfillItem.reason.is_not(None), retried())))
+                              .where(ManagedBackfillItem.id.in_(sorted(set(row_ids))), ManagedBackfillItem.reason.is_not(None), retried(),
+                                     ~transfer_ledger.moved(ManagedBackfillItem.person_id))))
 
 
 def needing_you(opened: Session, person: Person, since: float) -> Counter[str]:
     row = ManagedBackfillItem
     found = opened.execute(select(row.reason, func.count()).join(MediaItem, MediaItem.id == row.item_id)
-                           .where(row.person_id == person.id, row.reason.is_not(None), row.checked_at >= since, ~retried()).group_by(row.reason)).all()
+                           .where(row.person_id == person.id, row.reason.is_not(None), row.checked_at >= since, ~retried(), ~transfer_ledger.moved(person.id)).group_by(row.reason)).all()
     return Counter({str(reason): int(number) for reason, number in found})
 
 
@@ -2075,7 +2085,7 @@ def left_to_do(person: Person, again: int | None = None) -> tuple[ColumnElement[
     checked_again = and_(MediaItem.id == again, row.outcome == "exception", asked) if again is not None else false()
     unsettled = ~exists(select(row.id).where(mine, or_(row.reason.is_(None), ~retried()), ~checked_again))
     finished = ~exists(select(Export.id).where(Export.id == MediaItem.export_id, Export.status.not_in((IMPORTED, *ENDED))))
-    return MediaItem.person_id == person.id, known_contents(), or_(immich_originals(person), google_only(person)), unsettled, finished, transfer_ledger.not_transferred(person.id, MediaItem.sha1)
+    return MediaItem.person_id == person.id, known_contents(), or_(immich_originals(person), google_only(person)), unsettled, finished, ~transfer_ledger.moved(person.id)
 
 
 def half_of(path: PurePosixPath) -> str:
@@ -2093,7 +2103,7 @@ def outside_cause(opened: Session, person: Person, item: MediaItem, status: str 
         return "outside_folders"
     if status is not None and status not in (IMPORTED, *ENDED):
         return f"export_{status}"
-    if transfer_ledger.transferred(opened, person.id, item.sha1):
+    if transfer_ledger.item_moved(opened, person.id, item):
         return "transferred"
     return "other"
 
@@ -2101,7 +2111,7 @@ def outside_cause(opened: Session, person: Person, item: MediaItem, status: str 
 def outside_batch(opened: Session, person: Person) -> dict[str, int]:
     row = ManagedBackfillItem
     found = opened.execute(select(row.reason, MediaItem).join(MediaItem, MediaItem.id == row.item_id)
-                           .where(row.person_id == person.id, row.reason.is_not(None), retried()).order_by(MediaItem.id)).tuples().all()
+                           .where(row.person_id == person.id, row.reason.is_not(None), retried(), ~transfer_ledger.moved(person.id)).order_by(MediaItem.id)).tuples().all()
     if not found:
         return {}
     selectable = set(opened.scalars(select(MediaItem.id).where(*left_to_do(person))))
@@ -2125,10 +2135,10 @@ def takeout_sources(opened: Session, person: Person, *more: ColumnElement[bool])
     return [Source._make(row) for row in opened.execute(rows.execution_options(yield_per=backfill_live.ROWS))]
 
 
-def whole_items(opened: Session, item_ids: Collection[int]) -> dict[int, MediaItem]:
+def whole_items(opened: Session, item_ids: Collection[int], *more: ColumnElement[bool]) -> dict[int, MediaItem]:
     if not item_ids:
         return {}
-    return {item.id: item for item in opened.scalars(select(MediaItem).where(MediaItem.id.in_(sorted(item_ids))))}
+    return {item.id: item for item in opened.scalars(select(MediaItem).where(MediaItem.id.in_(sorted(item_ids)), *more))}
 
 
 def immich_originals(person: Person) -> ColumnElement[bool]:
@@ -2137,7 +2147,7 @@ def immich_originals(person: Person) -> ColumnElement[bool]:
 
 def owned(opened: Session, person: Person, item: MediaItem) -> bool:
     folder = immich_originals(person) if phone_original(person, item) else google_only(person)
-    own = (MediaItem.person_id == person.id, known_contents(), folder, transfer_ledger.not_transferred(person.id, MediaItem.sha1))
+    own = (MediaItem.person_id == person.id, known_contents(), folder, ~transfer_ledger.moved(person.id))
     return opened.scalar(select(MediaItem.id).where(MediaItem.id == item.id, *own)) is not None
 
 
@@ -2498,7 +2508,7 @@ def represented_companions(opened: Session, candidates: Sequence[MediaItem], by:
 
 def alert_stuck(opened: Session, settings: config.Settings, person: Person, now: float, notifier: alerts.Notifier | None) -> None:
     stuck = opened.execute(select(ManagedBackfillItem.since).join(MediaItem, MediaItem.id == ManagedBackfillItem.item_id)
-                           .where(ManagedBackfillItem.person_id == person.id, ManagedBackfillItem.reason.is_not(None), retried(),
+                           .where(ManagedBackfillItem.person_id == person.id, ManagedBackfillItem.reason.is_not(None), retried(), ~transfer_ledger.moved(person.id),
                                   ManagedBackfillItem.since <= now - STUCK_SECONDS)).scalars().all()
     if not stuck:
         return

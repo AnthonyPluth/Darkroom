@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from darkroom import config
-from darkroom.domain import backfill, events, managed_switch, managed_switch_command
+from darkroom.domain import backfill, events, managed_switch, managed_switch_command, transfer_ledger
 from darkroom.domain.managed_switch_command import Result
 from darkroom.providers import immich
 from darkroom.storage import db
@@ -48,6 +48,14 @@ class Progress:
     left: int
     declined: int = 0
     left_out: int = 0
+    moved: tuple[tuple[str, int], ...] = ()
+
+
+def by_reason(opened: Session, person: Person, moved: bool) -> list[tuple[str, int]]:
+    row, away = ManagedBackfillItem, transfer_ledger.moved(person.id)
+    rows = opened.execute(select(row.reason, func.count(row.id)).join(MediaItem, MediaItem.id == row.item_id)
+                          .where(row.person_id == person.id, row.reason.is_not(None), away if moved else ~away).group_by(row.reason).order_by(row.reason)).all()
+    return [(str(reason), int(count)) for reason, count in rows]
 
 
 def progress(opened: Session, person: Person) -> Progress:
@@ -55,17 +63,14 @@ def progress(opened: Session, person: Person) -> Progress:
     duplicates = opened.scalar(select(func.count(ManagedBackfillItem.id)).join(ManagedImportReceipt, ManagedImportReceipt.id == ManagedBackfillItem.receipt_id)
                                .where(ManagedBackfillItem.person_id == person.id, ManagedBackfillItem.outcome == "mapped",
                                       ManagedImportReceipt.upload_outcome == "duplicate")) or 0
-    rows = opened.execute(select(ManagedBackfillItem.reason, func.count(ManagedBackfillItem.id)).where(ManagedBackfillItem.person_id == person.id,
-                                                                                                     ManagedBackfillItem.reason.is_not(None))
-                          .group_by(ManagedBackfillItem.reason).order_by(ManagedBackfillItem.reason)).all()
     left = opened.scalar(select(func.count(MediaItem.id)).where(*backfill.left_to_do(person))) or 0
     declined = opened.scalar(select(func.count(ManagedBackfillItem.id)).where(ManagedBackfillItem.person_id == person.id,
                                                                             ManagedBackfillItem.outcome == backfill.DECLINED)) or 0
     left_out = opened.scalar(select(func.count(ManagedBackfillItem.id)).where(ManagedBackfillItem.person_id == person.id,
                                                                             ManagedBackfillItem.outcome == backfill.OWNER_DECLINED)) or 0
-    exceptions = tuple((str(reason), count, backfill.REASONS.get(str(reason), UNKNOWN_REASON)) for reason, count in rows)
+    exceptions = tuple((reason, count, backfill.REASONS.get(reason, UNKNOWN_REASON)) for reason, count in by_reason(opened, person, moved=False))
     return Progress(is_on(person), imports_state(person), managed_switch.has_key(person), mapped, duplicates, exceptions,
-                    last_run(opened, person), left, declined, left_out)
+                    last_run(opened, person), left, declined, left_out, tuple(by_reason(opened, person, moved=True)))
 
 
 def covered(opened: Session, person: Person) -> int:
