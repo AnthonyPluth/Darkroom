@@ -1,3 +1,4 @@
+import ast
 import sqlite3
 import tempfile
 import unittest
@@ -3140,6 +3141,45 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(connection.exec_driver_sql("SELECT name, cleanup_enabled FROM devices ORDER BY id").all(), [("iPhone", 1), ("Old", 0)])
             self.assertEqual(connection.exec_driver_sql("SELECT photokit_id FROM phone_assets").scalars().all(), ["A"])
 
+    def test_0099_pixel_transport_rows_gain_empty_remote_state_columns_and_keep_everything_else(self):
+        self.start_at("0098")
+        config = db.alembic_config(self.engine)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
+            connection.exec_driver_sql("INSERT INTO google_accounts (id, email, default_person_id, created) VALUES (1, 'jo@example.test', 1, 1.0)")
+            connection.exec_driver_sql("INSERT INTO pixels (id, name, google_account_id, created) VALUES (1, 'Pixel', 1, 1.0)")
+            connection.exec_driver_sql("INSERT INTO pixel_transport (pixel_id, completion, error, updated) VALUES (1, 99.5, 'held', 2.0)")
+            shape = [column["name"] for column in inspect(connection).get_columns("pixel_transport")]
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(connection.exec_driver_sql("SELECT completion, error, remote_state, need_items, need_bytes FROM pixel_transport").all(), [(99.5, "held", None, None, None)])
+            connection.exec_driver_sql("UPDATE pixel_transport SET remote_state = 'valid', need_items = 3, need_bytes = 5000000000")
+            self.assertEqual(connection.exec_driver_sql("SELECT remote_state, need_items, need_bytes FROM pixel_transport").all(), [("valid", 3, 5000000000)])
+        with self.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0098")
+            self.assertEqual([column["name"] for column in inspect(connection).get_columns("pixel_transport")], shape)
+            self.assertEqual(connection.exec_driver_sql("SELECT completion, error FROM pixel_transport").all(), [(99.5, "held")])
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+
+
+def functions_outside_any_class(node):
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
+            yield child.name
+        elif not isinstance(child, ast.ClassDef):
+            yield from functions_outside_any_class(child)
+
+
+class TestsThatRunTests(unittest.TestCase):
+    def test_every_test_function_is_in_a_class_so_unittest_finds_it(self):
+        for path in sorted(Path(__file__).parent.rglob("*.py")):
+            with self.subTest(path.name):
+                self.assertEqual([name for name in functions_outside_any_class(ast.parse(path.read_text())) if name.startswith("test_")], [])
+
 
 if on_postgres():
 
@@ -3231,30 +3271,6 @@ if on_postgres():
             self.addCleanup(other.dispose)
             db.migrate(self.engine)
             self.assertEqual(inspect(other).get_table_names(), [])
-
-    def test_0099_pixel_transport_rows_gain_empty_remote_state_columns_and_keep_everything_else(self):
-        self.start_at("0098")
-        config = db.alembic_config(self.engine)
-        with self.engine.begin() as connection:
-            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
-            connection.exec_driver_sql("INSERT INTO google_accounts (id, email, default_person_id, created) VALUES (1, 'jo@example.test', 1, 1.0)")
-            connection.exec_driver_sql("INSERT INTO pixels (id, name, google_account_id, created) VALUES (1, 'Pixel', 1, 1.0)")
-            connection.exec_driver_sql("INSERT INTO pixel_transport (pixel_id, completion, error, updated) VALUES (1, 99.5, 'held', 2.0)")
-            shape = [column["name"] for column in inspect(connection).get_columns("pixel_transport")]
-        db.migrate(self.engine)
-        with self.engine.begin() as connection:
-            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
-            self.assertEqual(connection.exec_driver_sql("SELECT completion, error, remote_state, need_items, need_bytes FROM pixel_transport").all(), [(99.5, "held", None, None, None)])
-            connection.exec_driver_sql("UPDATE pixel_transport SET remote_state = 'valid', need_items = 3, need_bytes = 5000000000")
-            self.assertEqual(connection.exec_driver_sql("SELECT remote_state, need_items, need_bytes FROM pixel_transport").all(), [("valid", 3, 5000000000)])
-        with self.engine.begin() as connection:
-            config.attributes["connection"] = connection
-            command.downgrade(config, "0098")
-            self.assertEqual([column["name"] for column in inspect(connection).get_columns("pixel_transport")], shape)
-            self.assertEqual(connection.exec_driver_sql("SELECT completion, error FROM pixel_transport").all(), [(99.5, "held")])
-        db.migrate(self.engine)
-        with self.engine.begin() as connection:
-            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
 
 
 if __name__ == "__main__":
