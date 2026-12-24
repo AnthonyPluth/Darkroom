@@ -1,6 +1,8 @@
 # Claude Code notes
 
-Repo conventions, commands and layout are in [AGENTS.md](AGENTS.md); read it first, especially "Darkroom's promises".
+Repo conventions, commands and layout are in [AGENTS.md](AGENTS.md), imported below; see especially "Darkroom's promises".
+
+@AGENTS.md
 
 ## Model routing
 
