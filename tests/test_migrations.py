@@ -840,7 +840,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0062")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0098")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0099")
             for table, _, point, _ in columns:
                 self.assertIsNone(connection.exec_driver_sql(f"SELECT {point} FROM {table}").scalar_one())
             config.attributes["connection"] = connection
@@ -887,7 +887,7 @@ class MigrationTests(unittest.TestCase):
             command.downgrade(config, "0063")
             raise RuntimeError("abort downgrade")
         with self.engine.begin() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0098")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0099")
             config.attributes["connection"] = connection
             command.downgrade(config, "0063")
             self.assertEqual(connection.exec_driver_sql("SELECT status, hold_path FROM review_items").one(), ("pending", "_inbox/jo/review/export-1/a.jpg"))
@@ -2023,7 +2023,7 @@ class MigrationTests(unittest.TestCase):
                     command.downgrade(config, "0094")
                 with self.engine.begin() as connection:
                     self.assertEqual(snapshot(connection, before, " ORDER BY 1"), before)
-                    self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0098")
+                    self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0099")
                     self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
         with self.engine.begin() as connection:
             connection.exec_driver_sql("UPDATE people SET managed_enrichment = NULL")
@@ -3231,6 +3231,30 @@ if on_postgres():
             self.addCleanup(other.dispose)
             db.migrate(self.engine)
             self.assertEqual(inspect(other).get_table_names(), [])
+
+    def test_0099_pixel_transport_rows_gain_empty_remote_state_columns_and_keep_everything_else(self):
+        self.start_at("0098")
+        config = db.alembic_config(self.engine)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("INSERT INTO people (id, name, slug, originals_path, google_only_path, created) VALUES (1, 'Jo', 'jo', 'o', 'g', 1.0)")
+            connection.exec_driver_sql("INSERT INTO google_accounts (id, email, default_person_id, created) VALUES (1, 'jo@example.test', 1, 1.0)")
+            connection.exec_driver_sql("INSERT INTO pixels (id, name, google_account_id, created) VALUES (1, 'Pixel', 1, 1.0)")
+            connection.exec_driver_sql("INSERT INTO pixel_transport (pixel_id, completion, error, updated) VALUES (1, 99.5, 'held', 2.0)")
+            shape = [column["name"] for column in inspect(connection).get_columns("pixel_transport")]
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
+            self.assertEqual(connection.exec_driver_sql("SELECT completion, error, remote_state, need_items, need_bytes FROM pixel_transport").all(), [(99.5, "held", None, None, None)])
+            connection.exec_driver_sql("UPDATE pixel_transport SET remote_state = 'valid', need_items = 3, need_bytes = 5000000000")
+            self.assertEqual(connection.exec_driver_sql("SELECT remote_state, need_items, need_bytes FROM pixel_transport").all(), [("valid", 3, 5000000000)])
+        with self.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.downgrade(config, "0098")
+            self.assertEqual([column["name"] for column in inspect(connection).get_columns("pixel_transport")], shape)
+            self.assertEqual(connection.exec_driver_sql("SELECT completion, error FROM pixel_transport").all(), [(99.5, "held")])
+        db.migrate(self.engine)
+        with self.engine.begin() as connection:
+            self.assertEqual(compare_metadata(MigrationContext.configure(connection), metadata), [])
 
 
 if __name__ == "__main__":

@@ -492,8 +492,21 @@ class ReconcilerTests(unittest.TestCase):
         self.reconcile(at=NOW + 10)
         jo = self.opened.get(PixelTransport, self.jo_pixel)
         self.assertEqual((jo.connected, jo.completion, jo.synced), (True, None, False))
+        self.assertEqual((jo.remote_state, jo.need_items, jo.need_bytes), ("unknown", 0, 0))
         pixel = self.opened.get(Pixel, self.jo_pixel)
         self.assertEqual(transport_status.pixel_view(pixel, jo, True, 0, 0, NOW + 10).state, "sending")
+
+    def test_the_state_and_remainder_syncthing_reports_are_kept_and_cleared_when_the_reports_cannot_be_read(self):
+        self.reconcile()
+        self.fake.connections = {JO_DEVICE: {"connected": True, "type": "tcp-client"}}
+        self.fake.completions = {(self.folder_id(self.jo_pixel), JO_DEVICE): {"completion": 99.9, "needItems": 3, "needBytes": 2048, "remoteState": "valid"}}
+        self.reconcile(at=NOW + 10)
+        jo = self.opened.get(PixelTransport, self.jo_pixel)
+        self.assertEqual((jo.remote_state, jo.need_items, jo.need_bytes), ("valid", 3, 2048))
+        with mock.patch.object(syncthing.Client, "completion", side_effect=syncthing.SyncthingFailed("Syncthing answered 500", 500)):
+            self.reconcile(at=NOW + 20)
+        jo = self.opened.get(PixelTransport, self.jo_pixel)
+        self.assertEqual((jo.remote_state, jo.need_items, jo.need_bytes), (None, None, None))
 
     def test_the_minute_job_refreshes_whether_each_pixel_is_connected_without_reconciling(self):
         moving = transport.Transport()
