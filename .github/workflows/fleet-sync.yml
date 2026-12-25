@@ -1,15 +1,18 @@
 name: Sync fleet content
 
-# Keeps fleet's content (the AGENTS.md blocks, the vendored .claude/ files, tools/fleet and .fleet/version) at the
-# version the workflow pins carry, through fleet's reusable sync. Dependabot bumps the pins and the merge gate merges
-# the bump once it passes (automerge-fleet-bumps, #82), then starts this workflow (after-merge-workflows); it also
-# runs on a push to main touching the workflows (a bump merged by hand), weekly, or by hand. It reads every fleet pin
-# (they must agree), compares with .fleet/version and opens or updates the pull request "chore: fleet content vX.Y.Z"
-# from the branch fleet/sync with the fleet-bot GitHub App's token (a pull request opened with the workflow's own
-# token would start no checks). A newer major opens a migration issue instead. The App's id and key are passed by name
-# and reach one step of fleet's workflow; nothing merges the content's pull request by itself: the owner merges it by
-# hand. Until #12 adds .fleet/version, a run fails at its plan step naming the missing file, and nothing is pushed or
-# opened.
+# Keeps fleet's content (the AGENTS.md and CLAUDE.md blocks, the vendored .claude/ files, the pull request and issue
+# templates, tools/fleet and .fleet/version) at the version the workflow pins carry, through fleet's reusable sync.
+# Dependabot bumps the pins and the merge gate merges the bump once it passes (automerge-fleet-bumps, #82), then
+# starts this workflow (after-merge-workflows); it also runs on a push to main touching the workflows (a bump merged
+# by hand), weekly, or by hand. It reads every fleet pin (they must agree), compares with .fleet/version and opens or
+# updates the pull request "chore: fleet content vX.Y.Z" from the branch fleet/sync with the fleet-bot GitHub App's
+# token (a pull request opened with the workflow's own token would start no checks). A newer major opens a migration
+# issue instead. The App's id and key are passed by name and reach one step of fleet's workflow; nothing merges the
+# content's pull request by itself: the owner merges it by hand. The merge gate waits for Codex, which ignores a
+# comment by an App or a workflow, so with the optional secret CODEX_TRIGGER_TOKEN (docs/runbook.md) fleet's workflow
+# comments `@codex review` there as the person the token belongs to; without it the run stays green and says that
+# nobody was asked. Until #12 adds .fleet/version, a run fails at its plan step naming the missing file, and nothing
+# is pushed or opened.
 on:
   push:
     branches: [main]
@@ -44,3 +47,4 @@ jobs:
       dry-run: ${{ inputs.dry-run || false }}
     secrets:
       FLEET_BOT_PRIVATE_KEY: ${{ secrets.FLEET_BOT_PRIVATE_KEY }}
+      CODEX_TRIGGER_TOKEN: ${{ secrets.CODEX_TRIGGER_TOKEN }}   # optional: asks Codex to review the pull request
