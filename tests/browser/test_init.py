@@ -15,6 +15,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from psycopg import pq
+
 import run
 from darkroom import config as app_config
 from darkroom.domain import browser_jobs
@@ -64,6 +66,23 @@ class PlanTests(unittest.TestCase):
         self.assertFalse({GIVEN["DARKROOM_BROWSER_TOKEN"], GIVEN["DARKROOM_VNC_SECRET"]} & set(env.values()))
         self.assertEqual(env["DARKROOM_SECRET_KEY"], "key-canary")
         self.assertEqual(env["PATH"], "/app/.venv/bin:/usr/local/bin:/usr/bin:/bin")
+
+    def test_only_the_app_gets_the_database_password_and_no_other_variable_the_postgres_driver_reads(self):
+        canaries = {option.envvar.decode(): f"{option.envvar.decode()}-canary" for option in pq.Conninfo.get_defaults() if option.envvar}
+        handed_on = {spec.name: {name: value for name, value in spec.env.items() if name in canaries or value in canaries.values()}
+                     for spec in plan.specs(GIVEN | canaries, bool, bool)}
+        self.assertEqual(handed_on, {"syncthing": {}, "app": {"PGPASSWORD": "PGPASSWORD-canary"}, "display": {}, "vnc": {}, "viewer": {}, "worker": {}})
+        self.assertNotIn("PGPASSWORD", plan.app_env(GIVEN))
+
+    def test_a_password_left_out_of_the_database_url_reaches_the_postgres_driver_as_written(self):
+        password = "p@ss:w/rd %41?#=é"
+        given = GIVEN | {"DATABASE_URL": "postgresql://darkroom@postgresql:5432/darkroom", "PGPASSWORD": password}
+        with mock.patch.dict(os.environ, plan.app_env(given), clear=True):
+            engine = db.make_engine(db.database_url(app_config.load()))
+            self.addCleanup(engine.dispose)
+            _, connects_with = engine.dialect.create_connect_args(engine.url)
+            read = {option.keyword.decode(): option.val.decode() for option in pq.Conninfo.get_defaults() if option.val}
+        self.assertEqual((connects_with["user"], connects_with.get("password"), read.get("password")), ("darkroom", None, password))
 
     def test_the_worker_gets_what_it_reads_and_no_darkroom_secret(self):
         read = set(re.findall(r'env\("([A-Z0-9_]+)"', (ROOT / "darkroom_browser/config.py").read_text())) | {"TZ"}
