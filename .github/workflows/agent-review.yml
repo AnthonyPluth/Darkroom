@@ -29,12 +29,23 @@ defaults:
 
 jobs:
   review:
+    # A label event starts a review only for a trigger label (removing one, only when the repository owner does it) or for
+    # removing keep-draft, which starts the merge gate again. The labels are fleet's default second-review-labels; change
+    # both together. A push cancels the review of the push before it; a label run is never cancelled once it is running.
+    if: >-
+      !contains(fromJSON('["labeled", "unlabeled"]'), github.event.action) ||
+      (github.event.action == 'unlabeled' && github.event.label.name == 'keep-draft') ||
+      (contains(fromJSON('["security", "safety-critical"]'), github.event.label.name) &&
+       (github.event.action == 'labeled' || github.event.sender.login == github.repository_owner))
+    concurrency:
+      group: agent-review-pr-${{ github.event.pull_request.number }}-${{ github.event.action == 'unlabeled' && github.event.label.name == 'keep-draft' && 'keep-draft' || contains(fromJSON('["labeled", "unlabeled"]'), github.event.action) && 'label' || 'push' }}
+      cancel-in-progress: ${{ !contains(fromJSON('["labeled", "unlabeled"]'), github.event.action) }}
     permissions:
       contents: read           # main's instructions and the pull request's code
       pull-requests: write     # the comment
       statuses: write          # the "Second review" status
-      actions: write           # start the merge gate
-    uses: AnthonyPluth/fleet/.github/workflows/agent-review.yml@05c264f960a1f98f703bd87d2da406eed85de04f   # v8.0.1
+      actions: write           # start the merge gate, and look up the runs that set "Second review"
+    uses: AnthonyPluth/fleet/.github/workflows/agent-review.yml@b21c2c53996ba07ed74fb243026413d991b03be4   # v9.0.0
     with:
       generated: |
         docs/openapi.json
