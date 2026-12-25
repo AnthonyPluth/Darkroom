@@ -123,6 +123,9 @@ class Report:
     last_seen: float | None = None
     completion: float | None = None
     synced: bool = False
+    remote_state: str | None = None
+    need_items: int | None = None
+    need_bytes: int | None = None
 
 
 @dataclass
@@ -346,7 +349,8 @@ def read_reports(client: syncthing.Client, plan: Plan, outcome: Outcome) -> None
             seen = stats.get(want.device)
             remote_knows_folder = completion.remote_state == syncthing.REMOTE_VALID
             outcome.reports[pixel_id] = Report(connected, None if seen is None else instant(seen.last_seen), completion.completion if remote_knows_folder else None,
-                                               connected and remote_knows_folder and completion.completion >= 100.0 and completion.need_items == 0 and completion.need_deletes == 0)
+                                               connected and remote_knows_folder and completion.completion >= 100.0 and completion.need_items == 0 and completion.need_deletes == 0,
+                                               completion.remote_state, completion.need_items, completion.need_bytes)
     except syncthing.SyncthingFailed:
         outcome.unreported = True
         monitoring.log("syncthing's reports could not be read; the pixels are shown as not connected until they can be")
@@ -425,6 +429,7 @@ def write_report(row: PixelTransport, pixel: Pixel, report: Report, now: float) 
     row.last_seen = report.last_seen if report.last_seen is not None else row.last_seen
     row.completion = report.completion
     row.synced = report.synced
+    row.remote_state, row.need_items, row.need_bytes = report.remote_state, report.need_items, report.need_bytes
     if report.synced:
         pixel.last_sync = now
 
@@ -433,6 +438,7 @@ def unknown(row: PixelTransport, since: float) -> None:
     if row.connected and row.last_seen is None:
         row.last_seen = since
     row.connected, row.synced, row.completion = False, False, None
+    row.remote_state, row.need_items, row.need_bytes = None, None, None
 
 
 def record(opened: Session, plan: Plan, outcome: Outcome, now: float, proven: Callable[[int], bool] = every_pixel) -> None:

@@ -131,6 +131,8 @@ def syncthing_state(opened: Session, now: float) -> dict[str, object]:
                        "state": None if view is None else view.state,
                        "approved": None if row is None else row.paired, "connected": None if row is None else row.connected,
                        "synced": None if row is None else row.synced, "completion": None if row is None else row.completion,
+                       "remote_state": None if row is None else row.remote_state, "need_items": None if row is None else row.need_items,
+                       "need_bytes": None if row is None else row.need_bytes,
                        "last_seen": when(None if row is None else row.last_seen), "error": None if row is None else row.error,
                        "updated": when(None if row is None else row.updated),
                        "unwritten_copies": 0 if view is None else view.copies, "unaccounted_files": 0 if view is None else view.files})

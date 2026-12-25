@@ -354,7 +354,7 @@ TOOLS: list[dict[str, Any]] = [
      "and photos that can't be queued by reason), its Syncthing state, and the tend job with its newest result line.",
      "inputSchema": schema(), "run": read_pixels},
     {"name": "syncthing", "description": "Syncthing as Darkroom knows it: the transport's state (paused when the share check failed, down, running...) and, "
-     "per Pixel, whether its device is approved and connected, synced, its completion, when it was last seen, its error code and the copies and files "
+     "per Pixel, whether its device is approved and connected, synced, its completion, the state the phone reports for the folder and the items and bytes it still needs, when it was last seen, its error code and the copies and files "
      "waiting.",
      "inputSchema": schema(), "run": read_syncthing},
     {"name": "immich", "description": "Per person: whether an Immich key is saved, the import state, how far the reconcile has read, the last reconcile "

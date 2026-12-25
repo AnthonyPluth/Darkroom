@@ -55,10 +55,6 @@ class HealthzTests(unittest.TestCase):
         self.assertEqual(status, 401)
         self.assertEqual(json.loads(body), {"error": "sign in required"})
 
-
-if __name__ == "__main__":
-    unittest.main()
-
     def raw(self, header):
         import socket
 
@@ -70,3 +66,7 @@ if __name__ == "__main__":
         self.assertIn("413", self.raw(f"Content-Length: {handler.MAX_BODY + 1}"))
         self.assertIn("400", self.raw("Content-Length: -5"))
         self.assertIn("400", self.raw("Content-Length: abc"))
+
+
+if __name__ == "__main__":
+    unittest.main()
