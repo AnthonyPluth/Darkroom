@@ -97,7 +97,8 @@ jobs:
       - uses: ./.github/actions/setup-python-poetry   # zizmor: ignore[self-repository] -- GitHub's documented form for a local action
       # Pillow 13.0.0's crash in ImageMath's integer divide and modulo has no fixed release yet, and nothing here uses ImageMath
       # (Darkroom, imagehash and pillow-heif use Pillow; none of them, nor the rest of Pillow, imports it). The exception holds
-      # only while 13.0.0 is the locked version, so it ends by itself with the next Pillow release; remove it then.
+      # only while 13.0.0 is the locked version, so it ends by itself with the next Pillow release; remove it then. The owner
+      # accepted it on #889 (issuecomment-8068186708; SECURITY.md, "Accepted scanner findings").
       - name: Check dependencies for known vulnerabilities
         run: |
           ignore=()
