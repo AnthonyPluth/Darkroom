@@ -40,6 +40,7 @@ APP_SETTINGS = (
     "DARKROOM_THIRD_COPY_REMOVAL", "DARKROOM_WIZARD", "DATABASE_URL", "IMMICH_ADMIN_KEY", "IMMICH_URL",
     "NTFY_TOKEN", "NTFY_TOPIC", "NTFY_URL", "OIDC_ALLOWED_EMAILS", "OIDC_ALLOWED_GROUPS", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET", "OIDC_ISSUER", "PIXEL_FOLDER_CAP_GB", "RESEND_API_KEY", "TZ",
 )
+POSTGRES_DRIVER_SETTINGS = ("PGPASSWORD",)
 REMOVED_SETTINGS = ("BROWSER_CHANNEL", "BROWSER_WORKERS", "DARKROOM_BROWSER_TOKEN", "DARKROOM_URL", "DARKROOM_VNC_SECRET", "POLL_SECONDS", "VNC_URL")
 WORKER_SETTINGS = ("TZ", "WORKER_NAME", "PLAYWRIGHT_BROWSERS_PATH")
 COMMON = ("HOME", "LANG", "LC_ALL")
@@ -88,7 +89,7 @@ def removed_and_set(given: Mapping[str, str]) -> dict[str, str]:
 def app_env(given: Mapping[str, str]) -> dict[str, str]:
     handed = {TOKEN_FD: PIPE["token"], VIEWER_FD: PIPE["viewer"], SYNCTHING_KEY_FD: PIPE["syncthing"]}
     fixed = {"PATH": f"/app/.venv/bin:{SYSTEM_PATH}", ONE_CONTAINER: "1"}
-    return picked(given, COMMON + APP_SETTINGS) | removed_and_set(given) | PYTHON | fixed | handed
+    return picked(given, COMMON + APP_SETTINGS + POSTGRES_DRIVER_SETTINGS) | removed_and_set(given) | PYTHON | fixed | handed
 
 
 def worker_env(given: Mapping[str, str]) -> dict[str, str]:

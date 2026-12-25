@@ -12,6 +12,8 @@ With Docker Compose, the commented `postgres` service in `docker-compose.yml` is
 
 Any other kind of database is refused at start with a message naming what Darkroom supports. A password with special characters must be percent-encoded in the URL.
 
+The password can be left out of `DATABASE_URL` (`postgresql://user@host:5432/database`) and given as `PGPASSWORD` instead, for example from a file passed with `docker run --env-file`. It is not percent-encoded there. A password in `DATABASE_URL` wins over it. `PGPASSWORD` is the PostgreSQL driver's own variable, and the only `PG*` variable the one container hands to Darkroom; the browser worker, the remote viewer and Syncthing never get it.
+
 What is not done for you:
 
 - Nothing moves an existing SQLite database into PostgreSQL. A Darkroom started against an empty PostgreSQL database starts with no people, accounts, Pixels or decisions; the photo files are untouched. There is no migration tool.
