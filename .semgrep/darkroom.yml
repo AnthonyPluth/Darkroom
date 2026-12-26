@@ -9,7 +9,7 @@ rules:
       - pattern: urllib.request.urlopen(...)
       - pattern: urllib.request.build_opener(...)
     paths:
-      include: ["/darkroom/", "/darkroom_browser/", "/run.py"]
+      include: ["/darkroom/", "/darkroom_browser/", "/run.py", "/with_secrets.py"]
       exclude: ["/darkroom/tls.py"]
 
   - id: darkroom-no-raw-sockets
@@ -55,13 +55,14 @@ rules:
                 - focus-metavariable: $MAKE
       - pattern: from $M import OnSocket as $A
     paths:
-      include: ["/darkroom/", "/darkroom_browser/", "/run.py"]
+      include: ["/darkroom/", "/darkroom_browser/", "/run.py", "/with_secrets.py"]
       exclude: ["/darkroom/tls.py"]
 
   - id: darkroom-subprocess-only-exiftool
     message: >-
-      Run external programs only from darkroom/providers/exiftool.py (and the browser worker's runner and the one
-      container's supervisor, darkroom_init/supervisor.py), so every subprocess has one place to check.
+      Run external programs only from darkroom/providers/exiftool.py (and the browser worker's runner, the one
+      container's supervisor, darkroom_init/supervisor.py, and the image's entry point, with_secrets.py, which this rule
+      doesn't read), so every subprocess has one place to check.
     severity: ERROR
     languages: [python]
     pattern-either:

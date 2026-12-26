@@ -16,7 +16,7 @@ IMAGE = re.compile(
     r"Dockerfile$|\.dockerignore$|pyproject\.toml$|poetry\.lock$"
     r"|frontend/(package\.json|package-lock\.json|\.npmrc)$"
     r"|deploy/(browser|single)/"
-    r"|darkroom_init/|darkroom_browser/|tests/browser/|tests/__init__\.py$|run\.py$"
+    r"|darkroom_init/|darkroom_browser/|tests/browser/|tests/__init__\.py$|run\.py$|with_secrets\.py$"
     r"|darkroom/"
     r")"
 )

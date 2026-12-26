@@ -125,7 +125,7 @@ class SingleImageTests(unittest.TestCase):
 
     def test_the_worker_has_its_own_venv_on_the_apps_python(self):
         bases = re.findall(r"^FROM (\S+)", DOCKERFILE, re.M)
-        self.assertEqual(bases, ["node:22-slim", *[f"python:{APP_PYTHON}-slim"] * 4])
+        self.assertEqual([base for base in bases if not base.startswith("infisical/cli:")], ["node:22-slim", *[f"python:{APP_PYTHON}-slim"] * 4])
         self.assertIn("python -m venv /opt/worker", DOCKERFILE)
         self.assertIn("COPY --from=worker-deps /opt/worker /opt/worker", DOCKERFILE)
         self.assertIn("COPY --from=deps /app/.venv ./.venv", DOCKERFILE)
@@ -162,7 +162,7 @@ class SingleImageTests(unittest.TestCase):
 
     def test_it_serves_the_app_on_8000_only_under_tini(self):
         self.assertEqual(re.findall(r"^EXPOSE .*$", DOCKERFILE, re.M), ["EXPOSE 8000"])
-        self.assertIn('ENTRYPOINT ["/usr/bin/tini", "--"]', DOCKERFILE)
+        self.assertIn('ENTRYPOINT ["/usr/bin/tini", "--", "python", "/app/with_secrets.py"]', DOCKERFILE)
         self.assertIn("http://127.0.0.1:8000/healthz", DOCKERFILE)
 
     def test_its_default_command_is_the_init_and_exec_still_starts_in_app(self):
