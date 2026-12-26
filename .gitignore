@@ -4,6 +4,7 @@ photos/
 *.db-wal
 *.db-shm
 .env
+/infisical
 __pycache__/
 *.pyc
 .pytest_cache/

@@ -9,7 +9,7 @@ rules:
       - pattern: urllib.request.urlopen(...)
       - pattern: urllib.request.build_opener(...)
     paths:
-      include: ["/darkroom/", "/darkroom_browser/", "/run.py"]
+      include: ["/darkroom/", "/darkroom_browser/", "/run.py", "/with_secrets.py"]
       exclude: ["/darkroom/tls.py"]
 
   - id: darkroom-no-raw-sockets
@@ -55,7 +55,7 @@ rules:
                 - focus-metavariable: $MAKE
       - pattern: from $M import OnSocket as $A
     paths:
-      include: ["/darkroom/", "/darkroom_browser/", "/run.py"]
+      include: ["/darkroom/", "/darkroom_browser/", "/run.py", "/with_secrets.py"]
       exclude: ["/darkroom/tls.py"]
 
   - id: darkroom-subprocess-only-exiftool
@@ -69,8 +69,20 @@ rules:
       - pattern: os.system(...)
       - pattern: os.popen(...)
     paths:
-      include: ["/darkroom/", "/darkroom_browser/", "/darkroom_init/", "/run.py"]
+      include: ["/darkroom/", "/darkroom_browser/", "/darkroom_init/", "/run.py", "/with_secrets.py"]
       exclude: ["/darkroom/providers/exiftool.py", "/darkroom_browser/runner.py", "/darkroom_init/supervisor.py"]
+
+  - id: darkroom-infisical-one-caller
+    message: >-
+      Only with_secrets.py, the image's entry point, talks to Infisical, before anything of Darkroom starts, so what it
+      sends (its credential, then the project, the environment and the path) and the secrets it gets stay in one place
+      (.github/agent-review/invariants.md, "Infisical is an optional recipient"): read a setting from the environment
+      instead of asking Infisical for it elsewhere.
+    severity: ERROR
+    languages: [python]
+    pattern-regex: (?i)(infisical[_.]|/auth/universal-auth/|/v4/secrets\b)
+    paths:
+      include: ["/darkroom/", "/darkroom_browser/", "/darkroom_init/", "/run.py"]
 
   - id: darkroom-no-utcnow
     message: >-

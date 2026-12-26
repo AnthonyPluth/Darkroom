@@ -162,7 +162,7 @@ class SingleImageTests(unittest.TestCase):
 
     def test_it_serves_the_app_on_8000_only_under_tini(self):
         self.assertEqual(re.findall(r"^EXPOSE .*$", DOCKERFILE, re.M), ["EXPOSE 8000"])
-        self.assertIn('ENTRYPOINT ["/usr/bin/tini", "--"]', DOCKERFILE)
+        self.assertIn('ENTRYPOINT ["/usr/bin/tini", "--", "python", "/app/with_secrets.py"]', DOCKERFILE)
         self.assertIn("http://127.0.0.1:8000/healthz", DOCKERFILE)
 
     def test_its_default_command_is_the_init_and_exec_still_starts_in_app(self):

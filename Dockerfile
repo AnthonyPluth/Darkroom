@@ -82,7 +82,7 @@ WORKDIR /app
 COPY --from=deps /app/.venv ./.venv
 COPY darkroom ./darkroom
 COPY --from=web /src/darkroom/static/app ./darkroom/static/app
-COPY run.py ./
+COPY run.py with_secrets.py ./
 COPY darkroom_init /opt/init/darkroom_init
 COPY --from=syncthing /syncthing /usr/local/bin/syncthing
 
@@ -105,5 +105,5 @@ USER darkroom
 ENV DARKROOM_HOST=0.0.0.0 DARKROOM_PORT=8000 DARKROOM_DATA_DIR=/data DARKROOM_PHOTOS_ROOT=/photos DARKROOM_BROWSER_ROOT=/data/browser DARKROOM_ONE_CONTAINER=1
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4).status == 200 else 1)"
-ENTRYPOINT ["/usr/bin/tini", "--"]
+ENTRYPOINT ["/usr/bin/tini", "--", "python", "/app/with_secrets.py"]
 CMD ["/usr/bin/env", "PYTHONPATH=/opt/init", "python", "-m", "darkroom_init"]
