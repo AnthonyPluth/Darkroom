@@ -306,6 +306,20 @@ class CredentialFileTests(Container):
                 self.assertEqual(with_secrets.api_address(given), used)
 
 
+class AskedFor(dict):
+    def __init__(self):
+        super().__init__()
+        self.names = set()
+
+    def __contains__(self, name):
+        self.names.add(name)
+        return False
+
+    def get(self, name, default=None):
+        self.names.add(name)
+        return default
+
+
 class NormalStartTests(Container):
     def setUp(self):
         super().setUp()
@@ -326,11 +340,24 @@ class NormalStartTests(Container):
         self.assertEqual({name: seen["env"][name] for name in awkward}, awkward)
 
     def test_names_the_container_needs_cannot_come_from_infisical(self):
-        kept = ("PATH", "HOME", "PYTHONPATH", "PYTHONSTARTUP", "LD_PRELOAD", "LD_LIBRARY_PATH", "INFISICAL_TOKEN", "INFISICAL_DOMAIN")
+        kept = ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "DISPLAY", "PLAYWRIGHT_BROWSERS_PATH", "WORKER_NAME", "DARKROOM_DATA_DIR", "DARKROOM_PHOTOS_ROOT",
+                "DARKROOM_BROWSER_ROOT", "DARKROOM_ALLOW_NO_AUTH", "DARKROOM_DEMO", "PYTHONPATH", "PYTHONSTARTUP", "LD_PRELOAD", "LD_LIBRARY_PATH",
+                "INFISICAL_TOKEN", "INFISICAL_DOMAIN")
         self.plan(secrets=[listed(*NEEDED, *(entry(name, "/hostile") for name in kept))])
         seen, err = self.app()
         self.assertEqual(seen["env"], self.env | {"DATABASE_URL": DATABASE, "DARKROOM_SECRET_KEY": KEY})
-        self.assertIn("Ignored 8 more", err)
+        self.assertIn(f"Ignored {len(kept)} more: ", err)
+        self.assertEqual([name for name in with_secrets.KEPT_NAMES if name not in err], [])
+
+    def test_every_setting_the_init_shares_beyond_the_app_is_ignored(self):
+        asked = AskedFor()
+        specs(asked, bool, bool)
+        canaries = {name: f"/canary-{number}-end" for number, name in enumerate(sorted(asked.names))}
+        others = [spec for spec in specs(canaries, bool, bool) if spec.name != "app"]
+        seen = " ".join(text for spec in others for text in (*spec.env.values(), *spec.argv))
+        shared = {name for name, canary in canaries.items() if canary in seen}
+        self.assertLessEqual({"DISPLAY", "LANG", "TZ", "WORKER_NAME", "DARKROOM_PHOTOS_ROOT", "DARKROOM_DATA_DIR"}, shared)
+        self.assertEqual(shared - set(with_secrets.KEPT_NAMES), set())
 
     def test_exactly_two_requests_are_sent_and_only_to_infisical(self):
         elsewhere = Stub(self)
@@ -462,16 +489,16 @@ class MissingDatabaseTests(Container):
     def test_no_message_shows_where_the_data_folder_is(self):
         folder = self.dir / "canary-private-folder-4416"
         folder.mkdir()
-        elsewhere = [entry("DARKROOM_DATA_DIR", str(folder)), NEEDED[1]]
+        elsewhere = [entry("DARKROOM_DATA_DIR", str(self.data)), NEEDED[1]]
         for state, says in (("empty", "starts as a new install"), ("in use", "is in neither"), ("with a database", "uses its own database")):
             if state == "in use":
                 (folder / "syncthing").mkdir()
             if state == "with a database":
                 db.create_fresh(f"sqlite:///{folder / with_secrets.DATABASE_FILE}").dispose()
-            for export, container in ([NEEDED[1]], str(folder)), (elsewhere, str(self.data)):
-                with self.subTest(state, container=container):
+            for export in [NEEDED[1]], elsewhere:
+                with self.subTest(state, from_infisical=len(export)):
                     self.plan(secrets=[listed(*export)])
-                    done = self.run_to_the_end(DARKROOM_DATA_DIR=container)
+                    done = self.run_to_the_end(DARKROOM_DATA_DIR=str(folder))
                     self.assertEqual(done.returncode, 1 if state == "in use" else 0)
                     self.assertIn(says, done.err)
                     self.assertNotIn("canary-private-folder", done.err)

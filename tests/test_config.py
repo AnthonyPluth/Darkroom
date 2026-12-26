@@ -44,7 +44,9 @@ NO_NEW_VARIABLES = ("darkroom/ or run.py reads an environment variable that is n
 READS = re.compile(r'(?:env|env_flag|env_list|environ\.get|getenv)\(\s*"([A-Z][A-Z0-9_]*)"|environ\[\s*"([A-Z][A-Z0-9_]*)"')
 WORKER_READS = {"TZ", "DARKROOM_BROWSER_TOKEN_FD", "PHOTOS_ROOT", "DISPLAY", "WORKER_NAME", "BROWSER_ROOT"}
 NAMED_BY_THE_ENTRY_POINT = {"INFISICAL_DOMAIN", "INFISICAL_PROJECT_ID", "INFISICAL_ENVIRONMENT", "INFISICAL_SECRET_PATH", "DATABASE_URL", "DARKROOM_DATA_DIR",
-                            "INFISICAL_UNIVERSAL_AUTH_CLIENT_ID", "INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET", "PATH", "HOME", "PYTHON", "LD_", "INFISICAL_"}
+                            "INFISICAL_UNIVERSAL_AUTH_CLIENT_ID", "INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET", "PATH", "HOME", "PYTHON", "LD_", "INFISICAL_",
+                            "LANG", "LC_ALL", "TZ", "DISPLAY", "PLAYWRIGHT_BROWSERS_PATH", "WORKER_NAME", "DARKROOM_PHOTOS_ROOT", "DARKROOM_BROWSER_ROOT",
+                            "DARKROOM_ALLOW_NO_AUTH", "DARKROOM_DEMO"}
 WHOLE_ENVIRONMENT = {"darkroom/config.py", "darkroom/providers/exiftool.py", "darkroom/tls.py", "run.py"}
 
 
