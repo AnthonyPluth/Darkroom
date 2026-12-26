@@ -29,6 +29,7 @@ class Refused(Exception):
 
 CONNECTION_PROBLEMS: tuple[type[Exception], ...] = (OSError, HTTPException)
 NOT_HTTP_REPLIES: tuple[type[Exception], ...] = (HTTPException,)
+OUT_OF_TIME = "the time for this request ran out"
 
 
 class NoRedirects(urllib.request.HTTPRedirectHandler):
@@ -288,6 +289,11 @@ def answered(kept: KeptResponse, request: urllib.request.Request) -> KeptRespons
     raise urllib.error.HTTPError(request.full_url, response.status, response.reason, response.headers, response)
 
 
+def refuse_scheme(scheme: str, allow_http: bool) -> None:
+    if scheme != "https" and not (scheme == "http" and allow_http):
+        raise Refused("only https addresses are allowed here")
+
+
 def proxied(parts: SplitResult) -> bool:
     return parts.scheme in urllib.request.getproxies() and not urllib.request.proxy_bypass(parts.netloc)
 
@@ -308,9 +314,7 @@ def urlopen(url: str, *, data: bytes | Iterable[bytes] | None = None, headers: M
             method: str | None = None, timeout: float = DEFAULT_TIMEOUT, allow_http: bool = False,
             keep_alive: bool = False, repeatable: bool = False) -> HTTPResponse | KeptResponse:
     parts = urlsplit(url)
-    scheme = parts.scheme
-    if scheme != "https" and not (scheme == "http" and allow_http):
-        raise Refused("only https addresses are allowed here")
+    refuse_scheme(parts.scheme, allow_http)
     if keep_alive and parts.hostname and parts.username is None and parts.password is None and not proxied(parts):
         return kept_urlopen(url, data, headers, method, timeout, repeatable)
     request = urllib.request.Request(url, data=data, headers=dict(headers or {}), method=method)
@@ -319,6 +323,78 @@ def urlopen(url: str, *, data: bytes | Iterable[bytes] | None = None, headers: M
     response = opener.open(request, timeout=timeout)
     assert isinstance(response, HTTPResponse)
     return response
+
+
+class EndableStreams:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.ended = False
+        self.held: list[Stream] = []
+
+    def connect(self, address: tuple[str, int], timeout: float, source_address: tuple[str, int] | None = None) -> Stream:
+        stream = socket.create_connection(address, timeout, source_address)
+        with self.lock:
+            if not self.ended:
+                self.held.append(stream.dup())
+                return stream
+        stream.close()
+        raise TimeoutError(OUT_OF_TIME)
+
+    def end(self) -> None:
+        with self.lock:
+            self.ended = True
+            held, self.held = self.held, []
+        for stream in held:
+            hang_up(stream)
+
+
+class EndableHandler(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
+    def __init__(self, streams: EndableStreams) -> None:
+        super().__init__()
+        self.streams = streams
+
+    def connecting(self, kind):
+        def made(host, **options):
+            connection = kind(host, **options)
+            connection._create_connection = self.streams.connect
+            return connection
+        return made
+
+    def http_open(self, req):
+        return self.do_open(self.connecting(HTTPConnection), req)
+
+    def https_open(self, req):
+        return self.do_open(self.connecting(HTTPSConnection), req, context=client_context())
+
+
+def read_within(seconds: float, url: str, *, limit: int, data: bytes | None = None, headers: Mapping[str, str] | None = None,
+                allow_http: bool = False) -> bytes:
+    refuse_scheme(urlsplit(url).scheme, allow_http)
+    request = urllib.request.Request(url, data=data, headers=dict(headers or {}))
+    streams = EndableStreams()
+    outcome: list[bytes | BaseException] = []
+
+    def ask() -> None:
+        try:
+            opener = urllib.request.build_opener(EndableHandler(streams), NoRedirects())
+            with opener.open(request, timeout=seconds) as response:
+                outcome.append(response.read(limit))
+        except BaseException as error:
+            outcome.append(error)
+
+    asking = threading.Thread(target=ask, name="read-within", daemon=True)
+    asking.start()
+    try:
+        asking.join(seconds)
+        answer = outcome.pop() if outcome else TimeoutError(OUT_OF_TIME)
+    finally:
+        streams.end()
+    if isinstance(answer, bytes):
+        return answer
+    try:
+        raise answer
+    finally:
+        del answer
 
 
 def socket_folder_private(folder: Path) -> bool:
