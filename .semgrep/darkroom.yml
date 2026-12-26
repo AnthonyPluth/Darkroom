@@ -60,9 +60,8 @@ rules:
 
   - id: darkroom-subprocess-only-exiftool
     message: >-
-      Run external programs only from darkroom/providers/exiftool.py (and the browser worker's runner, the one
-      container's supervisor, darkroom_init/supervisor.py, and the image's entry point, with_secrets.py, which this rule
-      doesn't read), so every subprocess has one place to check.
+      Run external programs only from darkroom/providers/exiftool.py (and the browser worker's runner and the one
+      container's supervisor, darkroom_init/supervisor.py), so every subprocess has one place to check.
     severity: ERROR
     languages: [python]
     pattern-either:
@@ -70,8 +69,20 @@ rules:
       - pattern: os.system(...)
       - pattern: os.popen(...)
     paths:
-      include: ["/darkroom/", "/darkroom_browser/", "/darkroom_init/", "/run.py"]
+      include: ["/darkroom/", "/darkroom_browser/", "/darkroom_init/", "/run.py", "/with_secrets.py"]
       exclude: ["/darkroom/providers/exiftool.py", "/darkroom_browser/runner.py", "/darkroom_init/supervisor.py"]
+
+  - id: darkroom-infisical-one-caller
+    message: >-
+      Only with_secrets.py, the image's entry point, talks to Infisical, before anything of Darkroom starts, so what it
+      sends (its credential, then the project, the environment and the path) and the secrets it gets stay in one place
+      (.github/agent-review/invariants.md, "Infisical is an optional recipient"): read a setting from the environment
+      instead of asking Infisical for it elsewhere.
+    severity: ERROR
+    languages: [python]
+    pattern-regex: (?i)(infisical[_.]|/auth/universal-auth/|/v4/secrets\b)
+    paths:
+      include: ["/darkroom/", "/darkroom_browser/", "/darkroom_init/", "/run.py"]
 
   - id: darkroom-no-utcnow
     message: >-

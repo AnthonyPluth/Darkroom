@@ -125,7 +125,7 @@ class SingleImageTests(unittest.TestCase):
 
     def test_the_worker_has_its_own_venv_on_the_apps_python(self):
         bases = re.findall(r"^FROM (\S+)", DOCKERFILE, re.M)
-        self.assertEqual([base for base in bases if not base.startswith("infisical/cli:")], ["node:22-slim", *[f"python:{APP_PYTHON}-slim"] * 4])
+        self.assertEqual(bases, ["node:22-slim", *[f"python:{APP_PYTHON}-slim"] * 4])
         self.assertIn("python -m venv /opt/worker", DOCKERFILE)
         self.assertIn("COPY --from=worker-deps /opt/worker /opt/worker", DOCKERFILE)
         self.assertIn("COPY --from=deps /app/.venv ./.venv", DOCKERFILE)

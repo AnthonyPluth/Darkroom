@@ -1891,3 +1891,20 @@ It extends the owner's decision of 2026-12-17, which was to fill the about 295 o
 | What may be deleted | Nothing more than before: third copies and the ZIP and held-copy checks do not use the new predicate, and nothing on disk or in Immich changes |
 | Not changed | No screen, wording, setting, environment variable or migration |
 | Held by | `tests/test_moved_photos.py`, `tests/test_exceptions_plans.py`, `tests/test_mcp_tools.py` |
+
+## Secrets can come from your own Infisical at start (#890, 2026-12-26)
+
+**The choices below are the agent's cut; no owner's words are recorded here, and the owner can overrule any row.**
+
+| Item | Built, or the agent's cut |
+| --- | --- |
+| When | Only with a credential file mounted at `/run/secrets/infisical`. Without it the image's entry point (`with_secrets.py`) replaces itself with the command at once, imports nothing of Darkroom and contacts nobody |
+| What is sent, and to whom | Two requests to the address in `INFISICAL_DOMAIN` and to no other: the sign-in with the machine identity's client id and secret, then the request for the secrets of one project, environment and folder. Nothing about the household |
+| Direct requests, not Infisical's CLI | The CLI has an analytics client built in and makes its own connections, outside `darkroom/tls.py`. The wrapper goes through `tls.read_within` instead, which bounds a whole request in time (the name lookup, the connection, TLS, the headers and the body) and in size |
+| `http://` | Refused unless `config.local_host` takes the address for a home-network one, the rule Darkroom has for its other LAN addresses, and each start with it logs a warning, since the credential and every secret then cross the network unencrypted |
+| A redirect | Refused, never followed: it could take the credential to another host |
+| Which Infisical | v0.158.3 or newer. There is no fallback to the older `v3` route |
+| New variables | Four, `INFISICAL_DOMAIN`, `INFISICAL_PROJECT_ID`, `INFISICAL_ENVIRONMENT` and `INFISICAL_SECRET_PATH`: they must be known before the database is open, so the Settings page can't hold them. They do nothing without the file |
+| Who gets the secrets | The app alone, through the init's allowlists. The credential file itself stays readable to every process in the container (`SECURITY.md`) |
+| Not changed | No screen, setting on the Settings page or migration, and the Unraid template: `docs/deploy/infisical.md` gives the manual steps |
+| Held by | `tests/test_with_secrets.py`, `tests/test_tls.py`'s `ReadWithinTests`, `tests/test_config.py`'s `EnvironmentAllowlistTests`, Semgrep's `darkroom-infisical-one-caller`, `darkroom-raw-urlopen`, `darkroom-no-raw-sockets` and `darkroom-subprocess-only-exiftool` |

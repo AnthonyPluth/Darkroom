@@ -2,6 +2,8 @@
 
 Optional. Darkroom can fetch its secrets from your own [Infisical](https://infisical.com) each time the container starts, so they aren't kept in `.env` or in the container's settings. Without the credential file below nothing changes: the container starts as it always has and never contacts Infisical.
 
+Your Infisical must be v0.158.3 (February 2026) or newer. With an older one, secrets that a folder imports from another folder are left out without a word, or, before v0.150.0, the request for secrets is answered with HTTP 404.
+
 You need a machine identity in Infisical with Universal Auth, a client secret for it, and read access to the one project, environment and folder that hold Darkroom's secrets. Give it nothing else, and make one for each app.
 
 **What it costs.** Every process in the container runs as the one user that has to read the credential file, and the file stays mounted while Darkroom runs. So the browser worker with its Chrome, and Syncthing, can read it, just as they can already read the secret key in `/data`: whatever takes over one of them can read everything that identity can. That is why the identity should be able to read Darkroom's folder and nothing else ([SECURITY.md](../../SECURITY.md)).
@@ -39,16 +41,25 @@ You need a machine identity in Infisical with Universal Auth, a client secret fo
 
    | Variable | Default | What it does |
    | --- | --- | --- |
-   | `INFISICAL_DOMAIN` | | Your Infisical's address, for example `https://infisical.example.com`. Required with the file |
+   | `INFISICAL_DOMAIN` | | Your Infisical's address, for example `https://infisical.example.com`, with or without `/api` at the end. Required with the file |
    | `INFISICAL_PROJECT_ID` | | The id of the project that holds Darkroom's secrets. Required with the file |
    | `INFISICAL_ENVIRONMENT` | `prod` | The environment's slug |
    | `INFISICAL_SECRET_PATH` | `/` | The folder in it. Folders below it aren't read |
 
-   They do nothing without the file. The container is on the host's network, where the names of other containers don't resolve, so give an address the host can reach. Use an `https://` address unless Infisical is on the same host: the credential is sent to it.
+   They do nothing without the file. The container is on the host's network, where the names of other containers don't resolve, so give an address the host can reach. Use an `https://` address: [why](#https-or-http).
 
 3. **Start it** (`docker compose up -d`, or Apply on Unraid). The log says how many secrets were read, never which or what.
 
-A secret in Infisical has the name of the variable it sets, such as `DARKROOM_SECRET_KEY`, `DATABASE_URL`, `PGPASSWORD`, `OIDC_CLIENT_SECRET`, `IMMICH_ADMIN_KEY` or `RESEND_API_KEY` (sealed, as in [alerts-email.md](alerts-email.md)), and wins over a variable of the same name on the container. `PATH`, `HOME` and names starting with `PYTHON`, `LD_` or `INFISICAL_` are ignored, and only the app gets Darkroom's secrets: the init starts the browser worker, the remote viewer and Syncthing without them, and hands a name Darkroom doesn't know to nobody. Keep `DARKROOM_HOST` and `TZ` as ordinary variables. A secret you change in Infisical takes effect at the next restart of the container.
+A secret in Infisical has the name of the variable it sets, such as `DARKROOM_SECRET_KEY`, `DATABASE_URL`, `PGPASSWORD`, `OIDC_CLIENT_SECRET`, `IMMICH_ADMIN_KEY` or `RESEND_API_KEY` (sealed, as in [alerts-email.md](alerts-email.md)), and wins over a variable of the same name on the container. `PATH`, `HOME` and names starting with `PYTHON`, `LD_` or `INFISICAL_` are ignored, and only the app gets Darkroom's secrets: the init starts the browser worker, the remote viewer and Syncthing without them, and hands a name Darkroom doesn't know to nobody. Keep `DARKROOM_HOST` and `TZ` as ordinary variables. A secret you change in Infisical takes effect at the next restart of the container. Secrets a folder imports are read too: the folder's own win, then those of the import listed last.
+
+## https or http
+
+At each start Darkroom sends your Infisical the client id and secret, and gets every secret back.
+
+- **`https://`**: all of it is encrypted, and Darkroom checks the certificate first. If your certificate comes from an authority of your own, mount that authority's certificate and set `SSL_CERT_FILE` to its path in the container.
+- **`http://`**: none of it is encrypted. Anyone who can read the traffic gets the credential and all of Darkroom's secrets, the key to its saved data included. Use it only when Infisical runs on the same machine, never across your home network. Darkroom logs a warning each time, and doesn't start when the address doesn't look like one on a home network (a private IP address, a name without a dot, or one ending in `.local`, `.lan`, `.home.arpa`, `.internal` or `.ts.net`).
+
+Darkroom doesn't follow a redirect, because it could take the credential somewhere else. If your proxy sends `http://` on to `https://`, set `INFISICAL_DOMAIN` to the `https://` address: with the other one Darkroom never starts, and the credential has already crossed the network unencrypted.
 
 ## Moving an existing install
 
@@ -67,9 +78,10 @@ Darkroom never starts without its secrets. It keeps trying, waiting up to a minu
 
 | The log says | Look at |
 | --- | --- |
-| No usable answer from Infisical | Whether Infisical is running, `INFISICAL_DOMAIN`, and that the container can reach it |
+| No usable answer from Infisical, or it didn't answer within 30 s | Whether Infisical is running, `INFISICAL_DOMAIN`, that the container can reach it, and that [its certificate is trusted](#https-or-http) |
+| answered with a redirect | `INFISICAL_DOMAIN`: it must be the address the redirect leads to, usually the `https://` one |
 | answered the sign-in with HTTP 401 or 403 | The client id and secret in the credential file. After changing it, run `docker compose up -d --force-recreate darkroom`, or restart the container on Unraid |
-| answered the request for secrets with HTTP 403 or 404 | `INFISICAL_PROJECT_ID`, the environment, the path, and what the machine identity may read |
+| answered the request for secrets with HTTP 403 or 404 | `INFISICAL_PROJECT_ID`, the environment, the path, what the machine identity may read, and that Infisical is v0.158.3 or newer |
 | has no secrets to use | The environment and the path |
 | Darkroom didn't start | The rest of that line: a setting or a file to correct. The container stops; if Docker starts it again, it says the same until you do |
 

@@ -42,8 +42,6 @@ RUN set -eu; \
     tar -xzf /tmp/syncthing.tar.gz -C /tmp "$name/syncthing"; \
     install -m 0755 "/tmp/$name/syncthing" /syncthing
 
-FROM infisical/cli:0.46.4@sha256:345abdf77117224805fea9e229ee503132921297c1b498d940f65f38c041ac02 AS infisical
-
 FROM python:3.15-slim AS runtime
 
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PATH=/app/.venv/bin:$PATH \
@@ -87,7 +85,6 @@ COPY --from=web /src/darkroom/static/app ./darkroom/static/app
 COPY run.py with_secrets.py ./
 COPY darkroom_init /opt/init/darkroom_init
 COPY --from=syncthing /syncthing /usr/local/bin/syncthing
-COPY --from=infisical /bin/infisical /usr/local/bin/infisical
 
 ARG PUID=99
 ARG PGID=100
