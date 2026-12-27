@@ -18,6 +18,12 @@
 # these five entries (2026-12-16), in the owner's words:
 #   "I accept these changes"
 # Scope: each CVE, this one path, until a Syncthing release built with x/net 0.64.0 and Go 1.27.5 or later is pinned or the entry expires, whichever comes first.
+#
+# CVE-2026-97050: the owner's acceptance is recorded on #889,
+# https://github.com/AnthonyPluth/Darkroom/pull/889#issuecomment-8068186708, posted from the owner's account on the pull request that adds
+# this entry (2026-12-25), in the owner's words (the last part is about pip-audit, not this list):
+#   "I accept CVE-2026-97050 in the pinned Syncthing v2.1.7 binary (usr/local/bin/syncthing) until a Syncthing release built with Go 1.27.5 or later is pinned, expiry 2027-02-14, and ignoring Pillow's CVE-2026-137940 in pip-audit while Pillow 13.0.0 is locked."
+# Scope: this one CVE, this one path, until a Syncthing release built with Go 1.27.5 or later is pinned or the entry expires, whichever comes first.
 vulnerabilities:
   - id: CVE-2026-78661
     paths:
@@ -69,4 +75,11 @@ vulnerabilities:
     purls:
       - pkg:golang/stdlib
     statement: "Accepted by the owner on #823 (issuecomment-7778544207) until a Syncthing release built with golang.org/x/net 0.64.0 and Go 1.27.5 or later is pinned (v2.2.0 embeds Go 1.27.4 and x/net 0.62.0, so it does not fix this): it needs an HTTPS proxy in the path of an outbound HTTPS request, and Syncthing's outbound HTTP clients are unused; the GUI/REST server is put only on a private 0600 Unix socket by darkroom_init/syncthing.py, the 22000 TCP and QUIC listeners carry Syncthing's own sync protocol, not HTTP, and global discovery, relays, NAT traversal, crash and usage reporting and automatic upgrades are off, so its outbound HTTP clients are unused."
+    expired_at: 2027-02-14
+  - id: CVE-2026-97050
+    paths:
+      - usr/local/bin/syncthing
+    purls:
+      - pkg:golang/stdlib
+    statement: "Accepted by the owner on #889 (issuecomment-8068186708) until a Syncthing release built with Go 1.27.5 or later is pinned (v2.1.7 embeds Go 1.27.3 and v2.2.0 embeds Go 1.27.4, so neither fixes this): a malicious JSON input makes encoding/json's decoders build very many error values. In Syncthing's v2.1.7 source nothing from the network reaches one: the 22000 TCP and QUIC sync protocol and 21027 UDP local discovery decode protobuf; the REST API's JSON bodies arrive only on the GUI's private 0600 Unix socket that darkroom_init/syncthing.py sets, which only a process running as the container's one user can open; the encryption token file (lib/model/model.go) is read only for Receive Encrypted folders, and darkroom/domain/transport.py keeps only Send Only ones; global discovery, relays and automatic upgrades, the only outbound clients that decode JSON replies, are off; the remaining calls are in command-line subcommands the init never runs and in code the service never calls."
     expired_at: 2027-02-14
