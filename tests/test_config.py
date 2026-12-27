@@ -1,3 +1,4 @@
+import ast
 import json
 import os
 import re
@@ -42,6 +43,10 @@ NO_NEW_VARIABLES = ("darkroom/ or run.py reads an environment variable that is n
                     "container hands over, comes from the environment")
 READS = re.compile(r'(?:env|env_flag|env_list|environ\.get|getenv)\(\s*"([A-Z][A-Z0-9_]*)"|environ\[\s*"([A-Z][A-Z0-9_]*)"')
 WORKER_READS = {"TZ", "DARKROOM_BROWSER_TOKEN_FD", "PHOTOS_ROOT", "DISPLAY", "WORKER_NAME", "BROWSER_ROOT"}
+NAMED_BY_THE_ENTRY_POINT = {"INFISICAL_DOMAIN", "INFISICAL_PROJECT_ID", "INFISICAL_ENVIRONMENT", "INFISICAL_SECRET_PATH", "DATABASE_URL", "DARKROOM_DATA_DIR",
+                            "INFISICAL_UNIVERSAL_AUTH_CLIENT_ID", "INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET", "PATH", "HOME", "PYTHON", "LD_", "INFISICAL_",
+                            "LANG", "LC_ALL", "TZ", "DISPLAY", "PLAYWRIGHT_BROWSERS_PATH", "WORKER_NAME", "DARKROOM_PHOTOS_ROOT", "DARKROOM_BROWSER_ROOT",
+                            "DARKROOM_ALLOW_NO_AUTH", "DARKROOM_DEMO"}
 WHOLE_ENVIRONMENT = {"darkroom/config.py", "darkroom/providers/exiftool.py", "darkroom/tls.py", "run.py"}
 
 
@@ -64,6 +69,11 @@ class EnvironmentAllowlistTests(unittest.TestCase):
     def test_the_worker_reads_only_what_the_init_hands_it(self):
         read = {first or second for path in sorted((ROOT / "darkroom_browser").rglob("*.py")) for first, second in READS.findall(path.read_text())}
         self.assertEqual(sorted(read), sorted(WORKER_READS), NO_NEW_VARIABLES)
+
+    def test_the_images_entry_point_names_only_infisicals_settings_and_what_it_checks_or_keeps(self):
+        constants = {node.value for node in ast.walk(ast.parse((ROOT / "with_secrets.py").read_text())) if isinstance(node, ast.Constant)}
+        named = {value for value in constants if isinstance(value, str) and re.fullmatch(r"[A-Z][A-Z0-9_]+", value)}
+        self.assertEqual(sorted(named), sorted(NAMED_BY_THE_ENTRY_POINT), NO_NEW_VARIABLES)
 
     def test_only_these_modules_touch_the_environment_directly(self):
         touching = {str(path.relative_to(ROOT)) for path in python_files() if re.search(r"\bos\.environ\b|\bgetenv\b|\benviron\b", path.read_text())}

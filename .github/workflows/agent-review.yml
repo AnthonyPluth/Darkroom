@@ -72,6 +72,7 @@ jobs:
         darkroom_browser/live.py
         darkroom_browser/runner.py
         darkroom_init/**
+        with_secrets.py
         .semgrep/**
         SECURITY.md
         .trivyignore.yaml

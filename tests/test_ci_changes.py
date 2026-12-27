@@ -82,7 +82,7 @@ class DecideTests(unittest.TestCase):
                 self.assertEqual(pull_request(path), EVERYTHING)
 
     def test_the_worker_the_init_and_the_image_checks_run_the_image(self):
-        for path in ("darkroom_browser/live.py", "darkroom_browser/pages/takeout.py", "darkroom_init/supervisor.py", "tests/browser/syncthing_peer.sh",
+        for path in ("darkroom_browser/live.py", "darkroom_browser/pages/takeout.py", "darkroom_init/supervisor.py", "with_secrets.py", "tests/browser/syncthing_peer.sh",
                      "tests/browser/one_container.py", "tests/browser/test_takeout_data.py", "tests/__init__.py"):
             with self.subTest(path):
                 self.assertEqual(pull_request(path), EVERYTHING)

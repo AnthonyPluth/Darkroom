@@ -15,6 +15,7 @@ The separate browser container and its settings are gone (#327, a breaking relea
 | Network | The host's network (Syncthing's local discovery needs it) |
 | Ports it listens on | 8000 (web UI; on the host's loopback with compose, on every address on Unraid), 22000 TCP and UDP and 21027 UDP (Darkroom's Syncthing, on every address) |
 | Syncthing | Always on, with no switch ([Syncthing: always on](#syncthing-always-on)) |
+| Secrets | Ordinary variables, or fetched from your own Infisical at each start ([infisical.md](infisical.md)) |
 
 ## Before the first deploy
 
@@ -127,7 +128,7 @@ Rollback is pinning the previous release. The release that removed the two conta
 
 ## Backup and restore
 
-Back up the appdata folder with the container stopped (or with Unraid's appdata backup, which stops it): the database, the `secret-key` file and the browser profiles are consistent only together. The backup holds the key that unseals the stored secrets, so keep it as carefully as those secrets. A saved Google password is the exception: half of its key is `.darkroom-google-key` on the photo share, so restore that file too, or save the password again. The browser profiles in this backup hold signed-in Google sessions either way. With `DARKROOM_SECRET_KEY` set, the key is not in appdata: keep it with the backup, matched to the same time, and a restore starts only once the same key is supplied again ([runbook](../runbook.md#the-secret-key)). With `DATABASE_URL` set, the database is not in appdata either: take a dump at the same stopped point, and restore both together.
+Back up the appdata folder with the container stopped (or with Unraid's appdata backup, which stops it): the database, the `secret-key` file and the browser profiles are consistent only together. The backup holds the key that unseals the stored secrets, so keep it as carefully as those secrets. A saved Google password is the exception: half of its key is `.darkroom-google-key` on the photo share, so restore that file too, or save the password again. The browser profiles in this backup hold signed-in Google sessions either way. With `DARKROOM_SECRET_KEY` set, the key is not in appdata: keep it with the backup, matched to the same time, and a restore starts only once the same key is supplied again ([runbook](../runbook.md#the-secret-key)). That holds for a key kept in [Infisical](infisical.md) too. With `DATABASE_URL` set, the database is not in appdata either: take a dump at the same stopped point, and restore both together.
 
 To restore, stop the container, put the appdata folder back (owner 99:100), and start it. The photo share is not part of this backup: `_inbox/` holds imports that are not resolved yet, and `originals/` and `google-only/` are backed up as today.
 

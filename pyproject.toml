@@ -64,7 +64,7 @@ command = "make --no-print-directory -s verify-skill-print"
 fix = "make verify-skill"
 
 [tool.fleet.no-comments]
-paths = ["darkroom", "darkroom_browser", "darkroom_init", "tests", "tools", "frontend/src", "run.py", ".semgrep"]
+paths = ["darkroom", "darkroom_browser", "darkroom_init", "tests", "tools", "frontend/src", "run.py", "with_secrets.py", ".semgrep"]
 
 [tool.fleet.coverage]
 overall = 85
@@ -204,7 +204,7 @@ broken_contract_guidance = "Run exiftool through darkroom.providers.exiftool."
 
 [tool.mypy]
 python_version = "3.15"
-files = ["darkroom", "darkroom_browser", "darkroom_init", "run.py"]
+files = ["darkroom", "darkroom_browser", "darkroom_init", "run.py", "with_secrets.py"]
 check_untyped_defs = true
 warn_unused_ignores = true
 warn_redundant_casts = true

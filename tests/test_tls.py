@@ -1,3 +1,4 @@
+import contextlib
 import datetime
 import ipaddress
 import os
@@ -337,6 +338,155 @@ class KeptConnectionTests(unittest.TestCase):
         old, new = (headers for _, _, headers, _ in self.server.requests)
         self.assertEqual(old.pop("Connection"), "close")
         self.assertEqual(old, new)
+
+
+class ReadWithinTests(unittest.TestCase):
+    def setUp(self):
+        self.released = threading.Event()
+        self.addCleanup(self.released.set)
+        self.server = CountingServer({("GET", "/trickled-head"): self.trickled(b"HTTP/1.1 200 OK\r\nX-Pad: " + b"y" * 2000, b""),
+                                      ("GET", "/trickled-body"): self.trickled(b"HTTP/1.1 200 OK\r\n\r\n", b"y" * 2000),
+                                      ("GET", "/endless"): self.endless})
+        self.server.__enter__()
+        self.addCleanup(self.server.__exit__)
+
+    def trickled(self, head: bytes, body: bytes):
+        def answer(handler):
+            handler.close_connection = True
+            with contextlib.suppress(OSError):
+                for byte in head + body:
+                    handler.wfile.write(bytes([byte]))
+                    handler.wfile.flush()
+                    if self.released.wait(0.02):
+                        return
+        return answer
+
+    def endless(self, handler):
+        handler.close_connection = True
+        with contextlib.suppress(OSError):
+            handler.wfile.write(b"HTTP/1.1 200 OK\r\n\r\n")
+            while not self.released.wait(0.005):
+                handler.wfile.write(b"y" * 65536)
+                handler.wfile.flush()
+
+    def silent(self) -> int:
+        listener = socket.create_server((HOST, 0))
+        self.addCleanup(listener.close)
+        return listener.getsockname()[1]
+
+    def read(self, path: str = "/ok", seconds: float = 5, limit: int = 1000, **options) -> bytes:
+        return tls.read_within(seconds, f"{self.server.url}{path}", limit=limit, allow_http=True, **options)
+
+    def asking(self) -> list[threading.Thread]:
+        return [thread for thread in threading.enumerate() if thread.name == "read-within"]
+
+    def given_up_on(self, seconds: float, url: str) -> None:
+        started = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            tls.read_within(seconds, url, limit=5000, allow_http=True)
+        self.assertLess(time.monotonic() - started, seconds + 1)
+
+    def test_it_sends_the_body_and_headers_it_is_given_and_reads_the_answer(self):
+        self.assertEqual(self.read(data=b'{"a": 1}', headers={"X-Api-Key": "generated"}), b'{"id": "generated-user"}')
+        self.assertEqual(self.read(), b'{"id": "generated-user"}')
+        (method, path, headers, body), asked_for = self.server.requests
+        self.assertEqual((method, path, headers["X-Api-Key"], body), ("POST", "/ok", "generated", b'{"a": 1}'))
+        self.assertEqual(asked_for[0], "GET")
+
+    def test_no_more_than_the_limit_is_read_however_long_the_answer_is(self):
+        self.assertEqual(self.read(limit=8), b'{"id": "')
+        self.assertEqual(self.read("/endless", limit=100_000), b"y" * 100_000)
+
+    def test_the_time_covers_headers_and_a_body_that_trickle_in(self):
+        for path in ("/trickled-head", "/trickled-body"):
+            with self.subTest(path):
+                self.given_up_on(0.5, f"{self.server.url}{path}")
+
+    def test_the_time_covers_looking_the_name_up(self):
+        real = socket.getaddrinfo
+
+        def stalled(host, *args, **kwargs):
+            self.released.wait(20)
+            return real(HOST, *args, **kwargs)
+
+        with mock.patch.object(socket, "getaddrinfo", stalled):
+            self.given_up_on(0.3, self.server.url.replace(HOST, "generated.invalid"))
+            self.released.set()
+            for thread in self.asking():
+                thread.join(10)
+        self.assertEqual((self.asking(), self.server.requests), ([], []))
+
+    def test_the_time_covers_a_tls_handshake_that_never_answers(self):
+        self.given_up_on(0.3, f"https://{HOST}:{self.silent()}/")
+
+    def test_a_request_given_up_on_is_hung_up_and_leaves_no_thread(self):
+        for path in ("/trickled-body", "/slow"):
+            self.given_up_on(0.3, f"{self.server.url}{path}")
+        self.given_up_on(0.3, f"https://{HOST}:{self.silent()}/")
+        for thread in self.asking():
+            thread.join(2)
+        self.assertEqual(self.asking(), [])
+
+    def test_a_redirect_is_refused_and_its_address_never_asked(self):
+        with CountingServer() as elsewhere:
+            def redirect(handler):
+                handler.send_response(307)
+                handler.send_header("Location", f"{elsewhere.url}/ok")
+                handler.send_header("Content-Length", "0")
+                handler.end_headers()
+
+            self.server.routes.update({("GET", "/moved"): redirect, ("POST", "/moved"): redirect})
+            for data in (None, b"{}"):
+                with self.subTest(data=data), self.assertRaisesRegex(tls.Refused, "redirects are not followed"):
+                    self.read("/moved", data=data, headers={"Authorization": "Bearer generated"})
+            self.assertEqual((self.server.paths(), elsewhere.connections), (["/moved", "/moved"], 0))
+
+    def test_an_error_status_and_an_answer_that_is_not_there_raise_as_urlopen_does(self):
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.read("/missing")
+        self.assertEqual((caught.exception.code, caught.exception.read()), (404, b"not here"))
+        caught.exception.close()
+        with self.assertRaises(tls.CONNECTION_PROBLEMS):
+            self.read("/hang-up")
+
+    def test_an_http_address_is_refused_without_allow_http(self):
+        with self.assertRaisesRegex(tls.Refused, "only https"):
+            tls.read_within(5, f"{self.server.url}/ok", limit=10)
+        for url in ("file:///etc/passwd", "ftp://generated.invalid/"):
+            with self.subTest(url), self.assertRaisesRegex(tls.Refused, "only https"):
+                tls.read_within(5, url, limit=10, allow_http=True)
+        self.assertEqual(self.server.connections, 0)
+
+    def test_https_is_checked_against_the_ca_setting_and_the_host_name(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        cert, key = generated_certificate(Path(folder.name))
+        served = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        served.minimum_version = ssl.TLSVersion.TLSv1_2
+        served.load_cert_chain(cert, key)
+        trusted = mock.patch.dict(os.environ, {ssl.get_default_verify_paths().openssl_cafile_env: str(cert)})
+        with CountingServer(context=served) as secure:
+            with self.assertRaises(urllib.error.URLError) as untrusted:
+                tls.read_within(5, f"{secure.url}/ok", limit=1000)
+            with trusted, self.assertRaises(urllib.error.URLError) as misnamed:
+                tls.read_within(5, f"{secure.url.replace(HOST, 'localhost')}/ok", limit=1000)
+            for caught in (untrusted, misnamed):
+                self.assertIsInstance(caught.exception.reason, ssl.SSLCertVerificationError)
+            self.assertEqual(secure.requests, [])
+            with trusted:
+                self.assertEqual(tls.read_within(5, f"{secure.url}/ok", limit=1000), b'{"id": "generated-user"}')
+
+    def test_a_proxy_from_the_environment_is_used(self):
+        with CountingServer() as proxy:
+            for name, bypassed in (("http_proxy", False), ("no_proxy", True)):
+                with self.subTest(name), mock.patch.dict(os.environ, {"http_proxy": proxy.url, "no_proxy": HOST if bypassed else ""}):
+                    self.assertEqual(self.read(), b'{"id": "generated-user"}')
+                    self.assertEqual((len(proxy.requests), len(self.server.requests)), (1, int(bypassed)))
+            self.assertEqual(proxy.paths(), [f"{self.server.url}/ok"])
+            address = f"https://{HOST}:{self.silent()}/"
+            with mock.patch.dict(os.environ, {"https_proxy": proxy.url, "no_proxy": ""}), self.assertRaises(OSError):
+                tls.read_within(5, address, limit=10)
+            self.assertEqual(proxy.connections, 2)
 
 
 if __name__ == "__main__":
