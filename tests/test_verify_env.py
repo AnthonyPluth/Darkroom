@@ -347,9 +347,9 @@ class FrozenDemoServerTests(unittest.TestCase):
         status, _, body = fetch(self.base, "GET", "/api/pairing/device", self.session())
         self.assertEqual((status, json.loads(body)), (200, {"device_id": demo_syncthing.OWN_ID}))
         status, _, body = fetch(self.base, "GET", "/api/pairing/waiting", self.session())
-        self.assertEqual((status, json.loads(body)), (200, {"devices": []}))
+        self.assertEqual((status, json.loads(body)), (200, {"devices": [], "paired": None}))
         status, _, body = fetch(self.base, "GET", "/api/pairing/waiting", self.session())
-        self.assertEqual((status, json.loads(body)), (200, {"devices": [{"device_id": demo_syncthing.PHONE_ID, "name": demo_syncthing.PHONE_NAME}]}))
+        self.assertEqual((status, json.loads(body)), (200, {"devices": [{"device_id": demo_syncthing.PHONE_ID, "name": demo_syncthing.PHONE_NAME}], "paired": None}))
         self.assertTrue(os.path.exists(os.path.join(verify.data_dir(self.live), demo_syncthing.SOCKET_FOLDER_NAME, demo_syncthing.SOCKET_NAME)))
 
     def test_z_stopping_the_server_removes_its_copy_of_the_data(self):

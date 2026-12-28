@@ -490,6 +490,16 @@ describe("pairing a Pixel with Darkroom's Syncthing on", () => {
     expect(within(dialog).getByRole("img", { name: "QR code of Darkroom's device ID" })).toBeInTheDocument();
   });
 
+  it("says a new device gets nothing until it is approved when the Pixel already has a device ID", async () => {
+    show({ ...on(), "GET /api/pixels": { pixels: [solo, { ...shared, syncthing_device_id: PHONE.device_id }] }, "GET /api/pairing/waiting": { devices: [], paired: { connected: false, folder: "unknown", last_seen: null } } });
+    await userEvent.click(await screen.findByRole("button", { name: "Edit Pixel 8" }));
+    await userEvent.click(within(await screen.findByRole("dialog", { name: "Edit Pixel" })).getByRole("button", { name: "Pair again" }));
+    const dialog = await screen.findByRole("dialog", { name: "Pair Pixel 8" });
+    expect(await within(dialog).findByText(/^Pixel 8 is already approved/)).toBeInTheDocument();
+    expect(dialog).toHaveAccessibleDescription("Connect the Syncthing app on Pixel 8 to Darkroom. A new device gets nothing until you approve it here.");
+    expect(dialog).not.toHaveTextContent("Nothing is shared until");
+  });
+
   it("adds a Pixel, moves the same modal on to pairing it, and closes once it is paired", async () => {
     const server = show({ ...on(), "POST /api/pixels": reply(201, { pixel: added }), "POST /api/pixels/22/pair": { pixel: { ...added, syncthing_device_id: PHONE.device_id } } });
     await userEvent.click(await screen.findByRole("button", { name: "Add Pixel" }));

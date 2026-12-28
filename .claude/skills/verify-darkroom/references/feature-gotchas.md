@@ -21,6 +21,12 @@ Hand-edited. `tools/user_feature_map.py` merges these into [feature-map.md](feat
 ## account-form
 - `make verify` opens the form after the page loads: `account-form` with Add account, `account-form-saved` and `account-form-refused` with Edit on the first account, whose state is made up. `tools/control goto account-form` opens only the People page: click the button yourself.
 
+## pairing-not-connected
+- `make verify` opens Edit on Casey's Pixel, then Pair again, and presses Check now. What the check finds (`pairing-not-connected`, `pairing-not-accepted`, `pairing-accepted`) is made up in `frontend/verify/pixel-states.mjs`. `tools/control goto pairing-accepted` opens only the People page: press the buttons yourself.
+
+## pixel-pair-again
+- `demo_post` to `/api/demo/syncthing` sets what the demo's Syncthing says of Casey's Pixel (`pixel_not_connected`, `pixel_not_accepted`, `pixel_accepted`), and nobody new waits meanwhile. With `running`, the seeded state, a made-up phone starts waiting at the second read.
+
 ## open-people
 - Starts on Status and follows Status's own link into People and devices, which opens the page directly, not the Setup list. People is no longer in the navigation: it is under Setup (`/manage`).
 

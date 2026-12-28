@@ -7,6 +7,7 @@ import { animationsRunning, auditPage } from "./a11y.mjs";
 import { ACCOUNT_STATES, opensForm, openForm, prepareAccounts } from "./account-states.mjs";
 import { BROWSER_STATES, prepareBrowserPreview } from "./browser-states.mjs";
 import { planVisits, runPool, summarize, urlsOf } from "./jobs.mjs";
+import { openPairing, opensPairing, PIXEL_STATES, preparePairing } from "./pixel-states.mjs";
 import { LOOPBACK_HOSTS, ROUTES, SIGNED_OUT_PAGES, allowedRequest, httpUrlOf, routeOf, sameServer } from "./routes.mjs";
 import { SETUP_PAGE, isSetupPage, setupVisit, wantsSetup } from "./setup.mjs";
 
@@ -28,7 +29,7 @@ export async function prepareContext(ctx, now) {
 export const loadedWhen = (signedIn) => (signedIn ? "networkidle" : "load");
 export const SETTLE_MS = 300;
 export const FROZEN_NOW = "2026-06-15T12:00:00Z";
-export const PAGES = ["sign-in", "status", "people", "people-passwords", "account-form", "account-form-saved", "account-form-refused", "exports", "imports", "exceptions", "exceptions-on-it", "exceptions-export", "compare-export", "exception-detail", "browser", "browser-opening", "browser-failed", "browser-closed", "browser-waiting", "browser-loading", "browser-two", "browser-refused", "transfer", "immich-check", "settings", "logs", "manage", "setup-welcome", "setup-address", "setup-sign-in", "setup-immich", "setup-immich-refused", "setup-people", "setup-accounts", "setup-pixels", "setup-alerts", "setup-done", "setup-closed"];
+export const PAGES = ["sign-in", "status", "people", "people-passwords", "account-form", "account-form-saved", "account-form-refused", "pairing-not-connected", "pairing-not-accepted", "pairing-accepted", "exports", "imports", "exceptions", "exceptions-on-it", "exceptions-export", "compare-export", "exception-detail", "browser", "browser-opening", "browser-failed", "browser-closed", "browser-waiting", "browser-loading", "browser-two", "browser-refused", "transfer", "immich-check", "settings", "logs", "manage", "setup-welcome", "setup-address", "setup-sign-in", "setup-immich", "setup-immich-refused", "setup-people", "setup-accounts", "setup-pixels", "setup-alerts", "setup-done", "setup-closed"];
 export const SETUP_PAGES = PAGES.filter(isSetupPage);
 export const DEMO_PAGES = PAGES.filter((n) => !isSetupPage(n));
 export const SESSION_FILE = "demo-session.json";
@@ -193,7 +194,7 @@ export async function settlePage(page, name, where, notes, scrollToTop = true) {
   await page.waitForTimeout(SETTLE_MS);
 }
 
-export async function visit(env, label, viewport, work, { audit = true, reducedMotion = "no-preference", allowConsole = [], signedIn = true, browserState = null, passwords = null, also = [] } = {}) {
+export async function visit(env, label, viewport, work, { audit = true, reducedMotion = "no-preference", allowConsole = [], signedIn = true, browserState = null, passwords = null, pairing = null, also = [] } = {}) {
   const { browser, now, images, out, base, cookie } = env;
   const ctx = await browser.newContext(contextOptions(viewport, { reducedMotion }));
   try {
@@ -201,6 +202,7 @@ export async function visit(env, label, viewport, work, { audit = true, reducedM
     const blocked = await blockOtherHosts(ctx, base, also);
     if (browserState) await prepareBrowserPreview(ctx, base, now, browserState);
     if (passwords) await prepareAccounts(ctx, base, passwords);
+    if (pairing) await preparePairing(ctx, base, now, pairing);
     if (signedIn && cookie) await signIn(ctx, base, cookie);
     const page = await ctx.newPage();
     const where = `${label} @ ${viewport}`;
@@ -273,15 +275,17 @@ export function runVisit(env, v) {
     return visit(env, `reduced motion ${v.name}`, v.viewport, async (page) => {
       await page.goto(`${base}${routeOf(v.name)}`, { waitUntil: loadedWhen(!SIGNED_OUT_PAGES.includes(v.name)) });
       await openForm(page, v.name);
+      await openPairing(page, v.name);
       const moving = await animationsRunning(page);
       if (moving.length) throw new Error(`animations still run under prefers-reduced-motion: ${moving.slice(0, 5).join(", ")}`);
-    }, { audit: false, reducedMotion: "reduce", signedIn: !SIGNED_OUT_PAGES.includes(v.name), browserState: BROWSER_STATES[v.name], passwords: ACCOUNT_STATES[v.name] });
+    }, { audit: false, reducedMotion: "reduce", signedIn: !SIGNED_OUT_PAGES.includes(v.name), browserState: BROWSER_STATES[v.name], passwords: ACCOUNT_STATES[v.name], pairing: PIXEL_STATES[v.name] });
   }
   return visit(env, v.name, v.viewport, async (page, shot) => {
     await page.goto(`${base}${routeOf(v.name)}`, { waitUntil: loadedWhen(!SIGNED_OUT_PAGES.includes(v.name)) });
     await openForm(page, v.name);
-    await shot(v.name, env.images, !opensForm(v.name));
-  }, { signedIn: !SIGNED_OUT_PAGES.includes(v.name), browserState: BROWSER_STATES[v.name], passwords: ACCOUNT_STATES[v.name] });
+    await openPairing(page, v.name);
+    await shot(v.name, env.images, !opensForm(v.name) && !opensPairing(v.name));
+  }, { signedIn: !SIGNED_OUT_PAGES.includes(v.name), browserState: BROWSER_STATES[v.name], passwords: ACCOUNT_STATES[v.name], pairing: PIXEL_STATES[v.name] });
 }
 
 export function readFlows(flowsDir) {

@@ -153,7 +153,7 @@ export interface DemoParityBody {
 }
 
 export interface DemoSyncthingBody {
-  state: "running" | "down" | "share_check_failed";
+  state: "running" | "down" | "share_check_failed" | "pixel_not_connected" | "pixel_not_accepted" | "pixel_accepted";
 }
 
 export interface DemoTransfersBody {
@@ -838,6 +838,12 @@ export interface OwnDevice {
   device_id: string;
 }
 
+export interface PairedPixel {
+  connected: boolean;
+  folder: "accepted" | "not_accepted" | "unknown";
+  last_seen: number | null;
+}
+
 export interface ParityLine {
   code: string;
   text: string;
@@ -1355,6 +1361,7 @@ export interface WaitingDevice {
 
 export interface WaitingDevices {
   devices: WaitingDevice[];
+  paired: PairedPixel | null;
 }
 
 export interface WorkerJob {

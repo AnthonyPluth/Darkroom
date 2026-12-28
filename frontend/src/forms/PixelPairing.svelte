@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { actGet, errMsg } from "$lib/act";
-  import type { PixelView, WaitingDevice } from "$lib/api-types";
+  import type { PairedPixel, PixelView, WaitingDevice } from "$lib/api-types";
   import { apiCall } from "$lib/contract";
-  import { idLines, NOT_A_DEVICE_ID, ownDevice, POLL_MS, sentence, type OwnDevice } from "$lib/pairing";
+  import { nowSeconds, timeToTheSecond } from "$lib/format";
+  import { idLines, NOT_A_DEVICE_ID, ownDevice, pairedLines, POLL_MS, sentence, type OwnDevice } from "$lib/pairing";
   import Field from "../components/Field.svelte";
   import QrCode from "../components/QrCode.svelte";
   import FormError from "./FormError.svelte";
@@ -15,7 +16,13 @@
 
   let own = $state<OwnDevice>({ kind: "loading" });
   let devices = $state.raw<WaitingDevice[] | null>(null);
+  let paired = $state.raw<PairedPixel | null>(null);
+  let readAt = $state(0);
   let listError = $state("");
+  let checking = $state(false);
+  let pressFailed = $state(false);
+  let pressLine = $state("");
+  let checkButton = $state<HTMLButtonElement>();
   let choosing = $state.raw<WaitingDevice | null>(null);
   let approving = $state(false);
   let refusal = $state("");
@@ -25,7 +32,10 @@
   let saving = $state(false);
   let stopped = false;
   let reading = false;
+  let holdsFocus = false;
   let readAgain = false;
+
+  const known = $derived(paired ? pairedLines(name, paired, readAt) : null);
 
   async function read(): Promise<void> {
     if (reading) {
@@ -34,21 +44,39 @@
     }
     reading = true;
     try {
-      const found = await apiCall<"GET /api/pairing/waiting">("/api/pairing/waiting");
+      const found = await apiCall<"GET /api/pairing/waiting">(`/api/pairing/waiting?pixel=${target.id}`);
       if (stopped) return;
       devices = found.devices;
+      paired = found.paired;
+      readAt = nowSeconds();
       listError = "";
     } catch (err) {
       if (stopped) return;
       devices = null;
+      paired = null;
       listError = `Couldn't check for waiting devices: ${sentence(errMsg(err))}`;
     } finally {
       reading = false;
     }
-    if (readAgain && !stopped) {
+    if (stopped) return;
+    if (readAgain) {
       readAgain = false;
       void read();
-    }
+    } else if (checking) await answered();
+  }
+
+  async function answered(): Promise<void> {
+    checking = false;
+    pressFailed = listError !== "";
+    pressLine = `${pressFailed ? "Tried" : "Checked"} at ${timeToTheSecond(nowSeconds())}.`;
+    await tick();
+    if (holdsFocus && (document.activeElement === null || document.activeElement === document.body)) checkButton?.focus();
+  }
+
+  function check(): void {
+    holdsFocus = document.activeElement === checkButton;
+    checking = true;
+    void read();
   }
 
   onMount(() => {
@@ -135,10 +163,14 @@
       <span class="text-ink-muted">Darkroom's device ID</span>
       {@render deviceId(own.id)}
     </div>
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <h3 class="font-semibold">2. Approve the Pixel</h3>
-      <button type="button" class="btn" onclick={() => void read()}>Check now</button>
+    <div>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h3 class="font-semibold">2. Approve the Pixel</h3>
+        <button bind:this={checkButton} type="button" class="btn" disabled={checking} onclick={check}>{checking ? "Checking…" : "Check now"}</button>
+      </div>
+      <p aria-live="polite" class="text-ink-muted">{#if pressLine}<span class="block pt-1">{pressLine}</span>{/if}</p>
     </div>
+    {#if listError && (choosing === null || pressFailed)}<FormError message={listError} />{/if}
     {#if choosing}
       {@const device = choosing}
       <div class="flex flex-col gap-2 rounded-md border border-line p-3">
@@ -151,17 +183,22 @@
           <button type="button" class="btn btn-primary" disabled={approving} onclick={() => void approve(device)}>Approve</button>
         </div>
       </div>
-    {:else if listError}
-      <FormError message={listError} />
-    {:else}
+    {:else if !listError}
+      {@const listed = devices ?? []}
       <div role="status" class="flex flex-col gap-2">
-        {#if devices === null || devices.length === 0}
-          <p class="text-ink-muted">Waiting for {name} to connect. Darkroom checks again every few seconds.</p>
+        {#if known}<p>{known.status}{known.settled && listed.length === 0 ? " There is nothing to approve." : ""}</p>{/if}
+        {#if listed.length === 0}
+          {#if known}
+            {#if known.help}<p class="text-ink-muted">{known.help}</p>{/if}
+            <p class="text-ink-muted">Darkroom checks again every few seconds.</p>
+          {:else}
+            <p class="text-ink-muted">Waiting for {name} to connect. Darkroom checks again every few seconds.</p>
+          {/if}
         {:else}
-          {#if devices.length > 1}
+          {#if listed.length > 1}
             <p>More than one device is waiting. Approve only the one whose ID matches the Pixel.</p>
           {/if}
-          {#each devices as device (device.device_id)}
+          {#each listed as device (device.device_id)}
             <div class="flex flex-col gap-2 rounded-md border border-line p-3">
               <b>{device.name}</b>
               {@render deviceId(device.device_id)}
@@ -190,6 +227,6 @@
   {/if}
 
   <div class="flex flex-wrap items-center justify-between gap-3">
-    <button type="button" class="btn" onclick={onlater}>Pair later</button>
+    <button type="button" class="btn" onclick={onlater}>{paired ? "Close" : "Pair later"}</button>
   </div>
 </div>

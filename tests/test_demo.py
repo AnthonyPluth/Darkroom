@@ -17,13 +17,14 @@ from sqlalchemy import MetaData, select
 import run
 from darkroom import tls
 from darkroom.dates import utc_now
-from darkroom.domain import accounts, alerts, browser_jobs, demo, downloads, events, exceptions, exports, renewal, retention_gate, review, transport, transport_status
-from darkroom.providers import exiftool
+from darkroom.domain import accounts, alerts, browser_jobs, demo, downloads, events, exceptions, exports, pixel_pairing, renewal, retention_gate, review, transport, transport_status
+from darkroom.providers import exiftool, syncthing
 from darkroom.server import auth
 from darkroom.storage import db, kept_log
 from darkroom.storage.models import Alert, AuthSession, DedupeDecision, Export, ExportPart, GoogleAccount, ImportRun, MediaItem, Person, Pixel, PixelPerson, ReviewItem
 from darkroom.storage.paths import Photos
 from tests.shared import fetch, settings_from, start_server
+from tools import demo_syncthing
 
 TODAY = date(2026, 6, 15)
 NOON = demo.noon(TODAY)
@@ -493,6 +494,37 @@ class DemoSyncthingTests(unittest.TestCase):
         self.assertIn("share_check_failed", kinds)
         self.switch("running")
         self.assertEqual(self.overview(), before)
+
+    def test_the_flow_can_show_what_an_approved_pixel_is_doing_and_put_it_back(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        socket = Path(folder.name) / "st.sock"
+        patched = mock.patch.object(tls, "SOCKET_FOLDER", socket.parent)
+        patched.start()
+        self.addCleanup(patched.stop)
+        fake = demo_syncthing.DemoSyncthing(str(socket), self.engine)
+        self.addCleanup(fake.server.server_close)
+        self.addCleanup(fake.server.shutdown)
+        client = syncthing.Client.on_socket(str(socket), demo_syncthing.KEY)
+
+        def looked_at():
+            waiting = [device.device_id for device in client.pending_devices()]
+            with db.session(self.engine) as opened:
+                found = pixel_pairing.approved(opened, opened.query(Pixel).filter(Pixel.name == demo.APPROVED_PIXEL).one().id)
+            return waiting, pixel_pairing.paired(client, found)
+
+        before = self.overview()
+        away = pixel_pairing.Paired(False, "unknown", NOON - 98 * 3600)
+        self.assertEqual([looked_at() for _ in range(2)], [([], away), ([demo_syncthing.PHONE_ID], away)])
+        for state, expected in (("pixel_not_connected", away), ("pixel_not_accepted", pixel_pairing.Paired(True, "not_accepted", NOON)),
+                                ("pixel_accepted", pixel_pairing.Paired(True, "accepted", NOON))):
+            with self.subTest(state=state):
+                self.switch(state)
+                self.assertEqual([looked_at() for _ in range(3)], [([], expected)] * 3)
+        self.assertEqual(self.overview()[1][demo.APPROVED_PIXEL], "connected")
+        self.switch("running")
+        self.assertEqual(self.overview(), before)
+        self.assertEqual([looked_at() for _ in range(2)], [([], away), ([demo_syncthing.PHONE_ID], away)])
 
 
 if __name__ == "__main__":

@@ -25,6 +25,9 @@ export async function loadFamily(options: { transport?: boolean; signal?: AbortS
   return { people: people.people, accounts: accounts.accounts, pixels: pixels.pixels, now: nowSeconds(), transport };
 }
 
+export const pairingDescription = (pixel: PixelView): string =>
+  `Connect the Syncthing app on ${pixel.name} to Darkroom. ${pixel.syncthing_device_id ? "A new device gets nothing until you approve it here." : "Nothing is shared until you approve the Pixel here."}`;
+
 export const personName = (people: PersonView[], id: number): string => people.find((p) => p.id === id)?.name ?? "Unknown";
 
 export function pixelLabel(pixel: PixelView, person: PersonView, people: PersonView[]): string {
