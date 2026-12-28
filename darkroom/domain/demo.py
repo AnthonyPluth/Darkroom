@@ -83,9 +83,14 @@ PEOPLE = (
 RENEWAL_UNSURE = "ScheduleNotConfirmed: Takeout did not confirm a recurring export; check Takeout before trying again"
 RENEWAL_FAILED = "UnexpectedPage: the page stayed unrecognised for more than 5 minutes"
 
+def demo_device(label: str) -> str:
+    data = f"DEMO{label}".ljust(52, "A")
+    return "DEMO-" + "".join(data[start:start + 13] + syncthing.check_character(data[start:start + 13]) for start in range(0, 52, 13))[4:]
+
+
 ACCOUNTS = (
     DemoAccount("avery.photos@example.com", "avery", "Family Pixel", "DEMO-FAMILY-PIXEL", ("avery", "blair"), "needs_sign_in", 20, RENEWAL_UNSURE),
-    DemoAccount("casey.photos@example.com", "casey", "Casey's Pixel", "DEMO-CASEY-PIXEL", ("casey",), "ok", 300),
+    DemoAccount("casey.photos@example.com", "casey", "Casey's Pixel", demo_device("CASEY"), ("casey",), "ok", 300),
     DemoAccount("blair.photos@example.com", "blair", "Blair's Pixel", "DEMO-BLAIR-PIXEL", ("blair",), "ok", -10, RENEWAL_FAILED),
 )
 
@@ -96,11 +101,6 @@ class DemoPixel:
     account: str
     syncthing_device_id: str | None
     serves: tuple[str, ...]
-
-
-def demo_device(label: str) -> str:
-    data = f"DEMO{label}".ljust(52, "A")
-    return "DEMO-" + "".join(data[start:start + 13] + syncthing.check_character(data[start:start + 13]) for start in range(0, 52, 13))[4:]
 
 
 SHARED_DEVICE = demo_device("SHARED")
@@ -133,7 +133,9 @@ TRANSPORT = (
     DemoTransport("Blair's second Pixel", False, 2 * DAY + 3 * HOUR, transport.REMOVED),
     DemoTransport("Avery's travel Pixel", False, None, transport.PATH_REFUSED),
 )
-SYNCTHING_STATES = ("running", "down", "share_check_failed")
+APPROVED_PIXEL = "Casey's Pixel"
+APPROVED_PIXEL_STATES = {"pixel_not_connected": "unknown", "pixel_not_accepted": syncthing.REMOTE_NOT_SHARING, "pixel_accepted": syncthing.REMOTE_VALID}
+SYNCTHING_STATES = ("running", "down", "share_check_failed", *APPROVED_PIXEL_STATES)
 UNPAIRED = (DemoPixel("Casey's new Pixel", "casey.photos@example.com", None, ("casey",)),)
 
 SHOTS: dict[str, tuple[Shot, ...]] = {
@@ -732,7 +734,7 @@ def seed_transport(opened: Session, now: float) -> None:
         opened.add(row)
         seen = None if spec.seen_ago is None else now - spec.seen_ago
         row.paired, row.connected, row.last_seen, row.completion, row.error, row.updated = spec.error is None, spec.connected, seen, None if seen is None else 100.0, spec.error, now
-        row.synced = spec.connected and seen is not None
+        row.synced, row.remote_state = spec.connected and seen is not None, None
         pixel.last_sync = seen
         if spec.error == transport.REMOVED and not transport.removed_before(opened, pixel.id):
             events.record(opened, now - 2 * DAY, transport.FOLDER_REMOVED, f"pixel {pixel.id}")
@@ -746,6 +748,14 @@ def transport_rows(opened: Session, error: str, now: float) -> None:
         row.paired, row.connected, row.synced, row.error, row.updated = False, False, False, error, now
 
 
+def approved_pixel(opened: Session, state: str, now: float) -> None:
+    row = opened.execute(select(PixelTransport).join(Pixel, Pixel.id == PixelTransport.pixel_id).where(Pixel.name == APPROVED_PIXEL)).scalar_one()
+    row.remote_state, row.updated = APPROVED_PIXEL_STATES[state], now
+    row.connected, row.synced = state != "pixel_not_connected", state == "pixel_accepted"
+    if row.connected:
+        row.last_seen, row.completion = now, 100.0 if row.synced else None
+
+
 def syncthing_state(opened: Session, settings: Settings, state: str, now: float) -> None:
     db.write_lock(opened)
     if state == "down":
@@ -755,6 +765,8 @@ def syncthing_state(opened: Session, settings: Settings, state: str, now: float)
         events.record(opened, now - HOUR, share_check.FAILED, share_check.SUBJECT, share_check.MISSING)
         events.record(opened, now - HOUR, transport.PAUSED, transport.SUBJECT, share_check.MISSING)
         transport_rows(opened, transport.SHARE, now)
+    elif state in APPROVED_PIXEL_STATES:
+        approved_pixel(opened, state, now)
     else:
         last = share_check.last_share_event(opened)
         if last is not None and last[0] == share_check.FAILED:

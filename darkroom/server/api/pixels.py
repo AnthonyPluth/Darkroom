@@ -3,11 +3,11 @@ from __future__ import annotations
 from typing import Annotated
 
 from darkroom import config, validate
-from darkroom.domain import accounts, pixels, transport, transport_status
+from darkroom.domain import accounts, pixel_pairing, pixels, transport, transport_status
 from darkroom.providers import syncthing
 from darkroom.server import contract
 from darkroom.server.api.start_now import woken
-from darkroom.server.common import Request, Response, engine_of, error_response, json_response, now, path_id
+from darkroom.server.common import Request, Response, engine_of, error_response, first_query, json_response, now, path_id
 from darkroom.server.job_names import PIXEL_TEND_JOB, SYNCTHING_RECONCILE_JOB
 from darkroom.storage import db
 
@@ -20,6 +20,8 @@ RELEASE_UNCONFIRMED = "confirmed must be true to let Darkroom share this Pixel's
 MOST_WAITING = 50
 LONGEST_NAME = 100
 LONGEST_DEVICE_ID = 80
+PIXEL_ID_DIGITS = 10
+LARGEST_PIXEL_ID = 2**31 - 1
 
 
 def typed_device(body: dict[str, object], name: str) -> str | None:
@@ -65,12 +67,33 @@ def own_device(request: Request) -> Annotated[Response, contract.OwnDevice]:
     return json_response({"device_id": found})
 
 
+def asked_pixel(request: Request) -> int | None:
+    raw = first_query(request, "pixel")
+    if raw is None or raw == "":
+        return None
+    if not raw.isascii() or not raw.isdigit() or len(raw) > PIXEL_ID_DIGITS or int(raw) > LARGEST_PIXEL_ID:
+        raise validate.Invalid("pixel must be a whole number")
+    return int(raw)
+
+
 def waiting_devices(request: Request) -> Annotated[Response, contract.WaitingDevices]:
     try:
-        found = transport_client(request).pending_devices()
+        pixel_id = asked_pixel(request)
+        approved = None
+        if pixel_id is not None:
+            with db.session(engine_of(request)) as opened:
+                approved = pixel_pairing.approved(opened, pixel_id)
+    except validate.Invalid as error:
+        return error_response(str(error), 400)
+    except pixels.NoSuchPixel:
+        return error_response(NO_PIXEL, 404)
+    try:
+        client = transport_client(request)
+        found = client.pending_devices()
+        paired = None if approved is None else pixel_pairing.paired(client, approved).as_dict()
     except syncthing.SyncthingFailed:
         return error_response(UNREACHABLE, 503)
-    return json_response({"devices": [{"device_id": device.device_id, "name": shown_name(device.name)} for device in found[:MOST_WAITING]]})
+    return json_response({"devices": [{"device_id": device.device_id, "name": shown_name(device.name)} for device in found[:MOST_WAITING]], "paired": paired})
 
 
 def pair_pixel(request: Annotated[Request, contract.PixelPairBody]) -> Annotated[Response, contract.PixelReply]:

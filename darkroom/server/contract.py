@@ -148,7 +148,7 @@ class Ok(TypedDict):
 
 
 class DemoSyncthingBody(TypedDict):
-    state: Literal["running", "down", "share_check_failed"]
+    state: Literal["running", "down", "share_check_failed", "pixel_not_connected", "pixel_not_accepted", "pixel_accepted"]
 
 
 class DemoParityBody(TypedDict):
@@ -353,8 +353,15 @@ class WaitingDevice(TypedDict):
     name: str
 
 
+class PairedPixel(TypedDict):
+    connected: bool
+    folder: Literal["accepted", "not_accepted", "unknown"]
+    last_seen: float | None
+
+
 class WaitingDevices(TypedDict):
     devices: list[WaitingDevice]
+    paired: PairedPixel | None
 
 
 class EventView(TypedDict):

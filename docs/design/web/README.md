@@ -297,6 +297,32 @@ Status: **signed off by the owner on 2026-11-18, as a follow-up to #322 decision
 - **Status.** `GET /api/status` always carries the Syncthing card since #430, so the Status page always draws it and the person card's Pixel row always reads "{Pixel}, synced {ago}" (or "not synced yet") with the chip; the plain list of Pixel names it drew with the switch off is gone.
 - **The setup wizard** is unchanged: its Pixels step never asks the pairing route and keeps the typed device ID field and four plain columns, as signed off in `08-setup.md` (Step 6 and its board note 2).
 
+### What Check now found, and a Pixel that is already approved (proposed addendum, awaiting the owner's sign-off)
+
+Status: **proposed; not signed off.** It adds to the pairing step above and changes no board. Images, from `make verify`: `docs/screenshots/pairing-not-connected-*.png`, `pairing-not-accepted-*.png` and `pairing-accepted-*.png` at phone and desktop; the flow is `frontend/verify/flows/pixel-pair-again.json`.
+
+Why: Syncthing lists only devices it does not know as waiting. "Pair again" on a Pixel whose device is already approved therefore waited for ever, also with the phone connected, and a press of Check now that found nothing new changed nothing on the page.
+
+**A press of Check now.**
+
+- While the check runs the button is disabled and reads "Checking…". A press during Darkroom's own check stays "Checking…" until the check that follows it has answered. Darkroom's own checks every 5 seconds never touch the button.
+- Under the row of the heading "2. Approve the Pixel", in `text-ink-muted`: "Checked at 18:28:14." after a press that worked, "Tried at 18:28:14." after one that failed, with the error line below it as today. The clock is 24-hour, with seconds, so that a second press visibly changes it. The line changes only on a press and is announced politely.
+
+**A Pixel with no approved device** (no saved device ID, one that is not valid, or one another Pixel also has): the step's text is unchanged.
+
+**A Pixel whose saved device ID is approved.** The sentence "Waiting for {name} to connect. …" is replaced by one of these, then "Darkroom checks again every few seconds." in `text-ink-muted`, and the footer button reads "Close" instead of "Pair later":
+
+| State | Sentence | Below it, in `text-ink-muted` |
+| --- | --- | --- |
+| Not connected, seen before | "{name} is already approved, but it isn't connected right now. Last seen {ago}." | "Open the Syncthing app on the Pixel and check that it is on the home network. A new or reset phone appears here once it has scanned the code." |
+| Never connected | "{name} is already approved, but it hasn't connected yet." | The same |
+| Connected, its folder not accepted | "{name} is approved and connected, but it hasn't accepted its folder, so no photos reach it." | "On the Pixel, open the Syncthing app and accept the folder Darkroom shares." |
+| Connected, its folder accepted | "{name} is approved and connected, and it has accepted its folder. There is nothing to approve." | |
+| Connected, its folder not known (also while Darkroom isn't sharing the folder: held, removed, refused or still being checked) | "{name} is approved and connected. There is nothing to approve." | |
+
+- **Another device is waiting** (a reset or replaced phone has a new ID): the sentence comes first, without "There is nothing to approve." and without the muted lines, then the waiting list as today. Approving is unchanged.
+- **The check fails:** the sentence goes with the list, so nothing old looks current, and the footer reads "Pair later" until the next check that works.
+
 ## Three per-Pixel states #322 did not draw (addendum, signed off)
 
 Status: **signed off by the owner on 2026-11-16: all 9 decisions approved as recommended.** Recorded on #322 (https://github.com/AnthonyPluth/Darkroom/issues/322#issuecomment-6926460427). It adds to the section above and changes none of its signed-off rows, cards or alerts. The build of #324 (PR #356) found three states the reconciler records for a Pixel that have no row in "Per-Pixel states", so today they fall through to "Waiting for the Pixel":

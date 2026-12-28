@@ -12,12 +12,12 @@ from darkroom import config, oidc, tls
 from darkroom.providers import syncthing
 from darkroom.storage import db
 from darkroom.domain import accounts, alerts, browser_jobs, dedupe, pixels, transport
-from darkroom.storage.models import Alert, BrowserJob, Event, Export, GoogleAccount, MediaItem, Pixel, PixelCopy, PixelPerson
+from darkroom.storage.models import Alert, BrowserJob, Event, Export, GoogleAccount, MediaItem, Pixel, PixelCopy, PixelPerson, PixelTransport
 from darkroom.storage.paths import Photos
 from tests.api_world import ApiCase
 from tests.fakes.syncthing import FakeSyncthing
 from tests.privacy import no_leaks
-from tests.shared import add_person, another_writer_holds_the_lock, fetch, impatient_engine, own_database, settings_from, start_server
+from tests.shared import add_person, another_writer_holds_the_lock, fetch, impatient_engine, own_database, settings_from, start_server, writers_during
 
 FIRST_DEVICE = syncthing.device_id_of_certificate(b"made-up certificate of the first pixel in the pixel api tests")
 SECOND_DEVICE = syncthing.device_id_of_certificate(b"made-up certificate of the second pixel in the pixel api tests")
@@ -572,7 +572,7 @@ class PairingApiTests(unittest.TestCase):
             status, reply = self.call("GET", "/api/pairing/waiting")
         self.assertEqual(status, 200)
         expected = sorted([{"device_id": WAITING, "name": "Jo's Pixel"}, {"device_id": STRANGER, "name": "Oddname" + "x" * 93}], key=lambda found: found["device_id"])
-        self.assertEqual(reply, {"devices": expected})
+        self.assertEqual(reply, {"devices": expected, "paired": None})
         self.assertEqual(self.call("GET", "/api/pairing/waiting", cookie=False), (401, {"error": "sign in required"}))
 
     def test_looking_at_waiting_devices_pairs_nothing(self):
@@ -582,6 +582,143 @@ class PairingApiTests(unittest.TestCase):
         self.assertEqual(self.devices(), [None, None])
         self.assertEqual(self.writes_to_syncthing(), [])
         self.assertEqual(set(self.fake.devices), {OWN})
+
+    def approved(self, device=WAITING, error=None, pixel_id=None, **report):
+        chosen = pixel_id or self.pixel_id
+        with db.session(self.engine, writing=True) as opened:
+            opened.get(Pixel, chosen).syncthing_device_id = device
+            opened.merge(PixelTransport(pixel_id=chosen, error=error, updated=1.0, **report))
+        self.fake.pending = {}
+
+    def shares(self, device=WAITING, remote_state=None, **folder):
+        identity = transport.folder_of(self.pixel_id)
+        self.fake.folders[identity] = {"id": identity, "path": str(self.root / "pixel"), "type": "sendonly", "paused": False, "devices": [{"deviceID": device}, {"deviceID": OWN}]} | folder
+        if remote_state is not None:
+            self.fake.completions[(identity, WAITING)] = {"completion": 0, "remoteState": remote_state}
+
+    def connected(self, connected=True, last_seen="2026-11-16T10:00:00Z"):
+        self.fake.connections[WAITING] = {"connected": connected, "type": "tcp-client" if connected else ""}
+        self.fake.stats[WAITING] = {"lastSeen": last_seen, "lastConnectionDurationS": 5}
+
+    def looked_at(self, pixel=None, **options):
+        return self.call("GET", f"/api/pairing/waiting?pixel={self.pixel_id if pixel is None else pixel}", **options)
+
+    def paired(self):
+        status, reply = self.looked_at()
+        self.assertEqual(status, 200)
+        return reply["paired"]
+
+    def asked_of_syncthing(self):
+        return [received.path for received in self.fake.requests]
+
+    def test_a_pixel_with_no_usable_device_id_of_its_own_is_not_said_to_be_paired(self):
+        self.assertEqual(self.looked_at(), (200, {"devices": [{"device_id": WAITING, "name": "Jo's Pixel"}], "paired": None}))
+        self.connected()
+        self.shares(remote_state="valid")
+        for device, error in (("DEMO-FAMILY-PIXEL", None), ("", None), (WAITING[:-1] + ("A" if WAITING[-1] != "A" else "B"), None), (WAITING, transport.INVALID_DEVICE),
+                              (WAITING, transport.SHARED_DEVICE)):
+            with self.subTest(device=device, error=error):
+                self.approved(device, error)
+                self.assertIsNone(self.paired())
+        self.assertEqual(set(self.asked_of_syncthing()), {"/rest/cluster/pending/devices"})
+
+    def test_an_approved_pixel_that_is_not_connected_says_when_it_was_last_seen(self):
+        self.approved(WAITING.lower())
+        self.shares(remote_state="valid")
+        self.assertEqual(self.paired(), {"connected": False, "folder": "unknown", "last_seen": None})
+        for last_seen, expected in (("1970-01-01T00:00:00Z", None), ("not a time", None), ("2026-11-16T10:00:00Z", 1794823200.0)):
+            with self.subTest(last_seen=last_seen):
+                self.connected(False, last_seen)
+                self.assertEqual(self.paired(), {"connected": False, "folder": "unknown", "last_seen": expected})
+        self.assertNotIn("/rest/db/completion", self.asked_of_syncthing())
+
+    def test_a_connected_pixel_says_whether_it_accepted_its_folder(self):
+        self.approved()
+        self.connected()
+        for remote_state, folder in (("valid", "accepted"), ("notSharing", "not_accepted"), ("paused", "unknown"), ("unknown", "unknown"), ("", "unknown"), ("new", "unknown")):
+            with self.subTest(remote_state=remote_state):
+                self.shares(remote_state=remote_state)
+                self.assertEqual(self.paired(), {"connected": True, "folder": folder, "last_seen": 1794823200.0})
+
+    def test_a_folder_darkroom_is_not_sharing_is_never_said_to_wait_for_the_pixel(self):
+        self.connected()
+        self.shares(remote_state="notSharing")
+        for error in (transport.HELD, transport.CHECKING, transport.REMOVED, transport.PATH_REFUSED, transport.SHARE, transport.DOWN):
+            with self.subTest(error=error):
+                self.approved(error=error)
+                self.assertEqual(self.paired(), {"connected": True, "folder": "unknown", "last_seen": 1794823200.0})
+        self.approved()
+        for refused in ({"device": STRANGER}, {"paused": True}):
+            with self.subTest(refused=refused):
+                self.shares(remote_state="notSharing", **refused)
+                self.assertEqual(self.paired()["folder"], "unknown")
+        self.fake.folders.clear()
+        self.assertEqual(self.paired()["folder"], "unknown")
+
+    def test_a_folder_that_goes_between_the_two_reads_is_unknown(self):
+        self.approved()
+        self.connected()
+        self.shares(remote_state="valid")
+        with mock.patch.object(syncthing.Client, "completion", side_effect=syncthing.SyncthingFailed("Syncthing answered 404", 404)):
+            self.assertEqual(self.paired()["folder"], "unknown")
+
+    def test_a_paired_pixel_is_read_live_and_not_from_the_last_reconcile(self):
+        self.approved(connected=True, remote_state="valid", last_seen=5.0)
+        self.assertEqual(self.paired(), {"connected": False, "folder": "unknown", "last_seen": None})
+        self.approved(connected=False, remote_state="notSharing", last_seen=5.0)
+        self.connected()
+        self.shares(remote_state="valid")
+        self.assertEqual(self.paired(), {"connected": True, "folder": "accepted", "last_seen": 1794823200.0})
+
+    def test_a_new_device_is_still_listed_beside_an_approved_pixel(self):
+        self.approved()
+        self.fake.pending = {STRANGER: {"name": "New phone", "address": ADDRESS}}
+        with no_leaks(self, ADDRESS, KEY, WAITING, self.session, replies=self.replies):
+            self.assertEqual(self.looked_at(), (200, {"devices": [{"device_id": STRANGER, "name": "New phone"}], "paired": {"connected": False, "folder": "unknown", "last_seen": None}}))
+
+    def test_a_pixel_that_is_not_one_is_refused(self):
+        for value in ("x", "-1", "1.5", "2147483648", "9" * 13, "%C2%B2"):
+            with self.subTest(value=value):
+                self.assertEqual(self.looked_at(value), (400, {"error": "pixel must be a whole number"}))
+        for value in ("0", "999", "2147483647"):
+            with self.subTest(value=value):
+                self.assertEqual(self.looked_at(value), (404, {"error": "no such Pixel"}))
+        self.assertEqual(self.fake.requests, [])
+        self.assertEqual(self.call("GET", "/api/pairing/waiting?pixel=")[1]["paired"], None)
+        self.assertEqual(self.looked_at(cookie=False), (401, {"error": "sign in required"}))
+
+    def test_a_syncthing_that_fails_at_any_read_of_a_paired_pixel_is_said_to_be_unreachable(self):
+        self.approved()
+        self.connected()
+        self.shares(remote_state="valid")
+        unreachable = (503, {"error": "Darkroom's Syncthing could not be reached; try again in a moment, or type the Pixel's device ID instead"})
+        for read in ("pending_devices", "connections", "device_stats", "folder", "completion"):
+            for failure in (syncthing.SyncthingFailed("Syncthing answered 500", 500), syncthing.SyncthingFailed("Syncthing could not be reached (TimeoutError)")):
+                with self.subTest(read=read, failure=failure), mock.patch.object(syncthing.Client, read, side_effect=failure):
+                    self.assertEqual(self.looked_at(), unreachable)
+        self.fake.status = 500
+        self.assertEqual(self.looked_at(), unreachable)
+
+    def test_looking_at_a_paired_pixel_writes_nothing_and_holds_neither_a_session_nor_the_write_lock(self):
+        self.approved(connected=False, last_seen=5.0)
+        self.connected()
+        self.shares(remote_state="valid")
+
+        def stored():
+            with db.session(self.engine) as opened:
+                return [[{column.name: getattr(row, column.name) for column in kind.__table__.columns} for row in opened.query(kind)] for kind in (Pixel, PixelTransport, Event)]
+
+        before, answer, open_sessions = stored(), self.fake.answer, []
+
+        def watched(received):
+            open_sessions.append(self.engine.pool.checkedout())
+            return answer(received)
+
+        with mock.patch.object(self.fake, "answer", watched), writers_during(self, self.engine, syncthing.Client, "completion") as seen:
+            self.assertEqual(self.paired()["folder"], "accepted")
+        self.assertEqual((len(seen), len(open_sessions), set(open_sessions)), (1, 5, {0}))
+        self.assertEqual(stored(), before)
+        self.assertEqual(self.writes_to_syncthing(), [])
 
     def test_approving_a_waiting_device_saves_its_id_for_that_pixel_and_the_reconciler_then_wants_it(self):
         with no_leaks(self, ADDRESS, KEY, self.session, replies=self.replies, database=self.engine):

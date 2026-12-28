@@ -110,6 +110,16 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Expects to see:** `Darkroom removed its folder because it was changed outside Darkroom.`, `If the folder is changed outside Darkroom again, Darkroom removes it again.`, `Darkroom is checking its folder before sharing it.`, `It stays unshared until you share it again.`.
 - **Drive it:** `tools/control flow people-share-again`; or `poetry run python tools/verify.py run --flow people-share-again`.
 
+#### `pixel-pair-again`
+
+- **Starts at:** `people`.
+- **Widths:** phone, desktop.
+- **Touches:** `role=button[name="Edit Casey's Pixel"]`, `role=dialog >> role=button[name='Pair again']`, `role=dialog >> role=button[name='Check now']`, `role=dialog >> role=button[name='Close']`.
+- **Expects to see:** `Casey's Pixel is already approved, but it isn't connected right now. Last seen 4 days ago.`, `Checked at 12:00:00.`, `A new or reset phone appears here once it has scanned the code.`, `Casey's Pixel is approved and connected, but it hasn't accepted its folder, so no photos reach it.`, `Casey's Pixel is approved and connected, and it has accepted its folder. There is nothing to approve.`.
+- **Drive it:** `tools/control flow pixel-pair-again`; or `poetry run python tools/verify.py run --flow pixel-pair-again`.
+- **What usually breaks:**
+  - `demo_post` to `/api/demo/syncthing` sets what the demo's Syncthing says of Casey's Pixel (`pixel_not_connected`, `pixel_not_accepted`, `pixel_accepted`), and nobody new waits meanwhile. With `running`, the seeded state, a made-up phone starts waiting at the second read.
+
 #### `pixel-pairing`
 
 - **Starts at:** `people`.

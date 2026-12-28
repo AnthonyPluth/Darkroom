@@ -783,7 +783,10 @@
             "enum": [
               "running",
               "down",
-              "share_check_failed"
+              "share_check_failed",
+              "pixel_not_connected",
+              "pixel_not_accepted",
+              "pixel_accepted"
             ]
           }
         },
@@ -4624,6 +4627,37 @@
         ],
         "type": "object"
       },
+      "PairedPixel": {
+        "additionalProperties": false,
+        "properties": {
+          "connected": {
+            "type": "boolean"
+          },
+          "folder": {
+            "enum": [
+              "accepted",
+              "not_accepted",
+              "unknown"
+            ]
+          },
+          "last_seen": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "connected",
+          "folder",
+          "last_seen"
+        ],
+        "type": "object"
+      },
       "ParityLine": {
         "additionalProperties": false,
         "properties": {
@@ -6993,10 +7027,21 @@
               "$ref": "#/components/schemas/WaitingDevice"
             },
             "type": "array"
+          },
+          "paired": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairedPixel"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
-          "devices"
+          "devices",
+          "paired"
         ],
         "type": "object"
       },

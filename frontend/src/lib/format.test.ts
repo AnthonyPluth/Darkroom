@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ago, buildName, count, joined, names, nowSeconds, onDay, onDayAt, untilDay, when } from "./format";
+import { ago, buildName, count, joined, names, nowSeconds, onDay, onDayAt, timeToTheSecond, untilDay, when } from "./format";
 
 const local = (y: number, m: number, d: number, h: number, min: number) => new Date(y, m - 1, d, h, min).getTime() / 1000;
 
@@ -18,6 +18,13 @@ describe("ago", () => {
     expect(ago(0, 5 * 3600)).toBe("5 hours ago");
     expect(ago(0, 86_400)).toBe("1 day ago");
     expect(ago(0, 3 * 86_400)).toBe("3 days ago");
+  });
+});
+
+describe("timeToTheSecond", () => {
+  it("is a 24-hour clock with seconds, also just after midnight", () => {
+    expect(timeToTheSecond(local(2026, 6, 15, 18, 28) + 14)).toBe("18:28:14");
+    expect(timeToTheSecond(local(2026, 6, 15, 0, 0) + 5)).toBe("00:00:05");
   });
 });
 

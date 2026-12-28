@@ -22,6 +22,7 @@ export function lasted(seconds: number): string {
 }
 
 const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false });
+const clockToTheSecond = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 const weekday = new Intl.DateTimeFormat("en-GB", { weekday: "short" });
 const dayMonth = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
 const dayMonthYear = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" });
@@ -44,6 +45,10 @@ export function when(then: number, now: number): string {
 
 export function timeOfDay(then: number): string {
   return clock.format(new Date(then * 1000));
+}
+
+export function timeToTheSecond(then: number): string {
+  return clockToTheSecond.format(new Date(then * 1000));
 }
 
 export function onDay(then: number): string {
