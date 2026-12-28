@@ -74,13 +74,16 @@ def observed_at() -> ColumnElement[float]:
     )
 
 
+def automatic_confirmation() -> ColumnElement[bool]:
+    return and_(DedupeDecision.reversed_at.is_(None), DedupeDecision.decided_by == "auto", DedupeDecision.tier.in_(accounts.CONFIRMING_TIERS), known_contents())
+
+
 def confirming_matches(opened: Session, account_id: int, item_id: int, person_id: int) -> list[float]:
     return list(opened.execute(
         select(observed_at()).select_from(DedupeDecision).join(MediaItem, MediaItem.id == DedupeDecision.matched_item_id)
         .join(Export, Export.id == DedupeDecision.export_id).where(
             DedupeDecision.matched_item_id == item_id, DedupeDecision.account_id == account_id, DedupeDecision.person_id == person_id,
-            DedupeDecision.reversed_at.is_(None), DedupeDecision.decided_by == "auto", DedupeDecision.tier.in_(accounts.CONFIRMING_TIERS),
-            MediaItem.person_id == person_id, known_contents(),
+            MediaItem.person_id == person_id, automatic_confirmation(),
         )
     ).scalars())
 
@@ -89,20 +92,27 @@ def confirmed_for(opened: Session, account_id: int, item_id: int, person_id: int
     return any(since is None or observed_at >= since for observed_at in confirming_matches(opened, account_id, item_id, person_id))
 
 
-def holds_current_contents(opened: Session, row: PixelCopy) -> bool:
-    item = opened.get(MediaItem, row.item_id, populate_existing=True)
+def same_contents(row: PixelCopy, item: MediaItem | None) -> bool:
     return item is not None and item.sha1 != UNKNOWN_SHA1 and item.sha1 == row.sha1
+
+
+def holds_current_contents(opened: Session, row: PixelCopy) -> bool:
+    return same_contents(row, opened.get(MediaItem, row.item_id, populate_existing=True))
+
+
+def confirmed_by(row: PixelCopy, matched_at: Collection[float]) -> bool:
+    if not matched_at:
+        return False
+    if not row.always_send or row.placed_at is None:
+        return True
+    seen_after_placing = row.seen_again_at is not None and row.seen_again_at >= row.placed_at
+    return seen_after_placing or max(matched_at) >= row.placed_at
 
 
 def confirms_copy(opened: Session, pixel: Pixel, row: PixelCopy) -> bool:
     if row.state == "placed" and not holds_current_contents(opened, row):
         return False
-    if not confirmed_for(opened, pixel.google_account_id, row.item_id, row.person_id):
-        return False
-    if not row.always_send or row.placed_at is None:
-        return True
-    seen_after_placing = row.seen_again_at is not None and row.seen_again_at >= row.placed_at
-    return seen_after_placing or confirmed_for(opened, pixel.google_account_id, row.item_id, row.person_id, since=row.placed_at)
+    return confirmed_by(row, confirming_matches(opened, pixel.google_account_id, row.item_id, row.person_id))
 
 
 def withheld(opened: Session, pixel: Pixel, row: PixelCopy) -> bool:
