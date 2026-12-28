@@ -38,7 +38,7 @@ jobs:
       security-events: write   # declared by the SARIF upload steps, which sarif-upload: false skips
       actions: read            # Scorecard, which scorecard: false skips
       id-token: write          # Scorecard, which scorecard: false skips
-    uses: AnthonyPluth/fleet/.github/workflows/security.yml@b21c2c53996ba07ed74fb243026413d991b03be4   # v9.0.0
+    uses: AnthonyPluth/fleet/.github/workflows/security.yml@5418fa11a5f4720e92c75ee05f6000daa85c68d7   # v9.0.1
     with:
       code-paths: ^((darkroom|darkroom_browser|darkroom_init|frontend/src|\.semgrep)/|(run|with_secrets)\.py$)
       semgrep-paths: darkroom darkroom_browser darkroom_init run.py with_secrets.py frontend/src
@@ -58,7 +58,7 @@ jobs:
       security-events: write   # declared by the SARIF upload steps, which sarif-upload: false skips
       actions: read            # Scorecard, which scorecard: false skips
       id-token: write          # Scorecard, which scorecard: false skips
-    uses: AnthonyPluth/fleet/.github/workflows/security.yml@b21c2c53996ba07ed74fb243026413d991b03be4   # v9.0.0
+    uses: AnthonyPluth/fleet/.github/workflows/security.yml@5418fa11a5f4720e92c75ee05f6000daa85c68d7   # v9.0.1
     with:
       code-paths: ^$
       semgrep-paths: darkroom darkroom_browser darkroom_init run.py with_secrets.py frontend/src
