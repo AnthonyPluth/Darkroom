@@ -161,6 +161,23 @@ What a person can do in the web app, by page: how to reach it, how to drive it w
 - **Reach it:** the navigation's Setup (`/manage`), then People and devices, at `/people`; control `tools/control goto account-form-refused`.
 - **Drive it:** `tools/control goto account-form-refused`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="account-form-refused"`.
 
+## People and devices (`pairing-not-connected`)
+
+- **Reach it:** the navigation's Setup (`/manage`), then People and devices, at `/people`; control `tools/control goto pairing-not-connected`.
+- **Drive it:** `tools/control goto pairing-not-connected`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="pairing-not-connected"`.
+- **What usually breaks:**
+  - `make verify` opens Edit on Casey's Pixel, then Pair again, and presses Check now. What the check finds (`pairing-not-connected`, `pairing-not-accepted`, `pairing-accepted`) is made up in `frontend/verify/pixel-states.mjs`. `tools/control goto pairing-accepted` opens only the People page: press the buttons yourself.
+
+## People and devices (`pairing-not-accepted`)
+
+- **Reach it:** the navigation's Setup (`/manage`), then People and devices, at `/people`; control `tools/control goto pairing-not-accepted`.
+- **Drive it:** `tools/control goto pairing-not-accepted`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="pairing-not-accepted"`.
+
+## People and devices (`pairing-accepted`)
+
+- **Reach it:** the navigation's Setup (`/manage`), then People and devices, at `/people`; control `tools/control goto pairing-accepted`.
+- **Drive it:** `tools/control goto pairing-accepted`, `tools/control snapshot --text`, then `click`/`type`/`press`; `tools/control viewport phone|desktop`; batch check `make verify PAGES="pairing-accepted"`.
+
 ## Exports (`exports`)
 
 - **Reach it:** the navigation's Exports, at `/exports`; control `tools/control goto exports`.
