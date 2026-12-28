@@ -9,7 +9,7 @@
   import PixelForm from "../forms/PixelForm.svelte";
   import PixelPaired from "../forms/PixelPaired.svelte";
   import PixelPairing from "../forms/PixelPairing.svelte";
-  import { formTitle, type Editing, type Family } from "./family";
+  import { formTitle, pairingDescription, type Editing, type Family } from "./family";
 
   type Asking = { title: string; message: string; detail?: string; more?: string[]; confirm: string; primary?: boolean; refused?: (message: string) => string; run: () => Promise<unknown> };
 
@@ -109,7 +109,7 @@
   }
 </script>
 
-<Modal bind:open={formOpen} {wide} title={editing ? formTitle(editing) : ""} description={editing?.kind === "pairing" ? `Connect the Syncthing app on ${editing.item.name} to Darkroom. Nothing is shared until you approve the Pixel here.` : undefined}>
+<Modal bind:open={formOpen} {wide} title={editing ? formTitle(editing) : ""} description={editing?.kind === "pairing" ? pairingDescription(editing.item) : undefined}>
   {#if editing?.kind === "person"}
     {@const person = editing.item}
     <PersonForm {person} onsaved={saved} oncancel={() => (formOpen = false)} ondelete={person ? () => removePerson(person) : undefined} />

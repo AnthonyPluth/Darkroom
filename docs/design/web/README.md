@@ -308,7 +308,9 @@ Why: Syncthing lists only devices it does not know as waiting. "Pair again" on a
 - While the check runs the button is disabled and reads "Checking…". A press during Darkroom's own check stays "Checking…" until the check that follows it has answered. Darkroom's own checks every 5 seconds never touch the button.
 - Under the row of the heading "2. Approve the Pixel", in `text-ink-muted`: "Checked at 18:28:14." after a press that worked, "Tried at 18:28:14." after one that failed, with the error line below it as today. The clock is 24-hour, with seconds, so that a second press visibly changes it. The line changes only on a press and is announced politely.
 
-**A Pixel with no approved device** (no saved device ID, one that is not valid, or one another Pixel also has): the step's text is unchanged.
+**The modal description.** A Pixel that already has a saved device ID may already be sharing its folder, so "Nothing is shared until you approve the Pixel here." would be untrue for it. Its description reads "Connect the Syncthing app on {name} to Darkroom. A new device gets nothing until you approve it here." A Pixel with no saved ID keeps the text of the pairing step above.
+
+**A Pixel with no approved device** (no saved device ID, one that is not valid, or one another Pixel also has): the rest of the step's text is unchanged.
 
 **A Pixel whose saved device ID is approved.** The sentence "Waiting for {name} to connect. …" is replaced by one of these, then "Darkroom checks again every few seconds." in `text-ink-muted`, and the footer button reads "Close" instead of "Pair later":
 

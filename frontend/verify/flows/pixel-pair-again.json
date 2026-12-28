@@ -9,6 +9,7 @@
     { "expect_text": { "selector": "role=dialog >> role=status", "text": "Casey's Pixel is already approved, but it isn't connected right now. Last seen 4 days ago." } },
     { "click": "role=dialog >> role=button[name='Check now']" },
     { "expect_text": { "selector": "role=dialog >> [aria-live=polite]", "text": "Checked at 12:00:00." } },
+    { "expect_text": { "selector": "role=dialog", "text": "Connect the Syncthing app on Casey's Pixel to Darkroom. A new device gets nothing until you approve it here." } },
     { "expect_text": { "selector": "role=dialog >> role=status", "text": "A new or reset phone appears here once it has scanned the code." } },
     { "wait_for": "role=dialog >> role=button[name='Close']" },
     { "scroll_to": "role=dialog >> role=heading[name='2. Approve the Pixel']" },
