@@ -8,13 +8,13 @@ from unittest import mock
 from sqlalchemy import event as engine_events
 
 from darkroom import dates
-from darkroom.domain import backfill, managed_enrich, managed_metadata, people
+from darkroom.domain import backfill, managed_enrich, managed_metadata, people, pixel_causes
 from darkroom.domain.ingest import offset_release, tick_steps
 from darkroom.server import jobs, mcp
 from darkroom.server.common import Request
 from darkroom.storage import db, kept_log
-from darkroom.storage.models import (Event, ManagedBackfillDecision, ManagedBackfillItem, ManagedCompound, ManagedCompoundMember, ManagedHoldResolution,
-                                     ManagedImportIntent, ManagedImportReceipt, MediaItem, Person)
+from darkroom.storage.models import (DedupeDecision, Event, Export, ManagedBackfillDecision, ManagedBackfillItem, ManagedCompound, ManagedCompoundMember,
+                                     ManagedHoldResolution, ManagedImportIntent, ManagedImportReceipt, MediaItem, Person, PixelCopy)
 from tests.api_world import SECRET_KEY, ApiCase
 from tests.privacy import no_leaks
 from tests.shared import settings_from
@@ -34,6 +34,9 @@ HELD_LATITUDE_CANARY = 48.8583701
 HELD_LONGITUDE_CANARY = 2.2944813
 HELD_PATH_CANARY = "jo/google-only/held-path-canary/IMG_HELD_CANARY.HEIC"
 HELD_CLOCK_CANARY = "2013-03-13T13:13:13"
+ACCOUNT_CANARY = "pixel-account-canary@example.test"
+EXPORT_CANARY = "takeout-export-canary-0123456789"
+SHA1_CANARY = "5ca1ab1e" * 5
 PLACEHOLDER = r"(?:\?|%\(\w+\)s|%s|\$\d+)(?:::\w+)?"
 BREAKDOWNS = ("not_settled_differences", "not_settled_none_recorded", "backfill_not_settled_items", "unknown_offset_holds", "unusable_holds", "compound_conflicts",
               "enrichment_fill", "moved_photos")
@@ -192,6 +195,34 @@ class AreaToolTests(ToolCase):
         exceptions = self.found("exceptions")
         self.assertEqual(set(exceptions), {"total", "by_state", "groups", *BREAKDOWNS})
         self.assertEqual([exceptions[name] for name in BREAKDOWNS], [[] for _ in BREAKDOWNS])
+
+    def test_pixels_say_why_each_placed_copy_is_still_there_without_naming_a_photo_an_account_or_an_export(self):
+        person = self.person("Jo Example")
+        account = self.account(person["id"], email=ACCOUNT_CANARY)
+        pixel = self.pixel(account["id"], name="Pixel A", people_ids=[person["id"]])
+        with db.session(self.engine, writing=True) as opened:
+            opened.add_all([MediaItem(id=number, person_id=person["id"], source="phone", path=f"jo-example/originals/{FOLDER_CANARY}/{number}-{FILE_CANARY}",
+                                      sha1=SHA1_CANARY[:-1] + str(number), bytes=number * 100, indexed_at=1.0) for number in (1, 2, 3)])
+            opened.add(Export(id=1, account_id=account["id"], kind="incremental", google_id=EXPORT_CANARY, created_at=2_000.0, status="imported"))
+            opened.flush()
+            opened.add_all([PixelCopy(pixel_id=pixel["id"], item_id=number, person_id=person["id"], state="placed", name=f"{FOLDER_CANARY}/{number}-{FILE_CANARY}",
+                                      bytes=number * 100, sha1=SHA1_CANARY[:-1] + str(number), queued_at=1.0, placed_at=placed_at)
+                            for number, placed_at in ((1, 1_000.0), (2, 1_000.0), (3, 3_000.0))])
+            opened.add(DedupeDecision(export_id=1, account_id=account["id"], source_path=f"Takeout/{FILE_CANARY}", person_id=person["id"], matched_item_id=1, tier=1,
+                                      reason="same bytes", decided_by="auto", decided_at=2_500.0))
+        self.replies.clear()
+        with no_leaks(self, FILE_CANARY, FOLDER_CANARY, ACCOUNT_CANARY, EXPORT_CANARY, SHA1_CANARY[:-1], replies=self.replies):
+            (found,) = self.found("pixels")["pixels"]
+        self.assertEqual(len(self.replies), 1)
+        self.assertEqual({cause: counted for cause, counted in found["placed_copies"].items() if counted["copies"]},
+                         {"ready": {"copies": 1, "bytes": 100}, "not_seen_since_export": {"copies": 1, "bytes": 200}, "no_export_since": {"copies": 1, "bytes": 300}})
+        self.assertEqual(set(found["placed_copies"]), set(pixel_causes.CAUSES))
+        self.assertEqual(found["pruned_copies"], {"removed": 0, "last_removed": None, "held_back": 0})
+        self.assertEqual(found["takeout"], {"newest_export_created": "1970-01-01T00:33:20Z", "newest_imported_export_created": "1970-01-01T00:33:20Z",
+                                            "exports_by_status": {"imported": 1}, "next_export_due": None})
+        self.assertEqual((found["queue"]["placed"], found["people_ids"], found["syncthing_state"]), (3, [person["id"]], "not_syncing"))
+        (listed,) = self.call("GET", "/api/pixels")[1]["pixels"]
+        self.assertEqual(set(listed), {"id", "name", "syncthing_device_id", "google_account_id", "people_ids", "last_sync", "created", "queue"})
 
     def held(self, opened, number, hold, facts, raw=None, expected=None):
         opened.add(ManagedImportReceipt(id=number, intent_id=1, resource_key=f"backfill:media-item:{number}", compound_key=f"backfill:media-item:{number}",

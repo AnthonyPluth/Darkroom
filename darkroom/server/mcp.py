@@ -5,12 +5,13 @@ import math
 import re
 from collections.abc import Callable
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
 from darkroom import monitoring, oidc
 from darkroom.config import demo_allowed, no_auth_allowed
-from darkroom.domain import app_settings, backfill, browser_jobs, diagnostics, exceptions, exports, managed_enrich, review
+from darkroom.domain import app_settings, backfill, browser_jobs, diagnostics, exceptions, exports, managed_enrich, pixel_causes, review
 from darkroom.server.api import logs as logs_api
 from darkroom.server.common import Request, engine_of, now
 from darkroom.server.job_names import RUN_NOW_JOB
@@ -84,6 +85,16 @@ HELD_MOTION_CLIPS = ("held_motion_clips counts the person's motion-photo video c
                      "; ".join(f"{code}: {text}" for code, text in backfill.MOTION_STILLS.items() if not code.startswith("held_")) +
                      "; held_<reason>: the still is held with that reason), and cause is the first thing that keeps the clip held, so the counts add up to items: " +
                      "; ".join(f"{code} ({text})" for code, text in backfill.MOTION_CAUSES.items()) + ". ")
+PLACED_COPIES = ("placed_copies says why the copies placed in the Pixel's folder have not left it: copies and bytes for each cause. Each copy counts once, under the first cause "
+                 "that applies, so they add up to the queue's placed. The tend deletes a placed copy only on a confirming match: the Takeout of the Google account the Pixel "
+                 "uploads to has that person's photo, matched automatically by the same bytes, or by the same capture time, camera and dimensions (a possible match in review, one a "
+                 "person decided, one since reversed, and one in another account do not count). An always-sent copy (as for a photo that arrives in Immich from the phone) also "
+                 "needs its photo in an export created since the copy was placed. The causes: "
+                 + "; ".join(f"{cause} ({text})" for cause, text in pixel_causes.CAUSES.items()) + ". ")
+PRUNED_AND_TAKEOUT = ("pruned_copies counts the copies the tend deleted after they had been placed (removed, and last_removed, when the newest one went, null if none) and, not part of "
+                      "that count, held_back, those never placed because Google already had the photo. takeout is about the Google account the Pixel uploads to: when its newest "
+                      "export was created, when its newest imported one was, how many of its exports are in each status, and when the next scheduled one is due (null when "
+                      "no schedule is recorded or it has ended). Counts, sizes and times only.")
 NEVER = ("cleanup", "third_copies", "immich.check", "immich.reconcile", "pixels.tend", "enrichment")
 INSTRUCTIONS = (
     "A Darkroom photo service, used as the member who connected you. You can read its kept logs, its scheduled jobs, each Pixel's queue and "
@@ -225,7 +236,7 @@ def job_named(request: Request, name: str, lines: list[kept_log.Line] | None) ->
 
 def read_pixels(request: Request, args: dict[str, Any]) -> Any:
     with db.session(engine_of(request)) as opened:
-        listed = diagnostics.pixel_summaries(opened, now())
+        listed = diagnostics.pixel_summaries(opened, now(), ZoneInfo(request.settings.timezone))
     lines = all_lines(request)
     return {"pixels": listed, "tend": job_named(request, "pixels.tend", lines), "last_tend": newest(lines, lambda line: line.event == RESULT_EVENTS["pixels.tend"])}
 
@@ -351,7 +362,7 @@ TOOLS: list[dict[str, Any]] = [
                             "before": {"type": "number", "description": "Only lines older than this (the previous page's older)."}}),
      "run": read_logs},
     {"name": "pixels", "description": "Each Pixel: the people it serves (ids), whether it is paired, its last sync, its copy queue (queued, placed, held, "
-     "and photos that can't be queued by reason), its Syncthing state, and the tend job with its newest result line.",
+     "and photos that can't be queued by reason), its Syncthing state, and the tend job with its newest result line. " + PLACED_COPIES + PRUNED_AND_TAKEOUT,
      "inputSchema": schema(), "run": read_pixels},
     {"name": "syncthing", "description": "Syncthing as Darkroom knows it: the transport's state (paused when the share check failed, down, running...) and, "
      "per Pixel, whether its device is approved and connected, synced, its completion, the state the phone reports for the folder and the items and bytes it still needs, when it was last seen, its error code and the copies and files "

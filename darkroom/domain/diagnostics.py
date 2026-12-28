@@ -1,14 +1,15 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from typing import Final
 
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from darkroom import config, dates, monitoring
-from darkroom.domain import exception_breakdowns, exceptions, holds, managed_backfill_command, managed_ingest, managed_metadata, managed_switch, pixels, transport_status
-from darkroom.storage.models import Event, ManagedImportReceipt, Person, PixelTransport
+from darkroom.domain import (exception_breakdowns, exceptions, exports, holds, managed_backfill_command, managed_ingest, managed_metadata, managed_switch, pixel_causes,
+                             pixels, transport_status)
+from darkroom.storage.models import Event, Export, GoogleAccount, ManagedImportReceipt, Person, Pixel, PixelTransport
 
 RECONCILE_EVENTS: Final = ("immich_reconciled", "immich_reconcile_failed")
 LONGEST_DETAIL: Final = 300
@@ -111,13 +112,32 @@ def unrecorded_not_settled(opened: Session) -> list[ManagedImportReceipt]:
             if not difference_names(holds.facts_of(receipt.hold_facts) or {})]
 
 
-def pixel_summaries(opened: Session, now: float) -> list[dict[str, object]]:
+def placed_view(opened: Session, pixel: Pixel, now: float) -> dict[str, object]:
+    return {cause: {"copies": tally.copies, "bytes": tally.bytes} for cause, tally in pixel_causes.placed_copies(opened, pixel, now).items()}
+
+
+def pruned_view(opened: Session, pixel: Pixel) -> dict[str, object]:
+    pruned = pixel_causes.pruned_copies(opened, pixel)
+    return {"removed": pruned.removed, "last_removed": when(pruned.last_removed), "held_back": pruned.held_back}
+
+
+def takeout_view(opened: Session, account_id: int, now: float, zone: tzinfo) -> dict[str, object]:
+    statuses = opened.execute(select(Export.status, func.count(Export.id)).where(Export.account_id == account_id).group_by(Export.status).order_by(Export.status)).all()
+    return {"newest_export_created": when(exports.last_export_at(opened, account_id)),
+            "newest_imported_export_created": when(pixel_causes.newest_import(opened, account_id, now)),
+            "exports_by_status": {status: number for status, number in statuses},
+            "next_export_due": when(exports.next_export_at(opened.get_one(GoogleAccount, account_id), now, zone))}
+
+
+def pixel_summaries(opened: Session, now: float, zone: tzinfo = UTC) -> list[dict[str, object]]:
     seen = transport_status.overview(opened, now)
     out: list[dict[str, object]] = []
     for pixel in pixels.listing(opened):
         view = seen.pixels.get(pixel.id)
         out.append({"pixel_id": pixel.id, "name": pixel.name, "people_ids": pixels.people_of(opened, pixel.id), "paired": bool(pixel.syncthing_device_id),
-                    "last_sync": when(pixel.last_sync), "queue": pixels.queue_counts(opened, pixel.id), "syncthing_state": None if view is None else view.state})
+                    "last_sync": when(pixel.last_sync), "queue": pixels.queue_counts(opened, pixel.id), "syncthing_state": None if view is None else view.state,
+                    "placed_copies": placed_view(opened, pixel, now), "pruned_copies": pruned_view(opened, pixel),
+                    "takeout": takeout_view(opened, pixel.google_account_id, now, zone)})
     return out
 
 

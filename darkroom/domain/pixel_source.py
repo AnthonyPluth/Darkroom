@@ -81,10 +81,13 @@ def converted(opened: Session, copy_id: int) -> bool:
     return opened.execute(select(ManagedPixelSource.id).where(ManagedPixelSource.copy_id == copy_id).limit(1)).first() is not None
 
 
-def usable(opened: Session, version: ManagedAssetVersion | None, person_id: int, sha1: str, size: int) -> bool:
-    person = opened.get(Person, person_id, populate_existing=True)
+def in_custody(version: ManagedAssetVersion | None, person: Person | None, person_id: int, sha1: str, size: int) -> bool:
     return (version is not None and person is not None and version.person_id == person_id and person.immich_user_id == version.owner_id
             and version.state == VERIFIED and version.library_id is None and version.sha1 == sha1 and version.bytes == size)
+
+
+def usable(opened: Session, version: ManagedAssetVersion | None, person_id: int, sha1: str, size: int) -> bool:
+    return in_custody(version, opened.get(Person, person_id, populate_existing=True), person_id, sha1, size)
 
 
 def phone_origin(opened: Session, version_id: int) -> bool:
@@ -92,16 +95,24 @@ def phone_origin(opened: Session, version_id: int) -> bool:
                           .limit(1)).first() is not None
 
 
+def exported_origins() -> Select[int, int]:
+    return (select(ManagedAssetOrigin.version_id, Export.account_id).select_from(ManagedAssetOrigin)
+            .join(ManagedImportIntent, ManagedImportIntent.id == ManagedAssetOrigin.intent_id)
+            .join(Export, Export.id == ManagedImportIntent.export_id).where(ManagedAssetOrigin.kind == "takeout"))
+
+
+def chosen_origins() -> Select[int, int | None]:
+    return (select(ManagedAssetVersion.id, ManagedBackfillDecision.account_id).select_from(ManagedBackfillDecision)
+            .join(ManagedBackfillItem, ManagedBackfillItem.id == ManagedBackfillDecision.backfill_item_id)
+            .join(ManagedAssetVersion, ManagedAssetVersion.id == ManagedBackfillItem.version_id)
+            .where(ManagedBackfillDecision.action == "source_account", ManagedBackfillDecision.account_id.is_not(None),
+                   made_for(ManagedAssetVersion.sha1, ManagedAssetVersion.bytes)))
+
+
 def takeout_accounts(opened: Session, version_id: int) -> set[int]:
-    exported = set(opened.execute(
-        select(Export.account_id).select_from(ManagedAssetOrigin).join(ManagedImportIntent, ManagedImportIntent.id == ManagedAssetOrigin.intent_id)
-        .join(Export, Export.id == ManagedImportIntent.export_id).where(ManagedAssetOrigin.version_id == version_id, ManagedAssetOrigin.kind == "takeout")
-    ).scalars())
-    chosen = opened.execute(select(ManagedBackfillDecision.account_id).join(ManagedBackfillItem, ManagedBackfillItem.id == ManagedBackfillDecision.backfill_item_id)
-                            .join(ManagedAssetVersion, ManagedAssetVersion.id == ManagedBackfillItem.version_id)
-                            .where(ManagedBackfillItem.version_id == version_id, ManagedBackfillDecision.action == "source_account",
-                                   ManagedBackfillDecision.account_id.is_not(None), made_for(ManagedAssetVersion.sha1, ManagedAssetVersion.bytes))).scalars()
-    return exported | {int(account) for account in chosen if account is not None}
+    exported = opened.execute(exported_origins().where(ManagedAssetOrigin.version_id == version_id)).all()
+    chosen = opened.execute(chosen_origins().where(ManagedAssetVersion.id == version_id)).all()
+    return {account for _version, account in exported} | {int(account) for _version, account in chosen if account is not None}
 
 
 def returns_home(opened: Session, version_id: int, account_id: int) -> bool:
@@ -125,11 +136,14 @@ def recorded(opened: Session, row: PixelCopy, account_id: int) -> ManagedPixelSo
                           .execution_options(populate_existing=True)).scalar_one_or_none()
 
 
+def of_the_copy(row: PixelCopy, source: ManagedPixelSource, item: MediaItem) -> bool:
+    return (source.sha1, source.bytes) == (row.sha1, row.bytes) and (item.sha1, item.bytes) == (row.sha1, row.bytes)
+
+
 def current(opened: Session, row: PixelCopy, pixel: Pixel) -> ManagedPixelSource | None:
     source = recorded(opened, row, pixel.google_account_id)
     item = opened.get(MediaItem, row.item_id, populate_existing=True)
-    if (source is None or item is None or row.pixel_id != pixel.id
-            or (source.sha1, source.bytes) != (row.sha1, row.bytes) or (item.sha1, item.bytes) != (row.sha1, row.bytes)):
+    if source is None or item is None or row.pixel_id != pixel.id or not of_the_copy(row, source, item):
         return None
     version = opened.get(ManagedAssetVersion, source.version_id, populate_existing=True)
     if not usable(opened, version, row.person_id, row.sha1, row.bytes) or returns_home(opened, source.version_id, pixel.google_account_id):
