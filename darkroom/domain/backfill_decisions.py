@@ -2,18 +2,19 @@ from __future__ import annotations
 
 import os
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
-from typing import Final
+from typing import Final, NamedTuple
 
 from sqlalchemy import ColumnElement, and_, exists, or_, select
 from sqlalchemy.orm import Session
 
 from darkroom.domain import (accounts, backfill, backfill_live, dedupe, events, hold_resolutions, managed_compound, media, pixel_folder,
                              run_requests, takeout_copies, transfer_ledger, xmp)
+from darkroom.providers import exiftool
 from darkroom.storage import db, paths
 from darkroom.storage.models import (DedupeDecision, Export, GoogleAccount, ManagedBackfillDecision, ManagedBackfillItem, ManagedCompound,
-                                     ManagedCompoundMember, ManagedImportIntent, MediaItem, Person, RunRequest, made_for)
+                                     ManagedCompoundMember, ManagedImportIntent, MediaItem, Person, RunRequest, known_contents, made_for)
 from darkroom.storage.paths import Photos
 
 LEAVE_OUT: Final = "leave_out"
@@ -23,7 +24,7 @@ NOT_OFFERED: Final = "This photo can't be left out of Immich: that is offered on
 RUNNING: Final = "Darkroom is checking this photo again now. Wait for that run to finish, then decide."
 MAY_BE_SENT: Final = backfill.MAY_BE_SENT
 NOT_LEFT_OUT: Final = "This photo is not left out of Immich, so there is nothing to undo."
-SEND_AS_IS: Final = "send_as_is"
+SEND_AS_IS: Final = backfill.OWNER_AS_IS
 CAPTURE_TIME: Final = backfill.OWNER_TIME
 SAFE_NAME: Final = backfill.OWNER_NAME
 OFFERED_FOR: Final = {SEND_AS_IS: "changed", CAPTURE_TIME: "unreadable", SAFE_NAME: "name_refused"}
@@ -35,6 +36,10 @@ LIVE: Final = "This photo is half of a Live Photo, so Darkroom does not send it 
 GONE: Final = "The file is not in the folder now, so there is nothing to send. Put it back, then check again."
 EMPTY: Final = "The file in the folder is empty, so there is nothing to send."
 SAME: Final = "The file has the bytes Darkroom recorded again, so Check again sends it as it was."
+HALF_GONE: Final = "One half of this Live Photo is not in the folder now, so there is nothing to send. Put it back, then check again."
+HALF_EMPTY: Final = "One half of this Live Photo is empty in the folder, so there is nothing to send."
+HALF_UNREADABLE: Final = "Darkroom can't read the two files as a photo and its video now, so it can't send them as they are."
+OWN_MOTION: Final = "The photo holds a motion video of its own now, so Darkroom can't send the two files as one Live Photo."
 MOVED: Final = "The file or its record changed while Darkroom read it. Try again."
 REMOVING: Final = backfill.REMOVING
 NO_SAFE_NAME: Final = "Darkroom can't make a safe name for this file: its name has no suffix Immich takes."
@@ -106,6 +111,13 @@ class Seen:
     recorded_bytes: int
     sha1: str
     bytes: int
+    partner: Seen | None = None
+
+    def recorded_as(self, item: MediaItem) -> bool:
+        return (self.path, self.recorded_sha1, self.recorded_bytes) == (item.path, item.sha1, item.bytes)
+
+    def changed(self) -> bool:
+        return (self.sha1, self.bytes) != (self.recorded_sha1, self.recorded_bytes)
 
 
 def open_decision(opened: Session, row_id: int) -> ManagedBackfillDecision | None:
@@ -211,13 +223,75 @@ def offered(opened: Session, row_id: int, action: str) -> tuple[ManagedBackfillI
     return row, item, person
 
 
+class Half(NamedTuple):
+    row: ManagedBackfillItem
+    item: MediaItem
+    person: Person
+
+
+@dataclass(frozen=True)
+class Whole:
+    still: Half
+    video: Half
+    refusal: str | None
+
+    @property
+    def halves(self) -> tuple[Half, Half]:
+        return self.still, self.video
+
+
+def changed_takeouts(opened: Session, asked: ColumnElement[bool]) -> list[Half]:
+    row = ManagedBackfillItem
+    found = opened.execute(select(row, MediaItem, Person).join(MediaItem, MediaItem.id == row.item_id).join(Person, Person.id == row.person_id)
+                           .where(asked, row.outcome == "exception", row.reason == OFFERED_FOR[SEND_AS_IS], row.motion.is_(None), MediaItem.source == "takeout",
+                                  MediaItem.person_id == row.person_id, known_contents(), ~transfer_ledger.moved(row.person_id))
+                           .order_by(row.id).execution_options(populate_existing=True)).all()
+    return [Half(held, item, person) for held, item, person in found if backfill.placed(person, item)]
+
+
+def wholes_of(opened: Session, row_ids: Collection[int]) -> dict[int, Whole]:
+    asked = changed_takeouts(opened, ManagedBackfillItem.id.in_(sorted(set(row_ids)))) if row_ids else []
+    people: dict[int, list[Half]] = {}
+    for half in asked:
+        people.setdefault(half.person.id, []).append(half)
+    records: dict[backfill_live.Pair, backfill.PairRecord] = {}
+    for mine in people.values():
+        person = mine[0].person
+        records |= backfill.pair_records(opened, person, set(backfill.pairs_of(opened, person, [half.item for half in mine]).values()))
+    if not records:
+        return {}
+    halves = {half.item.id: half for half in changed_takeouts(opened, ManagedBackfillItem.item_id.in_(sorted({item for pair in records for item in pair.items})))}
+    wholes = {pair: (halves[pair.still], halves[pair.video]) for pair, record in records.items() if halves.keys() >= set(pair.items) and record.stands(pair)}
+    rows, items = [half.row.id for half in halves.values()], list(halves)
+    running, removing = running_of(opened, rows), takeout_copies.removing(opened, items)
+    copied = backfill.copied_of(opened, items, {number for record in records.values() if record.unsent() for number in record.receipt_ids()})
+    waiting = set(opened.scalars(select(ManagedBackfillItem.id).join(MediaItem, MediaItem.id == ManagedBackfillItem.item_id)
+                                 .where(ManagedBackfillItem.id.in_(rows), chosen())))
+    result: dict[int, Whole] = {}
+    for pair, (still, video) in wholes.items():
+        mine_rows = {still.row.id, video.row.id}
+        refusal = (RUNNING if mine_rows & running else MAY_BE_SENT if not records[pair].unsent() or copied & set(pair.items) else CHOSEN if mine_rows & waiting
+                   else REMOVING if removing & set(pair.items) else None)
+        result |= dict.fromkeys(mine_rows, Whole(still, video, refusal))
+    return {number: whole for number, whole in result.items() if number in set(row_ids)}
+
+
+def whole_of(opened: Session, row_id: int) -> Whole | None:
+    return wholes_of(opened, [row_id]).get(row_id)
+
+
 Decided = tuple[ManagedBackfillDecision, RunRequest]
 
 
-def decide(opened: Session, row: ManagedBackfillItem, decision: ManagedBackfillDecision, person_id: int | None, now: float) -> Decided:
+def stamped(opened: Session, row: ManagedBackfillItem, decision: ManagedBackfillDecision, person_id: int | None, now: float) -> ManagedBackfillDecision:
     decision.backfill_item_id, decision.prior_reason, decision.prior_since = row.id, str(row.reason), row.since
     decision.decided_by_person_id, decision.decided_at = person_id, now
     opened.add(decision)
+    return decision
+
+
+def decide(opened: Session, row: ManagedBackfillItem, decision: ManagedBackfillDecision, person_id: int | None, now: float) -> Decided:
+    stamped(opened, row, decision, person_id, now)
     run, _ = run_requests.queue(opened, run_requests.BACKFILL, row.id, person_id, now)
     opened.flush()
     return decision, run
@@ -232,6 +306,8 @@ def file_now(opened: Session, photos: Photos, row_id: int) -> Seen:
         raise Conflict(NOT_SENDABLE)
     if run_requests.open_one(opened, run_requests.BACKFILL, row_id) is not None:
         raise Conflict(RUNNING)
+    if (whole := whole_of(opened, row_id)) is not None:
+        return halves_now(photos, whole, row_id)
     try:
         with paths.open_library_file(photos, person.slug, item.path) as handle:
             size = os.fstat(handle.fileno()).st_size
@@ -245,21 +321,78 @@ def file_now(opened: Session, photos: Photos, row_id: int) -> Seen:
     return Seen(item.path, item.sha1, item.bytes, sha1, size)
 
 
+def half_now(photos: Photos, half: Half) -> tuple[Seen, dict[str, object] | None]:
+    item = half.item
+    try:
+        with paths.open_library_file(photos, half.person.slug, item.path) as handle:
+            size = os.fstat(handle.fileno()).st_size
+            sha1 = backfill.sha1_of(handle)
+            pinned = paths.OPEN_FILES / str(handle.fileno())
+            try:
+                tags = exiftool.read([pinned]).get(pinned) if size > 0 else None
+            except (exiftool.Missing, exiftool.Unreadable):
+                tags = None
+    except (ValueError, OSError) as error:
+        raise Conflict(HALF_GONE) from error
+    if size <= 0:
+        raise Conflict(HALF_EMPTY)
+    return Seen(item.path, item.sha1, item.bytes, sha1, size), tags
+
+
+def halves_now(photos: Photos, whole: Whole, row_id: int) -> Seen:
+    if whole.refusal is not None:
+        raise Conflict(whole.refusal)
+    (still, still_tags), (video, video_tags) = (half_now(photos, half) for half in whole.halves)
+    if not still.changed() and not video.changed():
+        raise Conflict(SAME)
+    for tags, kind in ((still_tags, "image/"), (video_tags, "video/")):
+        if tags is None or "Error" in tags or not str(tags.get("File:MIMEType", "")).startswith(kind):
+            raise Conflict(HALF_UNREADABLE)
+    if managed_compound.embedded_motion(still_tags or {}):
+        raise Conflict(OWN_MOTION)
+    mine, other = (still, video) if whole.still.row.id == row_id else (video, still)
+    return replace(mine, partner=other)
+
+
+def as_is(seen: Seen) -> ManagedBackfillDecision:
+    return ManagedBackfillDecision(action=SEND_AS_IS, prior_sha1=seen.recorded_sha1, prior_bytes=seen.recorded_bytes, sha1=seen.sha1, bytes=seen.bytes)
+
+
+def send_both_as_is(opened: Session, whole: Whole, row_id: int, seen: Seen, person_id: int | None, now: float) -> Decided:
+    if whole.refusal is not None:
+        raise Conflict(whole.refusal)
+    mine, other = whole.halves if whole.still.row.id == row_id else whole.halves[::-1]
+    if seen.partner is None or not seen.recorded_as(mine.item) or not seen.partner.recorded_as(other.item):
+        raise Conflict(MOVED)
+    decided = decide(opened, mine.row, as_is(seen), person_id, now)
+    stamped(opened, other.row, as_is(seen.partner), person_id, now)
+    for half, found in ((mine, seen), (other, seen.partner)):
+        if found.changed():
+            take_contents(opened, half.row, half.item, found, now)
+    opened.flush()
+    return decided
+
+
 def send_as_is(opened: Session, row_id: int, seen: Seen, person_id: int | None, now: float) -> Decided:
     db.write_lock(opened)
+    if (whole := whole_of(opened, row_id)) is not None:
+        return send_both_as_is(opened, whole, row_id, seen, person_id, now)
     row, item, _person = offered(opened, row_id, SEND_AS_IS)
-    if (item.path, item.sha1, item.bytes) != (seen.path, seen.recorded_sha1, seen.recorded_bytes):
+    if seen.partner is not None or not seen.recorded_as(item):
         raise Conflict(MOVED)
     if takeout_copies.removing(opened, [item.id]):
         raise Conflict(REMOVING)
-    decided = decide(opened, row, ManagedBackfillDecision(action=SEND_AS_IS, prior_sha1=item.sha1, prior_bytes=item.bytes, sha1=seen.sha1, bytes=seen.bytes),
-                      person_id, now)
+    decided = decide(opened, row, as_is(seen), person_id, now)
+    take_contents(opened, row, item, seen, now)
+    opened.flush()
+    return decided
+
+
+def take_contents(opened: Session, row: ManagedBackfillItem, item: MediaItem, seen: Seen, now: float) -> None:
     dedupe.forget_confirmation(opened, item)
     item.sha1, item.bytes, item.indexed_at = seen.sha1, seen.bytes, now
     pixel_folder.requeue_new_contents(opened, item, now)
     events.record(opened, now, SENT_EVENT, subject_of(row.id), "Its owner chose to send the file as it is now; Darkroom recorded its new checksum and checks it again.")
-    opened.flush()
-    return decided
 
 
 def time_values(item: MediaItem, offset_minutes: object, taken_local: object, now: float) -> tuple[int, str]:

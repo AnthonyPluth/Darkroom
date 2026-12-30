@@ -98,7 +98,7 @@ At the finish, after every item is decided and the sidecars are canonical (where
 2. Under the write lock, re-read both roots' decisions and check that no receipt or member row already names either resource. Then insert the `managed_compounds` row, both member rows and both receipts (`prepared`, `compound_key` = the compound's key, roles in their snapshots) in **one transaction**.
 3. If either half's snapshot is held before upload (`unknown_offset`, `no_instant`, `unwritable`), the compound is frozen with `hold` = that reason and nothing is ever sent for it (open question Q5 asks whether the video's own hold should be relaxed).
 
-A compound is frozen at most once per intent; a second attempt finds the rows and goes on from them.
+A compound is frozen at most once per intent; a second attempt finds the rows and goes on from them. One exception, in the backfill only (2026-12-30, `docs/DECISIONS.md`, "A changed Live Photo can be sent as it is now, both halves together"): when the files changed on Unraid and the owner chose to send them as they are now, a compound of which nothing was ever sent takes the chosen checksums, sizes and metadata in the same rows (`managed_compound.freeze_again`).
 
 ## 4. Borrowed sidecars
 

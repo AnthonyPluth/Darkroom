@@ -451,13 +451,18 @@ def review_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict[s
 
 
 def backfill_actions(reason: str | None, state: str, source: str | None = None, motion: str | None = None, path: str | None = None, chosen: bool = False,
-                     copied: bool = False, removing: bool = False, alone: bool = True, live: Sequence[str] = (), more: Sequence[str] = ()) -> list[str]:
+                     copied: bool = False, removing: bool = False, alone: bool = True, live: Sequence[str] = (), more: Sequence[str] = (),
+                     whole: bool = False) -> list[str]:
     if state != "needs_you" or reason is None:
         return []
-    sends = [] if copied else [action for action, wanted in backfill_decisions.OFFERED_FOR.items()
-                               if reason == wanted and backfill_decisions.sendable(source, motion, path, action, chosen, removing, alone)]
+    sends = [SEND_AS_IS] if whole else [] if copied else [action for action, wanted in backfill_decisions.OFFERED_FOR.items()
+                                                          if reason == wanted and backfill_decisions.sendable(source, motion, path, action, chosen, removing, alone)]
     checkable = (*backfill.CHECK_AGAIN, backfill_decisions.OFFERED_FOR[backfill_decisions.SAFE_NAME]) if chosen else backfill.CHECK_AGAIN
     return [*live, *more, *sends] + [action for action, offered in ((CHECK_AGAIN, checkable), (LEAVE_OUT, () if copied else backfill.LEAVE_OUT)) if reason in offered]
+
+
+def whole_live(opened: Session, row_ids: list[int]) -> set[int]:
+    return {number for number, whole in backfill_decisions.wholes_of(opened, row_ids).items() if whole.refusal is None}
 
 
 def backfill_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict[str, object]]:
@@ -472,11 +477,13 @@ def backfill_rows(opened: Session, ids: list[int], now: float) -> dict[int, dict
     removing = takeout_copies.removing(opened, [listed_row.item_id for listed_row in found if listed_row.reason == backfill_decisions.OFFERED_FOR[backfill_decisions.SEND_AS_IS]])
     alone = backfill_decisions.alone_of(opened, [listed_row.id for listed_row in found
                                                  if listed_row.reason in backfill_decisions.OFFERED_FOR.values() and listed_row.source == "takeout" and listed_row.motion is None])
+    whole = whole_live(opened, [listed_row.id for listed_row in found
+                                if listed_row.reason == backfill_decisions.OFFERED_FOR[backfill_decisions.SEND_AS_IS] and listed_row.id not in alone])
     live = backfill_decisions.live_offers_of(opened, [listed_row[0] for listed_row in found if str(listed_row[2]) == "needs_you"])
     more = backfill_decisions.more_offers_of(opened, [listed_row[0] for listed_row in found if str(listed_row[2]) == "needs_you"])
     for number, reason, state, _person, _export, path, _since, source, motion, chosen, item_id in found:
         rows[number]["actions"] = backfill_actions(reason, str(state), source, motion, path, bool(chosen), item_id in copied, item_id in removing, number in alone,
-                                                   live.get(number, []), more.get(number, []))
+                                                   live.get(number, []), more.get(number, []), number in whole)
     return rows
 
 
@@ -659,11 +666,11 @@ def backfill_detail(opened: Session, row_id: int, now: float) -> dict[str, objec
         state, kind, wrong = FINISHED, BACKFILL + item.outcome, BACKFILL_FINISHED.get(item.outcome, BACKFILL_FINISHED["mapped"])
     live = live_offers(opened, row_id, item.reason, state) if shown else []
     more = backfill_decisions.more_offers(opened, row_id) if shown and state == "needs_you" else []
+    alone = item.reason not in backfill_decisions.OFFERED_FOR.values() or bool(backfill_decisions.alone_of(opened, [row_id]))
     actions = backfill_actions(item.reason, state, source, item.motion, path, backfill_decisions.chosen_for(opened, row_id),
                                item.reason in backfill.LEAVE_OUT and backfill.copied(opened, item.item_id),
                                bool(takeout_copies.removing(opened, [item.item_id])),
-                               bool(backfill_decisions.alone_of(opened, [row_id])) if item.reason in backfill_decisions.OFFERED_FOR.values() else True,
-                               live, more) if shown else []
+                               alone, live, more, not alone and bool(whole_live(opened, [row_id]))) if shown else []
     names, emails = companion_names(opened, decisions), account_emails(opened, decisions)
     if state == FINISHED and item.outcome == "mapped" and backfill.off_pixels(opened, item.item_id):
         wrong = backfill_decisions.OFF_TEXT

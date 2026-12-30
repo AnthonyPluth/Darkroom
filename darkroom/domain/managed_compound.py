@@ -204,6 +204,10 @@ def zoned_like_still(still: Planned, video: Planned) -> Planned:
     return replace(video, intended=managed_metadata.at_offset(video.intended, offset))
 
 
+def held_before(still: Planned, video: Planned) -> str | None:
+    return next((half.intended.hold for half in (still, video) if half.intended.hold in managed_metadata.HELD_BEFORE_UPLOAD), None)
+
+
 def freeze_locked(opened: Session, intent_id: int, compound_key: str, members: Sequence[Planned], now: float, wanted: Callable[[], bool]) -> Frozen:
     still, video = checked(members)
     video = zoned_like_still(still, video)
@@ -222,8 +226,7 @@ def freeze_locked(opened: Session, intent_id: int, compound_key: str, members: S
         raise Refused("a half of the Live Photo already has a receipt or belongs to another compound")
     if not wanted():
         raise Refused("a half of the Live Photo is no longer wanted")
-    hold = next((half.intended.hold for half in (still, video) if half.intended.hold in managed_metadata.HELD_BEFORE_UPLOAD), None)
-    compound = ManagedCompound(intent_id=intent_id, compound_key=compound_key, kind=KIND, hold=hold, frozen_at=now)
+    compound = ManagedCompound(intent_id=intent_id, compound_key=compound_key, kind=KIND, hold=held_before(still, video), frozen_at=now)
     opened.add(compound)
     opened.flush()
     for half in (still, video):
@@ -233,6 +236,34 @@ def freeze_locked(opened: Session, intent_id: int, compound_key: str, members: S
                                         expected_bytes=half.bytes, expected_metadata=managed_metadata.snapshot(half.intended), updated_at=now))
     opened.flush()
     return frozen(opened, compound)
+
+
+def freeze_again(opened: Session, compound_id: int, members: Sequence[Planned], now: float, unsent: Callable[[], bool]) -> Frozen:
+    still, video = checked(members)
+    video = zoned_like_still(still, video)
+    db.write_lock(opened)
+    compound = opened.get(ManagedCompound, compound_id, populate_existing=True)
+    if compound is None or compound.hold is not None or compound.committed_at is not None or not unsent():
+        opened.rollback()
+        raise Refused("the frozen Live Photo is held, was sent, or its owner chose no other files for it")
+    member, receipt = ManagedCompoundMember, ManagedImportReceipt
+    written = []
+    for half in (still, video):
+        written.append(opened.connection().execute(update(member).where(member.compound_id == compound.id, member.resource_key == half.resource_key, member.role == half.role)
+                                                   .values(source_sha1=half.sha1, expected_bytes=half.bytes)).rowcount)
+        written.append(opened.connection().execute(update(receipt).where(
+            receipt.intent_id == compound.intent_id, receipt.compound_key == compound.compound_key, receipt.resource_key == half.resource_key, receipt.state == "prepared",
+            receipt.send_attempts == 0, receipt.send_lease_until.is_(None), receipt.asset_id.is_(None)).values(
+                source_sha1=half.sha1, expected_bytes=half.bytes, expected_metadata=managed_metadata.snapshot(half.intended), metadata_hold=None, hold_facts=None,
+                updated_at=now)).rowcount)
+    if written != [1, 1, 1, 1]:
+        opened.rollback()
+        raise Refused("the frozen Live Photo's rows are not one unsent still and one unsent video")
+    compound.hold, compound.frozen_at = held_before(still, video), now
+    opened.flush()
+    result = frozen(opened, compound)
+    opened.commit()
+    return result
 
 
 def settled(opened: Session, intent_id: int, compound_key: str) -> ManagedCompound | None:
