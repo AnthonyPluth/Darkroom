@@ -55,6 +55,7 @@ OWNER_DECLINED: Final = "owner_declined"
 HOLD_NAMES: Final = ("unknown_offset", "no_instant", "unwritable", "not_enriched", managed_ingest.NOT_SETTLED, "not_linked")
 CHECK_AGAIN: Final = ("missing", "changed", "unreadable", "live_ambiguous", "live_partial", "compound_conflict", "unusable", "not_in_immich", *HOLD_NAMES)
 LEAVE_OUT: Final = ("missing", "changed", "unreadable", "name_refused", "live_partial", "unusable")
+OWNER_AS_IS: Final = "send_as_is"
 OWNER_TIME: Final = "capture_time"
 OWNER_NAME: Final = "safe_name"
 OWNER_COMPANION: Final = "companion"
@@ -288,7 +289,7 @@ def copied(opened: Session, item_id: int) -> bool:
     return item_id in copied_of(opened, [item_id])
 
 
-def copied_of(opened: Session, item_ids: Sequence[int], besides: int | None = None) -> set[int]:
+def copied_of(opened: Session, item_ids: Sequence[int], besides: Collection[int] = ()) -> set[int]:
     keys = {f"{prefix}{item_id}": item_id for item_id in item_ids for prefix in (KEY, SOURCE)}
     if not keys:
         return set()
@@ -297,7 +298,7 @@ def copied_of(opened: Session, item_ids: Sequence[int], besides: int | None = No
     mapped = select(ManagedBackfillItem.item_id.cast(String)).where(ManagedBackfillItem.item_id.in_(set(keys.values())), ManagedBackfillItem.outcome.in_(SETTLED))
     receipts = (select(ManagedImportReceipt.resource_key).join(ManagedImportIntent, ManagedImportIntent.id == ManagedImportReceipt.intent_id)
                 .where(ManagedImportIntent.kind == KIND, ManagedImportReceipt.resource_key.in_(keys), may_be_sent,
-                       *(() if besides is None else (ManagedImportReceipt.id != besides,))))
+                       *((ManagedImportReceipt.id.not_in(sorted(besides)),) if besides else ())))
     return {keys[found] if found in keys else int(found) for found in opened.scalars(union(mapped, receipts))}
 
 
@@ -382,6 +383,17 @@ def new_live_chosen(opened: Session, item_ids: Collection[int]) -> bool:
     return any(decided(opened, item_id, OWNER_NEW_LIVE) is not None for item_id in item_ids)
 
 
+def as_is_chosen() -> ColumnElement[bool]:
+    item, decision = aliased(MediaItem), ManagedBackfillDecision
+    return exists(select(decision.id).where(decision.backfill_item_id == ManagedBackfillItem.id, decision.action == OWNER_AS_IS, decision.undone_at.is_(None),
+                                            item.id == ManagedBackfillItem.item_id, decision.sha1 == item.sha1, decision.bytes == item.bytes))
+
+
+def pair_as_is(opened: Session, pair: backfill_live.Pair) -> bool:
+    found = opened.scalars(select(ManagedBackfillItem.item_id).where(ManagedBackfillItem.item_id.in_(pair.items), as_is_chosen()))
+    return set(found) == set(pair.items)
+
+
 def pair_refusal(opened: Session, item_id: int) -> str | None:
     return NEW_LIVE_CHOSEN if decided(opened, item_id, OWNER_NEW_LIVE) is not None and not alone_chosen(opened, item_id) else None
 
@@ -410,6 +422,80 @@ def chosen_pairs(choices: dict[int, Choice], sources: dict[int, Source]) -> dict
         if pair is not None:
             found[item_id] = pair
     return found
+
+
+@dataclass(frozen=True)
+class Grouped:
+    frozen: backfill_live.Groups
+    recorded: backfill_live.Groups
+    chosen: dict[int, backfill_live.Pair]
+    alone: set[int]
+    paired: dict[int, backfill_live.Pair]
+    pairs: dict[int, backfill_live.Pair]
+
+
+def grouped(opened: Session, person: Person, wanted: Collection[int], halves: Collection[int], rows: dict[int, Source]) -> Grouped:
+    nothing = backfill_live.Groups({}, {})
+    frozen = backfill_live.frozen(opened, person.id, str(person.immich_user_id), wanted) if wanted else nothing
+    choices = live_choices(opened, wanted)
+    choices |= live_choices(opened, {choice.partner for choice in choices.values() if choice.partner is not None} - choices.keys())
+    alone = {item_id for item_id, choice in choices.items() if choice.action in OWNER_ALONE}
+    chosen = {item_id: pair for item_id, pair in chosen_pairs(choices, rows).items() if not frozen.pairs.keys() & set(pair.items)}
+    recorded = backfill_live.recorded(opened, person.id, set(halves) - frozen.holds.keys(), rows.keys()) if halves else nothing
+    paired = recorded.pairs | chosen | frozen.pairs
+    unasked = {half for pair in paired.values() for half in pair.items} - choices.keys()
+    apart = alone | {item_id for item_id, choice in live_choices(opened, unasked).items() if choice.action in OWNER_ALONE}
+    return Grouped(frozen, recorded, chosen, alone, paired, {item_id: pair for item_id, pair in paired.items() if not apart & set(pair.items)})
+
+
+def pairs_of(opened: Session, person: Person, items: Sequence[MediaItem]) -> dict[int, backfill_live.Pair]:
+    wanted, exports = {item.id for item in items}, {item.export_id for item in items if item.export_id is not None}
+    of_wanted = select(DedupeDecision.export_id).where(DedupeDecision.takeout_item_id.in_(sorted(wanted)))
+    beside = select(DedupeDecision.takeout_item_id).where(DedupeDecision.export_id.in_(of_wanted), DedupeDecision.takeout_item_id.is_not(None))
+    rows = takeout_sources(opened, person, or_(MediaItem.id.in_(sorted(wanted)), MediaItem.export_id.in_(sorted(exports)), MediaItem.id.in_(beside)))
+    return grouped(opened, person, wanted, wanted, {row.id: row for row in rows}).pairs
+
+
+@dataclass(frozen=True)
+class PairRecord:
+    compound: ManagedCompound | None
+    receipts: tuple[ManagedImportReceipt, ...]
+    resolving: bool
+
+    def stands(self, pair: backfill_live.Pair) -> bool:
+        if self.compound is None:
+            return not self.receipts
+        return self.compound.hold is None and sorted(row.resource_key for row in self.receipts) == sorted(f"{SOURCE}{item}" for item in pair.items)
+
+    def unsent(self) -> bool:
+        return ((self.compound is None or self.compound.committed_at is None) and not self.resolving
+                and all(hold_resolutions.unsent(row) and row.asset_id is None and row.metadata_hold in (None, *managed_metadata.HELD_BEFORE_UPLOAD) for row in self.receipts))
+
+    def receipt_ids(self) -> set[int]:
+        return {row.id for row in self.receipts}
+
+
+def pair_records(opened: Session, person: Person, pairs: Collection[backfill_live.Pair]) -> dict[backfill_live.Pair, PairRecord]:
+    if not pairs:
+        return {}
+    compound, intent, receipt, resolution = ManagedCompound, ManagedImportIntent, ManagedImportReceipt, ManagedHoldResolution
+    keys = sorted({pair.key for pair in pairs})
+    held = {(export_id, found.compound_key): found for found, export_id in opened.execute(
+        select(compound, intent.export_id).join(intent, intent.id == compound.intent_id)
+        .where(intent.kind == KIND, intent.person_id == person.id, intent.owner_id == str(person.immich_user_id), compound.compound_key.in_(keys))
+        .order_by(intent.id.desc()).execution_options(populate_existing=True))}
+    receipts: dict[tuple[int, str], list[ManagedImportReceipt]] = defaultdict(list)
+    for row in opened.scalars(select(receipt).where(receipt.intent_id.in_(sorted({found.intent_id for found in held.values()})), receipt.compound_key.in_(keys))
+                              .order_by(receipt.id).execution_options(populate_existing=True)):
+        receipts[row.intent_id, row.compound_key].append(row)
+    resolving = set(opened.scalars(select(resolution.receipt_id).where(resolution.state.in_(hold_resolutions.OPEN), resolution.receipt_id.in_(
+        sorted({row.id for rows in receipts.values() for row in rows})))))
+    result = {}
+    for pair in pairs:
+        found = held.get((pair.export, pair.key))
+        rows = () if found is None else tuple(receipts.get((found.intent_id, found.compound_key), ()))
+        result[pair] = PairRecord(found, rows, any(row.id in resolving for row in rows))
+    return result
 
 
 def owner_paired(opened: Session, pair: backfill_live.Pair) -> bool:
@@ -946,6 +1032,13 @@ class Backfill:
                 return managed_ingest.NOT_SETTLED
         return None if report.outcome == "verified" else "pending"
 
+    def takes_chosen_files(self, pair: backfill_live.Pair, items: tuple[MediaItem, MediaItem]) -> bool:
+        record = pair_records(self.opened, self.person, [pair])[pair]
+        now = {f"{SOURCE}{item.id}": (item.sha1, item.bytes) for item in items}
+        return (record.compound is not None and record.stands(pair) and record.unsent()
+                and any((row.source_sha1, row.expected_bytes) != now[row.resource_key] for row in record.receipts) and pair_as_is(self.opened, pair)
+                and not copied_of(self.opened, pair.items, record.receipt_ids()))
+
     def takeout_pair_problem(self, intent: ManagedImportIntent, pair: backfill_live.Pair, items: tuple[MediaItem, MediaItem],
                              wanted: Callable[[], bool]) -> str | None:
         names = [PurePosixPath(item.path).name for item in items]
@@ -958,13 +1051,15 @@ class Backfill:
             return previous.hold
         if previous is not None and previous.committed_at is not None:
             return None
+        again = previous is not None and self.takes_chosen_files(pair, items)
+        self.opened.commit()
         with contextlib.ExitStack() as stack:
             try:
                 handles = [stack.enter_context(paths.open_library_file(self.photos, self.person.slug, item.path)) for item in items]
                 if any(item.bytes <= 0 or os.fstat(handle.fileno()).st_size != item.bytes or sha1_of(handle) != item.sha1
                        for item, handle in zip(items, handles, strict=True)):
                     return "changed"
-                members = [] if previous is not None else [self.pair_input(items[0], "live_still", handles[0]),
+                members = [] if previous is not None and not again else [self.pair_input(items[0], "live_still", handles[0]),
                                                           self.pair_input(items[1], "live_video", handles[1], items[0].sidecar_json)]
             except (ValueError, FileNotFoundError, NotADirectoryError, IsADirectoryError):
                 return "missing"
@@ -976,6 +1071,9 @@ class Backfill:
             try:
                 if previous is None:
                     frozen = managed_compound.freeze(self.opened, intent.id, pair.key, plans, self.now, wanted)
+                elif again:
+                    frozen = managed_compound.freeze_again(self.opened, previous.id, plans, self.now, lambda: wanted() and self.takes_chosen_files(pair, items))
+                    monitoring.log("a frozen Live Photo took the files its owner chose", compound=previous.id)
                 else:
                     db.write_lock(self.opened)
                     if not wanted():
@@ -1171,7 +1269,7 @@ class Backfill:
             if still is not None and (self.still_state(still) if state in (UNRECORDED, OTHER_EXPORT) else state) == STILL_WAITING:
                 return still, state, "still_waiting"
         mine = None if held.motion == COVERED else own_receipt(self.opened, self.person, clip)
-        if clip.id in copied_of(self.opened, [clip.id], mine):
+        if clip.id in copied_of(self.opened, [clip.id], () if mine is None else (mine,)):
             return still, state, "may_be_in_immich"
         if copy_removals.removing(self.opened, [clip.id]):
             return still, state, "copy_being_removed"
@@ -1559,6 +1657,8 @@ class Backfill:
         self.opened.commit()
         if left_out_before or any(found is not None and found.trashed for found in seen):
             return self.leave_trashed_pair(pair, items, seen)
+        if pair_as_is(self.opened, pair):
+            return managed_compound.CONFLICT
         self.unpaired.update(pair.items)
         try:
             self.alone(items, items)
@@ -1970,18 +2070,11 @@ class Backfill:
         halves = live_halves(self.opened, self.person, takeouts, pending) if pending else set()
         rows = {item.id: item for item in takeouts}
         pending_ids = {item.id for item in pending}
-        frozen = backfill_live.frozen(self.opened, self.person.id, self.owner_id, pending_ids) if pending else backfill_live.Groups({}, {})
-        choices = live_choices(self.opened, pending_ids)
-        choices |= live_choices(self.opened, {choice.partner for choice in choices.values() if choice.partner is not None} - choices.keys())
-        alone = {item_id for item_id, choice in choices.items() if choice.action in OWNER_ALONE}
-        chosen = self.chosen = {item_id: pair for item_id, pair in chosen_pairs(choices, rows).items() if not frozen.pairs.keys() & set(pair.items)}
-        recorded = backfill_live.recorded(self.opened, self.person.id, halves - frozen.holds.keys(), rows.keys()) if halves else backfill_live.Groups({}, {})
-        paired = recorded.pairs | chosen | frozen.pairs
+        group = grouped(self.opened, self.person, pending_ids, halves, rows)
+        frozen, recorded, alone, paired, pairs = group.frozen, group.recorded, group.alone, group.paired, group.pairs
+        self.chosen = group.chosen
         sources = whole_items(self.opened, {half for item in waiting if (pair := paired.get(item.id)) is not None for half in pair.items} & rows.keys(),
                               ~transfer_ledger.moved(self.person.id))
-        halves_paired = {half for pair in paired.values() for half in pair.items} - choices.keys()
-        apart = alone | {item_id for item_id, choice in live_choices(self.opened, halves_paired).items() if choice.action in OWNER_ALONE}
-        pairs = {item_id: pair for item_id, pair in paired.items() if not apart & set(pair.items)}
         lone = self.lone_halves([item for item in pending if item.id not in alone and item.id not in paired], halves, recorded, frozen)
         for item in waiting:
             if item.id in self.handled:
@@ -2043,7 +2136,7 @@ def recheck_conflict() -> ColumnElement[bool]:
                                                  or_(member.state != "prepared", member.send_attempts != 0, member.asset_id.is_not(None))))
     unsent = exists(select(receipt.id).where(receipt.id == row.receipt_id, receipt.resource_key.startswith(SOURCE), receipt.resource_key != receipt.compound_key,
                                              receipt.state == "prepared", receipt.send_attempts == 0, receipt.asset_id.is_(None), ~sent_member))
-    unchosen = and_(unsent, ~owner_chose(OWNER_NEW_LIVE), ~owner_chose("accept_parts"))
+    unchosen = and_(unsent, ~owner_chose(OWNER_NEW_LIVE), ~owner_chose("accept_parts"), ~as_is_chosen())
     return and_(row.reason == managed_compound.CONFLICT, or_(row.receipt_id.is_(None), unchosen))
 
 
@@ -2172,7 +2265,7 @@ def send_facts(opened: Session, rows: Sequence[tuple[ManagedBackfillItem, MediaI
                              ImmichAsset.status == "stored").group_by(ImmichAsset.original_item_id)).all() if items else []
     stored = {item_id: number for item_id, number in counted if item_id is not None}
     status = dict(opened.execute(select(Export.id, Export.status).where(Export.id.in_(exports))).all()) if exports else {}
-    return SendFacts(copy_removals.removing(opened, items), single_files(opened, rows), stored, status, copied_of(opened, items, besides))
+    return SendFacts(copy_removals.removing(opened, items), single_files(opened, rows), stored, status, copied_of(opened, items, () if besides is None else (besides,)))
 
 
 def send_refusal(action: str, row: ManagedBackfillItem, item: MediaItem, person: Person, facts: SendFacts) -> str | None:

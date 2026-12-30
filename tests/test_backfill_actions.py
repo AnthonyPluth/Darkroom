@@ -666,7 +666,7 @@ class EachDecisionStandsWhenALaterOneSendsTests(unittest.TestCase):
 
 
 class ALivePhotoHalfIsOfferedNoSendTests(unittest.TestCase):
-    def test_a_changed_still_paired_with_its_video_is_offered_no_send_and_the_route_refuses_one(self):
+    def test_a_changed_still_whose_video_waits_for_another_reason_is_offered_no_send_and_the_route_refuses_one(self):
         world = BackfillWorld.ran(self, live_only, 1)[0]
         still = world.google_only_item("IMG_3001.HEIC")
         path = world.root / still.path
@@ -675,6 +675,9 @@ class ALivePhotoHalfIsOfferedNoSendTests(unittest.TestCase):
         row = row_of(world, still.id)
         self.assertEqual((row.outcome, row.reason, row.motion), ("exception", "changed", None))
         self.assertTrue(backfill.live_half(world.opened, world.opened.get(Person, row.person_id), still))
+        video = row_of(world, world.google_only_item("IMG_3001.MOV").id)
+        world.opened.execute(update(ManagedBackfillItem).where(ManagedBackfillItem.id == video.id).values(reason="missing"))
+        world.opened.commit()
         self.assertEqual(exceptions.backfill_rows(world.opened, [row.id], NOW + 310)[row.id]["actions"], ["check_again", "leave_out"])
         self.assertEqual(exceptions.backfill_detail(world.opened, row.id, NOW + 310)["actions"], ["check_again", "leave_out"])
         world.opened.rollback()
