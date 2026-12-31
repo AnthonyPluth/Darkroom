@@ -16,19 +16,19 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-browser = ["playwright (>=1.66.0,<2.0)"]
+browser = ["playwright (>=1.66.1,<2.0)"]
 
 [tool.poetry]
 package-mode = false
 
 [tool.poetry.group.dev.dependencies]
-ruff = "0.17.7"
-mypy = "2.4.1"
+ruff = "0.17.8"
+mypy = "2.5.0"
 coverage = "7.18.0"
 unittest-parallel = "1.8.6"
 pip-audit = "2.10.1"
 zizmor = "1.33.1"
-import-linter = "2.17"
+import-linter = "2.18"
 
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]
